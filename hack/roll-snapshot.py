@@ -833,29 +833,42 @@ def capture(ctx, secrets=()):
             meta = obj.get("metadata") or {}
             name = meta.get("name") or ""
             ns = meta.get("namespace") or ""
-            # KRATEO-RELATED ONLY, and here is what that filter ACTUALLY excludes, measured on
-            # krateo-057 on 2026-11-25 rather than asserted:
+            # CLUSTER-SCOPED (clusterroles, clusterrolebindings): captured UNFILTERED. Until
+            # 2026-11-28 this was a name allowlist for all four scopes; it is now applied to the
+            # NAMESPACED scopes only (below), which are unchanged.
             #
-            #   clusterroles          209 of 442    47%  <- real filtering
-            #   clusterrolebindings   173 of 393    44%  <- real filtering
-            #   roles                 458 of 496    92%  <- NEARLY VACUOUS
-            #   rolebindings          458 of 500    92%  <- NEARLY VACUOUS
+            # WHAT THE NAME FILTER ACTUALLY COST, measured on krateo-057 on 2026-11-28 (#1218):
             #
-            # The namespaced halves are near-vacuous BY CONSTRUCTION: the match runs over
-            # "<name> <namespace>", and almost every Role here lives in krateo-system, so the
-            # namespace alone matches. That is the behaviour wanted (krateo-system's Roles are in
-            # scope) but it is NOT the filter doing the work, and a later reader should not infer
-            # from "92% kept" that the patterns were chosen well for namespaced objects.
+            #   unfiltered cluster-scoped RBAC   840 objects (445 ClusterRoles + 395 bindings)
+            #   present in a capture             425
+            #   MISSED                           415   (49%)
+            #   version-named objects            88 of 174 captured (51%) -- the invisible half
             #
-            # The cost of the filter is that a grant whose NAME and NAMESPACE both fall outside these
-            # patterns is invisible here. The patterns are written out so that is a choice rather
-            # than a surprise.
+            # The invisible half includes Krateo's OWN version-named objects that rotate on every
+            # roll (acmefeedbacks-v0-1-0, auditpages-v1-8-187, clickhousemcpservers-v0-1-15,
+            # blueprintspages-v1-8-187 and 82 more). #1190's version-rotation pairing in diff() was
+            # therefore running on a population missing half the version-named objects. The object
+            # that exposed it: clusterroles/internalcabundles-v0-16-0-restaction, no labels (so
+            # neither a name search nor a label search reaches it), rules restactions:get and
+            # bundles:get.
             #
-            # SIZE, since this is 62% of a snapshot (641 KB with, 241 KB without, 057 today): worth
-            # it for a diagnostic artifact, and the reason the rows are normalised triples rather
-            # than raw rules -- raw rules would be several times larger and diff as churn.
+            # A NAME IS THE WRONG AXIS because a name is the one attribute a new component CHOOSES
+            # and this tool does not. Every entry in the old list existed because something was
+            # nearly missed, and the next one would have been too. The cluster-scoped half is also
+            # the PRIVILEGED half, so it is the last place to be blind.
+            #
+            # IF SIZE EVER BINDS AGAIN, filter on CONTENT -- does the rule set mention a Krateo API
+            # group -- never on the name.
+            #
+            # NAMESPACED scopes keep the name/namespace match below, measured on 2026-11-25:
+            #   roles 458 of 496 (92%), rolebindings 458 of 500 (92%) -- NEARLY VACUOUS by
+            #   construction, since the match runs over "<name> <namespace>" and almost every Role
+            #   lives in krateo-system. The namespaced capture (920 objects) is believed complete.
+            #
+            # SIZE: rows are normalised triples rather than raw rules -- raw rules would be several
+            # times larger and diff as churn.
             hay = ("%s %s" % (name, ns)).lower()
-            if not any(t in hay for t in ("krateo", "core-provider", "installer", "composition",
+            if scope in ("roles", "rolebindings") and not any(t in hay for t in ("krateo", "core-provider", "installer", "composition",
                                           "cdc", "snowplow", "kagent", "agentgateway",
                                           "clickstack", "oasgen",
                                           # ADDED 2026-11-25, within an hour of the list being
