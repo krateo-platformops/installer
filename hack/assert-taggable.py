@@ -26,6 +26,7 @@ import yaml
 
 PINS = "chart/files/component-pins.yaml"
 PINS_MIN = "chart/files/component-pins.min.yaml"
+CHART = "chart/Chart.yaml"
 BURNED = ".github/burned-tags.yaml"
 TAG_RE = re.compile(r"^0\.3\.(\d+)$")
 
@@ -136,17 +137,66 @@ def pin_map(doc, path, fails, label):
     return m if ok else None
 
 
+def dep_map(doc, path, fails, label):
+    """name -> version (str or None) from Chart.yaml `dependencies:`. Ambiguity refuses."""
+    if not isinstance(doc, dict):
+        fails.append("%s: %s is not a mapping" % (label, path))
+        return None
+    deps = doc.get("dependencies")
+    if deps is None:
+        return {}  # a chart with no dependencies is legitimate
+    if not isinstance(deps, list):
+        fails.append("%s: %s `dependencies:` is not a list" % (label, path))
+        return None
+    m, ok = {}, True
+    for i, item in enumerate(deps):
+        if not isinstance(item, dict) or not isinstance(item.get("name"), str):
+            fails.append("%s: %s dependency #%d has no string `name`" % (label, path, i))
+            ok = False
+            continue
+        n = item["name"]
+        if n in m:
+            fails.append("%s: %s lists dependency %r more than once (ambiguous)" % (label, path, n))
+            ok = False
+            continue
+        v = item.get("version")
+        m[n] = None if v is None else str(v)
+    return m if ok else None
+
+
+def check_expects(expects, full, deps, fails):
+    """Resolve each --expect against BOTH the pins file and Chart.yaml dependencies."""
+    for name, want in expects:
+        in_pins = full is not None and name in full
+        in_deps = deps is not None and name in deps
+        if in_pins and in_deps:
+            fails.append("Pins: --expect %s=%s is AMBIGUOUS: %r is in BOTH %s (%s) and %s (%s). "
+                         "No name legitimately lives in both, so no source is preferred; resolve "
+                         "the duplication first." % (name, want, name, PINS, full[name], CHART, deps[name]))
+        elif in_pins:
+            if full[name] != want:
+                fails.append("Pins: %s is pinned at %s at HEAD (read from %s), expected %s"
+                             % (name, full[name], PINS, want))
+        elif in_deps:
+            if deps[name] != want:
+                fails.append("Pins: %s is at %s at HEAD (read from %s dependencies), expected %s"
+                             % (name, deps[name], CHART, want))
+        elif full is None or deps is None:
+            fails.append("Pins: cannot resolve --expect %s=%s: %s was not fully readable"
+                         % (name, want, PINS if full is None else CHART))
+        else:
+            fails.append("Pins: --expect %s=%s but %r is in neither %s (components) nor %s "
+                         "(dependencies)" % (name, want, name, PINS, CHART))
+
+
 def check_pins(g, expects, fails):
     full_doc = show_yaml(g, PINS, fails, "Pins")
     full = pin_map(full_doc, PINS, fails, "Pins") if full_doc is not None else None
-    if full is not None:
-        for name, want in expects:
-            if name not in full:
-                fails.append("Pins: --expect %s=%s but %s has no component %r" % (name, want, PINS, name))
-            elif full[name] != want:
-                fails.append("Pins: %s is pinned at %s at HEAD, expected %s" % (name, full[name], want))
-    elif expects:
-        fails.append("Pins: cannot evaluate --expect without a readable pins file")
+    deps = None
+    if expects:
+        chart_doc = show_yaml(g, CHART, fails, "Pins")
+        deps = dep_map(chart_doc, CHART, fails, "Pins") if chart_doc is not None else None
+        check_expects(expects, full, deps, fails)
     min_doc = show_yaml(g, PINS_MIN, fails, "Min sync")
     mn = pin_map(min_doc, PINS_MIN, fails, "Min sync") if min_doc is not None else None
     if full is not None and mn is not None:
@@ -242,7 +292,12 @@ PINS_OK = ("components:\n- name: alpha\n  kind: A\n  version: 1.0.0\n"
            "- name: beta\n  statusDataTemplate:\n  - x\n  - y\n  version: 2.0.0\n")
 
 
-def _make(root, pins=PINS_OK, mn=PINS_OK, burned="'0.3.9':\n  reason: test burn\n"):
+CHART_OK = ("apiVersion: v2\nname: t\nversion: 0.0.1\ndependencies:\n"
+            "- condition: bootstrap.coreProvider.enabled\n  name: depchart\n"
+            "  repository: oci://example/charts\n  version: 3.0.0\n")
+
+
+def _make(root, pins=PINS_OK, mn=PINS_OK, burned="'0.3.9':\n  reason: test burn\n", chart=CHART_OK):
     bare = os.path.join(root, "remote.git")
     work = os.path.join(root, "work")
     _sh(root, "git", "init", "-q", "--bare", "-b", "main", bare)
@@ -250,7 +305,7 @@ def _make(root, pins=PINS_OK, mn=PINS_OK, burned="'0.3.9':\n  reason: test burn\
     _sh(work, "git", "checkout", "-q", "-b", "main")
     os.makedirs(os.path.join(work, "chart/files"))
     os.makedirs(os.path.join(work, ".github"))
-    for p, c in ((PINS, pins), (PINS_MIN, mn), (BURNED, burned)):
+    for p, c in ((PINS, pins), (PINS_MIN, mn), (BURNED, burned), (CHART, chart)):
         with open(os.path.join(work, p), "w") as f:
             f.write(c)
     _sh(work, "git", "add", "-A")
@@ -297,8 +352,14 @@ def self_test():
     case("local remote ref stale vs ls-remote", stale, [], 1, "run `git fetch origin`")
     case("dirty working tree", dirty, [], 1, "working tree is not clean")
     case("--expect mismatch", None, ["--expect", "alpha=9.9.9"], 1, "alpha is pinned at 1.0.0")
-    case("--expect unknown component", None, ["--expect", "nope=1"], 1, "no component 'nope'")
+    case("--expect unknown component", None, ["--expect", "nope=1"], 1, "is in neither")
     case("min file out of sync", "min", [], 1, "'beta' is 2.0.0 in the full file but 3.0.0 in the min file")
+    case("--expect Chart.yaml dependency, right version", None, ["--expect", "depchart=3.0.0"], 0, "all checks passed")
+    case("--expect Chart.yaml dependency, wrong version", None, ["--expect", "depchart=9.9.9"], 1, "read from chart/Chart.yaml dependencies")
+    case("--expect name in neither file", None, ["--expect", "nope=1"], 1, "neither chart/files/component-pins.yaml (components) nor chart/Chart.yaml (dependencies)")
+    case("--expect name in BOTH files", "both", ["--expect", "alpha=1.0.0"], 1, "AMBIGUOUS")
+    case("--expect pins component, right version", None, ["--expect", "beta=2.0.0"], 0, "all checks passed")
+    case("--expect pins component, wrong version", None, ["--expect", "beta=2.0.1"], 1, "beta is pinned at 2.0.0")
     case("--tag already exists", None, ["--tag", "0.3.10"], 1, "already exists")
     case("--tag lower than highest", None, ["--tag", "0.3.7"], 1, "highest existing 0.3.* tag, 0.3.10")
     case("--tag on burned list", None, ["--tag", "0.3.9"], 1, "BURNED")
@@ -313,6 +374,8 @@ def self_test():
                 kw["mn"] = PINS_OK.replace("2.0.0", "3.0.0")
             elif setup == "noreason":
                 kw["burned"] = "'0.3.9': {}\n"
+            elif setup == "both":
+                kw["chart"] = CHART_OK + "- name: alpha\n  repository: oci://example/charts\n  version: 1.0.0\n"
             elif setup == "badyaml":
                 kw["pins"] = "components: [\n"
                 kw["mn"] = "components: [\n"
