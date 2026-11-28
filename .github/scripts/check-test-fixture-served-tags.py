@@ -38,16 +38,22 @@ moved in between (the kagent per-user-RBAC fixture was re-tagged 0.1.24 -> 0.1.2
 it was safe only because the two schemas happened to be identical). So, for a CRD object whose
 served tag MATCHES the pin and which embeds a schema
 (`spec.versions[].schema.openAPIV3Schema.properties.spec.properties`), the set of top-level
-property NAMES is compared with the pinned chart's own `values.schema.json` `properties`, pulled
+property NAMES is checked against the pinned chart's own `values.schema.json` `properties`, pulled
 with `helm pull <repo>/<chart> --version <pin>` from the pin's OWN `repo` key (default: the
 installer's `ociRepo`). Names only -- never descriptions, defaults or nested detail, or the gate
 would fire on every cosmetic chart change. A fixture with no embedded schema has nothing to compare
-and is counted, not refused. A property the fixture declares but the chart lacks, or the reverse, is
-a REFUSAL naming both sides. THE FIX FOR IT IS TO RE-RENDER THE FIXTURE FROM THE PINNED CHART, NOT
+and is counted, not refused.
+
+THE RULE IS ASYMMETRIC, ON PURPOSE. A property the FIXTURE declares but the pinned chart does NOT is
+a REFUSAL: the test then asserts behaviour about a property that does not exist at that version, so
+it can pass while describing nothing -- exactly what a blind re-tag creates when a component REMOVES
+a property. A property the CHART declares but the fixture omits is silent: a minimal fixture that
+declares only what its test exercises is good practice, and a gate that warns on every correct
+fixture gets ignored. THE FIX FOR IT IS TO RE-RENDER THE FIXTURE FROM THE PINNED CHART, NOT
 TO RE-TAG IT.
 
 FAIL-CLOSED vs SKIP, deliberately different:
-  * the chart was pulled and the property sets DISAGREE        -> hard REFUSAL (exit 1)
+  * the chart was pulled and the FIXTURE declares a property it lacks -> hard REFUSAL (exit 1)
   * the registry answers "not found" for that chart@version     -> REFUSAL: absence is never a pass
     (a wrong registry or chart name reports "not found" for every version, including the live one;
     it must be investigated, not treated as agreement)
@@ -173,16 +179,15 @@ def content_check(fname, crd_name, comp, pin, fx_props, puller, st, refusals, ca
     elif status == "absent":
         refusals.append("%s: content check cannot run, chart not found (%s). Absence is not a pass; "
                         "check the pin's repo key and chart name before anything else" % (who, payload))
-    elif payload == fx_props:
-        st["content_checked"] += 1
     else:
         st["content_checked"] += 1
-        refusals.append(
-            "%s: fixture content does not match the pinned chart. fixture spec properties %s; chart "
-            "values.schema.json properties %s (fixture-only %s, chart-only %s). RE-RENDER the fixture "
-            "from %s@%s; do not re-tag it"
-            % (who, sorted(fx_props), sorted(payload), sorted(fx_props - payload) or "none",
-               sorted(payload - fx_props) or "none", chart, pin["version"]))
+        extra = fx_props - payload
+        if extra:
+            refusals.append(
+                "%s: fixture declares spec propert%s %s that the pinned chart's values.schema.json does "
+                "not (chart properties: %s). The test would assert about something absent at this "
+                "version. RE-RENDER the fixture from %s@%s; do not re-tag it"
+                % (who, "y" if len(extra) == 1 else "ies", sorted(extra), sorted(payload), chart, pin["version"]))
 
 
 def check_docs(fname, docs, pins, by_kind, allow, puller=None, cache=None):
@@ -528,10 +533,12 @@ def selftest():
     expect("pull URL comes from the pin's own repo/chart/version", calls, [("oci://example.invalid/charts", "snowplow", "1.12.78")])
     st, f, r = cc(["a", "b", "extra"], ("ok", {"a", "b"}))
     expect("extra fixture property REFUSED", (len(r), st["content_checked"]), (1, 1))
-    expect("extra names both sides", all(x in r[0] for x in ("['a', 'b', 'extra']", "['a', 'b']", "fixture-only ['extra']", "chart-only none", "RE-RENDER")), True)
+    expect("extra names the property and the chart's set", all(x in r[0] for x in ("['extra']", "['a', 'b']", "RE-RENDER")), True)
     st, f, r = cc(["a"], ("ok", {"a", "b"}))
-    expect("missing fixture property REFUSED", len(r), 1)
-    expect("missing names both sides", all(x in r[0] for x in ("['a']", "['a', 'b']", "fixture-only none", "chart-only ['b']")), True)
+    expect("minimal fixture (chart-only property) is SILENT", (f, r, st["content_checked"], st["content_skipped"]), ([], [], 1, []))
+    st, f, r = cc(["a", "extra"], ("ok", {"a", "b", "c"}))
+    expect("both directions: refused once", (len(f), len(r)), (0, 1))
+    expect("both directions: names only the fixture-only property", ("['extra']" in r[0], "'b'" in r[0].split("chart properties")[0], "'c'" in r[0].split("chart properties")[0]), (True, False, False))
     st, f, r = cc(["a", "b"], ("skip", "no network"))
     expect("pull failure SKIPS, never refuses", (f, r, st["content_checked"], len(st["content_skipped"])), ([], [], 0, 1))
     expect("skip prints its reason", "no network" in st["content_skipped"][0], True)
@@ -595,7 +602,7 @@ def selftest():
             print("SELF-TEST FAIL " + x)
         print("self-test FAILED: %d of %d assertion(s) failed" % (len(fails), CASES[0]))
         return 1
-    print("self-test OK (%d assertions): match, stale, unserved, dep-exempt, dep-without-dependent, unmappable, no-kind, no-CRD, foreign, whole-set, allowlist, denominator, fail-closed, K=0, content: match/extra/missing/skip/absent/no-schema/stale-tag/classifier/run" % CASES[0])
+    print("self-test OK (%d assertions): match, stale, unserved, dep-exempt, dep-without-dependent, unmappable, no-kind, no-CRD, foreign, whole-set, allowlist, denominator, fail-closed, K=0, content: match/extra/minimal-silent/both-directions/skip/absent/no-schema/stale-tag/classifier/run" % CASES[0])
     return 0
 
 
