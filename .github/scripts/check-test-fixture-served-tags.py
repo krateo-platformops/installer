@@ -31,11 +31,46 @@ DENOMINATOR. Prints "N fixture(s) scanned, M CRD object(s), K served tag(s) chec
 when K is zero: a gate that checked nothing and says OK is the vacuous pass this repo is
 eliminating. An unreadable or unparseable fixture FAILS CLOSED.
 
+THE CONTENT CHECK (second rule, same script). The tag check forces a fixture to FOLLOW the pin,
+but it cannot tell whether the fixture's CONTENT still matches that version, so "re-tag the
+fixture" silently turns a truthful fixture into a mislabeled one whenever the component's schema
+moved in between (the kagent per-user-RBAC fixture was re-tagged 0.1.24 -> 0.1.26 exactly this way;
+it was safe only because the two schemas happened to be identical). So, for a CRD object whose
+served tag MATCHES the pin and which embeds a schema
+(`spec.versions[].schema.openAPIV3Schema.properties.spec.properties`), the set of top-level
+property NAMES is checked against the pinned chart's own `values.schema.json` `properties`, pulled
+with `helm pull <repo>/<chart> --version <pin>` from the pin's OWN `repo` key (default: the
+installer's `ociRepo`). Names only -- never descriptions, defaults or nested detail, or the gate
+would fire on every cosmetic chart change. A fixture with no embedded schema has nothing to compare
+and is counted, not refused.
+
+THE RULE IS ASYMMETRIC, ON PURPOSE. A property the FIXTURE declares but the pinned chart does NOT is
+a REFUSAL: the test then asserts behaviour about a property that does not exist at that version, so
+it can pass while describing nothing -- exactly what a blind re-tag creates when a component REMOVES
+a property. A property the CHART declares but the fixture omits is silent: a minimal fixture that
+declares only what its test exercises is good practice, and a gate that warns on every correct
+fixture gets ignored. THE FIX FOR IT IS TO RE-RENDER THE FIXTURE FROM THE PINNED CHART, NOT
+TO RE-TAG IT.
+
+FAIL-CLOSED vs SKIP, deliberately different:
+  * the chart was pulled and the FIXTURE declares a property it lacks -> hard REFUSAL (exit 1)
+  * the registry answers "not found" for that chart@version     -> REFUSAL: absence is never a pass
+    (a wrong registry or chart name reports "not found" for every version, including the live one;
+    it must be investigated, not treated as agreement)
+  * `helm pull` fails for any OTHER reason (no helm, no network, auth, registry 5xx, timeout), or the
+    pulled chart ships no values.schema.json -> that component's content check is SKIPPED with a
+    printed reason and does NOT change the exit code, because a gate that fails closed on a network
+    blip blocks every unrelated PR. Skips are listed, never silent.
+
 Exit 0 clean, 1 findings or refusals.
 """
+import contextlib
 import glob
+import io
+import json
 import os
 import re
+import subprocess
 import sys
 import tempfile
 
@@ -45,7 +80,10 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 PINS = os.path.join(ROOT, "chart", "files", "component-pins.yaml")
 TESTS = os.path.join(ROOT, "chart", "tests")
 STALE = os.path.join(ROOT, ".github", "test-fixture-deliberately-stale.yaml")
+VALUES = os.path.join(ROOT, "chart", "values.yaml")
 GROUP = "composition.krateo.io"
+DEFAULT_REPO = "oci://ghcr.io/krateo-platformops/charts"
+PULL_TIMEOUT = 90
 TAG_RE = re.compile(r"^v(\d+)-(\d+)-(\d+)$")
 VER_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
 
@@ -83,13 +121,84 @@ def transitive_deps(pins, name):
     return seen
 
 
-def check_docs(fname, docs, pins, by_kind, allow):
+def fixture_spec_props(version):
+    """Top-level property names a fixture CRD version embeds under spec, or None if it embeds none."""
+    try:
+        props = version["schema"]["openAPIV3Schema"]["properties"]["spec"]["properties"]
+    except (KeyError, TypeError):
+        return None
+    if not isinstance(props, dict) or not props:
+        return None
+    return set(props)
+
+
+def helm_pull_props(repo, chart, version):
+    """Pull chart@version and return (status, payload): ("ok", set_of_property_names),
+    ("absent", reason) when the registry says not found, or ("skip", reason) for anything else."""
+    url = "%s/%s" % (repo.rstrip("/"), chart)
+    with tempfile.TemporaryDirectory() as td:
+        try:
+            r = subprocess.run(
+                ["helm", "pull", url, "--version", version, "--untar", "--untardir", td],
+                capture_output=True, text=True, timeout=PULL_TIMEOUT,
+            )
+        except FileNotFoundError:
+            return "skip", "helm is not installed"
+        except subprocess.TimeoutExpired:
+            return "skip", "helm pull %s@%s timed out after %ds" % (url, version, PULL_TIMEOUT)
+        if r.returncode != 0:
+            err = (r.stderr or "").strip().splitlines()
+            msg = err[-1] if err else "exit %d with no message" % r.returncode
+            if re.search(r"not found|404", msg, re.I) and not re.search(r"dial|lookup|timeout|refused|unauthor|denied|50\d", msg, re.I):
+                return "absent", "%s@%s: %s" % (url, version, msg)
+            return "skip", "helm pull %s@%s failed: %s" % (url, version, msg)
+        sp = os.path.join(td, chart, "values.schema.json")
+        if not os.path.isfile(sp):
+            return "skip", "%s@%s ships no values.schema.json" % (url, version)
+        try:
+            with open(sp) as fh:
+                props = json.load(fh).get("properties")
+        except (OSError, ValueError) as e:
+            return "skip", "%s@%s values.schema.json unreadable: %s" % (url, version, e)
+        if not isinstance(props, dict):
+            return "skip", "%s@%s values.schema.json declares no properties" % (url, version)
+        return "ok", set(props)
+
+
+def content_check(fname, crd_name, comp, pin, fx_props, puller, st, refusals, cache):
+    """Compare a fixture's spec property names with the pinned chart's values.schema.json."""
+    chart = pin.get("chart") or comp
+    repo = pin.get("repo") or DEFAULT_REPO
+    key = (repo, chart, str(pin["version"]))
+    if key not in cache:
+        cache[key] = puller(repo, chart, str(pin["version"]))
+    status, payload = cache[key]
+    who = "%s: %s (%s %s)" % (fname, crd_name, comp, pin["version"])
+    if status == "skip":
+        st["content_skipped"].append("%s: content check SKIPPED, %s" % (who, payload))
+    elif status == "absent":
+        refusals.append("%s: content check cannot run, chart not found (%s). Absence is not a pass; "
+                        "check the pin's repo key and chart name before anything else" % (who, payload))
+    else:
+        st["content_checked"] += 1
+        extra = fx_props - payload
+        if extra:
+            refusals.append(
+                "%s: fixture declares spec propert%s %s that the pinned chart's values.schema.json does "
+                "not (chart properties: %s). The test would assert about something absent at this "
+                "version. RE-RENDER the fixture from %s@%s; do not re-tag it"
+                % (who, "y" if len(extra) == 1 else "ies", sorted(extra), sorted(payload), chart, pin["version"]))
+
+
+def check_docs(fname, docs, pins, by_kind, allow, puller=None, cache=None):
     """Return (stats, findings, refusals) for one fixture's parsed documents.
 
     findings: sorted list of (fixture, crd, tag, tag_version, pinned_version)
     refusals: list of strings
     """
-    st = {"crds": 0, "checked": 0, "exempt_dep": 0, "allowed": 0, "foreign": 0}
+    st = {"crds": 0, "checked": 0, "exempt_dep": 0, "allowed": 0, "foreign": 0,
+          "content_checked": 0, "content_skipped": [], "no_schema": 0}
+    cache = {} if cache is None else cache
     findings, refusals, used = [], [], set()
     crds = [c for d in docs for c in walk_crds(d)]
     # one entry per distinct CRD name: the same object is repeated across test cases
@@ -136,6 +245,12 @@ def check_docs(fname, docs, pins, by_kind, allow):
                 continue
             if tm.groups() == pm.groups():
                 st["checked"] += 1
+                if puller is not None:
+                    fx_props = fixture_spec_props(v)
+                    if fx_props is None:
+                        st["no_schema"] += 1
+                    else:
+                        content_check(fname, name, comp, pins[comp], fx_props, puller, st, refusals, cache)
                 continue
             if is_dep:
                 st["exempt_dep"] += 1
@@ -181,11 +296,17 @@ def load_allow(path):
     return out
 
 
-def run(tests_dir, pins_path, stale_path):
+def run(tests_dir, pins_path, stale_path, puller=helm_pull_props):
     pins, by_kind = load_pins(pins_path)
+    with open(VALUES) as fh:
+        default_repo = yaml.safe_load(fh)["ociRepo"]
+    for p in pins.values():
+        p["repo"] = p.get("repo") or default_repo
     allow = load_allow(stale_path)
+    cache = {}
     files = sorted(glob.glob(os.path.join(tests_dir, "*.yaml")))
-    tot = {"fixtures": 0, "no_crd": 0, "crds": 0, "checked": 0, "exempt_dep": 0, "allowed": 0, "foreign": 0}
+    tot = {"fixtures": 0, "no_crd": 0, "crds": 0, "checked": 0, "exempt_dep": 0, "allowed": 0, "foreign": 0,
+           "content_checked": 0, "content_skipped": [], "no_schema": 0}
     findings, refusals, used = [], [], set()
     if not files:
         refusals.append("no fixtures found under %s" % tests_dir)
@@ -198,11 +319,14 @@ def run(tests_dir, pins_path, stale_path):
         except Exception as e:  # unreadable or unparseable: FAIL CLOSED
             refusals.append("%s: unreadable or unparseable fixture: %s" % (base, str(e).splitlines()[0]))
             continue
-        st, fi, rf, us = check_docs(base, docs, pins, by_kind, allow)
+        st, fi, rf, us = check_docs(base, docs, pins, by_kind, allow, puller, cache)
         if st["crds"] == 0:
             tot["no_crd"] += 1
         for k in ("crds", "checked", "exempt_dep", "allowed", "foreign"):
             tot[k] += st[k]
+        tot["content_checked"] += st["content_checked"]
+        tot["no_schema"] += st["no_schema"]
+        tot["content_skipped"] += st["content_skipped"]
         findings += fi
         refusals += rf
         used |= us
@@ -222,6 +346,13 @@ def report(tot, findings, refusals):
         "[%d dependency tag(s) exempt, %d allowlisted, %d foreign-group CRD(s) not component CRDs]"
         % (tot["fixtures"], tot["no_crd"], tot["crds"], tot["checked"], tot["exempt_dep"], tot["allowed"], tot["foreign"])
     )
+    print(
+        "content check: %d CRD schema(s) compared with the pinned chart's values.schema.json, "
+        "%d skipped (pull failed, non-fatal), %d fixture CRD(s) embed no schema"
+        % (tot["content_checked"], len(tot["content_skipped"]), tot["no_schema"])
+    )
+    for sk in tot["content_skipped"]:
+        print("SKIP %s" % sk)
     for fx, crd, tag, tv, pv in findings:
         print(
             "FAIL %s: %s serves %s (= %s) but the component is pinned at %s. Update the fixture to the pin's tag."
@@ -252,8 +383,10 @@ def selftest():
         return {"tests": [{"kubernetesProvider": {"objects": list(crds)}}]}
 
     fails = []
+    CASES = [0]
 
     def expect(label, got, want):
+        CASES[0] += 1
         if got != want:
             fails.append("%s: got %r want %r" % (label, got, want))
 
@@ -372,11 +505,104 @@ def selftest():
     finally:
         os.unlink(ap)
 
+    # 9. CONTENT CHECK with a stubbed pull (no network). The chart declares {a, b}.
+    cpins = {"snowplow": dict(pins["snowplow"], chart="snowplow", repo="oci://example.invalid/charts")}
+    cpins.update({k: v for k, v in pins.items() if k != "snowplow"})
+
+    def schema_crd(props):
+        c = crd("snowplows", "Snowplow", "v1-12-78")
+        c["spec"]["versions"][0]["schema"] = {"openAPIV3Schema": {"type": "object", "properties": {
+            "spec": {"type": "object", "properties": {p: {"type": "object"} for p in props}}}}}
+        return c
+
+    calls = []
+
+    def stub(result):
+        def pull(repo, chart, version):
+            calls.append((repo, chart, version))
+            return result
+        return pull
+
+    def cc(props, result):
+        calls.clear()
+        st, f, r, _ = check_docs("c.yaml", [doc(schema_crd(props))], cpins, by_kind, set(), stub(result), {})
+        return st, f, r
+
+    st, f, r = cc(["a", "b"], ("ok", {"a", "b"}))
+    expect("content match passes", (f, r, st["content_checked"], st["content_skipped"]), ([], [], 1, []))
+    expect("pull URL comes from the pin's own repo/chart/version", calls, [("oci://example.invalid/charts", "snowplow", "1.12.78")])
+    st, f, r = cc(["a", "b", "extra"], ("ok", {"a", "b"}))
+    expect("extra fixture property REFUSED", (len(r), st["content_checked"]), (1, 1))
+    expect("extra names the property and the chart's set", all(x in r[0] for x in ("['extra']", "['a', 'b']", "RE-RENDER")), True)
+    st, f, r = cc(["a"], ("ok", {"a", "b"}))
+    expect("minimal fixture (chart-only property) is SILENT", (f, r, st["content_checked"], st["content_skipped"]), ([], [], 1, []))
+    st, f, r = cc(["a", "extra"], ("ok", {"a", "b", "c"}))
+    expect("both directions: refused once", (len(f), len(r)), (0, 1))
+    expect("both directions: names only the fixture-only property", ("['extra']" in r[0], "'b'" in r[0].split("chart properties")[0], "'c'" in r[0].split("chart properties")[0]), (True, False, False))
+    st, f, r = cc(["a", "b"], ("skip", "no network"))
+    expect("pull failure SKIPS, never refuses", (f, r, st["content_checked"], len(st["content_skipped"])), ([], [], 0, 1))
+    expect("skip prints its reason", "no network" in st["content_skipped"][0], True)
+    st, f, r = cc(["a", "b"], ("absent", "x@1.12.78: not found"))
+    expect("version absent is REFUSED, not passed", (len(r), st["content_checked"]), (1, 0))
+    # a fixture CRD with no embedded schema is counted, not pulled, not refused
+    calls.clear()
+    st, f, r, _ = check_docs("n.yaml", [doc(crd("snowplows", "Snowplow", "v1-12-78"))], cpins, by_kind, set(), stub(("ok", {"a"})), {})
+    expect("no embedded schema: not pulled", (r, st["no_schema"], st["content_checked"], calls), ([], 1, 0, []))
+    # a stale tag is a tag finding and is NOT content-checked (the tag check still wins)
+    calls.clear()
+    c77 = schema_crd(["a"]); c77["spec"]["versions"][0]["name"] = "v1-12-77"
+    st, f, r, _ = check_docs("t.yaml", [doc(c77)], cpins, by_kind, set(), stub(("ok", {"a"})), {})
+    expect("stale tag still a finding, no pull", (len(f), calls), (1, []))
+    # the real classifier: not-found vs everything else, with helm itself stubbed
+    def fake_run(stderr, rc=1):
+        def _run(*a, **k):
+            class R: returncode = rc; stdout = ""
+            R.stderr = stderr
+            return R
+        return _run
+    real_run = subprocess.run
+    try:
+        for label, err, want in (
+            ("not found", "Error: oci://r/c:9.9.9: not found", "absent"),
+            ("404 manifest", "Error: unexpected status 404 Not Found", "absent"),
+            ("dns", "Error: dial tcp: lookup ghcr.io: no such host", "skip"),
+            ("5xx", "Error: unexpected status from GET request: 503 Service Unavailable", "skip"),
+            ("auth", "Error: unauthorized: authentication required", "skip"),
+            ("registry says not found over network error", "Error: dial tcp: i/o timeout: not found", "skip"),
+        ):
+            subprocess.run = fake_run(err)
+            expect("helm classify %s" % label, helm_pull_props("oci://r", "c", "1.0.0")[0], want)
+        def no_helm(*a, **k):
+            raise FileNotFoundError("helm")
+        subprocess.run = no_helm
+        expect("helm missing skips", helm_pull_props("oci://r", "c", "1.0.0")[0], "skip")
+    finally:
+        subprocess.run = real_run
+
+    # 10. run() end to end with a stubbed pull: a mismatch exits 1, a skip exits 0
+    with tempfile.TemporaryDirectory() as td:
+        tdir = os.path.join(td, "tests"); os.makedirs(tdir)
+        pp = os.path.join(td, "pins.yaml"); sp = os.path.join(td, "stale.yaml")
+        yaml.safe_dump({"components": list(pins.values())}, open(pp, "w"))
+        yaml.safe_dump({"entries": []}, open(sp, "w"))
+        with open(os.path.join(tdir, "c.yaml"), "w") as fh:
+            fh.write(yaml.safe_dump(doc(schema_crd(["a", "zzz"]))))
+        quiet = io.StringIO()
+        tot, f, r = run(tdir, pp, sp, stub(("ok", {"a", "b"})))
+        with contextlib.redirect_stdout(quiet):
+            rc = report(tot, f, r)
+        expect("run: mismatch refuses", (len(r), tot["content_checked"], rc), (1, 1, 1))
+        tot, f, r = run(tdir, pp, sp, stub(("skip", "offline")))
+        with contextlib.redirect_stdout(quiet):
+            rc = report(tot, f, r)
+        expect("run: skip is non-fatal", (r, len(tot["content_skipped"]), rc), ([], 1, 0))
+
     if fails:
         for x in fails:
             print("SELF-TEST FAIL " + x)
+        print("self-test FAILED: %d of %d assertion(s) failed" % (len(fails), CASES[0]))
         return 1
-    print("self-test OK: match, stale, unserved, dep-exempt, dep-without-dependent, unmappable, no-kind, no-CRD, foreign, whole-set, allowlist, denominator, fail-closed, K=0")
+    print("self-test OK (%d assertions): match, stale, unserved, dep-exempt, dep-without-dependent, unmappable, no-kind, no-CRD, foreign, whole-set, allowlist, denominator, fail-closed, K=0, content: match/extra/minimal-silent/both-directions/skip/absent/no-schema/stale-tag/classifier/run" % CASES[0])
     return 0
 
 

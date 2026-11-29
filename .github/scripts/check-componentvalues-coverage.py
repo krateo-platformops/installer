@@ -12,7 +12,16 @@ krateo-observability (21) and otel-collector-daemonset (17). Closing all of them
 session's shapes and is days of work; letting the number GROW silently in the meantime is the thing
 worth stopping today.
 
-So: a NEW site fails. A removed site asks to be decremented. The count can only go down.
+So: a NEW undeclared KEY fails. A removed key asks to be decremented. The count can only go down.
+
+GRANULARITY IS THE KEY, NOT THE SITE (changed 2026-11-29). The gate used to record the path of the
+CONTAINING OBJECT ("<root>", "opentelemetry-collector/config", ...). Once a path was in the baseline,
+any number of NEW undeclared keys at that same path folded into it and the verdict stayed green:
+otel-collector-daemonset 0.1.40 -> 0.1.41 added hostAgent, namespaceOverride and tenantShipper at
+"<root>", already a baseline site, and the gate reported "none new" (exit 0). 31 of the 40 baselined
+components had "<root>" among their sites. An earlier refusal of 4 sites worked only because those
+were new NESTED paths. A key identity is `<site>/<key>`, e.g. `<root>/hostAgent` or
+`opentelemetry-collector/config/receivers/kubeletstats/foo`, derived STRUCTURALLY (see keys_for).
 
 WHY THE BASELINE RECORDS CHECKABILITY, not just sites. Three registries are in use (the default
 `ghcr.io/krateo-platformops/charts`, `krateo-agentiko`, `krateo-blueprints`) and some charts are
@@ -31,6 +40,7 @@ WHAT IT CANNOT DO, stated so a green tick is not read as wider than it is:
 import json
 import os
 import pathlib
+import re
 import subprocess
 import sys
 
@@ -78,13 +88,32 @@ def chart_values(pin):
         return None, [str(e)[:120]]
 
 
-def sites_for(validator, comp, vals):
-    """Undeclared-key sites for one component, as stable dotted paths."""
+def keys_for(validator, comp, vals):
+    """Undeclared KEY identities for one component, as stable `<site>/<key>` strings.
+
+    <site> is the dotted/slashed path of the containing object under the component ("<root>" for
+    the component's top level). Derived STRUCTURALLY, not by parsing jsonschema's message text: for
+    every `additionalProperties: false` violation the error carries the offending object
+    (`e.instance`) and the schema node it was judged against (`e.schema`), so the offenders are the
+    object's keys that the node neither lists under `properties` nor matches under
+    `patternProperties`. Message text is a format jsonschema may reword; the node's own
+    declarations are the definition of "declared".
+    """
     out = set()
     for e in validator.iter_errors({"componentValues": {comp: vals}}):
-        if "Additional properties" not in e.message and "does not match any of the regexes" not in e.message:
+        if e.validator != "additionalProperties" or e.schema.get("additionalProperties") is not False:
             continue
-        out.add("/".join(str(x) for x in list(e.absolute_path)[2:]) or "<root>")
+        site = "/".join(str(x) for x in list(e.absolute_path)[2:]) or "<root>"
+        props = e.schema.get("properties") or {}
+        pats = list((e.schema.get("patternProperties") or {}))
+        inst = e.instance if isinstance(e.instance, dict) else {}
+        bad = [k for k in inst if k not in props and not any(re.search(p, str(k)) for p in pats)]
+        if not bad:
+            # Never drop a violation silently: an error whose offenders cannot be resolved is
+            # still recorded, at site granularity, so it can neither vanish nor fold into others.
+            bad = ["<unresolved>"]
+        for k in bad:
+            out.add("%s/%s" % (site, k))
     return sorted(out)
 
 
@@ -105,16 +134,16 @@ def measure():
     # values and wholly unconfigurable -- external-secrets 76 keys, cloudnative-pg 31,
     # git-provider 18, blueprint-render-service 10, and four with one each.
     undeclared = sorted(set(pins) - set(declared))
-    checked, unpullable, sites = [], {}, {}
+    checked, unpullable, keys = [], {}, {}
     for comp in targets:
         vals, err = chart_values(pins[comp])
         if vals is None:
             unpullable[comp] = err
             continue
         checked.append(comp)
-        s = sites_for(v, comp, vals)
+        s = keys_for(v, comp, vals)
         if s:
-            sites[comp] = s
+            keys[comp] = s
     # Judge the undeclared ones only on EVIDENCE: a chart with no published values needs no node,
     # and a chart that cannot be PULLED cannot be judged either way -- so it goes to unpullable
     # rather than being counted as fine. "I could not check" must not read as "it is correct".
@@ -127,13 +156,13 @@ def measure():
             unpullable[comp] = err
             continue
         checked.append(comp)
-        keys = sorted(vals) if isinstance(vals, dict) else []
-        if keys:
-            no_node[comp] = keys
+        top_keys = sorted(vals) if isinstance(vals, dict) else []
+        if top_keys:
+            no_node[comp] = top_keys
         else:
             no_node_empty.append(comp)
     return {"targets": targets, "checked": sorted(checked),
-            "unpullable": unpullable, "sites": sites,
+            "unpullable": unpullable, "keys": keys,
             "no_node": no_node, "no_node_empty": sorted(no_node_empty)}
 
 
@@ -161,6 +190,27 @@ def measure():
 # Emptying this set TIGHTENS the ratchet: the baseline grows from 26 components / 67 sites to 40 /
 # 98, and drift inside the agent fleet becomes visible for the first time.
 OUT_OF_SCOPE: set[str] = set()
+
+
+def diff_keys(bkeys, nkeys, checked):
+    """Per component, the key identities NEW since the baseline and the ones FIXED.
+
+    A key is compared by its full identity (`<site>/<key>`), so a new key at a site the baseline
+    already holds is NEW. A component neither checked nor measured is skipped (reported elsewhere).
+    """
+    new, gone = {}, {}
+    for comp in sorted(set(bkeys) | set(nkeys)):
+        if comp in OUT_OF_SCOPE:
+            # Out of scope by declaration; the comparison must agree with the baseline's scope.
+            continue
+        if comp not in checked and comp not in nkeys:
+            continue  # unpullable now; already reported above if the baseline had it
+        was, is_ = set(bkeys.get(comp) or []), set(nkeys.get(comp) or [])
+        if is_ - was:
+            new[comp] = sorted(is_ - was)
+        if was - is_:
+            gone[comp] = sorted(was - is_)
+    return new, gone
 
 
 def main() -> int:
@@ -237,23 +287,11 @@ def main() -> int:
               "baseline deliberately.")
         bad += 1
 
-    bsites = base.get("sites") or {}
-    new_sites, gone_sites = {}, {}
-    for comp in sorted(set(bsites) | set(now["sites"])):
-        if comp in OUT_OF_SCOPE:
-            # Out of scope by declaration. My laptop CAN pull these (a gcloud/docker login CI does
-            # not have), so measure() finds their sites while the baseline deliberately omits them
-            # -- comparing would report every one as NEW on my machine and as nothing in CI. The
-            # comparison must agree with the baseline's scope or the gate means different things in
-            # two places, which is worse than not having it.
-            continue
-        if comp not in now["checked"] and comp not in now["sites"]:
-            continue  # unpullable now; already reported above if the baseline had it
-        was, is_ = set(bsites.get(comp) or []), set(now["sites"].get(comp) or [])
-        if is_ - was:
-            new_sites[comp] = sorted(is_ - was)
-        if was - is_:
-            gone_sites[comp] = sorted(was - is_)
+    if "keys" not in base:
+        print("::error::%s has no `keys` map -- it predates key-granularity. Re-run --write-baseline "
+              "and commit it." % BASELINE)
+        return 1
+    new_sites, gone_sites = diff_keys(base["keys"], now["keys"], now["checked"])
 
     # --- components with NO schema node, ratcheted the same way the sites are. A new one must not
     # arrive silently, and a fixed one must bring the high-water mark down with it.
@@ -280,14 +318,14 @@ def main() -> int:
 
     if new_sites:
         tot = sum(len(v) for v in new_sites.values())
-        print("::error::%d NEW undeclared key site(s) in %d component(s). A key the chart offers "
+        print("::error::%d NEW undeclared key(s) in %d component(s). A key the chart offers "
               "and this schema does not declare is PRUNED by the apiserver on the way into the "
               "Installer CR, while the write reports SUCCESS -- the value vanishes and the chart's "
               "own default wins, with nothing red and nothing logged."
               % (tot, len(new_sites)))
         for comp, s in sorted(new_sites.items()):
             for path in s:
-                print("::error::  %-28s %s" % (comp, path))
+                print("::error::  NEW    %-28s %s" % (comp, path))
         print("::error::Declare the key in componentValues.%s (mirroring the chart's own schema, "
               "with NO `default:` -- crdgen materialises installer-schema defaults into every CR, "
               "where the CR beats the chart's values.yaml), then re-run --write-baseline."
@@ -296,7 +334,7 @@ def main() -> int:
 
     if gone_sites:
         tot = sum(len(v) for v in gone_sites.values())
-        print("::error::%d site(s) in the baseline are FIXED. That is good, and the baseline must "
+        print("::error::%d key(s) in the baseline are FIXED. That is good, and the baseline must "
               "come down with it -- a stale high-water mark lets the next regression in for free. "
               "Re-run --write-baseline and commit it." % tot)
         for comp, s in sorted(gone_sites.items()):
@@ -306,9 +344,9 @@ def main() -> int:
 
     if bad:
         return 1
-    tot = sum(len(v) for v in now["sites"].values())
-    print("check-componentvalues-coverage: OK -- %d component(s) checked, %d known site(s) in %d "
-          "component(s), none new" % (n_c, tot, len(now["sites"])))
+    tot = sum(len(v) for v in now["keys"].values())
+    print("check-componentvalues-coverage: OK -- %d component(s) checked, %d known key(s) in %d "
+          "component(s), none new" % (n_c, tot, len(now["keys"])))
     return 0
 
 
@@ -320,19 +358,22 @@ def write_baseline() -> int:
             "Each entry is a values key a PINNED chart offers that chart/values.schema.json does",
             "not declare. Such a key is PRUNED by the apiserver on the way into the Installer CR",
             "while the write reports success, so the value vanishes silently and the chart default",
-            "wins. This file is a high-water mark: the gate fails on a NEW site and asks for a",
-            "decrement when one is fixed.",
+            "wins. This file is a high-water mark: the gate fails on a NEW key and asks for a",
+            "decrement when one is fixed. A key identity is `<site>/<key>` where <site> is the path of",
+            "the containing object under the component (`<root>` = top level), so a new key at a path",
+            "already listed here is still NEW. Previously `sites` (containing-object paths) -- that",
+            "granularity let new keys fold into an existing site unseen.",
             "`checked` is load-bearing: a component whose chart cannot be pulled contributes zero",
             "sites, so without pinning the checked SET a failing pull would look like a fix.",
         ],
         "checked": [c for c in now["checked"] if c not in OUT_OF_SCOPE],
-        "sites": {k: v for k, v in now["sites"].items() if k not in OUT_OF_SCOPE},
+        "keys": {k: v for k, v in now["keys"].items() if k not in OUT_OF_SCOPE},
         "no_node": {k: v for k, v in (now.get("no_node") or {}).items() if k not in OUT_OF_SCOPE},
         "out_of_scope": sorted(OUT_OF_SCOPE),
     }
     BASELINE.write_text(json.dumps(out, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    print("wrote %s: %d component(s) checked, %d site(s) in %d component(s)"
-          % (BASELINE, len(now["checked"]), sum(len(v) for v in now["sites"].values()), len(now["sites"])))
+    print("wrote %s: %d component(s) checked, %d key(s) in %d component(s)"
+          % (BASELINE, len(now["checked"]), sum(len(v) for v in now["keys"].values()), len(now["keys"])))
     return 0
 
 
@@ -346,19 +387,29 @@ def self_test() -> int:
     import jsonschema
     schema = {"type": "object", "properties": {"componentValues": {"type": "object", "properties": {
         "comp": {"type": "object", "additionalProperties": False,
-                 "properties": {"declared": {"type": "string"}}}}}}}
+                 "properties": {"declared": {"type": "string"},
+                                "nested": {"type": "object", "additionalProperties": False,
+                                           "properties": {"ok": {"type": "string"}}},
+                                "pat": {"type": "object", "additionalProperties": False,
+                                        "patternProperties": {"^x-": {"type": "string"}}}}}}}}}
     v = jsonschema.Draft202012Validator(schema)
     bad = 0
 
     cases = [
         ({"declared": "x"}, [], "a chart with only declared keys yields no sites"),
-        ({"declared": "x", "extra": 1}, ["<root>"], "an undeclared key yields a site"),
-        ({"declared": "x", "a": 1, "b": 2}, ["<root>"],
-         "TWO undeclared keys at one location are ONE site -- jsonschema emits a single error "
-         "listing both, so counting errors would under-report"),
+        ({"declared": "x", "extra": 1}, ["<root>/extra"], "an undeclared key yields its identity"),
+        ({"declared": "x", "a": 1, "b": 2}, ["<root>/a", "<root>/b"],
+         "TWO undeclared keys at one location are TWO identities -- jsonschema emits a single "
+         "error listing both, and folding them into one site is the defect this gate had"),
+        ({"nested": {"ok": "y", "bad": 1}}, ["nested/bad"], "a NESTED undeclared key is <site>/<key>"),
+        ({"nested": {"bad": 1}, "top": 2}, ["<root>/top", "nested/bad"],
+         "root and nested keys are both reported"),
+        ({"pat": {"x-a": "1", "y-b": "2"}}, ["pat/y-b"],
+         "a key matching a declared patternProperties regex is declared; one that does not is not"),
     ]
     for vals, want, label in cases:
-        got = sites_for(v, "comp", vals)
+        got = keys_for(v, "comp", vals)
+        want = sorted(want)
         ok = got == want
         bad += 0 if ok else 1
         print("  %-4s %s" % ("ok" if ok else "FAIL", label))
@@ -379,14 +430,37 @@ def self_test() -> int:
     # the REAL baseline must exist and parse, or the gate cannot be merged
     if BASELINE.is_file():
         b = json.loads(BASELINE.read_text(encoding="utf-8"))
-        ok = isinstance(b.get("checked"), list) and isinstance(b.get("sites"), dict) and b["checked"]
+        ok = isinstance(b.get("checked"), list) and isinstance(b.get("keys"), dict) and b["checked"]
         bad += 0 if ok else 1
-        print("  %-4s the committed baseline parses and is non-empty (%d checked, %d site(s))"
+        print("  %-4s the committed baseline parses and is non-empty (%d checked, %d key(s))"
               % ("ok" if ok else "FAIL", len(b.get("checked") or []),
-                 sum(len(x) for x in (b.get("sites") or {}).values())))
+                 sum(len(x) for x in (b.get("keys") or {}).values())))
     else:
         print("  FAIL the committed baseline is missing")
         bad += 1
+
+    # --- THE REGRESSION THIS CHANGE EXISTS FOR, asserted on the comparison itself: a NEW key at a
+    # site the baseline ALREADY holds must be NEW. Under site granularity it folded in and the diff
+    # was empty (otel-collector-daemonset 0.1.40 -> 0.1.41).
+    base_k = {"c": ["<root>/old", "a/b/old"]}
+    DK = [
+        (base_k, {"c": ["<root>/old", "a/b/old"]}, ["c"], 0, 0, "identical -> nothing new, nothing gone"),
+        (base_k, {"c": ["<root>/old", "a/b/old", "<root>/hostAgent", "<root>/tenantShipper"]}, ["c"], 2, 0,
+         "TWO new keys at an ALREADY-BASELINED <root> site are NEW (the defect)"),
+        (base_k, {"c": ["<root>/old", "a/b/old", "a/b/newer"]}, ["c"], 1, 0,
+         "a new key at an already-baselined NESTED site is NEW"),
+        (base_k, {"c": ["<root>/old"]}, ["c"], 0, 1, "a fixed key asks for a decrement"),
+        (base_k, {"c": ["<root>/old", "a/b/old"], "d": ["<root>/z"]}, ["c", "d"], 1, 0,
+         "a whole new component with a key is NEW"),
+    ]
+    for bk, nk, chk, want_new, want_gone, label in DK:
+        n_, g_ = diff_keys(bk, nk, chk)
+        got = (sum(map(len, n_.values())), sum(map(len, g_.values())))
+        ok = got == (want_new, want_gone)
+        bad += 0 if ok else 1
+        print("  %-4s diff: %s" % ("ok" if ok else "FAIL", label))
+        if not ok:
+            print("        want=%s got=%s" % ((want_new, want_gone), got))
 
     # --- the NO-NODE category, added 2026-11-22 with the measure() change. Without these the new
     # logic is unguarded: every case above compares `sites`, so deleting the no_node comparison
@@ -446,7 +520,7 @@ def self_test() -> int:
         if want_trip and not wrong:
             print("       (the old n_c/n_t arithmetic would NOT have tripped here -- that is the bug)")
 
-    print("self-test: %d case(s), %d failure(s)" % (len(cases) + 3 + len(NN) + 1 + len(FR), bad))
+    print("self-test: %d case(s), %d failure(s)" % (len(cases) + 3 + len(DK) + len(NN) + 1 + len(FR), bad))
     return 1 if bad else 0
 
 
