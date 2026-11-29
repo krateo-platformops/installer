@@ -1631,14 +1631,10 @@ def diff(pre, post, expect_delta=None, matching=None):
     # SAME SHAPE AS RBAC ABOVE -- gone / new / changed over keyed rows, with the read-failure
     # sentinels filtered out of the sets and reported as a refusal instead.
     #
-    # WHICH ROWS ARE PROBLEMS, AND WHY NOT ALL OF THEM. A -crds bump ADDING kinds is the expected
-    # shape of the component: 0.3.731 added four widget CRDs and that is what frontend shipped. If
-    # a new CRD were a problem, this section would fire on every frontend bump for ever and teach
-    # the reader to skip it -- the same reason `narrowed` above and NEVER EVALUATED are reported
-    # rather than flagged. It is also NOT the RBAC case: a new ClusterRole is a new GRANT, an
-    # authority somebody can exercise, while a new CRD is a new KIND carrying no authority of its
-    # own. So NEW is a row and the following are problems:
+    # WHICH ROWS ARE PROBLEMS:
     #
+    #   NEW                     a cluster-scoped kind this roll created. SEE BELOW -- this one was
+    #                           argued both ways and the decision is deliberate.
     #   GONE                    deleting a CRD cascades to every custom resource of that kind, so
     #                           this is data loss, not churn, and a pin bump has no business doing
     #                           it. Almost never expected.
@@ -1649,10 +1645,32 @@ def diff(pre, post, expect_delta=None, matching=None):
     #                           the API server: the CRD was deleted and recreated inside the
     #                           window, with the cascade that implies.
     #
-    # A LABEL REWRITE IS NOT A CREATION. 46 of the 50 widget CRDs on 057 moved to
-    # composition-installed-version v1-8-132 while keeping creationTimestamp 2026-08-24T15:53:50Z,
-    # so label-only rows are counted separately and deliberately quietly: they are the normal
-    # footprint of a composition version bump over CRDs that already existed.
+    # WHY A NEW CRD IS LOUD, written out because the next person will reasonably disagree. The
+    # tempting argument is "nothing was lost, so nothing is a problem" -- a -crds bump adding kinds
+    # is the component doing its job, and a section that fires on every bump teaches the reader to
+    # skip it, which is exactly why `narrowed` RBAC and NEVER EVALUATED are reported rather than
+    # flagged. That argument is the right default for most sections and it FAILS FOR THIS ONE,
+    # because of why the section exists:
+    #
+    #   On 0.3.731 four cluster-scoped CRDs appeared on krateo-057 and went unnoticed. Reading that
+    #   roll's diff afterwards, the reader saw "3 PROBLEM(S) -- see above", read those three, and
+    #   stopped. If NEW CRDs are rows-but-not-problems the same failure recurs with the data
+    #   present and unread. A section added BECAUSE something went unnoticed must not make its
+    #   central finding quiet.
+    #
+    # AND THE NOISE OBJECTION DOES NOT SURVIVE THIS TOOL'S OWN PRECEDENT: the RBAC section reported
+    # 86 NEW Roles and RoleBindings on that same roll as a problem, and that was useful rather than
+    # annoying -- it was read, understood as expected churn, and written into the tag message. So
+    # expected-but-significant churn is already loud here. CRDs earn it more than RBAC does: they
+    # are cluster-scoped, effectively permanent, outlive the release that created them, and a -crds
+    # bump is rare -- a handful of rolls a month, not every one. A GONE CRD is loud already, and a
+    # NEW one is the same class of event seen from the other side.
+    #
+    # A LABEL REWRITE IS NOT A CREATION, AND THAT IS WHAT MAKES "NEW IS LOUD" TOLERABLE. 46 of the
+    # 50 widget CRDs on 057 moved to composition-installed-version v1-8-132 while keeping
+    # creationTimestamp 2026-08-24T15:53:50Z. Those rows are counted as relabelledOnly and stay
+    # QUIET: they genuinely are noise, and without the creationTimestamp distinction every -crds
+    # bump would report 50 "new" CRDs and the loudness would be worthless.
     pr, po = pre.get("crds"), post.get("crds")
     absent = [label for label, v in (("pre", pr), ("post", po)) if not isinstance(v, dict)]
     if absent:
@@ -1731,6 +1749,15 @@ def diff(pre, post, expect_delta=None, matching=None):
         # its size is read as ownership churn rather than as 46 modified kinds.
         out["crds"]["examined"] = len(set(pr) & set(po))
         out["crds"]["relabelledOnly"] = relabelled_only
+        if out["crds"]["new"]:
+            out["problems"].append(
+                "NEW CRD(S) on %d kind(s): %s -- cluster-scoped, effectively permanent, and they "
+                "outlive the release that created them. Usually EXPECTED on a -crds bump and "
+                "reported anyway, because this section exists for a roll whose four new CRDs went "
+                "unnoticed. The %d CRD(s) merely RELABELLED to a new composition version are NOT "
+                "counted here -- see crds.relabelledOnly."
+                % (len(out["crds"]["new"]), json.dumps(out["crds"]["new"], sort_keys=True),
+                   relabelled_only))
         if out["crds"]["gone"]:
             out["problems"].append(
                 "CRD(S) GONE: %s -- deleting a CustomResourceDefinition deletes every custom "
@@ -2532,13 +2559,30 @@ def _self_test():
         return _crd_rows(_CRD_LIVE)
 
     crd_unit = [
-        # 0.3.731's REAL change. NEW is a row and NOT a problem, which is the judgement call this
-        # section makes: a -crds bump adding kinds is the component doing its job.
-        ("0.3.731's REAL change: four widget CRDs appear -> reported NEW, deliberately NOT a problem",
+        # 0.3.731's REAL change. NEW IS A PROBLEM, not merely a row -- see the long comment in
+        # diff(). The case asserts the LOUDNESS, because that is the property that was argued over
+        # and the one a future simplification would quietly drop.
+        ("0.3.731's REAL change: four widget CRDs appear -> reported NEW *and* a problem",
          lambda: (lambda g: g["crds"]["new"] == sorted([_T, _TR])
+                  and "NEW CRD(S)" in " ".join(g["problems"])
+                  and _T in " ".join(g["problems"])
                   and not any(t in " ".join(g["problems"]) for t in ("CRD(S) GONE", "RECREATED",
                                                                      "SERVED VERSION")))(
              diff(_csnap({}), _csnap2(dict(_crd(_T, ver="v1-8-132"), **_crd(_TR, ver="v1-8-132")))))),
+        # THE WHOLE 0.3.731 SHAPE AT ONCE: 2 created + 1 relabelled must raise EXACTLY ONE problem,
+        # the NEW one, and must report the relabel separately. This is the case that pins the
+        # distinction making "NEW is loud" tolerable -- if a relabel ever counted as new, the
+        # problem count here would be 3 and the loudness worthless.
+        ("created and relabelled together: ONE problem (NEW), the relabel counted apart and quiet",
+         lambda: (lambda g: len(g["problems"]) == 1 and "NEW CRD(S)" in g["problems"][0]
+                  and g["crds"]["new"] == sorted([_T, _TR])
+                  and g["crds"]["relabelledOnly"] == 1
+                  and "relabelledOnly" in g["problems"][0])(
+             diff(_csnap(_crd("cards.widgets.templates.krateo.io", ver="v1-8-97")),
+                  _csnap2(dict(_crd("cards.widgets.templates.krateo.io", ver="v1-8-132"),
+                               **dict(_crd(_T, created="2026-11-29T19:50:04Z", ver="v1-8-132"),
+                                      **_crd(_TR, created="2026-11-29T19:50:04Z",
+                                             ver="v1-8-132"))))))),
         ("FALSIFIER: an IDENTICAL pair reports no new/gone/changed, so the cases here are not vacuous",
          lambda: (lambda g: not g["crds"]["new"] and not g["crds"]["gone"]
                   and not g["crds"]["changed"] and g["crds"]["examined"] == 1
