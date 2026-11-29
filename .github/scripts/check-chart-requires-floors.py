@@ -31,12 +31,19 @@ component that is not pinned, or a chart whose annotations cannot be read are al
 passes. A floor gate that cannot read a floor has not checked it, and reporting that as green is
 how the measured prune above reaches a cluster with CI green.
 
-SCOPED TO CHANGED PINS by default, because reading annotations means pulling charts. `--all` sweeps
-every pin, which is what to run when adding a component or auditing. In a PR only the changed pins
-can newly violate a floor -- but note the ASYMMETRY, which is why `--all` exists: bumping component
-A can break a floor declared by an UNCHANGED chart B that requires A. So the changed-pin scan checks
-both directions: floors declared BY a changed chart, and floors declared by any chart ABOUT a
-changed component.
+SCOPED TO THE DELTA by default, because reading annotations means pulling charts. `--all` sweeps
+every pin, which is what to run when adding a component or auditing. The delta follows the
+dependency edges in BOTH directions, because bumping (or LOWERING) component A can violate a floor
+declared by an UNCHANGED chart B that requires A:
+
+  forward : floors declared BY each changed chart, against the pins as the PR leaves them;
+  reverse : floors declared ABOUT a changed component by any OTHER pinned chart, evaluated against
+            the changed component's new version. Printed with a "[reverse]" tag.
+
+The reverse half exists because a PR that lowers a dependency while changing no dependent used to
+print "nothing to check" -- core-provider was lowered 2.13.136 -> 2.13.130 exactly that way to cut a
+tag. It is a DELTA, not a standing sweep, on purpose: it only evaluates edges that touch a component
+this PR changed, so it cannot go red on a violation nobody in the PR touched.
 """
 import io
 import json
@@ -278,6 +285,59 @@ def evaluate(pins, scope, fetch=chart_annotations):
     return lines, failures
 
 
+def evaluate_delta(pins, changed, fetch=chart_annotations):
+    """(lines, failures) for the delta: forward floors of changed charts + reverse floors on them.
+
+    `pins` is the universe AS THE PR LEAVES IT, so a PR that both adds a floor and changes a pin is
+    evaluated against its own final state. The reverse set is built by reading every other pinned
+    chart's annotations through the same `fetch` the forward direction uses. Fail closed: an
+    unreadable chart, or an unparseable constraint that names a changed component, is a refusal.
+    An unchanged chart's annotation naming some UNPINNED component is not an edge to anything this
+    PR changed, so it is not evaluated here (--all covers it; refusing would redden on state the PR
+    did not touch)."""
+    lines, failures = evaluate(pins, changed, fetch=fetch)
+    others = sorted(set(pins) - set(changed))
+    # one `helm show chart` per other pin is network-bound and was ~2 minutes serial: read in parallel
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=8) as ex:
+        fetched = dict(zip(others, ex.map(lambda n: fetch(pins[n]), others)))
+    for name in others:
+        pin = pins[name]
+        annots, err = fetched[name]
+        if annots is None:
+            failures.append(
+                "%s %s: COULD NOT READ the chart's annotations (%s) while looking for floors on the "
+                "changed component(s) %s. Not a skip: an unreadable chart might declare the very "
+                "floor this PR violates." % (name, pin["version"], err, ", ".join(sorted(changed))))
+            continue
+        for key, raw in sorted(annots.items()):
+            m = ANNOT_RE.match(key)
+            if not m or m.group("comp") not in changed:
+                continue
+            dep = m.group("comp")
+            constraint = str(raw).strip()
+            dep_pin = pins[dep]
+            try:
+                ok = satisfies(dep_pin["version"], constraint)
+            except ValueError as e:
+                failures.append(
+                    "[reverse] %s %s declares %s %r which this gate CANNOT EVALUATE (%s). Refusing "
+                    "rather than guessing." % (name, pin["version"], key, constraint, e))
+                continue
+            lines.append("  [reverse] %-26s %-8s requires %-26s %-18s pinned %-8s %s"
+                         % (name, pin["version"], dep, constraint, dep_pin["version"],
+                            "ok" if ok else "VIOLATED"))
+            if not ok:
+                failures.append(
+                    "[reverse] %s %s requires %s %s but this PR leaves %s at %s, and %s's own pin "
+                    "did NOT change. A dependent's floor is re-evaluated whenever its dependency "
+                    "moves, in either direction. THIS IS THE SILENT-PRUNE SHAPE: the dependent "
+                    "writes fields the lowered CRD does not declare, and the apiserver drops them "
+                    "while the composition stays Ready."
+                    % (name, pin["version"], dep, constraint, dep, dep_pin["version"], name))
+    return lines, failures
+
+
 # ---------------------------------------------------------------------------------------------
 # Self-tests. No registry, no git: `fetch` is injected. Every rule asserted in BOTH directions,
 # because a gate that refuses a legitimate pin is worse than no gate -- that lesson is written into
@@ -375,6 +435,69 @@ def self_test_universe():
     return failures
 
 
+def P(**kw):
+    return {n: {"name": n, "version": v} for n, v in kw.items()}
+
+
+# (label, pins AS THE PR LEAVES THEM, annotations, changed set, want_fail, substrings in failures)
+DELTA_TESTS = [
+    ("THE GAP: dependency lowered below a dependent's floor, dependent unchanged -> REFUSED",
+     P(page="1.0.0", crd="1.8.50"), {"page": {"krateo.io/requires-crd": ">= 1.8.71"}, "crd": {}},
+     {"crd"}, True, ["[reverse]", "page", "crd", ">= 1.8.71", "1.8.50"]),
+    ("dependency moved but still satisfies the dependent's floor -> accepted, no failure",
+     P(page="1.0.0", crd="1.8.80"), {"page": {"krateo.io/requires-crd": ">= 1.8.71"}, "crd": {}},
+     {"crd"}, False, []),
+    ("multi-term floor (>= 0.76.0, != 0.77.0): lowered below -> REFUSED",
+     P(kog="1.0.0", oas="0.70.0"), {"kog": {"krateo.io/requires-oas": ">= 0.76.0, != 0.77.0"}, "oas": {}},
+     {"oas"}, True, ["[reverse]", "kog", "oas", "!= 0.77.0"]),
+    ("multi-term floor: moved onto the excluded version -> REFUSED",
+     P(kog="1.0.0", oas="0.77.0"), {"kog": {"krateo.io/requires-oas": ">= 0.76.0, != 0.77.0"}, "oas": {}},
+     {"oas"}, True, ["[reverse]"]),
+    ("multi-term floor: moved to an allowed version -> accepted",
+     P(kog="1.0.0", oas="0.98.0"), {"kog": {"krateo.io/requires-oas": ">= 0.76.0, != 0.77.0"}, "oas": {}},
+     {"oas"}, False, []),
+    ("dependency lowered to EXACTLY the floor -> accepted",
+     P(page="1.0.0", crd="1.8.71"), {"page": {"krateo.io/requires-crd": ">= 1.8.71"}, "crd": {}},
+     {"crd"}, False, []),
+    ("forward still works in the delta: changed chart naming an UNPINNED component -> REFUSED",
+     P(a="1.0.0"), {"a": {"krateo.io/requires-nosuch": ">= 1.0.0"}},
+     {"a"}, True, ["IS NOT PINNED"]),
+    ("a reverse-dependency chart whose annotations CANNOT BE READ -> REFUSED, not skipped",
+     P(page="1.0.0", crd="1.8.80"), {"page": None, "crd": {}},
+     {"crd"}, True, ["COULD NOT READ", "page"]),
+    ("an unparseable constraint on an unchanged dependent naming the changed component -> REFUSED",
+     P(page="1.0.0", crd="1.8.80"), {"page": {"krateo.io/requires-crd": "latest-ish"}, "crd": {}},
+     {"crd"}, True, ["[reverse]", "CANNOT EVALUATE"]),
+    ("a dependent that requires something ELSE is not evaluated against the changed component",
+     P(page="1.0.0", crd="1.0.0", other="1.0.0"),
+     {"page": {"krateo.io/requires-other": ">= 9.0.0"}, "crd": {}, "other": {}},
+     {"crd"}, False, []),
+    ("a PR that adds a floor AND changes the pin is judged on the final pin set",
+     P(page="1.0.0", crd="1.8.90"), {"page": {"krateo.io/requires-crd": ">= 1.8.85"}, "crd": {}},
+     {"crd", "page"}, False, []),
+    ("both changed: the floor is evaluated once, forward, and a violation is still REFUSED",
+     P(page="1.0.0", crd="1.8.50"), {"page": {"krateo.io/requires-crd": ">= 1.8.71"}, "crd": {}},
+     {"crd", "page"}, True, ["page", "crd"]),
+]
+
+
+def self_test_delta():
+    failures = 0
+    for label, pins, annot_map, changed, want_fail, needles in DELTA_TESTS:
+        def fetch(pin, _m=annot_map):
+            a = _m.get(pin["name"], {})
+            return (None, "injected read failure") if a is None else (a, None)
+        _lines, fails = evaluate_delta(pins, changed, fetch=fetch)
+        got = bool(fails)
+        blob = "\n".join(fails)
+        missing = [n for n in needles if n not in blob]
+        ok = got == want_fail and not missing
+        print("  %s %-62s %s%s" % ("ok  " if ok else "FAIL", label[:62], "refused" if got else "accepted",
+                                   "" if not missing else "  MISSING %s" % missing))
+        failures += 0 if ok else 1
+    return failures
+
+
 def self_test():
     bad = []
     for label, pins, annot_map, scope, want_fail in SELF_TESTS:
@@ -397,8 +520,13 @@ def self_test():
         print("::error::check-chart-requires-floors --self-test: %d universe case(s) failed" % uf)
         return 1
 
-    print("check-chart-requires-floors: OK -- %d constraint case(s) + %d universe case(s)"
-          % (len(SELF_TESTS), UNIVERSE_CASES))
+    df = self_test_delta()
+    if df:
+        print("::error::check-chart-requires-floors --self-test: %d delta case(s) failed" % df)
+        return 1
+
+    print("check-chart-requires-floors: OK -- %d constraint case(s) + %d universe case(s) + "
+          "%d delta case(s)" % (len(SELF_TESTS), UNIVERSE_CASES, len(DELTA_TESTS)))
     return 0
 
 
@@ -459,11 +587,12 @@ def main(argv):
             scope = ch
             note = "%d changed pin(s): %s" % (len(ch), ", ".join(sorted(ch)))
     print("  scope: %s" % note)
-    if not sweep_all:
-        print("  NOTE: a changed-pin scan reads the floors DECLARED BY the changed charts. A floor "
-              "declared ABOUT a changed component by an UNCHANGED chart is only checked by --all, "
-              "which the nightly sweep runs.")
-    lines, failures = evaluate(pins, scope)
+    if sweep_all:
+        lines, failures = evaluate(pins, scope)
+    else:
+        print("  delta: forward floors declared by the changed chart(s), plus [reverse] floors that "
+              "any other pinned chart declares about them")
+        lines, failures = evaluate_delta(pins, scope)
     for ln in lines:
         print(ln)
     print()

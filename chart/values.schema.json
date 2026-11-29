@@ -11795,24 +11795,16 @@
             },
             "knowledge": {
               "additionalProperties": false,
-              "default": {
-                "kubernetes": {
-                  "architecture": false,
-                  "playbook": false
-                }
-              },
-              "description": "The same generic Kubernetes knowledge as componentValues.krateo-autopilot.knowledge, here appended by the incident-agent chart (0.1.9+) to the incident-agent's OWN system prompt and delivered as the incident-agent-knowledge ConfigMap. No agents.* gate stands in front of it, so at the chart's true/true defaults it is unconditionally live: ~9,000 words / ~11.7k input tokens on every model call. Turned OFF here, which is what makes the 0.1.8 -> 0.1.9 pin bump behaviour-neutral \u2014 that release is knowledge-only, and with both files off the chart renders no knowledge ConfigMap and an Agent byte-identical to 0.1.8. Object-level default so the key survives the schema-defaulted componentValues expansion and a live-values override merges durably; per-file defaults so turning one file on leaves the other explicitly off. Inert on a pin older than 0.1.9 (no knowledge key in that chart's schema, so the generated CRD prunes it), which is why the switch-off ships in the SAME change as the pin bump.",
+              "description": "The same generic Kubernetes knowledge as componentValues.krateo-autopilot.knowledge, here appended by the incident-agent chart (0.1.9+) to the incident-agent's OWN system prompt and delivered as the incident-agent-knowledge ConfigMap. No agents.* gate stands in front of it, so at the chart's true/true defaults it is unconditionally live: ~9,000 words / ~11.7k input tokens on every model call. Turned OFF here, which is what makes the 0.1.8 -> 0.1.9 pin bump behaviour-neutral \u2014 that release is knowledge-only, and with both files off the chart renders no knowledge ConfigMap and an Agent byte-identical to 0.1.8. Object-level default so the key survives the schema-defaulted componentValues expansion and a live-values override merges durably; per-file defaults so turning one file on leaves the other explicitly off. Inert on a pin older than 0.1.9 (no knowledge key in that chart's schema, so the generated CRD prunes it), which is why the switch-off ships in the SAME change as the pin bump. NOTE (supersedes the 'Turned OFF here' and default statements above): no default is declared on knowledge, knowledge.kubernetes, architecture or playbook, deliberately, so the incident-agent chart's own values.yaml (true/true since 0.3.x) governs. A default: here would be compiled into the Installer CRD by crdgen, materialised into every Installer CR, and would then beat the component chart's own default.",
               "properties": {
                 "kubernetes": {
                   "additionalProperties": false,
                   "properties": {
                     "architecture": {
-                      "default": false,
                       "description": "Append files/knowledge/k8s-architecture-for-investigators.md as \"## Kubernetes architecture for investigators\": the mechanism model the playbook assumes (~4,000 words, ~5.2k tokens per call).",
                       "type": "boolean"
                     },
                     "playbook": {
-                      "default": false,
                       "description": "Append files/knowledge/k8s-failure-playbook.md as \"## Kubernetes failure playbook\": per-symptom procedure, change-evidence rules and the cause-vs-symptom stop rule (~5,000 words, ~6.5k tokens per call).",
                       "type": "boolean"
                     }
@@ -15697,6 +15689,10 @@
                           "traces"
                         ],
                         "description": "Which rows where reads: logs (default) or traces. Needs alert-provider 0.2.62. Not with metricRef."
+                      },
+                      "withConvergenceBounds": {
+                        "type": "boolean",
+                        "description": "Append, to where, the clause that reads defaultAlerts.definitionConvergenceBounds: a Ready condition in one of those reasons and statuses, older than its bound."
                       }
                     },
                     "type": "object",
@@ -15715,6 +15711,32 @@
                 "extended": {
                   "description": "Also ship the extended tier: catch-all and baseline-relative alerts whose thresholds mean 'far above normal' rather than 'anything at all', and which need retuning per cluster.",
                   "type": "boolean"
+                },
+                "definitionConvergenceBounds": {
+                  "type": "object",
+                  "description": "How long a CompositionDefinition's Ready may stay in a converging reason before sre-krateo-definition-converging-too-long fires, keyed by reason (a plain word: the chart's template refuses anything else). status is the condition's status for that reason; minutes counts from the condition's own lastTransitionTime. Mirrors the chart's own node except its propertyNames pattern, which a CRD structural schema cannot carry; the template enforces it with `fail`.",
+                  "additionalProperties": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "status",
+                      "minutes"
+                    ],
+                    "properties": {
+                      "status": {
+                        "type": "string",
+                        "enum": [
+                          "True",
+                          "False",
+                          "Unknown"
+                        ]
+                      },
+                      "minutes": {
+                        "type": "integer",
+                        "minimum": 1
+                      }
+                    }
+                  }
                 }
               },
               "title": "Default alerts",
@@ -18748,7 +18770,37 @@
                         },
                         "otlp": {},
                         "prometheus": {},
-                        "zipkin": {}
+                        "zipkin": {},
+                        "k8sobjects/definitions": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "properties": {
+                            "objects": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "additionalProperties": false,
+                                "properties": {
+                                  "group": {
+                                    "type": "string"
+                                  },
+                                  "interval": {
+                                    "type": "string"
+                                  },
+                                  "mode": {
+                                    "type": "string"
+                                  },
+                                  "name": {
+                                    "type": "string"
+                                  },
+                                  "namespaces": {
+                                    "type": "array"
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        }
                       },
                       "type": "object"
                     },
@@ -18806,7 +18858,31 @@
                               },
                               "type": "object"
                             },
-                            "traces": {}
+                            "traces": {},
+                            "logs/definitions": {
+                              "type": "object",
+                              "additionalProperties": false,
+                              "properties": {
+                                "exporters": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "string"
+                                  }
+                                },
+                                "processors": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "string"
+                                  }
+                                },
+                                "receivers": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "string"
+                                  }
+                                }
+                              }
+                            }
                           },
                           "type": "object"
                         }
@@ -21825,7 +21901,7 @@
       "type": "array"
     },
     "components": {
-      "description": "Advanced. Each entry, matched by `name`, either OVERRIDES a pinned component (whitelisted fields: version / repo / chart / registerOnly / tier \u2014 e.g. registerOnly:true to demote a pinned component to registered-but-not-installed, installer#38; or `repo` (+ `chart` for a differing artifact name) to pull that component's chart from a DIFFERENT registry so the source need not be equal for all components, installer#84 \u2014 for a re-source to a different registry use registryAuth.registries[] mode so the override gets its OWN pull credential, not the global one) or APPENDS a new registerOnly catalog blueprint. Only `name` is required \u2014 an override needs just the field it changes; an append needs kind+version (enforced at render).",
+      "description": "Advanced. Each entry, matched by `name`, either OVERRIDES a pinned component (whitelisted fields: version / repo / chart / registerOnly / tier \u2014 e.g. registerOnly:true to demote a pinned component to registered-but-not-installed, installer#38; or `repo` (+ `chart` for a differing artifact name) to pull that component's chart from a DIFFERENT registry so the source need not be equal for all components, installer#84 \u2014 for a re-source to a different registry use registryAuth.registries[] mode so the override gets its OWN pull credential, not the global one) or APPENDS a new registerOnly catalog blueprint. Only `name` is required \u2014 an override needs just the field it changes; an append needs kind+version (enforced at render). Uniqueness: `x-kubernetes-list-type: map` keyed on `name` (`x-kubernetes-list-map-keys: [name]`) makes a duplicate component name unexpressible at admission. compositions.yaml stamps `krateo.io/release-name: <name>` on every component's composition, so two same-named components would collide on one helm release in krateo-system; core-provider#710 refuses that collision at the writer as the complementary control.",
       "items": {
         "additionalProperties": false,
         "properties": {
@@ -22187,7 +22263,11 @@
         "type": "object"
       },
       "title": "Component DAG (advanced override)",
-      "type": "array"
+      "type": "array",
+      "x-kubernetes-list-type": "map",
+      "x-kubernetes-list-map-keys": [
+        "name"
+      ]
     },
     "core-provider": {
       "description": "Values passed to the core-provider subchart. Deliberately FREE-FORM apart from the node below: core-provider is a Chart.yaml dependency, so its whole values surface must pass through, and crdgen renders a property-less object as x-kubernetes-preserve-unknown-fields, which is why an Installer CR can carry anything here and nothing prunes it.",
