@@ -46,7 +46,12 @@ produces the same trace.
     python3 hack/roll-snapshot.py --self-test
 """
 import argparse
+import datetime
+import io
+import os
+import hashlib
 import json
+import re
 import subprocess
 import sys
 
@@ -509,9 +514,48 @@ def coverage_problems(snap):
     return unreadable, unevaluated, broken
 
 
+TOOL_SHA_LEN = 16
+
+
+def tool_identity():
+    """This script's own sha256, so a snapshot names the instrument that produced it.
+
+    WHY A SNAPSHOT MUST CARRY THIS. Measured 2026-11-25: three snapshot files in one scratchpad
+    were byte-identical (sha256 881a39bf...), and I concluded they were copies of one capture. Then
+    I measured the cluster for the window they spanned -- 0 helm releases updated, 0 objects created
+    -- so a deterministic capture at ANY two times inside it would be byte-identical. The matching
+    bytes were therefore expected from a WORKING instrument on a frozen cluster, and a real capture
+    could not be distinguished from a copy IN EITHER DIRECTION. A filename and an mtime are not
+    provenance: `cp` resets both.
+
+    AND THE TOOL ITSELF MOVES. installer#1165 added observedGeneration rows and changed this file's
+    sha from 3183c8cb to fcbfb7fe the same morning a peer was holding a baseline taken with the old
+    one. Diffing across that boundary would have shown dozens of "new" fields that are the tool
+    changing, not the cluster. The peer caught it only because they named the sha they expected.
+    """
+    try:
+        with io.open(os.path.abspath(__file__), "rb") as fh:
+            return hashlib.sha256(fh.read()).hexdigest()[:TOOL_SHA_LEN]
+    except (IOError, OSError, NameError):
+        return "unknown"
+
+
+def provenance(ctx):
+    return {
+        "captured_at": datetime.datetime.now(datetime.timezone.utc)
+                               .strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "tool_sha256": tool_identity(),
+        "context": ctx,
+    }
+
+
 def capture(ctx, secrets=()):
     snap = {"context": ctx, "releases": {}, "compositions": {},
-            "definitions": {}, "secrets": {}}
+            "definitions": {}, "secrets": {}, "rbac": {},
+            # STAMPED FIRST, before any cluster read, so the time is the capture's START. A time
+            # written afterwards would date a snapshot by when its slowest query returned, which on
+            # a large cluster is minutes later and on a failed query is never.
+            "provenance": provenance(ctx)}
 
     for rel in json.loads(_run(["helm", "--kube-context", ctx, "list", "-A", "-o", "json"]) or "[]"):
         snap["releases"]["%s/%s" % (rel["namespace"], rel["name"])] = {
@@ -566,6 +610,11 @@ def capture(ctx, secrets=()):
             #   both moved, same uid         an in-place update (the existing falsifier)
             snap["compositions"][key] = {
                 "apiVersion": o["apiVersion"],
+                # The composition controller writes its own status.observedGeneration on a
+                # successful pass (it predates core-provider#644), so unlike a definition this is
+                # expected to be present. A PAUSED composition legitimately stays behind.
+                "generation": o["metadata"].get("generation"),
+                "observedGeneration": st.get("observedGeneration"),
                 "compositionVersion": (o["metadata"].get("labels") or {}).get(
                     "krateo.io/composition-version"),
                 "hooksUnverified": hooks_unverified,
@@ -665,6 +714,18 @@ def capture(ctx, secrets=()):
             # classify_migrated() below refuses to call None a pass.
             "MigratedValuesValid": ("%s/%s" % (mv.get("status"), mv.get("reason", ""))
                                     if (mv := conds.get("MigratedValuesValid")) else None),
+            # generation vs status.observedGeneration. FOUND BY ACCIDENT 2026-11-25: I used
+            # `observedGeneration` as the POSITIVE CONTROL for an unrelated grep and got ZERO hits
+            # across hack/ and .github/scripts/ -- this tool had never read it, while keycloak's
+            # rows report "58/58 observedGeneration == generation" and I had been relaying that
+            # figure as part of what cleared a core-provider release.
+            #
+            # BOTH ARE CAPTURED AS-IS, INCLUDING None. core-provider: the field exists on a
+            # CompositionDefinition only from 2.13.130, and 057 runs 2.13.129 -- so ABSENT MEANS
+            # UNKNOWN, NOT BEHIND. A check that read None as 0 would report every definition on
+            # 057 as a finding on its first run.
+            "generation": m.get("generation"),
+            "observedGeneration": st.get("observedGeneration"),
         }
 
     # Secrets: metadata only. Never a value, and the data KEY NAMES only so a key appearing or
@@ -726,6 +787,132 @@ def capture(ctx, secrets=()):
                         "time": f.get("time"), "fields": sorted((f.get("fieldsV1") or {}).keys())}
                        for f in (m.get("managedFields") or [])],
         }
+
+    # ---- RBAC ----------------------------------------------------------------------------------
+    # ADDED 2026-11-25 because this tool was BLIND to a permission change, and a peer's release made
+    # that blindness load-bearing: core-provider 2.13.132's chart adds `get/list/watch` on
+    # `coordination.k8s.io` leases to its ClusterRole. With only releases/compositions/definitions/
+    # secrets captured, a roll that widens a ClusterRole produces a BYTE-IDENTICAL snapshot -- so
+    # "nothing changed outside the declared scope" would have been emitted across a cluster-wide
+    # permission grant: truthful about every object this tool knew, silent about the one that
+    # mattered.
+    #
+    # WHY TRIPLES AND NOT resourceVersion. A ClusterRole's resourceVersion moves on any write,
+    # including an identical re-apply, so it reports churn rather than change. What a reader needs is
+    # whether the set of permitted (apiGroup, resource, verb) triples GREW -- so rules are normalised
+    # into sorted triples and diffed as sets. An identical re-apply is then silent and an added verb
+    # is loud.
+    #
+    # WHY BOTH SCOPES FROM THE START. A ClusterRole is the wide case and the one that bit here. But
+    # core-provider#677 proposes moving exactly this grant to a NAMESPACED Role, which would make a
+    # ClusterRole-only capture miss the next change -- so Roles and RoleBindings are captured too,
+    # rather than learning the same lesson twice.
+    for scope, kind, args in (
+            ("clusterroles", "ClusterRole",
+             ["kubectl", "--context", ctx, "get", "clusterroles", "-o", "json"]),
+            ("clusterrolebindings", "ClusterRoleBinding",
+             ["kubectl", "--context", ctx, "get", "clusterrolebindings", "-o", "json"]),
+            ("roles", "Role",
+             ["kubectl", "--context", ctx, "get", "roles", "-A", "-o", "json"]),
+            ("rolebindings", "RoleBinding",
+             ["kubectl", "--context", ctx, "get", "rolebindings", "-A", "-o", "json"]),
+    ):
+        raw = _run(args)
+        if not raw:
+            # NOT silently empty. A failed read and an empty cluster are indistinguishable once the
+            # rows are gone, and "0 ClusterRoles" would read as a measurement. Recorded as a gap so
+            # the diff can refuse rather than report quiet.
+            snap["rbac"]["%s/_read_failed" % scope] = {"kind": kind, "readFailed": True}
+            continue
+        try:
+            items = json.loads(raw).get("items", [])
+        except ValueError:
+            snap["rbac"]["%s/_unparseable" % scope] = {"kind": kind, "readFailed": True}
+            continue
+        for obj in items:
+            meta = obj.get("metadata") or {}
+            name = meta.get("name") or ""
+            ns = meta.get("namespace") or ""
+            # CLUSTER-SCOPED (clusterroles, clusterrolebindings): captured UNFILTERED. Until
+            # 2026-11-28 this was a name allowlist for all four scopes; it is now applied to the
+            # NAMESPACED scopes only (below), which are unchanged.
+            #
+            # WHAT THE NAME FILTER ACTUALLY COST, measured on krateo-057 on 2026-11-28 (#1218):
+            #
+            #   unfiltered cluster-scoped RBAC   840 objects (445 ClusterRoles + 395 bindings)
+            #   present in a capture             425
+            #   MISSED                           415   (49%)
+            #   version-named objects            88 of 174 captured (51%) -- the invisible half
+            #
+            # The invisible half includes Krateo's OWN version-named objects that rotate on every
+            # roll (acmefeedbacks-v0-1-0, auditpages-v1-8-187, clickhousemcpservers-v0-1-15,
+            # blueprintspages-v1-8-187 and 82 more). #1190's version-rotation pairing in diff() was
+            # therefore running on a population missing half the version-named objects. The object
+            # that exposed it: clusterroles/internalcabundles-v0-16-0-restaction, no labels (so
+            # neither a name search nor a label search reaches it), rules restactions:get and
+            # bundles:get.
+            #
+            # A NAME IS THE WRONG AXIS because a name is the one attribute a new component CHOOSES
+            # and this tool does not. Every entry in the old list existed because something was
+            # nearly missed, and the next one would have been too. The cluster-scoped half is also
+            # the PRIVILEGED half, so it is the last place to be blind.
+            #
+            # IF SIZE EVER BINDS AGAIN, filter on CONTENT -- does the rule set mention a Krateo API
+            # group -- never on the name.
+            #
+            # NAMESPACED scopes keep the name/namespace match below, measured on 2026-11-25:
+            #   roles 458 of 496 (92%), rolebindings 458 of 500 (92%) -- NEARLY VACUOUS by
+            #   construction, since the match runs over "<name> <namespace>" and almost every Role
+            #   lives in krateo-system. The namespaced capture (920 objects) is believed complete.
+            #
+            # SIZE: rows are normalised triples rather than raw rules -- raw rules would be several
+            # times larger and diff as churn.
+            hay = ("%s %s" % (name, ns)).lower()
+            if scope in ("roles", "rolebindings") and not any(t in hay for t in ("krateo", "core-provider", "installer", "composition",
+                                          "cdc", "snowplow", "kagent", "agentgateway",
+                                          "clickstack", "oasgen",
+                                          # ADDED 2026-11-25, within an hour of the list being
+                                          # written, because a peer about to install a probe named
+                                          # its two CLUSTER-SCOPED objects for me -- ClusterRole and
+                                          # ClusterRoleBinding `agentiko-prompt-probe` -- and
+                                          # "agentiko" was not a pattern. Their objects would have
+                                          # been invisible and the diff would have shown no RBAC
+                                          # change, which reads as "nothing left behind".
+                                          #
+                                          # THE LESSON IS ABOUT THE FILTER'S SHAPE, not this entry.
+                                          # A name-pattern allowlist fails CLOSED-BLIND: an object
+                                          # it does not match is absent from the snapshot and
+                                          # therefore absent from the diff, with nothing saying the
+                                          # filter declined it. Every addition below exists because
+                                          # something was nearly missed, and the next one will too.
+                                          # Prefer asking the owner what their objects are CALLED
+                                          # over assuming this list covers them -- which is how this
+                                          # entry got here, and the only reason it did.
+                                          "agentiko", "probe", "bench", "marketplace",
+                                          "builder", "portal", "authn", "keycloak",
+                                          "identity-lifecycle", "incident", "alert")):
+                continue
+            key = "%s/%s" % (scope, ("%s/%s" % (ns, name)) if ns else name)
+            row = {"kind": kind}
+            rules = obj.get("rules")
+            if rules is not None:
+                triples = set()
+                for r in rules:
+                    for g in (r.get("apiGroups") or [""]):
+                        for res in (r.get("resources") or []):
+                            for verb in (r.get("verbs") or []):
+                                triples.add("%s/%s:%s" % (g or "core", res, verb))
+                row["permits"] = sorted(triples)
+                row["nonResourceURLs"] = sorted(
+                    u for r in rules for u in (r.get("nonResourceURLs") or []))
+            if obj.get("subjects") is not None:
+                row["subjects"] = sorted(
+                    "%s:%s/%s" % (sub.get("kind"), sub.get("namespace") or "-", sub.get("name"))
+                    for sub in (obj.get("subjects") or []))
+                ref = obj.get("roleRef") or {}
+                row["roleRef"] = "%s/%s" % (ref.get("kind"), ref.get("name"))
+            snap["rbac"][key] = row
+
     return snap
 
 
@@ -739,10 +926,92 @@ compared nor listed here, so a future key cannot be forgotten the way MigratedVa
 """
 
 
+def provenance_problems(pre, post):
+    """Reasons this PAIR cannot be diffed. Empty list means the pair is auditable.
+
+    These are REFUSALS, not warnings, and there is deliberately no flag to bypass them. Every one
+    describes a diff whose output would look plausible and mean something other than what the reader
+    takes it to mean -- which is worse than no diff at all, because a gap is visible and a wrong
+    attribution is not.
+    """
+    bad = []
+    a, b = (pre or {}).get("provenance"), (post or {}).get("provenance")
+    for label, prov in (("pre", a), ("post", b)):
+        if not isinstance(prov, dict):
+            bad.append(
+                "the %s snapshot carries NO provenance block, so it cannot be dated or attributed "
+                "to a tool version. Written by a roll-snapshot older than the provenance stamp; "
+                "re-capture rather than diff it. An undatable snapshot is what let three identical "
+                "files pass for three observations." % label)
+    if bad:
+        return bad
+    if a.get("tool_sha256") != b.get("tool_sha256"):
+        bad.append(
+            "TOOL VERSIONS DIFFER: pre was captured by %s, post by %s. A field this tool started "
+            "recording between those versions appears in the post snapshot only, and reads as a "
+            "cluster change. Re-capture BOTH ends with one version." % (
+                a.get("tool_sha256"), b.get("tool_sha256")))
+    if a.get("context") != b.get("context"):
+        bad.append(
+            "DIFFERENT CLUSTERS: pre is %s, post is %s. Every row would differ and the diff would "
+            "describe nothing." % (a.get("context"), b.get("context")))
+    pa, pb = a.get("captured_at"), b.get("captured_at")
+    if pa and pb and pb < pa:
+        bad.append(
+            "THE PAIR IS TRANSPOSED: post (%s) is EARLIER than pre (%s). Reversed, every bump reads "
+            "as a rollback and every new object as a deletion." % (pb, pa))
+    if pa and pb and pa == pb:
+        bad.append(
+            "BOTH ENDS CARRY THE SAME capture time (%s), so they are one observation used twice. "
+            "The diff would be empty whatever the cluster did." % pa)
+    return bad
+
+
+_VER_RE = re.compile(r"^(?P<stem>.+)-(?P<ver>v\d+-\d+-\d+)$")
+
+
+def _split_rbac_key(key):
+    """('scope', 'ns', 'stem', 'ver') for an RBAC key whose NAME ends in -v<d>-<d>-<d>, else None.
+    Keys are `scope/name` (cluster-scoped) or `scope/ns/name`; the version is matched on the NAME
+    only, never the namespace."""
+    parts = key.split("/")
+    if len(parts) == 2:
+        scope, ns, name = parts[0], "", parts[1]
+    elif len(parts) == 3:
+        scope, ns, name = parts
+    else:
+        return None
+    m = _VER_RE.match(name)
+    if not m:
+        return None
+    return scope, ns, m.group("stem"), m.group("ver")
+
+
+def _rotate_ref(a, b, old_v, new_v):
+    """True when `a` (a pre-side ref such as `ServiceAccount:ns/<stem>-v<old>` or
+    `ClusterRole/<stem>-v<old>`) and `b` are the SAME reference with only the binding's own version
+    moved old -> new: same kind, same namespace, same stem, and a -> b carries exactly old_v -> new_v."""
+    def split(x):
+        head, _, name = x.rpartition("/")
+        m = _VER_RE.match(name)
+        return (head, m.group("stem"), m.group("ver")) if m else None
+    sa, sb = split(a), split(b)
+    return bool(sa and sb and sa[0] == sb[0] and sa[1] == sb[1]
+                and sa[2] == old_v and sb[2] == new_v)
+
+
 def diff(pre, post, expect_delta=None, matching=None):
     """Pure, so the self-test drives it without a cluster."""
     out = {"releases": {}, "compositions": {}, "definitions": {},
-           "secrets": {}, "problems": []}
+           "secrets": {}, "rbac": {}, "problems": []}
+
+    # BEFORE anything is compared. A provenance refusal is not one problem among many: it says the
+    # rows below cannot be attributed, so reporting them next to it would invite reading them anyway.
+    _prov = provenance_problems(pre, post)
+    if _prov:
+        out["problems"].extend("UNAUDITABLE PAIR: %s" % p for p in _prov)
+        out["refused"] = True
+        return out
 
     pr, po = pre.get("releases", {}), post.get("releases", {})
     out["releases"]["gone"] = sorted(set(pr) - set(po))
@@ -973,6 +1242,52 @@ def diff(pre, post, expect_delta=None, matching=None):
     out["definitions"]["changed"] = dch
     if out["definitions"]["gone"]:
         out["problems"].append("COMPOSITIONDEFINITIONS DISAPPEARED: %s" % out["definitions"]["gone"])
+
+    # observedGeneration LAGGING generation, at the END of the window. Added 2026-11-25 after a
+    # reader control exposed that this tool had never read the field at all: I used
+    # `observedGeneration` as the POSITIVE CONTROL for an unrelated grep, got ZERO hits across
+    # hack/ and .github/scripts/, and found that keycloak's rows report "58/58
+    # observedGeneration == generation" while my own converged/not-converged verdict ignored it.
+    #
+    # THREE WAYS THIS WOULD HAVE MISFIRED, all named by core-provider BEFORE I wrote it:
+    #   (1) ON A CompositionDefinition THE FIELD EXISTS ONLY FROM core-provider 2.13.130. 057 runs
+    #       2.13.129, so it is ABSENT there -- and ABSENT MEANS UNKNOWN, NOT BEHIND. Gating on
+    #       presence is why this does not report all 79 definitions on 057 on its first run.
+    #   (2) IT CAN BE BEHIND LEGITIMATELY: during a version bump's update (Ready kept from the old
+    #       version), while paused, under a withheld update, or while Observe errors
+    #       (NotObserved). So "any pair disagrees" would fire at EVERY chart bump -- which is what
+    #       a roll IS. This runs in `diff`, which the caller invokes AFTER the window closes, and
+    #       it reports the Ready reason beside each lag so a legitimate one is recognisable.
+    #   (3) ON A COMPOSITION the composition controller writes its own observedGeneration on a
+    #       successful pass (predating core-provider#644), and a PAUSED composition legitimately
+    #       stays behind -- so the converged/paused reasons are excluded here too.
+    #
+    # A check that fires on every roll is worse than no check, because it trains the reader to
+    # skip the line. That is the same reason AvailablePartialCoverage is not in FAILED_REASONS.
+    lag = {}
+    for scope, rows in (("definition", pod), ("composition", post.get("compositions", {}))):
+        for k, v in sorted(rows.items()):
+            g, og = v.get("generation"), v.get("observedGeneration")
+            if g is None or og is None:
+                continue  # (1) absent means unknown
+            if og >= g:
+                continue
+            ready = v.get("Ready") or "<none>"
+            reason = str(ready).split("/", 1)[-1]
+            # (2)/(3) a lag with a converged-or-paused reason is the legitimate case
+            if reason in ("ReconcilePaused", "ReconcileGracefullyPaused", "UpdateWithheldByPolicy",
+                          "NotObserved"):
+                continue
+            lag["%s %s" % (scope, k)] = {"generation": g, "observedGeneration": og, "Ready": ready}
+    if lag:
+        out["problems"].append(
+            "observedGeneration BEHIND generation on %d object(s) at the END of the window -- %s. "
+            "The controller has not yet acknowledged the spec it was given, so a Ready condition "
+            "here may describe the PREVIOUS generation. Absent observedGeneration is NOT reported "
+            "(on a CompositionDefinition the field exists only from core-provider 2.13.130), and a "
+            "lag whose Ready reason is paused/withheld/NotObserved is NOT reported either, because "
+            "those lag legitimately."
+            % (len(lag), json.dumps(lag, sort_keys=True)))
     # THE ONE THAT PROTECTS THE ROLL VERIFICATION. A CD still reading False/Unavailable after the
     # roll is the state krateoEval maps to FAILED, which the umbrella inherits and
     # check-ready-gate blocks on. Not-yet-settled and genuinely broken look identical in a single
@@ -1101,6 +1416,125 @@ def diff(pre, post, expect_delta=None, matching=None):
                              "can answer that, and this tool never reads one."),
                     "writes": b.get("writes"),
                 }
+
+    # ---- RBAC, 2026-11-25 ----------------------------------------------------------------------
+    # A PERMISSION GRANT IS A PROBLEM, not an informational row. Every other section here reports
+    # movement and lets the reader judge; a widened grant is reported as a PROBLEM because the
+    # whole reason this section exists is that its absence let "nothing changed" stand across one.
+    pr, po = pre.get("rbac", {}) or {}, post.get("rbac", {}) or {}
+    blind = sorted(k for k in set(pr) | set(po) if k.endswith(("/_read_failed", "/_unparseable")))
+    if blind:
+        # A READ FAILURE IS NOT A QUIET DIFF. Without this, a cluster whose clusterroles could not be
+        # listed reports no RBAC change -- the exact shape of false reassurance this section was
+        # added to remove.
+        out["problems"].append(
+            "RBAC NOT READ on one or both ends (%s): this diff says NOTHING about permissions. "
+            "A failed list and an unchanged cluster are indistinguishable once the rows are gone."
+            % json.dumps(blind, sort_keys=True))
+    out["rbac"]["gone"] = sorted(k for k in set(pr) - set(po) if not k.endswith(("/_read_failed", "/_unparseable")))
+    out["rbac"]["new"] = sorted(k for k in set(po) - set(pr) if not k.endswith(("/_read_failed", "/_unparseable")))
+    widened, narrowed, subj = {}, {}, {}
+    for k in sorted(set(pr) & set(po)):
+        a, b = pr[k] or {}, po[k] or {}
+        pa, pb = set(a.get("permits") or []), set(b.get("permits") or [])
+        gained, lost = sorted(pb - pa), sorted(pa - pb)
+        if gained:
+            widened[k] = gained
+        if lost:
+            narrowed[k] = lost
+        sa, sb = set(a.get("subjects") or []), set(b.get("subjects") or [])
+        if sa != sb or a.get("roleRef") != b.get("roleRef"):
+            subj[k] = {"subjectsAdded": sorted(sb - sa), "subjectsRemoved": sorted(sa - sb),
+                       "roleRef": [a.get("roleRef"), b.get("roleRef")]}
+    # ---- VERSION-ROTATED RBAC PAIRING, 2026-11-28 -----------------------------------------------
+    # Composition RBAC carries the composition version IN ITS NAME (installers-v0-3-712), so a bump
+    # deletes one name and creates another. Matching by exact name alone reports every such object as
+    # new/gone and never compares the permits against its predecessor. Measured on krateo-057 0.3.712
+    # -> 0.3.713: a human had to pair the names by hand to learn nothing widened.
+    #
+    # PAIR only gone/new keys that differ ONLY by the trailing version of the NAME, in the same scope
+    # (bucket) and namespace, with an IDENTICAL stem and EXACTLY ONE candidate on each side. Two or
+    # more candidates on either side is NOT guessed at: they stay new/gone and a problem says so.
+    gone_l, new_l = list(out["rbac"]["gone"]), list(out["rbac"]["new"])
+    cand_g, cand_n = {}, {}
+    for k in gone_l:
+        sp = _split_rbac_key(k)
+        if sp:
+            cand_g.setdefault(sp[:3], []).append((k, sp[3]))
+    for k in new_l:
+        sp = _split_rbac_key(k)
+        if sp:
+            cand_n.setdefault(sp[:3], []).append((k, sp[3]))
+    paired, rotated, declined = [], 0, []
+    for sk in sorted(set(cand_g) & set(cand_n)):
+        gs, ns_ = cand_g[sk], cand_n[sk]
+        label = "%s/%s%s" % (sk[0], (sk[1] + "/") if sk[1] else "", sk[2])
+        if len(gs) != 1 or len(ns_) != 1:
+            declined.append(
+                "RBAC VERSION PAIRING DECLINED for stem %s: %d pre candidate(s) %s vs %d post "
+                "candidate(s) %s -- not guessing which replaces which, so these stay reported as "
+                "gone/new and their permits were NOT compared."
+                % (label, len(gs), json.dumps(sorted(k for k, _ in gs)),
+                   len(ns_), json.dumps(sorted(k for k, _ in ns_))))
+            continue
+        (ko, vo), (kn, vn) = gs[0], ns_[0]
+        a, b = pr[ko] or {}, po[kn] or {}
+        pair_label = "%s: %s -> %s" % (label, vo, vn)
+        bad = False
+        gained = sorted(set(b.get("permits") or []) - set(a.get("permits") or []))
+        gained_urls = sorted(set(b.get("nonResourceURLs") or []) - set(a.get("nonResourceURLs") or []))
+        if gained or gained_urls:
+            widened[pair_label] = gained + ["nonResourceURL:%s" % u for u in gained_urls]
+            bad = True
+        lost = sorted(set(a.get("permits") or []) - set(b.get("permits") or []))
+        if lost:
+            narrowed[pair_label] = lost
+        if "subjects" in a or "subjects" in b or "roleRef" in a or "roleRef" in b:
+            sa, sb = set(a.get("subjects") or []), set(b.get("subjects") or [])
+            rem, add = sorted(sa - sb), sorted(sb - sa)
+            # a subject that is just this binding's own version moving, same kind and namespace, is
+            # the mechanical consequence of the bump. Anything else is a real subject change.
+            for r in list(rem):
+                for ad in list(add):
+                    if _rotate_ref(r, ad, vo, vn):
+                        rem.remove(r)
+                        add.remove(ad)
+                        break
+            ra, rb_ = a.get("roleRef"), b.get("roleRef")
+            ref_changed = ra != rb_ and not (ra and rb_ and _rotate_ref(ra, rb_, vo, vn))
+            if rem or add or ref_changed:
+                subj[pair_label] = {"subjectsAdded": add, "subjectsRemoved": rem,
+                                    "roleRef": [ra, rb_]}
+                bad = True
+        paired.append((ko, kn))
+        if not bad:
+            rotated += 1
+    done_g, done_n = set(k for k, _ in paired), set(k for _, k in paired)
+    out["rbac"]["gone"] = [k for k in gone_l if k not in done_g]
+    out["rbac"]["new"] = [k for k in new_l if k not in done_n]
+    out["rbac"]["versionPaired"] = len(paired)
+    out["rbac"]["versionRotated"] = rotated
+    out["problems"].extend(declined)
+    out["rbac"]["widened"] = widened
+    out["rbac"]["narrowed"] = narrowed
+    out["rbac"]["subjectsChanged"] = subj
+    if out["rbac"]["new"]:
+        out["problems"].append(
+            "NEW RBAC OBJECT(S): %s" % json.dumps(out["rbac"]["new"], sort_keys=True))
+    if widened:
+        out["problems"].append(
+            "PERMISSIONS WIDENED on %d object(s): %s -- each entry is an (apiGroup/resource:verb) "
+            "triple the subject could NOT exercise before this roll."
+            % (len(widened), json.dumps(widened, sort_keys=True)))
+    if subj:
+        out["problems"].append(
+            "RBAC SUBJECTS OR roleRef CHANGED on %d binding(s): %s -- a binding whose subject moved "
+            "grants an existing role to someone new, which no permits diff would show."
+            % (len(subj), json.dumps(subj, sort_keys=True)))
+    # narrowed is NOT a problem: removing a permission is the safe direction, and reporting it as one
+    # would train the reader to ignore this section during a deliberate tightening (core-provider#677
+    # moves exactly one grant from a ClusterRole to a namespaced Role, which will narrow here).
+
     return out
 
 
@@ -1126,10 +1560,15 @@ def _excl_probe():
     keep = DEFINITION_DIFF_EXCLUDED
     try:
         DEFINITION_DIFF_EXCLUDED = frozenset({"Ready"})
+        # PROVENANCE ON BOTH ENDS, with a later time on the post. Without it diff() refuses the
+        # pair and `changed` is absent -- which this probe would read as "the exclusion worked",
+        # since an absent row and an excluded row look identical from here. That is the shape of
+        # false pass this probe exists to prevent, so it must not be vulnerable to it itself.
+        _pv = lambda t: {"captured_at": t, "tool_sha256": "exclprobe000000", "context": "probe"}
         pre = {"definitions": {"x/y": {"Ready": "a"}}, "compositions": {}, "releases": {},
-               "secrets": {}}
+               "secrets": {}, "provenance": _pv("2026-11-25T10:00:00Z")}
         post = {"definitions": {"x/y": {"Ready": "b"}}, "compositions": {}, "releases": {},
-                "secrets": {}}
+                "secrets": {}, "provenance": _pv("2026-11-25T11:00:00Z")}
         quiet = not (diff(pre, post).get("definitions", {}).get("changed", {}) or {})
         DEFINITION_DIFF_EXCLUDED = frozenset()
         loud = bool(diff(pre, post).get("definitions", {}).get("changed", {}) or {})
@@ -1140,7 +1579,42 @@ def _excl_probe():
 
 def _self_test():
     import datetime as _dt_mod
+
+    # THE FIXTURES CARRY PROVENANCE BECAUSE REAL SNAPSHOTS DO. When _diff() began refusing a pair it
+    # cannot attribute, all 95 cases here failed -- they modelled snapshots with no capture time and
+    # no tool identity, which is exactly the artifact that caused installer#1165's baseline
+    # confusion. The fix is the fixtures, not an exemption: a test corpus that cannot reach the new
+    # refusal would leave it unexercised, and a gate nothing exercises is a gate nobody can trust.
+    _TOOL = "testtool00000000"
+
+    def _prov(when, tool=_TOOL, ctx="test-ctx"):
+        return {"captured_at": when, "tool_sha256": tool, "context": ctx}
+
+    def _stamp(snap, when, **kw):
+        """Return snap with a provenance block, so a case can build a POST from a dict literal."""
+        out = dict(snap)
+        out["provenance"] = _prov(when, **kw)
+        return out
+
+    _real_diff = diff
+
+    def _diff(pre, post, *a, **kw):
+        """_diff() with the fixtures stamped as capture() would stamp them.
+
+        The cases hold POST snapshots as dict literals, which real snapshots never are. This gives
+        an unstamped one the provenance capture() would have written -- same tool, a LATER time --
+        so the cases exercise the comparison logic they were written for. The refusal itself is
+        exercised by the dedicated prov_unit cases below, which call the real _diff() directly, so
+        nothing here hides it.
+        """
+        if isinstance(pre, dict) and "provenance" not in pre:
+            pre = _stamp(pre, "2026-11-25T10:00:00Z")
+        if isinstance(post, dict) and "provenance" not in post:
+            post = _stamp(post, "2026-11-25T11:00:00Z")
+        return _real_diff(pre, post, *a, **kw)
+
     PRE = {
+        "provenance": _prov("2026-11-25T10:00:00Z"),
         "releases": {
             "krateo-system/publish-a": {"chart": "builder-publish-1.8.128", "revision": "72", "status": "deployed"},
             "krateo-system/publish-b": {"chart": "builder-publish-1.8.128", "revision": "80", "status": "deployed"},
@@ -1183,6 +1657,12 @@ def _self_test():
     def post(**kw):
         import copy
         p = copy.deepcopy(PRE)
+        # A SECOND OBSERVATION HAS A LATER TIME. deepcopy(PRE) inherits PRE's provenance verbatim,
+        # which diff() refuses as "one observation used twice" -- correctly, because that is what it
+        # would be on a real cluster. Advancing the clock here is what makes the fixture a POST
+        # rather than a relabelled PRE, and it is the one line that was missing from every snapshot
+        # taken before 2026-11-25.
+        p["provenance"] = _prov("2026-11-25T11:00:00Z")
         for k, v in kw.items():
             if k == "rev_a": p["releases"]["krateo-system/publish-a"]["revision"] = v
             if k == "rev_b": p["releases"]["krateo-system/publish-b"]["revision"] = v
@@ -1190,6 +1670,11 @@ def _self_test():
             # the three --secret asymmetry knobs. drop_secret = that ref was never watched in the
             # POST capture (key absent); extra_secret = watched only in the post; secret_gone =
             # watched on BOTH sides and genuinely deleted, which must still report DISAPPEARED.
+            # observedGeneration knobs. cd_* act on the definition row, comp_* on the composition.
+            if k == "cd_gen": p["definitions"]["krateo-system/portal"]["generation"] = v
+            if k == "cd_og": p["definitions"]["krateo-system/portal"]["observedGeneration"] = v
+            if k == "comp_gen": p["compositions"]["portals/krateo-system/portal"]["generation"] = v
+            if k == "comp_og": p["compositions"]["portals/krateo-system/portal"]["observedGeneration"] = v
             if k == "drop_secret": del p["secrets"]["krateo-system/cj"]
             if k == "extra_secret": p["secrets"]["krateo-system/other"] = {
                 "present": True, "dataKeys": ["k"], "resourceVersion": "9", "writes": []}
@@ -1214,7 +1699,15 @@ def _self_test():
         return p
 
     cases = [
-        ("identical snapshots -> no problems", PRE, None, None, 0),
+        # SPLIT 2026-11-25. This case used to pass PRE as its own POST and assert "no problems",
+        # which conflated two different properties: that the comparison logic is quiet on equal
+        # CONTENT, and that a snapshot diffed against ITSELF is acceptable. The second is false and
+        # is exactly the degenerate case that let three copies of one capture pass for three
+        # observations -- an empty diff from one observation used twice is indistinguishable from an
+        # empty diff from a cluster that did not move. `post()` now advances the capture time, so
+        # this case tests ONLY the first property: a real second observation of an unchanged cluster
+        # reports nothing. The second property is tested as a REFUSAL in prov_unit below.
+        ("a SECOND observation of an unchanged cluster -> no problems", post(), None, None, 0),
         # CHILD-SYNCED CASES, 2026-11-17. The gap: demo's KeycloakServiceAccountRoleMapping sat
         # at Synced=False/ReconcileError under a parent reading Ready=True/AvailablePartialCoverage,
         # because the rollup EXCLUDES a child it never health-evaluated. Validated end-to-end
@@ -1306,6 +1799,23 @@ def _self_test():
         ("a Secret's resourceVersion moving is reported as WRITTEN, not as a problem",
          post(secret_rv="200"), None, None, 0),
         ("a Secret's KEY SET changing IS a problem", post(secret_keys=["password", "token"]), None, None, 1),
+        # --- observedGeneration lag. The FOUR cases that matter are the three misfire guards and
+        # the real one; without the guards this check would fire on every roll.
+        ("observedGeneration BEHIND generation on a definition IS a problem",
+         post(cd_gen=7, cd_og=6), None, None, 1, "observedGeneration BEHIND generation"),
+        ("GUARD 1: observedGeneration ABSENT is NOT reported -- 057 runs core-provider 2.13.129 "
+         "where the field does not exist on a CompositionDefinition, and absent means UNKNOWN",
+         post(cd_gen=7), None, None, 0),
+        # want=1 because changing Ready also trips the CD-not-Available check; the SIXTH field
+        # asserts the observedGeneration problem specifically did NOT fire.
+        ("GUARD 2: a lag whose Ready reason is ReconcilePaused does not raise an "
+         "observedGeneration problem -- a paused object legitimately stays behind",
+         post(cd_gen=7, cd_og=6, cd_ready="True/ReconcilePaused"), None, None, 1,
+         "!observedGeneration BEHIND generation"),
+        ("GUARD 3: observedGeneration AHEAD of or EQUAL to generation is NOT reported",
+         post(cd_gen=7, cd_og=7), None, None, 0),
+        ("FALSIFIER: a lag on a COMPOSITION is reported too, so the check is not definition-only",
+         post(comp_gen=4, comp_og=3), None, None, 1, "observedGeneration BEHIND generation"),
         # --- asymmetric --secret sets. Both directions used to INVENT a problem: an unwatched
         # Secret read as deleted one way and as a key-set change the other. The watched set is
         # the key set, because capture() writes an entry for every --secret including an absent
@@ -1511,7 +2021,7 @@ def _self_test():
             "releases": {}, "secrets": {}}
 
     def _cd_problem_kind(reason):
-        probs = " ".join(diff(_cd_snap(reason), _cd_snap(reason)).get("problems", []))
+        probs = " ".join(_diff(_cd_snap(reason), _cd_snap(reason)).get("problems", []))
         if "COMPOSITIONDEFINITIONS FAILED" in probs:
             return "failed"
         if "COMPOSITIONDEFINITIONS" in probs and "classif" in probs.lower():
@@ -1535,9 +2045,268 @@ def _self_test():
         if not ok:
             print("        want=%r got=%r" % (want, got))
 
+    # prov_unit, 2026-11-25. THE REFUSAL HAS TO BE TESTED AGAINST THE REAL diff(), NOT _diff():
+    # _diff stamps an unstamped fixture, which is right for the comparison cases and would hide
+    # every case here. These call diff() directly.
+    #
+    # WHY THIS EXISTS AT ALL. Three snapshot files in one scratchpad were byte-identical, and the
+    # cluster they described had not changed in the window they spanned -- 0 helm releases updated,
+    # 0 objects created. So a working capture and a `cp` produce the same bytes, and neither the
+    # filename nor the mtime distinguishes them, because `cp` resets both. Every refusal below
+    # describes a diff whose output would look plausible and mean something else.
+    def _pvx(t, tool="testtool00000000", ctx="test-ctx"):
+        return {"captured_at": t, "tool_sha256": tool, "context": ctx}
+
+    _ok_pre = {"releases": {}, "compositions": {}, "definitions": {}, "secrets": {},
+               "provenance": _pvx("2026-11-25T10:00:00Z")}
+
+    def _with(prov):
+        d = dict(_ok_pre)
+        if prov is None:
+            d.pop("provenance", None)
+        else:
+            d["provenance"] = prov
+        return d
+
+    # rbac_unit, 2026-11-25. THE SECTION EXISTS BECAUSE ITS ABSENCE LET A VERDICT STAND ACROSS A
+    # PERMISSION GRANT, so it needs cases that fail when the comparison is removed -- not just cases
+    # that pass while it is there.
+    #
+    # The shape under test is core-provider 2.13.132's real change: its chart adds
+    # get/list/watch on coordination.k8s.io leases to core-provider's ClusterRole. Before this
+    # section, that roll produced a byte-identical snapshot.
+    def _rb(permits=None, subjects=None, roleRef=None, kind="ClusterRole", failed=False):
+        row = {"kind": kind}
+        if failed:
+            row["readFailed"] = True
+            return row
+        if permits is not None:
+            row["permits"] = sorted(permits)
+        if subjects is not None:
+            row["subjects"] = sorted(subjects)
+            row["roleRef"] = roleRef
+        return row
+
+    _LEASE = ["coordination.k8s.io/leases:get", "coordination.k8s.io/leases:list",
+              "coordination.k8s.io/leases:watch"]
+    _BASE = ["core/secrets:get", "core/secrets:list"]
+    _CR = "clusterroles/installer-core-provider"
+    _CRB = "clusterrolebindings/installer-core-provider"
+
+    def _snap(rbac):
+        return {"releases": {}, "compositions": {}, "definitions": {}, "secrets": {},
+                "rbac": rbac, "provenance": _prov("2026-11-25T10:00:00Z")}
+
+    def _snap2(rbac):
+        d = _snap(rbac)
+        d["provenance"] = _prov("2026-11-25T11:00:00Z")
+        return d
+
+    rbac_unit = [
+        ("2.13.132's REAL change: three Lease verbs appear -> reported as WIDENED and a problem",
+         _snap({_CR: _rb(_BASE)}), _snap2({_CR: _rb(_BASE + _LEASE)}),
+         {"widened": True, "problem": "PERMISSIONS WIDENED"}),
+        ("FALSIFIER: an IDENTICAL grant on both ends is silent, so the case above is not vacuous",
+         _snap({_CR: _rb(_BASE + _LEASE)}), _snap2({_CR: _rb(_BASE + _LEASE)}),
+         {"widened": False, "problem": None}),
+        ("a grant REMOVED is narrowed and NOT a problem -- core-provider#677 will narrow here",
+         _snap({_CR: _rb(_BASE + _LEASE)}), _snap2({_CR: _rb(_BASE)}),
+         {"widened": False, "problem": None, "narrowed": True}),
+        ("a WHOLLY NEW ClusterRole is a problem on its own",
+         _snap({}), _snap2({_CR: _rb(_BASE)}),
+         {"widened": False, "problem": "NEW RBAC OBJECT"}),
+        ("A BINDING'S SUBJECT MOVING is a problem no permits diff would show",
+         _snap({_CRB: _rb(subjects=["ServiceAccount:krateo-system/a"], roleRef="ClusterRole/x")}),
+         _snap2({_CRB: _rb(subjects=["ServiceAccount:krateo-system/a",
+                                     "ServiceAccount:krateo-system/b"], roleRef="ClusterRole/x")}),
+         {"widened": False, "problem": "RBAC SUBJECTS OR roleRef CHANGED"}),
+        ("A FAILED RBAC READ must say the diff is silent about permissions, not report quiet",
+         _snap({"clusterroles/_read_failed": _rb(failed=True)}), _snap2({_CR: _rb(_BASE)}),
+         {"widened": False, "problem": "RBAC NOT READ"}),
+    ]
+    bad_rbac = 0
+    for label, _a, _b, want in rbac_unit:
+        got = diff(_a, _b)
+        rb = got.get("rbac") or {}
+        probs = " || ".join(str(x) for x in got.get("problems", []))
+        ok = bool(rb.get("widened")) == want["widened"]
+        if want.get("narrowed"):
+            ok = ok and bool(rb.get("narrowed"))
+        if want["problem"]:
+            ok = ok and (want["problem"] in probs)
+        else:
+            ok = ok and not any(t in probs for t in ("WIDENED", "NEW RBAC", "SUBJECTS OR roleRef",
+                                                     "RBAC NOT READ"))
+        bad_rbac += 0 if ok else 1
+        print("  %-4s rbac: %s" % ("ok" if ok else "FAIL", label))
+        if not ok:
+            print("        widened=%s narrowed=%s problems=%s"
+                  % (bool(rb.get("widened")), bool(rb.get("narrowed")), probs[:150]))
+
+
+    # ver_unit, 2026-11-28. Composition RBAC carries the composition version in its NAME, so a bump
+    # deletes one name and creates another. Measured on krateo-057 0.3.712 -> 0.3.713: clusterroles
+    # 58 -> 58 permits, roles 10 -> 10, nothing widened -- and the tool could only say "NEW RBAC
+    # OBJECT" because it matched by exact name. These cases pin the pairing AND its refusals.
+    _P = ["a.io/things:get", "a.io/things:list"]
+
+    def _vr(name, ns=None):
+        return "clusterroles/%s" % name if ns is None else "roles/%s/%s" % (ns, name)
+
+    def _vprobs(a, b):
+        got = diff(_snap(a), _snap2(b))
+        return got, [str(x) for x in got.get("problems", [])]
+
+    def _vcase_rotated():
+        g, pr_ = _vprobs({_vr("installers-v0-3-712"): _rb(_P)}, {_vr("installers-v0-3-713"): _rb(_P)})
+        return (pr_ == [] and g["rbac"].get("versionRotated") == 1
+                and g["rbac"]["new"] == [] and g["rbac"]["gone"] == [])
+
+    def _vcase_widened():
+        g, pr_ = _vprobs({_vr("installers-v0-3-712"): _rb(_P)},
+                         {_vr("installers-v0-3-713"): _rb(_P + ["a.io/secrets:delete"])})
+        txt = " || ".join(pr_)
+        return (len(pr_) == 1 and "PERMISSIONS WIDENED" in txt and "installers" in txt
+                and "v0-3-712" in txt and "v0-3-713" in txt and "a.io/secrets:delete" in txt
+                and g["rbac"].get("versionRotated") == 0)
+
+    def _vcase_nonresource():
+        a = _rb(_P)
+        b = _rb(_P)
+        b["nonResourceURLs"] = ["/metrics"]
+        g, pr_ = _vprobs({_vr("installers-v0-3-712"): a}, {_vr("installers-v0-3-713"): b})
+        return (len(pr_) == 1 and "PERMISSIONS WIDENED" in pr_[0] and "/metrics" in pr_[0])
+
+    def _vcase_narrowed():
+        g, pr_ = _vprobs({_vr("installers-v0-3-712"): _rb(_P)}, {_vr("installers-v0-3-713"): _rb(_P[:1])})
+        return pr_ == [] and bool(g["rbac"]["narrowed"]) and g["rbac"].get("versionRotated") == 1
+
+    _CB = lambda n: "clusterrolebindings/%s" % n
+    _SAV = lambda v: "ServiceAccount:krateo-system/installers-%s" % v
+
+    def _vcase_binding_rotated():
+        g, pr_ = _vprobs(
+            {_CB("installers-v0-1-0"): _rb(subjects=[_SAV("v0-1-0")], roleRef="ClusterRole/installers-v0-1-0")},
+            {_CB("installers-v0-2-0"): _rb(subjects=[_SAV("v0-2-0")], roleRef="ClusterRole/installers-v0-2-0")})
+        return pr_ == [] and g["rbac"].get("versionRotated") == 1 and g["rbac"]["subjectsChanged"] == {}
+
+    def _vcase_binding_extra_subject():
+        g, pr_ = _vprobs(
+            {_CB("installers-v0-1-0"): _rb(subjects=[_SAV("v0-1-0")], roleRef="ClusterRole/installers-v0-1-0")},
+            {_CB("installers-v0-2-0"): _rb(subjects=[_SAV("v0-2-0"), "ServiceAccount:krateo-system/intruder"],
+                                           roleRef="ClusterRole/installers-v0-2-0")})
+        return (len(pr_) == 1 and "RBAC SUBJECTS OR roleRef CHANGED" in pr_[0] and "intruder" in pr_[0]
+                and g["rbac"].get("versionRotated") == 0)
+
+    def _vcase_binding_other_ns():
+        # same stem, but the subject moved to a DIFFERENT namespace: not the mechanical rotation
+        g, pr_ = _vprobs(
+            {_CB("installers-v0-1-0"): _rb(subjects=[_SAV("v0-1-0")], roleRef="ClusterRole/installers-v0-1-0")},
+            {_CB("installers-v0-2-0"): _rb(subjects=["ServiceAccount:other-ns/installers-v0-2-0"],
+                                           roleRef="ClusterRole/installers-v0-2-0")})
+        return len(pr_) == 1 and "RBAC SUBJECTS OR roleRef CHANGED" in pr_[0]
+
+    def _vcase_ambiguous():
+        g, pr_ = _vprobs(
+            {_vr("installers-v0-3-712"): _rb(_P)},
+            {_vr("installers-v0-3-713"): _rb(_P), _vr("installers-v0-3-714"): _rb(_P)})
+        txt = " || ".join(pr_)
+        return ("PAIRING DECLINED" in txt and "NEW RBAC OBJECT" in txt
+                and g["rbac"]["gone"] == [_vr("installers-v0-3-712")]
+                and len(g["rbac"]["new"]) == 2 and g["rbac"].get("versionPaired") == 0)
+
+    def _vcase_other_namespace():
+        g, pr_ = _vprobs({_vr("installers-v0-3-712", "ns-a"): _rb(_P)},
+                         {_vr("installers-v0-3-713", "ns-b"): _rb(_P)})
+        return g["rbac"].get("versionPaired") == 0 and any("NEW RBAC OBJECT" in x for x in pr_)
+
+    def _vcase_whole_set():
+        # ONE fixture, the WHOLE problem list asserted -- not just that the new problem appears --
+        # so a refactor that silently stops reporting something else fails here.
+        pre = {
+            _vr("installers-v0-3-712"): _rb(_P),                      # paired, identical
+            _vr("agentgw-v0-3-3"): _rb(_P),                           # paired, widened
+            _vr("amb-v0-1-0"): _rb(_P),                               # ambiguous
+            _vr("exact"): _rb(_P),                                    # same name, widened
+            _CB("cdc-v0-1-0"): _rb(subjects=[_SAV("v0-1-0")], roleRef="ClusterRole/cdc-v0-1-0"),
+            _vr("gonly-v0-1-0"): _rb(_P),                             # no counterpart: gone
+        }
+        post = {
+            _vr("installers-v0-3-713"): _rb(_P),
+            _vr("agentgw-v0-3-4"): _rb(_P + ["a.io/pods:delete"]),
+            _vr("amb-v0-1-1"): _rb(_P), _vr("amb-v0-1-2"): _rb(_P),
+            _vr("exact"): _rb(_P + ["a.io/nodes:patch"]),
+            _CB("cdc-v0-2-0"): _rb(subjects=[_SAV("v0-2-0"), "ServiceAccount:x/y"], roleRef="ClusterRole/cdc-v0-2-0"),
+            _vr("brandnew"): _rb(_P),
+        }
+        g, pr_ = _vprobs(pre, post)
+        want = ["NEW RBAC OBJECT(S)", "PERMISSIONS WIDENED on 2 object(s)", "RBAC SUBJECTS OR roleRef CHANGED on 1 binding(s)"]
+        decl = [x for x in pr_ if x.startswith("RBAC VERSION PAIRING DECLINED for stem clusterroles/amb")]
+        rest = [x for x in pr_ if x not in decl]
+        return (len(pr_) == 4 and len(decl) == 1
+                and [x[:len(w)] for x, w in zip(rest, want)] == want
+                and g["rbac"]["gone"] == [_vr("amb-v0-1-0"), _vr("gonly-v0-1-0")]
+                and g["rbac"]["new"] == [_vr("amb-v0-1-1"), _vr("amb-v0-1-2"), _vr("brandnew")]
+                and g["rbac"]["versionPaired"] == 3 and g["rbac"]["versionRotated"] == 1
+                and set(g["rbac"]["widened"]) == {"clusterroles/agentgw: v0-3-3 -> v0-3-4", _vr("exact")}
+                and "a.io/nodes:patch" in " ".join(pr_) and "a.io/pods:delete" in " ".join(pr_))
+
+    ver_unit = [
+        ("version-rotated pair, identical permits: NO problem, counted versionRotated", _vcase_rotated),
+        ("version-rotated pair that ADDS a permit: WIDENED, naming stem, both versions, the permit", _vcase_widened),
+        ("version-rotated pair that adds a nonResourceURL: also WIDENED", _vcase_nonresource),
+        ("version-rotated pair that REMOVES a permit: narrowed, NOT a problem", _vcase_narrowed),
+        ("paired binding, subject + roleRef rotate in the same namespace: NO problem", _vcase_binding_rotated),
+        ("paired binding that also gains an UNRELATED ServiceAccount: a problem", _vcase_binding_extra_subject),
+        ("paired binding whose subject moves NAMESPACE is not the mechanical rotation: a problem", _vcase_binding_other_ns),
+        ("AMBIGUOUS stem (two post candidates): NOT paired, still new/gone, problem says declined", _vcase_ambiguous),
+        ("same stem in DIFFERENT namespaces is not paired", _vcase_other_namespace),
+        ("WHOLE problem set for one mixed fixture is exactly what is expected", _vcase_whole_set),
+    ]
+    bad_ver = 0
+    for label, fn in ver_unit:
+        try:
+            ok = bool(fn())
+        except Exception as e:
+            ok, label = False, "%s  [raised %s]" % (label, e)
+        bad_ver += 0 if ok else 1
+        print("  %-4s rbac-version: %s" % ("ok" if ok else "FAIL", label))
+
+    prov_unit = [
+        ("a well-formed pair is NOT refused -- so the refusals below are not unconditional",
+         _ok_pre, _with(_pvx("2026-11-25T11:00:00Z")), False),
+        ("a snapshot diffed against ITSELF is refused: one observation used twice",
+         _ok_pre, _ok_pre, True),
+        ("the SAME capture time on both ends is refused even for different content",
+         _ok_pre, _with(_pvx("2026-11-25T10:00:00Z")), True),
+        ("a TRANSPOSED pair is refused -- reversed, every bump reads as a rollback",
+         _with(_pvx("2026-11-25T12:00:00Z")), _with(_pvx("2026-11-25T11:00:00Z")), True),
+        ("DIFFERENT TOOL VERSIONS are refused: a field one version added reads as a cluster change",
+         _ok_pre, _with(_pvx("2026-11-25T11:00:00Z", tool="otherversion0000")), True),
+        ("DIFFERENT CLUSTERS are refused",
+         _ok_pre, _with(_pvx("2026-11-25T11:00:00Z", ctx="other-ctx")), True),
+        ("a PRE with no provenance at all is refused -- an old snapshot cannot be dated",
+         _with(None), _with(_pvx("2026-11-25T11:00:00Z")), True),
+        ("a POST with no provenance at all is refused",
+         _ok_pre, _with(None), True),
+    ]
+    bad_prov = 0
+    for label, _a, _b, want_refused in prov_unit:
+        got = diff(_a, _b)
+        refused = bool(got.get("refused"))
+        # A refusal must also SAY why, and must not report rows alongside it: rows printed next to
+        # "unauditable" get read anyway.
+        said = any(str(x).startswith("UNAUDITABLE PAIR:") for x in got.get("problems", []))
+        ok = (refused == want_refused) and (said == want_refused)
+        bad_prov += 0 if ok else 1
+        print("  %-4s provenance: %s" % ("ok" if ok else "FAIL", label))
+        if not ok:
+            print("        want_refused=%s got refused=%s explained=%s"
+                  % (want_refused, refused, said))
+
     bad_cv = 0
     for label, _po, want_row in cv_unit:
-        got_row = diff(PRE, _po)["compositions"]["changed"].get(_CVK)
+        got_row = _diff(PRE, _po)["compositions"]["changed"].get(_CVK)
         ok = got_row == want_row
         bad_cv += 0 if ok else 1
         print("  %-4s composition-version: %s" % ("ok" if ok else "FAIL", label))
@@ -1578,11 +2347,19 @@ def _self_test():
     for case in cases:
         label, po, delta, match, want = case[:5]
         want_text = case[5] if len(case) > 5 else None
-        d = diff(PRE, po, expect_delta=delta, matching=match)
+        d = _diff(PRE, po, expect_delta=delta, matching=match)
         got = len(d["problems"])
         ok = (got > 0) == (want > 0)
         if ok and want_text is not None:
-            ok = any(want_text in str(x) for x in d["problems"])
+            # A leading "!" asserts the text is ABSENT. Added 2026-11-25: the observedGeneration
+            # guards need "no observedGeneration problem fired", which is NOT the same as "no
+            # problems at all" -- setting a Ready reason to prove a guard also trips the
+            # unrelated CD-not-Available check, so a total count of 0 is the wrong assertion and
+            # would have made me weaken the guard instead of the harness.
+            if want_text.startswith("!"):
+                ok = not any(want_text[1:] in str(x) for x in d["problems"])
+            else:
+                ok = any(want_text in str(x) for x in d["problems"])
         bad += 0 if ok else 1
         print("  %-4s %s" % ("ok" if ok else "FAIL", label))
         if not ok:
@@ -1604,7 +2381,7 @@ def _self_test():
         return d
 
     def _mv_kind(raw):
-        probs = " ".join(diff(_mv_snap(raw), _mv_snap(raw)).get("problems", []))
+        probs = " ".join(_diff(_mv_snap(raw), _mv_snap(raw)).get("problems", []))
         if "MIGRATED VALUES REFUSED" in probs:
             return "refused"
         if "MIGRATED VALUES NOT JUDGED" in probs:
@@ -1645,7 +2422,7 @@ def _self_test():
     def _defs_diff(a_row, b_row):
         pre = {"definitions": {"x/y": a_row}, "compositions": {}, "releases": {}, "secrets": {}}
         post = {"definitions": {"x/y": b_row}, "compositions": {}, "releases": {}, "secrets": {}}
-        return (diff(pre, post).get("definitions", {}).get("changed", {}) or {}).get("x/y", {})
+        return (_diff(pre, post).get("definitions", {}).get("changed", {}) or {}).get("x/y", {})
 
     _BASE = {"Ready": "True/Available", "Synced": "True/", "chartVersion": "1.0.0",
              "compositionId": "abc123", "parent": "p", "readyAt": "t", "uid": "u",
@@ -1685,7 +2462,7 @@ def _self_test():
     def _co(ready):
         pre = {"compositions": {"k": {"Ready": "True/Available"}}, "definitions": {}, "releases": {}, "secrets": {}}
         post = {"compositions": {"k": {"Ready": ready}}, "definitions": {}, "releases": {}, "secrets": {}}
-        probs = " ".join(diff(pre, post).get("problems") or [])
+        probs = " ".join(_diff(pre, post).get("problems") or [])
         return ("UNCLASSIFIED" in probs, "COMPOSITIONS FAILED" in probs)
     co_unit = [
         # WAS `False/InstallFailing` UNTIL 2026-11-24, when that reason got CLASSIFIED (it is
@@ -1726,12 +2503,19 @@ def _self_test():
         bad_dk += 0 if ok else 1
         print("  %-4s diff-keys: %s" % ("ok" if ok else "FAIL", label))
 
+    # THE PRINTED COUNT AND THE EXIT CODE ARE BUILT FROM THE SAME TUPLE, 2026-11-25, because they
+    # had drifted twice. `bad_cf` and `bad_cv` were once both missing from the return: a failing
+    # carry-forward or composition-version unit printed FAIL and still exited 0, so CI passed it.
+    # `bad_co` was then added to the printed sum and NOT to the return, so the same hole was open
+    # again -- found while adding prov_unit, which would have been the third. Enumerating the
+    # accumulators in one place is what stops a fourth: a tally that disagrees with its own exit
+    # code is a gate that reports success while failing, which is worse than no gate.
+    _ACCUMULATORS = (bad, bad_unit, bad_ne, bad_cf, bad_cv, bad_cdr, bad_mv, bad_dk, bad_co,
+                     bad_prov, bad_rbac, bad_ver)
     print("self-test: %d case(s), %d failure(s)"
-          % (len(cases) + len(cov_unit) + len(ne_unit) + len(cf_unit) + len(cv_unit) + len(cdr_unit) + len(mv_unit) + len(dk_unit) + len(co_unit),
-             bad + bad_unit + bad_ne + bad_cf + bad_cv + bad_cdr + bad_mv + bad_dk + bad_co))
-    # bad_cf and bad_cv were BOTH missing from this return. A failing carry-forward or
-    # composition-version unit printed FAIL and still exited 0, so CI would have passed it.
-    return 1 if (bad or bad_unit or bad_ne or bad_cf or bad_cv or bad_cdr or bad_mv or bad_dk) else 0
+          % (len(cases) + len(cov_unit) + len(ne_unit) + len(cf_unit) + len(cv_unit) + len(cdr_unit) + len(mv_unit) + len(dk_unit) + len(co_unit) + len(prov_unit) + len(rbac_unit) + len(ver_unit),
+             sum(_ACCUMULATORS)))
+    return 1 if any(_ACCUMULATORS) else 0
 
 
 def main():

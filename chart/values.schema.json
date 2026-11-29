@@ -908,6 +908,14 @@
                     ],
                     "type": "string"
                   },
+                  "sessionRouting": {
+                    "description": "MCP session routing for this server. Default: mcpSessionRouting, or the gateway's own default (Stateful) for an SSE server.",
+                    "enum": [
+                      "Stateful",
+                      "Stateless"
+                    ],
+                    "type": "string"
+                  },
                   "toolRules": {
                     "description": "Layer 2 \u2014 each entry restricts the named tools to the given subjects. Rules are AND'd into one expression, so a rule can only narrow access. Tools named nowhere stay open.",
                     "items": {
@@ -4407,6 +4415,38 @@
               },
               "type": "object"
             },
+            "mcpServerSubjects": {
+              "type": "object",
+              "description": "Who may use each MCP server, keyed by its mcpServers[].name. No entry: anyone signed in. Holds for every tool the server has or gains.",
+              "additionalProperties": {
+                "type": "object",
+                "description": "Who a rule grants access to. The matchers are OR'd; at least one must be set, otherwise the rule would deny everyone. `anyAuthenticated` is IGNORED when `users` or `groups` is set: these blocks are deep-merged maps, so a caller narrowing a rule to a group never sees the default `anyAuthenticated: true` disappear, and OR'ing it back in would silently restore access to everyone. Widen again with `anyAuthenticated: true` and no users/groups.",
+                "additionalProperties": false,
+                "minProperties": 1,
+                "properties": {
+                  "anyAuthenticated": {
+                    "type": "boolean",
+                    "description": "Any request carrying a token this gateway validated. Ignored when `users` or `groups` is set."
+                  },
+                  "users": {
+                    "type": "array",
+                    "description": "Values of the user claim (authn: the username in `sub`).",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "groups": {
+                    "type": "array",
+                    "description": "Values that must appear in the groups claim (authn: `groups`, a list of strings).",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  }
+                }
+              }
+            },
             "mcpServers": {
               "description": "In-cluster MCP servers to front. Each entry renders an AgentgatewayBackend + route (required once the kagent controller proxies agent egress) and its per-tool rules. External MCP servers are not proxied and must not be listed.",
               "items": {
@@ -4432,6 +4472,14 @@
                     "enum": [
                       "StreamableHTTP",
                       "SSE"
+                    ],
+                    "type": "string"
+                  },
+                  "sessionRouting": {
+                    "description": "MCP session routing for this server. Default: mcpSessionRouting, or the gateway's own default (Stateful) for an SSE server.",
+                    "enum": [
+                      "Stateful",
+                      "Stateless"
                     ],
                     "type": "string"
                   },
@@ -4493,6 +4541,14 @@
                 "type": "object"
               },
               "type": "array"
+            },
+            "mcpSessionRouting": {
+              "description": "How MCP sessions reach mcpServers and extraMcpServers: Stateless opens one per request, Stateful pins a client's session to one server pod, and breaks it when that pod is replaced.",
+              "enum": [
+                "Stateful",
+                "Stateless"
+              ],
+              "type": "string"
             },
             "mcpTraffic": {
               "additionalProperties": false,
@@ -5871,6 +5927,152 @@
                 "type": "object"
               },
               "type": "array"
+            },
+            "toolTokenExchange": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "Tool-only tokens, gateway side (docs/per-user-tool-servers.md). Off by default: nothing renders. With enabled=true the schema itself refuses an empty or missing clientId, endpoint.service, endpoint.namespace, caRef.name or clientAssertionSecret.name (the render guard in templates/guards.yaml stays as a second check).",
+              "properties": {
+                "enabled": {
+                  "type": "boolean",
+                  "description": "Render the per-server RFC 8693 exchange at authn and the audience refusal on every MCP route. Needs jwt.enabled."
+                },
+                "endpoint": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "description": "authn's internal /delegate/token endpoint, TLS only.",
+                  "properties": {
+                    "service": {
+                      "type": "string",
+                      "description": "authn's internal Service name."
+                    },
+                    "namespace": {
+                      "type": "string",
+                      "description": "authn's namespace. Required when enabled (the schema refuses empty)."
+                    },
+                    "port": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 65535
+                    },
+                    "path": {
+                      "type": "string",
+                      "pattern": "^/",
+                      "description": "Token endpoint path."
+                    }
+                  }
+                },
+                "clientId": {
+                  "type": "string",
+                  "description": "authn actor mapping name for the gateway (client assertion iss/sub, and client_id). Required when enabled (the schema refuses empty)."
+                },
+                "assertionAudience": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "Client assertion aud; authn's default is authn."
+                },
+                "caRef": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "description": "CA that signed authn's internal certificate. Referenced by name, same namespace.",
+                  "properties": {
+                    "name": {
+                      "type": "string",
+                      "description": "Required when enabled (the schema refuses empty)."
+                    },
+                    "kind": {
+                      "type": "string",
+                      "enum": [
+                        "ConfigMap",
+                        "Secret"
+                      ]
+                    },
+                    "key": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "clientAssertionSecret": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "description": "Secret with the private key for the client assertion (private_key_jwt). Referenced by name only.",
+                  "properties": {
+                    "name": {
+                      "type": "string",
+                      "description": "Required when enabled (the schema refuses empty)."
+                    },
+                    "key": {
+                      "type": "string",
+                      "description": "Empty = the CRD default, signingKey."
+                    }
+                  }
+                },
+                "servers": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "description": "mcpServers/extraMcpServers names whose calls carry an exchanged token."
+                }
+              },
+              "if": {
+                "properties": {
+                  "enabled": {
+                    "const": true
+                  }
+                },
+                "required": [
+                  "enabled"
+                ]
+              },
+              "then": {
+                "required": [
+                  "clientId",
+                  "endpoint",
+                  "caRef",
+                  "clientAssertionSecret"
+                ],
+                "properties": {
+                  "clientId": {
+                    "minLength": 1
+                  },
+                  "endpoint": {
+                    "required": [
+                      "service",
+                      "namespace"
+                    ],
+                    "properties": {
+                      "service": {
+                        "minLength": 1
+                      },
+                      "namespace": {
+                        "minLength": 1
+                      }
+                    }
+                  },
+                  "caRef": {
+                    "required": [
+                      "name"
+                    ],
+                    "properties": {
+                      "name": {
+                        "minLength": 1
+                      }
+                    }
+                  },
+                  "clientAssertionSecret": {
+                    "required": [
+                      "name"
+                    ],
+                    "properties": {
+                      "name": {
+                        "minLength": 1
+                      }
+                    }
+                  }
+                }
+              }
             },
             "tracing": {
               "additionalProperties": false,
@@ -8337,6 +8539,10 @@
             "clickhouse": {
               "additionalProperties": false,
               "properties": {
+                "credentialsSecret": {
+                  "minLength": 1,
+                  "type": "string"
+                },
                 "database": {
                   "type": "string"
                 },
@@ -11593,24 +11799,16 @@
             },
             "knowledge": {
               "additionalProperties": false,
-              "default": {
-                "kubernetes": {
-                  "architecture": false,
-                  "playbook": false
-                }
-              },
-              "description": "The same generic Kubernetes knowledge as componentValues.krateo-autopilot.knowledge, here appended by the incident-agent chart (0.1.9+) to the incident-agent's OWN system prompt and delivered as the incident-agent-knowledge ConfigMap. No agents.* gate stands in front of it, so at the chart's true/true defaults it is unconditionally live: ~9,000 words / ~11.7k input tokens on every model call. Turned OFF here, which is what makes the 0.1.8 -> 0.1.9 pin bump behaviour-neutral \u2014 that release is knowledge-only, and with both files off the chart renders no knowledge ConfigMap and an Agent byte-identical to 0.1.8. Object-level default so the key survives the schema-defaulted componentValues expansion and a live-values override merges durably; per-file defaults so turning one file on leaves the other explicitly off. Inert on a pin older than 0.1.9 (no knowledge key in that chart's schema, so the generated CRD prunes it), which is why the switch-off ships in the SAME change as the pin bump.",
+              "description": "The same generic Kubernetes knowledge as componentValues.krateo-autopilot.knowledge, here appended by the incident-agent chart (0.1.9+) to the incident-agent's OWN system prompt and delivered as the incident-agent-knowledge ConfigMap. No agents.* gate stands in front of it, so at the chart's true/true defaults it is unconditionally live: ~9,000 words / ~11.7k input tokens on every model call. Turned OFF here, which is what makes the 0.1.8 -> 0.1.9 pin bump behaviour-neutral \u2014 that release is knowledge-only, and with both files off the chart renders no knowledge ConfigMap and an Agent byte-identical to 0.1.8. Object-level default so the key survives the schema-defaulted componentValues expansion and a live-values override merges durably; per-file defaults so turning one file on leaves the other explicitly off. Inert on a pin older than 0.1.9 (no knowledge key in that chart's schema, so the generated CRD prunes it), which is why the switch-off ships in the SAME change as the pin bump. NOTE (supersedes the 'Turned OFF here' and default statements above): no default is declared on knowledge, knowledge.kubernetes, architecture or playbook, deliberately, so the incident-agent chart's own values.yaml (true/true since 0.3.x) governs. A default: here would be compiled into the Installer CRD by crdgen, materialised into every Installer CR, and would then beat the component chart's own default.",
               "properties": {
                 "kubernetes": {
                   "additionalProperties": false,
                   "properties": {
                     "architecture": {
-                      "default": false,
                       "description": "Append files/knowledge/k8s-architecture-for-investigators.md as \"## Kubernetes architecture for investigators\": the mechanism model the playbook assumes (~4,000 words, ~5.2k tokens per call).",
                       "type": "boolean"
                     },
                     "playbook": {
-                      "default": false,
                       "description": "Append files/knowledge/k8s-failure-playbook.md as \"## Kubernetes failure playbook\": per-symptom procedure, change-evidence rules and the cause-vs-symptom stop rule (~5,000 words, ~6.5k tokens per call).",
                       "type": "boolean"
                     }
@@ -12441,7 +12639,7 @@
             },
             "rbac": {
               "additionalProperties": false,
-              "description": "Narrow Role/RoleBinding granting patch on installers.composition.krateo.io.",
+              "description": "Narrow Role/RoleBinding for the installer-agent ServiceAccount: get/list/watch on composition.krateo.io/installers and core.krateo.io/compositiondefinitions. READ-ONLY -- it grants no patch, create or delete. The upstream chart's own description claimed patch and was wrong; its owner fixed it at source in installer-agent 0.3.12, and this text was corrected here rather than mirrored onward. `create` defaults to FALSE from installer-agent 0.3.11 (upstream #37), so 057 sets it true explicitly to keep the grant across the pin -- a permission change must be its own decision, not a moved default riding on a prompt release.",
               "properties": {
                 "create": {
                   "type": "boolean"
@@ -13574,6 +13772,11 @@
                 },
                 "schedule": {
                   "type": "string"
+                },
+                "credentialsSecret": {
+                  "description": "the ClickHouse user the SEAL job authenticates as. 0.1.9's whole point: at 0.1.8 both audit jobs read `otel-clickhouse-credentials`, the collectors' shared `otelcollector` login, whose upstream grant is SELECT/INSERT/CREATE/SHOW on default.* -- enough to INSERT forged rows into krateo_audit, krateo_audit_worm and krateo_audit_seal, which the sealer would then hash in. Not enough to ALTER or DELETE, so the exposure is forgery rather than rewriting. 0.1.9 moves the seal job to `audit_sealer`, which may INSERT only into the worm and seal tables. Measured on 057 2026-11-25; the contrast is that krateo-slo-rollup and nightly-review already each had a dedicated user and audit-worm alone did not.\nDeclared WITHOUT a `default:` on purpose: crdgen materialises installer-schema defaults into every CR, and the CR then beats the chart's own values.yaml forever. The chart's defaults (clickhouse-audit-sealer-credentials / clickhouse-audit-verifier-credentials) are correct and both Secrets exist on 057 and demo, so this key exists to be OVERRIDABLE, not to be set.",
+                  "type": "string",
+                  "minLength": 1
                 }
               },
               "type": "object"
@@ -13589,6 +13792,11 @@
                   "description": "Age past which an unextended chain is reported as stale. A verifier that only fails on a BROKEN chain cannot tell a healthy quiet period from a seal CronJob that stopped running.",
                   "minimum": 0,
                   "type": "integer"
+                },
+                "credentialsSecret": {
+                  "description": "the ClickHouse user the VERIFY job authenticates as -- `audit_verifier`, which reads only. Same history as `seal.credentialsSecret` above.\nDeclared WITHOUT a `default:` on purpose: crdgen materialises installer-schema defaults into every CR, and the CR then beats the chart's own values.yaml forever. The chart's defaults (clickhouse-audit-sealer-credentials / clickhouse-audit-verifier-credentials) are correct and both Secrets exist on 057 and demo, so this key exists to be OVERRIDABLE, not to be set.",
+                  "type": "string",
+                  "minLength": 1
                 }
               },
               "type": "object"
@@ -14841,22 +15049,126 @@
                                             "type": "array"
                                           },
                                           "password_sha256_hex": {
-                                            "description": "sha256 hex of the user's password. The pattern is enforced so a plaintext password cannot be put here by mistake -- a cleartext value will fail schema validation rather than silently become a credential in the CR.",
-                                            "pattern": "^[0-9a-f]{64}$",
-                                            "type": "string"
+                                            "description": "This user's password hash, in EITHER of the two forms the chart itself uses.\n  * a literal lowercase SHA-256 hex digest -- what 057 and demo carry today for `chops`;\n  * `{'@from_env': '<ENV NAME>'}` -- the form krateo-observability adopted in 0.1.59, where\n    the hash is delivered to the ClickHouse container as an environment variable from a\n    Secret and never appears in values or in the Installer CR at all.\nBOTH are declared because the chart ships the second for 12 of its 13 users as of 0.1.59, and a schema that accepts only the literal cannot express the chart's own defaults -- the object would be PRUNED on the way into the CR while the write reported success, and the chart's default would silently win. PREFER the `@from_env` form for anything new: a literal hash in values is a credential in git, which is what observability#218 moved `chops` away from. The literal stays declarable because removing it would refuse the two live clusters' current CRs.",
+                                            "oneOf": [
+                                              {
+                                                "description": "A literal lowercase SHA-256 hex digest.",
+                                                "type": "string",
+                                                "pattern": "^[0-9a-f]{64}$"
+                                              },
+                                              {
+                                                "description": "Read the hash from an environment variable the chart wires from a Secret. The name must match an entry the chart puts on the ClickHouse container; a name nothing supplies yields an empty hash, and ClickHouse then refuses every login for this user.",
+                                                "type": "object",
+                                                "additionalProperties": false,
+                                                "required": [
+                                                  "@from_env"
+                                                ],
+                                                "properties": {
+                                                  "@from_env": {
+                                                    "description": "The environment variable's name, e.g. CLICKHOUSE_USER_CHOPS_SHA256.",
+                                                    "type": "string",
+                                                    "pattern": "^[A-Z][A-Z0-9_]*$",
+                                                    "minLength": 1
+                                                  }
+                                                }
+                                              }
+                                            ]
                                           },
                                           "profile": {
                                             "description": "ClickHouse settings profile, e.g. default.",
                                             "type": "string"
+                                          },
+                                          "no_password": {
+                                            "description": "Declares this user as passwordless, INSTEAD OF `password_sha256_hex` -- the two are alternatives and `anyOf` below requires exactly one path. The chart ships this for `exec_reader` (0.1.58), paired with `networks.ip` restricted to loopback: a user reachable only from inside the pod needs no secret, and giving it one would create a credential nobody rotates. NEVER set this without `networks`: a passwordless user with no network restriction is reachable from anywhere the service is.",
+                                            "type": "boolean"
+                                          },
+                                          "networks": {
+                                            "description": "Restricts where this user may connect from. Required in practice whenever `no_password` is set. The chart ships `ip: ['127.0.0.1', '::1']` for `exec_reader`, which is what makes a passwordless user safe: it is dialable only from inside the ClickHouse pod.",
+                                            "type": "object",
+                                            "additionalProperties": false,
+                                            "properties": {
+                                              "ip": {
+                                                "description": "Literal addresses or CIDRs this user may connect from.",
+                                                "type": "array",
+                                                "items": {
+                                                  "type": "string",
+                                                  "minLength": 1
+                                                },
+                                                "minItems": 1
+                                              }
+                                            }
                                           }
                                         },
-                                        "required": [
-                                          "password_sha256_hex"
+                                        "type": "object",
+                                        "anyOf": [
+                                          {
+                                            "required": [
+                                              "password_sha256_hex"
+                                            ]
+                                          },
+                                          {
+                                            "required": [
+                                              "no_password"
+                                            ]
+                                          }
                                         ],
-                                        "type": "object"
+                                        "description": "One ClickHouse user. EVERY user must declare its authentication exactly one way -- `password_sha256_hex` or `no_password` -- and `anyOf` enforces that a user declaring neither is REFUSED. That refusal is the point: a user object with no authentication key is accepted by ClickHouse as passwordless and reachable, so a typo in the key name would silently create an open account. Declared without a `default:` on any sub-key, because crdgen materialises installer-schema defaults into every CR and the CR then beats the chart's own values.yaml."
                                       },
                                       "description": "username -> user definition. USE password_sha256_hex, NOT password.\n\nWHY THIS MATTERS MORE THAN STYLE. The component chart's own defaults are PLAINTEXT literals (hyperdx.secrets.CLICKHOUSE_PASSWORD: \"otelcollectorpass\", CLICKHOUSE_APP_PASSWORD: \"hyperdx\") and the chart offers no secret reference for them -- its only *SecretName knob is mongodb's scram. A `password:` set here therefore travels as cleartext into the Installer CR, into etcd, and into the helm release Secret, readable by anything with get on them. `password_sha256_hex` is a verifier rather than a secret and is ClickHouse's native field for exactly this, so it is what this knob is for. The installer's own credential-reference pattern (registryAuth.passwordRef, a name/namespace/key Secret ref) is NOT available here, because the chart templates the password as a plain string into the cluster CR and resolves no ref. Making a ref work is a krateo-observability chart change.\n\nSCOPE THE GRANTS. `INSERT ON default.*` includes default.krateo_audit, so a third-party writer granted it can insert rows that krateo_audit_worm_mv hashes and seals as genuine -- a forgery path through the tamper-evidence the audit trail exists to provide. Grant per table, never per database, for anything that is not the audit writer itself.",
                                       "type": "object"
+                                    },
+                                    "profiles": {
+                                      "description": "ClickHouse settings profiles, referenced by a user's `profile`. Undeclarable before this release: `extraUsersConfig` is `additionalProperties: false` and only `users` was declared, so the whole node was PRUNED on the way into the Installer CR while the write reported success. The chart has shipped 8 profiles since 0.1.57, and krateo-observability 0.1.58 added `exec_reader`. Mirrors the chart's own values.yaml, which is the authority here because the chart's values.schema.json stops at `cluster` and does not reach this path.",
+                                      "type": "object",
+                                      "additionalProperties": {
+                                        "type": "object",
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "readonly": {
+                                            "description": "0 writes allowed, 1 read-only, 2 read-only plus SET. The chart uses 0 for `exec_reader` and 1 for the readers.",
+                                            "type": "integer"
+                                          },
+                                          "max_execution_time": {
+                                            "description": "Seconds a query may run.",
+                                            "type": "integer"
+                                          },
+                                          "max_threads": {
+                                            "description": "Threads per query.",
+                                            "type": "integer"
+                                          },
+                                          "max_memory_usage": {
+                                            "description": "Bytes per query. The chart's `exec_reader` uses 4294967296.",
+                                            "type": "integer"
+                                          },
+                                          "max_concurrent_queries_for_user": {
+                                            "description": "Concurrent queries this user may hold.",
+                                            "type": "integer"
+                                          },
+                                          "cancel_http_readonly_queries_on_client_close": {
+                                            "description": "1 cancels a read-only HTTP query when the client disconnects.",
+                                            "type": "integer"
+                                          },
+                                          "constraints": {
+                                            "description": "Caps a user cannot raise with SET. Keyed by the setting name it constrains. Only the two forms the chart ships are declared: `max` (a ceiling) and `const` (a flag forbidding any change). A form not declared here is PRUNED silently, so add it when a chart starts shipping it rather than in advance.",
+                                            "type": "object",
+                                            "additionalProperties": {
+                                              "type": "object",
+                                              "additionalProperties": false,
+                                              "properties": {
+                                                "max": {
+                                                  "description": "Highest value the user may SET.",
+                                                  "type": "integer"
+                                                },
+                                                "const": {
+                                                  "description": "Renders ClickHouse's <const/> flag: the setting cannot be changed at all.",
+                                                  "type": "boolean"
+                                                }
+                                              },
+                                              "minProperties": 1
+                                            }
+                                          }
+                                        }
+                                      }
                                     }
                                   },
                                   "type": "object"
@@ -15381,6 +15693,10 @@
                           "traces"
                         ],
                         "description": "Which rows where reads: logs (default) or traces. Needs alert-provider 0.2.62. Not with metricRef."
+                      },
+                      "withConvergenceBounds": {
+                        "type": "boolean",
+                        "description": "Append, to where, the clause that reads defaultAlerts.definitionConvergenceBounds: a Ready condition in one of those reasons and statuses, older than its bound."
                       }
                     },
                     "type": "object",
@@ -15399,6 +15715,32 @@
                 "extended": {
                   "description": "Also ship the extended tier: catch-all and baseline-relative alerts whose thresholds mean 'far above normal' rather than 'anything at all', and which need retuning per cluster.",
                   "type": "boolean"
+                },
+                "definitionConvergenceBounds": {
+                  "type": "object",
+                  "description": "How long a CompositionDefinition's Ready may stay in a converging reason before sre-krateo-definition-converging-too-long fires, keyed by reason (a plain word: the chart's template refuses anything else). status is the condition's status for that reason; minutes counts from the condition's own lastTransitionTime. Mirrors the chart's own node except its propertyNames pattern, which a CRD structural schema cannot carry; the template enforces it with `fail`.",
+                  "additionalProperties": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "status",
+                      "minutes"
+                    ],
+                    "properties": {
+                      "status": {
+                        "type": "string",
+                        "enum": [
+                          "True",
+                          "False",
+                          "Unknown"
+                        ]
+                      },
+                      "minutes": {
+                        "type": "integer",
+                        "minimum": 1
+                      }
+                    }
+                  }
                 }
               },
               "title": "Default alerts",
@@ -18432,7 +18774,37 @@
                         },
                         "otlp": {},
                         "prometheus": {},
-                        "zipkin": {}
+                        "zipkin": {},
+                        "k8sobjects/definitions": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "properties": {
+                            "objects": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "additionalProperties": false,
+                                "properties": {
+                                  "group": {
+                                    "type": "string"
+                                  },
+                                  "interval": {
+                                    "type": "string"
+                                  },
+                                  "mode": {
+                                    "type": "string"
+                                  },
+                                  "name": {
+                                    "type": "string"
+                                  },
+                                  "namespaces": {
+                                    "type": "array"
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        }
                       },
                       "type": "object"
                     },
@@ -18490,7 +18862,31 @@
                               },
                               "type": "object"
                             },
-                            "traces": {}
+                            "traces": {},
+                            "logs/definitions": {
+                              "type": "object",
+                              "additionalProperties": false,
+                              "properties": {
+                                "exporters": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "string"
+                                  }
+                                },
+                                "processors": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "string"
+                                  }
+                                },
+                                "receivers": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "string"
+                                  }
+                                }
+                              }
+                            }
                           },
                           "type": "object"
                         }
@@ -21516,7 +21912,7 @@
       "type": "array"
     },
     "components": {
-      "description": "Advanced. Each entry, matched by `name`, either OVERRIDES a pinned component (whitelisted fields: version / repo / chart / registerOnly / tier \u2014 e.g. registerOnly:true to demote a pinned component to registered-but-not-installed, installer#38; or `repo` (+ `chart` for a differing artifact name) to pull that component's chart from a DIFFERENT registry so the source need not be equal for all components, installer#84 \u2014 for a re-source to a different registry use registryAuth.registries[] mode so the override gets its OWN pull credential, not the global one) or APPENDS a new registerOnly catalog blueprint. Only `name` is required \u2014 an override needs just the field it changes; an append needs kind+version (enforced at render).",
+      "description": "Advanced. Each entry, matched by `name`, either OVERRIDES a pinned component (whitelisted fields: version / repo / chart / registerOnly / tier \u2014 e.g. registerOnly:true to demote a pinned component to registered-but-not-installed, installer#38; or `repo` (+ `chart` for a differing artifact name) to pull that component's chart from a DIFFERENT registry so the source need not be equal for all components, installer#84 \u2014 for a re-source to a different registry use registryAuth.registries[] mode so the override gets its OWN pull credential, not the global one) or APPENDS a new registerOnly catalog blueprint. Only `name` is required \u2014 an override needs just the field it changes; an append needs kind+version (enforced at render). Uniqueness: `x-kubernetes-list-type: map` keyed on `name` (`x-kubernetes-list-map-keys: [name]`) makes a duplicate component name unexpressible at admission. compositions.yaml stamps `krateo.io/release-name: <name>` on every component's composition, so two same-named components would collide on one helm release in krateo-system; core-provider#710 refuses that collision at the writer as the complementary control.",
       "items": {
         "additionalProperties": false,
         "properties": {
@@ -21878,13 +22274,44 @@
         "type": "object"
       },
       "title": "Component DAG (advanced override)",
-      "type": "array"
+      "type": "array",
+      "x-kubernetes-list-type": "map",
+      "x-kubernetes-list-map-keys": [
+        "name"
+      ]
     },
     "core-provider": {
       "description": "Values passed to the core-provider subchart. Deliberately FREE-FORM apart from the node below: core-provider is a Chart.yaml dependency, so its whole values surface must pass through, and crdgen renders a property-less object as x-kubernetes-preserve-unknown-fields, which is why an Installer CR can carry anything here and nothing prunes it.",
       "properties": {
         "cdc": {
           "properties": {
+            "ownershipLease": {
+              "additionalProperties": false,
+              "description": "Leader-election lease timings of the core-provider cdc. All three are required together; the cross-field rule (duration > renewDeadline > retryPeriod x 1.2, non-zero) is enforced by the core-provider chart at render time, not here. No defaults here by design: the component chart owns them.",
+              "properties": {
+                "duration": {
+                  "description": "Lease duration (positive Go duration, e.g. 30s, 1500ms, 1m30s); chart default: 30s. No schema default by design.",
+                  "pattern": "^(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|\u00b5s|\u03bcs|ms|s|m|h))+$",
+                  "type": "string"
+                },
+                "renewDeadline": {
+                  "description": "Renew deadline (positive Go duration, e.g. 30s, 1500ms, 1m30s); chart default: 20s. No schema default by design.",
+                  "pattern": "^(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|\u00b5s|\u03bcs|ms|s|m|h))+$",
+                  "type": "string"
+                },
+                "retryPeriod": {
+                  "description": "Retry period (positive Go duration, e.g. 30s, 1500ms, 1m30s); chart default: 5s. No schema default by design.",
+                  "pattern": "^(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|\u00b5s|\u03bcs|ms|s|m|h))+$",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "duration",
+                "renewDeadline",
+                "retryPeriod"
+              ],
+              "type": "object"
+            },
             "pool": {
               "additionalProperties": false,
               "properties": {
@@ -22582,6 +23009,113 @@
       },
       "title": "Gemini Vertex AI",
       "type": "object"
+    },
+    "selfservicePlatform": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "ingress-domain": {
+          "type": "string",
+          "title": "The platform's DNS domain; a child is served at <instance>.<domain>"
+        },
+        "cluster-issuer": {
+          "type": "string",
+          "title": "cert-manager ClusterIssuer the children's certificates are issued by"
+        },
+        "gateway-class": {
+          "type": "string",
+          "title": "gatewayClassName the children's Gateways reference"
+        },
+        "llm-gateway-url": {
+          "type": "string",
+          "title": "The parent LLM gateway a child's agents call"
+        },
+        "llm-gateway-service": {
+          "type": "string",
+          "title": "The gateway's log ServiceName the budget alert filters on; default krateo-gateway"
+        },
+        "agents-enabled": {
+          "type": "string",
+          "pattern": "^(true|false)$",
+          "title": "Whether children get agents; the string \"true\" or \"false\""
+        },
+        "sso-federation": {
+          "type": "string",
+          "pattern": "^(true|false)$",
+          "title": "Runs a Keycloak INSIDE each child. NOT parent-sso, which signs in through the parent's"
+        },
+        "registry-pull-secret": {
+          "type": "string",
+          "title": "Name of the Secret holding the agent registry credential"
+        },
+        "registry-pull-secret-key": {
+          "type": "string",
+          "title": "Data key inside that Secret; the chart defaults to `token`"
+        },
+        "pod-security-standard": {
+          "type": "string",
+          "title": "`restricted` raises a child's pod-security floor; any other value leaves the default `baseline`. It NEVER lowers it."
+        },
+        "etcd-snapshot-class": {
+          "type": "string",
+          "title": "A VolumeSnapshotClass with deletionPolicy: Delete, turning on nightly snapshots of every etcd child's disk. A class that KEEPS its snapshots, or does not exist, REFUSES the render."
+        },
+        "tenant-isolation": {
+          "type": "string",
+          "title": "A JSON object, as a string, merged over the chart's tenantIsolation defaults. On a platform a SelfserviceKrateo's own tenantIsolation is IGNORED.",
+          "description": "Keys include enabled, podCIDRs, serviceCIDRs, nodeCIDRs, apiServerCIDRs, dnsCIDRs, internetEgressTCPPorts and nodeResolverCIDRs. TWO TRAPS FROM selfservice's OWN DOCS, recorded because neither is visible in this schema: `nodeResolverCIDRs` is REQUIRED with any port limit and the render FAILS without it (GKE: 169.254.169.254/32) -- and a render failure there stops reconciling EVERY tenant on the platform, not just one. `internetEgressTCPPorts` defaults to [443]; [] allows every port."
+        },
+        "parent-sso-enabled": {
+          "type": "string",
+          "pattern": "^(true|false)$",
+          "title": "\"true\" turns parent SSO on; absent or \"false\" leaves it off. ANY OTHER VALUE FAILS THE RENDER"
+        },
+        "parent-sso-issuer": {
+          "type": "string",
+          "title": "parent-sso: issuer"
+        },
+        "parent-sso-realm": {
+          "type": "string",
+          "title": "parent-sso: realm"
+        },
+        "parent-sso-client-configuration": {
+          "type": "string",
+          "title": "parent-sso: client configuration"
+        },
+        "parent-sso-group-configuration": {
+          "type": "string",
+          "title": "parent-sso: group configuration"
+        },
+        "parent-sso-hook-url": {
+          "type": "string",
+          "title": "parent-sso: hook url"
+        },
+        "parent-sso-hook-realm": {
+          "type": "string",
+          "title": "parent-sso: hook realm"
+        },
+        "parent-sso-hook-client-id": {
+          "type": "string",
+          "title": "parent-sso: hook client id"
+        },
+        "parent-sso-hook-secret": {
+          "type": "string",
+          "title": "parent-sso: hook secret"
+        },
+        "parent-sso-hook-secret-key": {
+          "type": "string",
+          "title": "parent-sso: hook secret key"
+        }
+      },
+      "patternProperties": {
+        "^llm-budget-daily-usd-[a-z0-9-]+$": {
+          "type": "string",
+          "pattern": "^([0-9]+(\\.[0-9]+)?)$",
+          "title": "Daily USD limit for tenants on that plan, greater than 0"
+        }
+      },
+      "title": "Contents of the ConfigMap krateo-system/selfservice-platform, which the installer writes",
+      "description": "WHY THE INSTALLER OWNS THIS. On demo the ConfigMap is HAND-APPLIED today -- measured 2026-11-25: 0 templates of this chart mention selfservice-platform, and none of these keys was expressible. A hand-applied config object is the same class as a hand-installed release: it works, nothing records why it exists, and the next rebuild loses it silently. THE NAME AND NAMESPACE ARE A CONTRACT, fixed by selfservice: it looks the ConfigMap up only at krateo-system/selfservice-platform, as a constant in 6 lookups, and acmp will treat a rename as a breaking change. DECLARED EXPLICITLY AND CLOSED, not as a free map, on acmp's suggestion and for the reason this repository keeps rediscovering: a free map accepts `etcd-snapshot-clas` and silently does nothing. 22 named keys plus the per-plan budget pattern. KEY LIST PROVENANCE: read from selfservice's own docs/configuration.md platform tables, NOT from a chat message -- which found `pod-security-standard`, absent from the message. acmp then found `registry-pull-secret-key`, which the DOCS omitted and the chart reads at _helpers.tpl:120. So neither source alone was complete, and a contract test must read what the CHART reads: acmp is shipping chart/files/platform-keys.yaml, enforced by a helper that fails the render on an undeclared key, and this repo's gate will read THAT at the pinned version. A PER-TENANT PRECONDITION, from selfservice's docs: a tenant's childAdmin.password must be removed BEFORE parent-sso-enabled turns true, or that tenant's render fails until it is."
     }
   },
   "title": "Krateo PlatformOps Installer",
