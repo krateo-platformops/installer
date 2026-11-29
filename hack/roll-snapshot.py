@@ -27,6 +27,10 @@ WHAT IT CAPTURES, which is exactly what frontend asked for so their signatures b
                           different things -- see the capture comment), status.managed COUNT,
                           Ready status + reason, Synced,
                           uid (so a recreate is distinguishable from an update)
+    per CRD               creationTimestamp (the ONLY field that attributes a CRD to a roll), the
+                          served version names, status.storedVersions, and the
+                          krateo.io/composition-* labels -- never the schema. Added 2026-11-29
+                          because 0.3.731 created four cluster-scoped CRDs this tool did not see.
 
 The uid is mine, not theirs: without it "updated in place" and "deleted and recreated with the same
 name" look identical in every other field, and I have already made that mistake today in the
@@ -549,9 +553,74 @@ def provenance(ctx):
     }
 
 
+CRD_SENTINELS = ("_read_failed", "_unparseable")
+"""Keys a crds capture writes INSTEAD of rows when the one `get crd` could not be used.
+
+A CRD's name is `<plural>.<group>`, a DNS subdomain, which cannot begin with `_` -- so no real row
+can ever collide with a sentinel and the diff can filter them by that one character.
+"""
+
+
+def _crd_rows(raw):
+    """CRD name -> a SMALL, STABLE record, or a sentinel row when the list could not be read.
+
+    Pure, so the self-test drives it without a cluster -- the same reason `diff` is pure.
+
+    WHAT IS STORED AND WHY IT IS ONLY FOUR FIELDS. A live CRD is dominated by its openAPIV3Schema:
+    the 46 widget CRDs in frontend-crds 1.8.89 are 667,278 bytes of manifest, ~14.5 KB each, and a
+    served object adds managedFields on top. Storing them would make a snapshot an order of
+    magnitude larger than the cluster state it is meant to summarise and would diff as schema churn
+    on every bump, which is the shape of output a reader stops reading. So each row answers exactly
+    three questions a roll raises and nothing else:
+
+        did THIS roll create it      creationTimestamp  (see the label caveat below)
+        did its API surface move     servedVersions, storedVersions
+        who owns it now              the krateo.io/composition-* labels
+
+    THE LABEL IS NOT AN ATTRIBUTION. Measured on krateo-057 on 2026-11-29 after 0.3.731 moved
+    frontend-crd 1.8.97 -> 1.8.132: all 50 widgets.templates.krateo.io CRDs carry
+    `krateo.io/composition-installed-version: v1-8-132`, but 46 of them have
+    `creationTimestamp: 2026-08-24T15:53:50Z`. A version bump REWRITES that label on CRDs it did
+    not create, so the label means "currently owned by the composition at version X" and never
+    "created by version X". Anything attributing a CRD to a roll must use creationTimestamp -- and
+    the label is still stored, because a rewrite is a real event and the only question is what it
+    is evidence OF.
+
+    WHY servedVersions AND storedVersions. A served version set is the client-visible API surface,
+    so losing one breaks callers; `status.storedVersions` says whether the version just removed
+    still has objects written at it, which is what separates a safe prune from a lossy one. Both
+    are a handful of short strings.
+    """
+    if not raw:
+        # NOT silently empty, the same rule the RBAC capture follows: a failed read and a cluster
+        # with no CRDs are indistinguishable once the rows are gone, and "0 CRDs" would read as a
+        # measurement. Recorded as a gap so the diff can refuse rather than report quiet.
+        return {"_read_failed": {"readFailed": True}}
+    try:
+        items = json.loads(raw).get("items", [])
+    except ValueError:
+        return {"_unparseable": {"readFailed": True}}
+    rows = {}
+    for obj in items:
+        meta = obj.get("metadata") or {}
+        name = meta.get("name") or ""
+        if not name:
+            continue
+        spec = obj.get("spec") or {}
+        rows[name] = {
+            "creationTimestamp": meta.get("creationTimestamp"),
+            "servedVersions": sorted(v.get("name") for v in (spec.get("versions") or [])
+                                     if v.get("served") and v.get("name")),
+            "storedVersions": sorted((obj.get("status") or {}).get("storedVersions") or []),
+            "krateoLabels": dict((k, v) for k, v in (meta.get("labels") or {}).items()
+                                 if k.startswith("krateo.io/composition-")),
+        }
+    return rows
+
+
 def capture(ctx, secrets=()):
     snap = {"context": ctx, "releases": {}, "compositions": {},
-            "definitions": {}, "secrets": {}, "rbac": {},
+            "definitions": {}, "secrets": {}, "rbac": {}, "crds": {},
             # STAMPED FIRST, before any cluster read, so the time is the capture's START. A time
             # written afterwards would date a snapshot by when its slowest query returned, which on
             # a large cluster is minutes later and on a failed query is never.
@@ -564,7 +633,30 @@ def capture(ctx, secrets=()):
             "status": rel.get("status"),
         }
 
-    crds = json.loads(_run(["kubectl", "--context", ctx, "get", "crd", "-o", "json"]) or '{"items":[]}')["items"]
+    # ---- CRDs, 2026-11-29 ----------------------------------------------------------------------
+    # ADDED BECAUSE A -crds COMPONENT'S ENTIRE PURPOSE IS CLUSTER-SCOPED OBJECTS AND THIS TOOL
+    # RECORDED NONE OF THEM. Measured on krateo-057: tag 0.3.731 moved frontend-crd 1.8.97 ->
+    # 1.8.132 among 21 pins and CREATED FOUR CRDs that nothing in the roll measurement saw --
+    #
+    #     frontend-crds 1.8.97   46 distinct widgets.templates.krateo.io CRDs
+    #     frontend-crds 1.8.132  50   (4 added, 0 removed)
+    #     ADDED: segmenteds, splitters, timelines, trees  (.widgets.templates.krateo.io)
+    #     created on 057 at 2026-11-29T19:50:04Z, 108 s after helm start
+    #
+    # capture() wrote compositions, definitions, releases, secrets, rbac, provenance and context,
+    # so four new cluster-scoped kinds appeared inside the declared window and the before/after was
+    # BYTE-SILENT about them -- truthful about every object this tool knew, silent about the ones
+    # the bumped component exists to install. It was found only because another session counts CRDs
+    # in its own baselines, which is the same way the RBAC gap above was found: by someone else's
+    # instrument, not this one.
+    #
+    # ONE READ, SHARED. This is the SAME `get crd` the composition loop below already makes, kept
+    # as one call so the capture does not pay twice; the composition loop's own parse is unchanged
+    # on purpose.
+    _crd_raw = _run(["kubectl", "--context", ctx, "get", "crd", "-o", "json"])
+    snap["crds"] = _crd_rows(_crd_raw)
+
+    crds = json.loads(_crd_raw or '{"items":[]}')["items"]
     for c in crds:
         if c["spec"]["group"] != "composition.krateo.io":
             continue
@@ -1003,7 +1095,7 @@ def _rotate_ref(a, b, old_v, new_v):
 def diff(pre, post, expect_delta=None, matching=None):
     """Pure, so the self-test drives it without a cluster."""
     out = {"releases": {}, "compositions": {}, "definitions": {},
-           "secrets": {}, "rbac": {}, "problems": []}
+           "secrets": {}, "rbac": {}, "crds": {}, "problems": []}
 
     # BEFORE anything is compared. A provenance refusal is not one problem among many: it says the
     # rows below cannot be attributed, so reporting them next to it would invite reading them anyway.
@@ -1534,6 +1626,128 @@ def diff(pre, post, expect_delta=None, matching=None):
     # narrowed is NOT a problem: removing a permission is the safe direction, and reporting it as one
     # would train the reader to ignore this section during a deliberate tightening (core-provider#677
     # moves exactly one grant from a ClusterRole to a namespaced Role, which will narrow here).
+
+    # ---- CRDs, 2026-11-29 ----------------------------------------------------------------------
+    # SAME SHAPE AS RBAC ABOVE -- gone / new / changed over keyed rows, with the read-failure
+    # sentinels filtered out of the sets and reported as a refusal instead.
+    #
+    # WHICH ROWS ARE PROBLEMS, AND WHY NOT ALL OF THEM. A -crds bump ADDING kinds is the expected
+    # shape of the component: 0.3.731 added four widget CRDs and that is what frontend shipped. If
+    # a new CRD were a problem, this section would fire on every frontend bump for ever and teach
+    # the reader to skip it -- the same reason `narrowed` above and NEVER EVALUATED are reported
+    # rather than flagged. It is also NOT the RBAC case: a new ClusterRole is a new GRANT, an
+    # authority somebody can exercise, while a new CRD is a new KIND carrying no authority of its
+    # own. So NEW is a row and the following are problems:
+    #
+    #   GONE                    deleting a CRD cascades to every custom resource of that kind, so
+    #                           this is data loss, not churn, and a pin bump has no business doing
+    #                           it. Almost never expected.
+    #   served version REMOVED  the client-visible API surface shrank. Clients pinned to that
+    #                           version start failing, and storedVersions says whether objects were
+    #                           written at it. ADDING one is the both-served arm and is safe.
+    #   creationTimestamp MOVED the name is the same object to a reader and a DIFFERENT object to
+    #                           the API server: the CRD was deleted and recreated inside the
+    #                           window, with the cascade that implies.
+    #
+    # A LABEL REWRITE IS NOT A CREATION. 46 of the 50 widget CRDs on 057 moved to
+    # composition-installed-version v1-8-132 while keeping creationTimestamp 2026-08-24T15:53:50Z,
+    # so label-only rows are counted separately and deliberately quietly: they are the normal
+    # footprint of a composition version bump over CRDs that already existed.
+    pr, po = pre.get("crds"), post.get("crds")
+    absent = [label for label, v in (("pre", pr), ("post", po)) if not isinstance(v, dict)]
+    if absent:
+        # EVERY SNAPSHOT TAKEN BEFORE 2026-11-29 LACKS THIS KEY, so the missing-key case is the
+        # common one, not an edge. It is reported in the output and NOT as a problem when BOTH ends
+        # lack it: the pair is auditable for everything it did capture, the verdict it reached when
+        # it was taken still stands, and a problem line here would fire on every archived pair
+        # while being the one case nothing can be done about. What it must never do is read as
+        # quiet -- `"crds": {"notCaptured": ["pre", "post"]}` cannot be mistaken for "no CRD
+        # changed", which is the whole failure this section exists to remove.
+        #
+        # ONE END ONLY is different and IS a problem: every CRD on the captured end would otherwise
+        # read as created or deleted by the roll. In practice the provenance refusal catches it
+        # first, since the two ends must then have been written by different tool versions -- but
+        # this does not depend on that, because a hand-assembled or truncated snapshot reaches here
+        # with matching provenance and no rows.
+        out["crds"]["notCaptured"] = absent
+        if len(absent) == 1:
+            out["problems"].append(
+                "CRDS CAPTURED ON ONE END ONLY (%s has no `crds` key): this diff says NOTHING "
+                "about CustomResourceDefinitions, and comparing the ends would report every CRD on "
+                "the captured side as created or deleted by the roll." % absent[0])
+    elif sorted(k for k in set(pr) | set(po) if k.startswith("_")):
+        # A READ FAILURE IS NOT AN EMPTY CLUSTER. Without this, a `get crd` that failed on one end
+        # reports no CRD change at all -- and a -crds pin bump would read as having installed
+        # nothing, which is the most reassuring thing a broken capture can say.
+        #
+        # AND THE COMPARISON IS SUPPRESSED, which is where this deliberately departs from the RBAC
+        # block above. RBAC filters the sentinel keys out of its sets but still takes the set
+        # difference, so a failed `get clusterroles` on the pre end reports the post end's ENTIRE
+        # ClusterRole population as NEW. That is exactly the empty-set reading the sentinel exists
+        # to prevent, with the true line buried under hundreds of fabricated ones. A blind end
+        # supports no row here: the refusal is the whole output. It is also why the comparison
+        # below needs no sentinel filter -- it is unreachable while one is present.
+        blind = sorted(k for k in set(pr) | set(po) if k.startswith("_"))
+        out["crds"]["blind"] = blind
+        out["problems"].append(
+            "CRDS NOT READ on one or both ends (%s): this diff says NOTHING about "
+            "CustomResourceDefinitions. A failed list and an unchanged cluster are "
+            "indistinguishable once the rows are gone, so nothing is reported as new, gone or "
+            "changed -- a set difference against a failed read would name the sighted end's whole "
+            "CRD population as created or deleted by this roll."
+            % json.dumps(blind, sort_keys=True))
+    else:
+        out["crds"]["gone"] = sorted(set(pr) - set(po))
+        out["crds"]["new"] = sorted(set(po) - set(pr))
+        changed, relabelled_only = {}, 0
+        served_lost, recreated = {}, {}
+        for k in sorted(set(pr) & set(po)):
+            a, b = pr[k] or {}, po[k] or {}
+            row = {}
+            sa, sb = set(a.get("servedVersions") or []), set(b.get("servedVersions") or [])
+            if sa != sb:
+                row["servedVersionsAdded"] = sorted(sb - sa)
+                row["servedVersionsRemoved"] = sorted(sa - sb)
+                if sa - sb:
+                    served_lost[k] = {"removed": sorted(sa - sb),
+                                      "stillStored": sorted(set(b.get("storedVersions") or [])
+                                                            & (sa - sb))}
+            ta, tb = set(a.get("storedVersions") or []), set(b.get("storedVersions") or [])
+            if ta != tb:
+                row["storedVersions"] = [sorted(ta), sorted(tb)]
+            if a.get("creationTimestamp") != b.get("creationTimestamp"):
+                row["creationTimestamp"] = [a.get("creationTimestamp"), b.get("creationTimestamp")]
+                recreated[k] = [a.get("creationTimestamp"), b.get("creationTimestamp")]
+            if (a.get("krateoLabels") or {}) != (b.get("krateoLabels") or {}):
+                row["krateoLabels"] = [a.get("krateoLabels") or {}, b.get("krateoLabels") or {}]
+            if row:
+                changed[k] = row
+                if list(row) == ["krateoLabels"]:
+                    relabelled_only += 1
+        out["crds"]["changed"] = changed
+        # THE DENOMINATOR GOES IN THE OUTPUT, as it does for child_synced: "no CRD changed" and
+        # "no CRD was examined" are different claims and this is the only place that tells them
+        # apart. `relabelledOnly` names the composition-version rewrite population explicitly so
+        # its size is read as ownership churn rather than as 46 modified kinds.
+        out["crds"]["examined"] = len(set(pr) & set(po))
+        out["crds"]["relabelledOnly"] = relabelled_only
+        if out["crds"]["gone"]:
+            out["problems"].append(
+                "CRD(S) GONE: %s -- deleting a CustomResourceDefinition deletes every custom "
+                "resource of that kind, so this is data loss and not churn."
+                % json.dumps(out["crds"]["gone"], sort_keys=True))
+        if served_lost:
+            out["problems"].append(
+                "CRD SERVED VERSION(S) REMOVED on %d CRD(s): %s -- the client-visible API surface "
+                "shrank. `stillStored` lists removed versions still in status.storedVersions, "
+                "where objects were written at a version the server no longer serves."
+                % (len(served_lost), json.dumps(served_lost, sort_keys=True)))
+        if recreated:
+            out["problems"].append(
+                "CRD(S) RECREATED inside the window on %d CRD(s): %s -- same name, a different "
+                "creationTimestamp, so the object was deleted and recreated and every custom "
+                "resource of that kind went with it."
+                % (len(recreated), json.dumps(recreated, sort_keys=True)))
 
     return out
 
@@ -2272,6 +2486,136 @@ def _self_test():
         bad_ver += 0 if ok else 1
         print("  %-4s rbac-version: %s" % ("ok" if ok else "FAIL", label))
 
+    # crd_unit, 2026-11-29. THE SECTION EXISTS BECAUSE ITS ABSENCE LET A VERDICT STAND ACROSS FOUR
+    # NEW CLUSTER-SCOPED KINDS, so the cases must fail when the comparison is removed -- not merely
+    # pass while it is there. The shapes under test are 0.3.731's real change (frontend-crd 1.8.97
+    # -> 1.8.132 adding segmenteds/splitters/timelines/trees) and its real label rewrite (46 CRDs
+    # relabelled to v1-8-132 with an August creationTimestamp).
+    #
+    # THE ROW BUILDER IS TESTED DIRECTLY, not only through diff(). A read failure that produced an
+    # empty dict would make every case below pass and the tool blind, so `_crd_rows("")` and
+    # `_crd_rows("{oops")` are asserted to return sentinels rather than no rows.
+    def _crd(name="timelines.widgets.templates.krateo.io", created="2026-08-24T15:53:50Z",
+             served=("v1beta1",), stored=("v1beta1",), ver="v1-8-97"):
+        return {name: {"creationTimestamp": created,
+                       "servedVersions": sorted(served),
+                       "storedVersions": sorted(stored),
+                       "krateoLabels": {"krateo.io/composition-installed-version": ver}}}
+
+    _T = "timelines.widgets.templates.krateo.io"
+    _TR = "trees.widgets.templates.krateo.io"
+
+    def _csnap(crds, when="2026-11-25T10:00:00Z"):
+        d = {"releases": {}, "compositions": {}, "definitions": {}, "secrets": {}, "rbac": {},
+             "crds": crds, "provenance": _prov(when)}
+        if crds is None:
+            del d["crds"]
+        return d
+
+    def _csnap2(crds):
+        return _csnap(crds, "2026-11-25T11:00:00Z")
+
+    _CRD_LIVE = json.dumps({"items": [{
+        "metadata": {"name": _T, "creationTimestamp": "2026-11-29T19:50:04Z", "resourceVersion": "9",
+                     "labels": {"krateo.io/composition-installed-version": "v1-8-132",
+                                "app.kubernetes.io/managed-by": "Helm"}},
+        "spec": {"group": "widgets.templates.krateo.io", "scope": "Namespaced",
+                 "names": {"plural": "timelines", "kind": "Timeline"},
+                 "versions": [{"name": "v1beta1", "served": True, "storage": True,
+                               "schema": {"openAPIV3Schema": {"type": "object",
+                                                              "properties": {"spec": {"type": "object"}}}}},
+                              {"name": "v1alpha1", "served": False, "storage": False,
+                               "schema": {"openAPIV3Schema": {"type": "object"}}}]},
+        "status": {"storedVersions": ["v1beta1"]}}]})
+
+    def _rows_live():
+        return _crd_rows(_CRD_LIVE)
+
+    crd_unit = [
+        # 0.3.731's REAL change. NEW is a row and NOT a problem, which is the judgement call this
+        # section makes: a -crds bump adding kinds is the component doing its job.
+        ("0.3.731's REAL change: four widget CRDs appear -> reported NEW, deliberately NOT a problem",
+         lambda: (lambda g: g["crds"]["new"] == sorted([_T, _TR])
+                  and not any(t in " ".join(g["problems"]) for t in ("CRD(S) GONE", "RECREATED",
+                                                                     "SERVED VERSION")))(
+             diff(_csnap({}), _csnap2(dict(_crd(_T, ver="v1-8-132"), **_crd(_TR, ver="v1-8-132")))))),
+        ("FALSIFIER: an IDENTICAL pair reports no new/gone/changed, so the cases here are not vacuous",
+         lambda: (lambda g: not g["crds"]["new"] and not g["crds"]["gone"]
+                  and not g["crds"]["changed"] and g["crds"]["examined"] == 1
+                  and not g["problems"])(diff(_csnap(_crd()), _csnap2(_crd())))),
+        ("a CRD that DISAPPEARS is GONE and a problem: the cascade takes every CR of that kind",
+         lambda: (lambda g: g["crds"]["gone"] == [_T] and "CRD(S) GONE" in " ".join(g["problems"]))(
+             diff(_csnap(_crd()), _csnap2({})))),
+        ("a SERVED VERSION ADDED is CHANGED and NOT a problem -- both-served is the safe arm",
+         lambda: (lambda g: g["crds"]["changed"][_T]["servedVersionsAdded"] == ["v1beta2"]
+                  and "SERVED VERSION" not in " ".join(g["problems"]))(
+             diff(_csnap(_crd()), _csnap2(_crd(served=("v1beta1", "v1beta2")))))),
+        ("a SERVED VERSION REMOVED is CHANGED and a problem, naming it as still stored",
+         lambda: (lambda g: g["crds"]["changed"][_T]["servedVersionsRemoved"] == ["v1beta1"]
+                  and "SERVED VERSION(S) REMOVED" in " ".join(g["problems"])
+                  and '"stillStored": ["v1beta1"]' in " ".join(g["problems"]))(
+             diff(_csnap(_crd(served=("v1beta1", "v1beta2"))),
+                  _csnap2(_crd(served=("v1beta2",), stored=("v1beta1", "v1beta2")))))),
+        # THE MEASURED LABEL CAVEAT. 46 of 50 widget CRDs moved to v1-8-132 keeping their August
+        # creationTimestamp, so this row must be counted as a relabel and NOT as a creation.
+        ("a LABEL-ONLY rewrite is CHANGED, counted relabelledOnly, and NOT a creation or a problem",
+         lambda: (lambda g: list(g["crds"]["changed"][_T]) == ["krateoLabels"]
+                  and g["crds"]["relabelledOnly"] == 1 and not g["crds"]["new"]
+                  and not g["problems"])(
+             diff(_csnap(_crd(ver="v1-8-97")), _csnap2(_crd(ver="v1-8-132"))))),
+        ("a MOVED creationTimestamp under the SAME name is RECREATED and a problem",
+         lambda: (lambda g: _T in g["crds"]["changed"]
+                  and "CRD(S) RECREATED" in " ".join(g["problems"])
+                  and g["crds"]["relabelledOnly"] == 0)(
+             diff(_csnap(_crd()), _csnap2(_crd(created="2026-11-29T19:50:04Z"))))),
+        # THE MOST IMPORTANT PROPERTY IN THIS SECTION: a failed read must not read as "no CRDs".
+        ("A FAILED CRD READ must say the diff is silent about CRDs, not report quiet",
+         lambda: (lambda g: "CRDS NOT READ" in " ".join(g["problems"]))(
+             diff(_csnap({"_read_failed": {"readFailed": True}}), _csnap2(_crd())))),
+        # THIS CASE FAILED WHEN FIRST WRITTEN, which is why the blind arm suppresses the sets. The
+        # first implementation copied RBAC's shape -- filter the sentinels, still take the set
+        # difference -- and reported the sighted end's CRD as NEW, i.e. attributed it to the roll
+        # on the strength of a read that never happened.
+        ("a failed read must NOT report the other end's CRDs as new, gone or changed",
+         lambda: (lambda g: not g["crds"].get("new") and not g["crds"].get("gone")
+                  and not g["crds"].get("changed") and g["crds"]["blind"] == ["_read_failed"])(
+             diff(_csnap({"_read_failed": {"readFailed": True}}), _csnap2(_crd())))),
+        ("an UNPARSEABLE CRD list is equally loud, on either end",
+         lambda: (lambda g: "CRDS NOT READ" in " ".join(g["problems"]))(
+             diff(_csnap(_crd()), _csnap2({"_unparseable": {"readFailed": True}})))),
+        # BACKWARD COMPATIBILITY. Every snapshot written before 2026-11-29 lacks the key.
+        ("BOTH ends missing the `crds` key diff CLEANLY: notCaptured is stated, no problem is added",
+         lambda: (lambda g: g["crds"] == {"notCaptured": ["pre", "post"]} and not g["problems"])(
+             diff(_csnap(None), _csnap2(None)))),
+        ("ONE end missing the key IS a problem: every CRD on the other end would read as a change",
+         lambda: (lambda g: g["crds"]["notCaptured"] == ["pre"]
+                  and "CRDS CAPTURED ON ONE END ONLY" in " ".join(g["problems"])
+                  and not g["crds"].get("new"))(diff(_csnap(None), _csnap2(_crd())))),
+        # THE ROW BUILDER ITSELF.
+        ("_crd_rows('') returns the _read_failed sentinel, NOT an empty set of CRDs",
+         lambda: _crd_rows("") == {"_read_failed": {"readFailed": True}}),
+        ("_crd_rows on unparseable bytes returns the _unparseable sentinel, NOT an empty set",
+         lambda: _crd_rows("{oops") == {"_unparseable": {"readFailed": True}}),
+        ("a real CRD object yields EXACTLY the four stored fields and no schema bytes",
+         lambda: sorted(_rows_live()[_T]) == ["creationTimestamp", "krateoLabels",
+                                              "servedVersions", "storedVersions"]
+                 and "openAPIV3Schema" not in json.dumps(_rows_live())
+                 and len(json.dumps(_rows_live()[_T])) < 300),
+        ("servedVersions EXCLUDES an unserved version, and non-krateo labels are not stored",
+         lambda: _rows_live()[_T]["servedVersions"] == ["v1beta1"]
+                 and _rows_live()[_T]["storedVersions"] == ["v1beta1"]
+                 and _rows_live()[_T]["krateoLabels"] == {
+                     "krateo.io/composition-installed-version": "v1-8-132"}),
+    ]
+    bad_crd = 0
+    for label, fn in crd_unit:
+        try:
+            ok = bool(fn())
+        except Exception as e:
+            ok, label = False, "%s  [raised %r]" % (label, e)
+        bad_crd += 0 if ok else 1
+        print("  %-4s crds: %s" % ("ok" if ok else "FAIL", label))
+
     prov_unit = [
         ("a well-formed pair is NOT refused -- so the refusals below are not unconditional",
          _ok_pre, _with(_pvx("2026-11-25T11:00:00Z")), False),
@@ -2511,9 +2855,9 @@ def _self_test():
     # accumulators in one place is what stops a fourth: a tally that disagrees with its own exit
     # code is a gate that reports success while failing, which is worse than no gate.
     _ACCUMULATORS = (bad, bad_unit, bad_ne, bad_cf, bad_cv, bad_cdr, bad_mv, bad_dk, bad_co,
-                     bad_prov, bad_rbac, bad_ver)
+                     bad_prov, bad_rbac, bad_ver, bad_crd)
     print("self-test: %d case(s), %d failure(s)"
-          % (len(cases) + len(cov_unit) + len(ne_unit) + len(cf_unit) + len(cv_unit) + len(cdr_unit) + len(mv_unit) + len(dk_unit) + len(co_unit) + len(prov_unit) + len(rbac_unit) + len(ver_unit),
+          % (len(cases) + len(cov_unit) + len(ne_unit) + len(cf_unit) + len(cv_unit) + len(cdr_unit) + len(mv_unit) + len(dk_unit) + len(co_unit) + len(prov_unit) + len(rbac_unit) + len(ver_unit) + len(crd_unit),
              sum(_ACCUMULATORS)))
     return 1 if any(_ACCUMULATORS) else 0
 
@@ -2543,6 +2887,17 @@ def main():
         print("captured %d release(s), %d composition(s), %d definition(s), %d secret(s) -> %s"
               % (len(snap["releases"]), len(snap["compositions"]),
                  len(snap["definitions"]), len(snap["secrets"]), a.out))
+        # ON ITS OWN LINE, and printed whether or not it is zero. A capture whose `get crd` failed
+        # writes a sentinel instead of rows, and the one thing it must not do is look like a
+        # cluster with no CRDs -- so the sentinel is named here, not left for the diff to find.
+        _crd = snap.get("crds") or {}
+        _crd_blind = sorted(k for k in _crd if k in CRD_SENTINELS)
+        if _crd_blind:
+            print("CRDS NOT READ (%s): this snapshot says NOTHING about CustomResourceDefinitions. "
+                  "Do not read a later diff's silence about them as no change."
+                  % ", ".join(_crd_blind))
+        else:
+            print("crds: %d CustomResourceDefinition(s) captured" % len(_crd))
         # Definitions join the emptiness refusal: a snapshot with no CDs cannot bound the
         # bump window, and reporting it as a baseline is how a check that never ran looks
         # exactly like one that passed.
