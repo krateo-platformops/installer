@@ -193,7 +193,7 @@ def _provenance_fixtures():
     # three checks of which two PASS at the commit that actually cut 0.1.6. A confident verdict
     # from the wrong evidence is worse than no verdict, which is why this is asserted structurally
     # rather than left to review.
-    i_cv = src.find("cv_sha = tag_sha(slug, version)")
+    i_cv = src.find("cv_tag, cv_sha, cv_prefixed = resolve_chart_tag(slug, chart, version)")
     i_av = src.find("av_sha = tag_sha(slug, app)")
     cv_first = i_cv >= 0 and i_av >= 0 and i_cv < i_av
     if not cv_first:
@@ -202,6 +202,117 @@ def _provenance_fixtures():
           f"{'chart version tried BEFORE appVersion':<48} -> "
           f"{'chart version first' if cv_first else 'appVersion WOULD WIN — resolves a real but WRONG commit'}")
     return failures, len(PROV_CASES) + 2
+
+
+# MULTI-CHART TAG RESOLUTION. otel-collector-tailsampling 0.1.20 resolved the BARE tag `0.1.20` in
+# krateo-platformops/observability -- commit 8acd78be, an old krateo-observability release at which
+# charts/otel-collector-tailsampling does not exist -- and the gate reported a true statement about
+# that commit as a finding about the release. The prefixed tag `<chart>-<version>` is 86a4b1db.
+# Offline: tag lookup and file reads are injected, so nothing here touches the network.
+_OBS = "krateo-platformops/observability"
+_MC_TAGS = {
+    "0.1.20": "8acd78be",                                  # the unrelated bare tag
+    "otel-collector-tailsampling-0.1.20": "86a4b1db",      # the real chart release
+    "0.1.5": "bare5555",                                   # bare only
+    "frontend-crds-1.2.3": "fcrd1234",
+}
+
+
+def _chart_yaml(name, version):
+    return f"apiVersion: v2\nname: {name}\nversion: {version}\n"
+
+
+def _multichart_fixtures():
+    """(failures, count). Prefixed-tag preference, then the commit assertion in both directions."""
+    failures = []
+    n = 0
+
+    def check(label, ok, detail=""):
+        nonlocal n
+        n += 1
+        if not ok:
+            failures.append(label)
+        print(f"  {'ok  ' if ok else 'FAIL'} {label:<62} {detail}")
+
+    look = lambda slug, tag: _MC_TAGS.get(tag)
+    check("prefixed tag beats a colliding bare tag",
+          pc.resolve_chart_tag(_OBS, "otel-collector-tailsampling", "0.1.20", look)
+          == ("otel-collector-tailsampling-0.1.20", "86a4b1db", True))
+    check("bare tag is the fallback when no prefixed tag exists",
+          pc.resolve_chart_tag(_OBS, "krateo-slo-rollup", "0.1.5", look) == ("0.1.5", "bare5555", False))
+    check("`chart` (registry name) is used, not the component name",
+          pc.resolve_chart_tag(_OBS, "frontend-crds", "1.2.3", look)
+          == ("frontend-crds-1.2.3", "fcrd1234", True))
+    check("neither tag exists -> unresolved",
+          pc.resolve_chart_tag(_OBS, "nope", "9.9.9", look) == (None, None, False))
+
+    chart, ver = "otel-collector-tailsampling", "0.1.20"
+    siblings = {f"charts/{n}/Chart.yaml": _chart_yaml(n, "0.1.1")
+                for n in ("krateo-observability", "otel-collector-daemonset")}
+    old_files = dict(siblings)                                   # 8acd78be: no tailsampling
+    new_files = dict(siblings)
+    new_files[f"charts/{chart}/Chart.yaml"] = _chart_yaml(chart, ver)   # 86a4b1db
+
+    def asserted(c, v, pref, files, truncated=False, extra_paths=()):
+        reader = lambda path: files.get(path)
+        return pc.assert_chart_at(c, v, pref, sorted(files) + list(extra_paths), truncated, reader)
+
+    ok, why = asserted(chart, ver, False, old_files)
+    check("OLD resolution (bare tag, chart ABSENT, multi-chart repo) is REFUSED", not ok, why[:60])
+    ok, why = asserted(chart, ver, True, old_files)
+    check("prefixed tag whose commit lacks the chart is REFUSED", not ok, why[:60])
+    ok, why = asserted(chart, ver, True, new_files)
+    check("correct commit (name and version match) is ACCEPTED", ok, why)
+    bad = dict(new_files); bad[f"charts/{chart}/Chart.yaml"] = _chart_yaml(chart, "0.1.19")
+    ok, why = asserted(chart, ver, True, bad)
+    check("right dir, committed WRONG version is REFUSED", not ok, why[:60])
+    bad[f"charts/{chart}/Chart.yaml"] = _chart_yaml("other-chart", ver)
+    ok, why = asserted(chart, ver, True, bad)
+    check("right dir, but Chart.yaml names ANOTHER chart is REFUSED", not ok, why[:60])
+    ok, why = asserted(chart, ver, True, old_files, extra_paths=[f"charts/{chart}/Chart.yaml"])
+    check("Chart.yaml in the tree but unreadable is REFUSED, not passed", not ok, why[:60])
+    ok, why = asserted(chart, ver, False, {}, truncated=True)
+    check("a TRUNCATED tree cannot prove absence -> REFUSED", not ok, why[:60])
+    ok, why = asserted("clickhouse-mcp-server", "0.1.17", False,
+                       {"charts/clickhouse-mcp-server/Chart.yaml": _chart_yaml("clickhouse-mcp-server", "CHART_VERSION")})
+    check("placeholder version under charts/<chart>/ -> ACCEPTED, says so",
+          ok and "placeholder" in why, why[:60])
+    ok, why = asserted("kagent-crds", "0.1.6", False,
+                       {"charts/kagent-crds/Chart.yaml": _chart_yaml("kagent-crds", "0.1.3")})
+    check("bare tag at a commit whose chart is a DIFFERENT committed version -> REFUSED", not ok, why[:60])
+
+    # Layouts other than charts/<chart>/ -- each measured in a real source repo. None may be refused.
+    ok, why = asserted("nightly-review", "0.2.10", False,
+                       {"helm/nightly-review/Chart.yaml": _chart_yaml("nightly-review", "CHART_VERSION"),
+                        "helm/nightly-review-crds/Chart.yaml": _chart_yaml("nightly-review-crds", "CHART_VERSION")})
+    check("single-chart repo, helm/<chart>/, bare tag (nightly-review) -> ACCEPTED", ok, why[:60])
+    ok, why = asserted("nightly-review", "0.2.10", False,
+                       {"helm/nightly-review/Chart.yaml": _chart_yaml("nightly-review", "0.2.9")})
+    check("single-chart repo, committed DIFFERENT semver -> REFUSED", not ok, why[:60])
+    ok, why = asserted("solo", "1.0.0", False, {"Chart.yaml": _chart_yaml("solo", "1.0.0")})
+    check("single-chart repo, chart at the root -> ACCEPTED", ok, why)
+    ok, why = asserted("krateo-gcp-configconnector", "0.1.5", True,
+                       {"operator/krateo-gcp-configconnector/Chart.yaml":
+                        _chart_yaml("krateo-gcp-configconnector", "0.1.5")})
+    check("prefixed tag, chart at operator/<chart>/ (krateo-gcp-blueprint) -> ACCEPTED", ok, why[:60])
+    ok, why = asserted("openstack-capabilities", "0.3.48", False,
+                       {"blueprints/openstack/capabilities/Chart.yaml":
+                        _chart_yaml("openstack-capabilities", "0.3.48"),
+                        "charts/helm-toolkit/Chart.yaml": _chart_yaml("helm-toolkit", "0.2.0")})
+    check("chart is `<group>-<dir>` at <group>/<dir>/ (krateo-openstack-blueprint) -> ACCEPTED", ok, why[:60])
+    catalogue = {f"blueprints/svc{i}/chart/Chart.yaml": _chart_yaml(f"svc{i}", "1.0.0") for i in range(20)}
+    ok, why = asserted("nowhere", "1.0.0", False, catalogue)
+    check("catalogue repo, bare tag, nothing named -> ACCEPTED but says NOT ASSERTED",
+          ok and "NOT ASSERTED" in why, why[:60])
+    ok, why = asserted("nowhere", "1.0.0", True, catalogue)
+    check("catalogue repo, PREFIXED tag, nothing named -> REFUSED", not ok, why[:60])
+
+    # The wiring is asserted structurally too: a function nobody calls detects nothing.
+    src = (ROOT / ".github" / "scripts" / "check-pin-ci.py").read_text()
+    i_ver = src.find("verify_chart_commit(slug, cv_sha, chart, version, cv_prefixed)")
+    i_ci = src.find("verdict, detail = ci_at(slug, sha, chart)")
+    check("assertion runs BEFORE ci_at on a tag-resolved commit", 0 <= i_ver < i_ci)
+    return failures, n
 
 
 # BASE-READABILITY CASES. changed_pins() used to `continue` past a failed `git show`, so an
@@ -352,13 +463,17 @@ def main():
     prov_failures, prov_n = _provenance_fixtures()
     failures.extend(prov_failures)
     print()
+    mc_failures, mc_n = _multichart_fixtures()
+    failures.extend(mc_failures)
+    print()
     base_failures, base_n = _base_cases()
     failures.extend(base_failures)
     if failures:
         print(f"::error::{len(failures)} fixture(s) failed: {', '.join(failures)}")
         return 1
     print(f"check-pin-ci-fixtures: OK — {len(CASES)} Makefile cases + {prov_n} provenance "
-          f"cases + {base_n} base-readability cases, both directions, no network")
+          f"cases + {mc_n} multi-chart-tag cases + {base_n} base-readability cases, both directions, "
+          f"no network")
     return 0
 
 
