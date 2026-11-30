@@ -49,8 +49,13 @@ import sys
 import yaml
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
+# This tool lives in hack/ (operator tools) but imports the GATE from .github/scripts/
+# (CI gates). gate-trigger-paths refuses a script in .github/scripts/ that no workflow
+# runs -- "a gate nothing runs is not a gate" -- and this is an operator tool for a
+# values-only roll, not a PR gate. So it sits here and reaches across by repo root.
+_GATES = os.path.join(os.path.dirname(_HERE), ".github", "scripts")
 _spec = importlib.util.spec_from_file_location(
-    "check_chart_requires_floors", os.path.join(_HERE, "check-chart-requires-floors.py"))
+    "check_chart_requires_floors", os.path.join(_GATES, "check-chart-requires-floors.py"))
 gate = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(gate)  # main() is guarded by __name__, so importing runs nothing
 
