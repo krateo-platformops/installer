@@ -1,3 +1,11 @@
+---
+type: Runbook
+title: Demo parity plan — moving the parent from installer 0.3.711
+description: Ordering, restarts and risks for bringing krateo-demo's parent from installer 0.3.711 (core-provider 2.13.130) to a current tag — 52 component versions — with a staged recommendation and the two prerequisites that were measured rather than assumed.
+tags: [runbook, demo, parity, upgrade, installer, ordering]
+timestamp: 2026-11-30T00:00:00Z
+---
+
 # Demo parity plan — for Diego's decision, 2026-12-01 after the take
 
 **Status:** draft for decision. Nothing in here has been executed. Every number is measured, and
