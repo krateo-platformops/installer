@@ -259,6 +259,37 @@ def pin_charts():
     return {c["name"]: (c.get("chart") or c["name"]) for c in (comps or [])}
 
 
+def select_scope(pins, deps, changed_p, changed_d):
+    """(scope, origin): what this run checks, and which file each member is declared in.
+
+    A pull request checks only the pins and dependencies it CHANGES against its merge base. When
+    either changed-set is None (not a PR, or a base file unreadable) it checks everything.
+    Pure, so the self-test can pin the changed-only behaviour without git.
+    """
+    if changed_p is None or changed_d is None:
+        scope = dict(pins)
+        scope.update(deps)
+        origin = {n: str(PINS) for n in pins}
+        origin.update({n: str(CHART) for n in deps})
+        return scope, origin
+    scope = dict(changed_p)
+    scope.update(changed_d)
+    origin = {n: str(PINS) for n in changed_p}
+    origin.update({n: str(CHART) for n in changed_d})
+    return scope, origin
+
+
+def failure_lines(bad, origin):
+    """The refusal text for each retracted pin, one string per printed line."""
+    out = []
+    for name, chart, ver, hit, repo in bad:
+        out.append("  FAIL  %s points chart %s at %s, RETRACTED by its publisher %s "
+                   "(this repo declares it in %s)" % (name, chart, ver, repo, origin.get(name, PINS)))
+        out.append("          use instead: %s" % (hit.get("use") or "<not stated>"))
+        out.append("          reason: %s" % (hit.get("reason") or "<not stated>"))
+    return out
+
+
 def main() -> int:
     if not PINS.is_file():
         print("::error::%s not found -- run from the repo root" % PINS)
@@ -332,29 +363,19 @@ def main() -> int:
         return 1
 
     cp, cd = changed_pins(), changed_deps()
+    scope, origin = select_scope(pins, deps, cp, cd)
     if cp is None or cd is None:
-        scope = dict(pins)
-        scope.update(deps)
-        origin = {n: str(PINS) for n in pins}
-        origin.update({n: str(CHART) for n in deps})
         print("  scope: EVERY pin and Chart.yaml dependency (%d + %d) -- not a pull request, or "
               "a base file could not be read" % (len(pins), len(deps)))
     else:
-        scope = dict(cp)
-        scope.update(cd)
-        origin = {n: str(PINS) for n in cp}
-        origin.update({n: str(CHART) for n in cd})
         print("  scope: %d changed by this PR -- %d pin(s), %d Chart.yaml dependency(ies)%s"
               % (len(scope), len(cp), len(cd),
                  (" -- " + ", ".join(sorted(scope))) if scope else ""))
 
     bad = evaluate(scope, charts, index)
 
-    for name, chart, ver, hit, repo in bad:
-        print("  FAIL  %s points chart %s at %s, RETRACTED by its publisher %s "
-              "(this repo declares it in %s)" % (name, chart, ver, repo, origin.get(name, PINS)))
-        print("          use instead: %s" % (hit.get("use") or "<not stated>"))
-        print("          reason: %s" % (hit.get("reason") or "<not stated>"))
+    for line in failure_lines(bad, origin):
+        print(line)
 
     if bad:
         print("::error::retracted-versions: a pin points at a version its own repo has "
@@ -511,8 +532,115 @@ def self_test():
         if not good:
             ok = False
 
+    # 10. The REFUSAL, end to end through the gate's own functions. Everything above proves the
+    #     matcher can match; nothing above shows what a refused pin looks like, or that the
+    #     changed-only scope and the unlisted-publisher hole are what they are documented to be.
+    #     Synthetic data shaped like oasgen's real list (1.0.1 retracted, use: 1.0.0).
+    ok = _refusal_cases(charts) and ok
+
     print("\nself-test: %s" % ("PASS" if ok else "FAIL"))
     return ok
+
+
+def _refusal_cases(real_charts):
+    """Cases asserted both ways. Calls index_entries, evaluate, select_scope and failure_lines --
+    the same functions main() calls -- on in-memory data. No network, no git, no files read
+    except through pin_charts() for the real component->chart map."""
+    res = {"cases": 0, "fals": 0, "fail": 0}
+
+    def check(label, cond, falsifier=False):
+        res["cases"] += 1
+        res["fals"] += 1 if falsifier else 0
+        if not cond:
+            res["fail"] += 1
+        print("%s  %s%s" % ("ok  " if cond else "FAIL", "[falsifier] " if falsifier else "", label))
+
+    repo = "krateo-platformops/oasgen-provider"
+    owns = {"oasgen-provider", "oasgen-provider-crds", "controller-render-service"}
+    entry = {"version": "1.0.1", "charts": sorted(owns), "use": "1.0.0",
+             "reason": "synthetic: shaped like oasgen's real entry"}
+    idx_all, errs = index_entries([entry], repo, owns)
+    check("synthetic oasgen list indexes without error: %d error(s)" % len(errs), not errs)
+    cmap = {n: real_charts.get(n, n) for n in ("oasgen-provider", "oasgen-provider-crd")}
+    cmap["controller-render-service"] = "controller-render-service"
+
+    # 1 + 2. refused at the retracted version, accepted at a sibling version of the same chart.
+    bad = evaluate({"oasgen-provider": "1.0.1"}, cmap, idx_all)
+    lines = failure_lines(bad, {"oasgen-provider": str(PINS)})
+    txt = "\n".join(lines)
+    check("1. pin at a retracted version is REFUSED: %d hit(s)" % len(bad), len(bad) == 1)
+    check("1. message names component, version, replacement: %r" % lines[:2],
+          bool(bad) and "oasgen-provider" in txt and "1.0.1" in txt
+          and "use instead: 1.0.0" in txt and repo in txt)
+    print("      refusal as printed by the gate:")
+    for ln in lines:
+        print("      | " + ln)
+    check("2. same chart at a NON-retracted version is ACCEPTED: %d hit(s)"
+          % len(evaluate({"oasgen-provider": "1.0.0"}, cmap, idx_all)),
+          not evaluate({"oasgen-provider": "1.0.0"}, cmap, idx_all), falsifier=True)
+
+    # 3. component name differs from chart name: matching is on the CHART.
+    comp, chart = "oasgen-provider-crd", cmap["oasgen-provider-crd"]
+    check("3. component %s resolves to chart %s (differs from its name)" % (comp, chart),
+          chart != comp)
+    hit = evaluate({comp: "1.0.1"}, cmap, idx_all)
+    check("3. component named differently is REFUSED via its chart: %d hit(s)" % len(hit),
+          len(hit) == 1 and hit[0][1] == chart)
+    by_comp, _ = index_entries([{"version": "1.0.1", "charts": [comp], "use": "1.0.0"}], repo,
+                               owns | {comp})
+    check("3. an entry naming the COMPONENT retracts nothing: %d hit(s)"
+          % len(evaluate({comp: "1.0.1"}, cmap, by_comp)),
+          not evaluate({comp: "1.0.1"}, cmap, by_comp), falsifier=True)
+
+    # 4. an entry listing only SOME charts retracts only those (frontend 1.8.24 shape).
+    part, _ = index_entries([{"version": "1.8.24", "charts": ["frontend-crds"], "use": "1.8.26"}],
+                            "krateo-platformops/frontend", {"frontend", "frontend-crds"})
+    fcmap = {"frontend": "frontend", "frontend-crd": "frontend-crds"}
+    check("4. listed chart retracted: %d hit(s)"
+          % len(evaluate({"frontend-crd": "1.8.24"}, fcmap, part)),
+          len(evaluate({"frontend-crd": "1.8.24"}, fcmap, part)) == 1)
+    check("4. UNlisted sibling chart at the same version NOT retracted: %d hit(s)"
+          % len(evaluate({"frontend": "1.8.24"}, fcmap, part)),
+          not evaluate({"frontend": "1.8.24"}, fcmap, part), falsifier=True)
+
+    # 5. only CHANGED pins are checked; an unchanged pin at a retracted version is not refused.
+    pins5, deps5 = {"oasgen-provider": "1.0.1", "other": "2.0.0"}, {}
+    sc_pr, org = select_scope(pins5, deps5, {"other": "2.0.0"}, {})
+    check("5. PR scope holds only the changed pin: %s" % sorted(sc_pr), sorted(sc_pr) == ["other"])
+    check("5. unchanged pin at a retracted version is NOT refused (documented behaviour): %d hit(s)"
+          % len(evaluate(sc_pr, cmap, idx_all)), not evaluate(sc_pr, cmap, idx_all))
+    sc_pr2, _ = select_scope(pins5, deps5, {"oasgen-provider": "1.0.1"}, {})
+    check("5. the same pin, once CHANGED, is refused: %d hit(s)" % len(evaluate(sc_pr2, cmap, idx_all)),
+          len(evaluate(sc_pr2, cmap, idx_all)) == 1, falsifier=True)
+    sc_all, _ = select_scope(pins5, deps5, None, None)
+    check("5. not a PR (changed-set None): EVERY pin is checked, so it is refused: %d hit(s)"
+          % len(evaluate(sc_all, cmap, idx_all)), len(evaluate(sc_all, cmap, idx_all)) == 1,
+          falsifier=True)
+
+    # 6. a publisher absent from SOURCES is never read. main()'s fetch loop is not callable
+    #    offline (it fetches and indexes in one loop), so this asserts what IS callable: a chart
+    #    no declared publisher owns can enter the index through no declared source, and pins on
+    #    such charts match nothing even at a version some outside list retracts.
+    src = load_sources() or []
+    declared = set()
+    for _, cs in src:
+        declared |= cs
+    unowned = sorted(n for n, c in real_charts.items() if c not in declared)
+    check("6. real pins whose chart no declared publisher owns (never checked): %d of %d"
+          % (len(unowned), len(real_charts)), len(unowned) > 0)
+    stranger = "krateo-platformops/not-declared"
+    _, e6 = index_entries([{"version": "9.9.9", "charts": ["undeclared-chart"]}], stranger, owns)
+    check("6. an undeclared publisher cannot retract a chart outside its declared set: "
+          "%d error(s)" % len(e6), len(e6) == 1)
+    check("6. a pin on a chart with no publisher is not checked: %d hit(s)"
+          % len(evaluate({"x": "9.9.9"}, {"x": "undeclared-chart"}, idx_all)),
+          not evaluate({"x": "9.9.9"}, {"x": "undeclared-chart"}, idx_all), falsifier=True)
+
+    good = res["fail"] == 0
+    print("check-retracted-versions: %s -- %d case(s), %d falsifier(s), %d failure(s) "
+          "(refusal cases only; the 14 checks above are separate)"
+          % ("OK" if good else "FAIL", res["cases"], res["fals"], res["fail"]))
+    return good
 
 
 if __name__ == "__main__":
