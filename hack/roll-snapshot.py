@@ -120,7 +120,12 @@ FAILED_REASONS = ("Unavailable", "CreateOutcomeUnknown", "HooksMayNotHaveRun",
                   # Both Ready=False, verdict failed. CreateOutcomeUnknown escalates to
                   # CreateOutcomeUnresolved after 15 minutes; its own verdict is unchanged.
                   # DeletionWaitsOnCreateOutcome: deleted while unresolved, finalizer NOT released.
-                  "CreateOutcomeUnresolved", "DeletionWaitsOnCreateOutcome")
+                  "CreateOutcomeUnresolved", "DeletionWaitsOnCreateOutcome",
+                  # core-provider#737 (unstructured-runtime v1.40.0), mirrored 2026-11-30, STAGED
+                  # AHEAD OF 2.13.151. Ready=False, verdict failed. The handler declared its
+                  # existence check can NEVER answer: indefinite, re-running the check cannot help,
+                  # a human must act. Not CreateOutcomeUnknown, which is retried every resync.
+                  "CreateOutcomeUnanswerable")
 
 # The COMPOSITIONDEFINITION failed set, which is a DIFFERENT namespace from the one above.
 # ready-reasons.yaml carries both and check-roll-snapshot.yaml cross-checks each against its own
@@ -2871,6 +2876,8 @@ def _self_test():
          lambda: _co("False/CreateOutcomeUnresolved") == (False, True)),
         ("DeletionWaitsOnCreateOutcome is FAILED, not unclassified (core-provider 2.13.148)",
          lambda: _co("False/DeletionWaitsOnCreateOutcome") == (False, True)),
+        ("CreateOutcomeUnanswerable is FAILED, not unclassified (core-provider#737, staged for 2.13.151)",
+         lambda: _co("False/CreateOutcomeUnanswerable") == (False, True)),
         ("CreateOutcomeUnknown keeps its verdict: FAILED, unchanged by the escalation",
          lambda: _co("False/CreateOutcomeUnknown") == (False, True)),
         ("a second unknown reason behaves the same (not special-cased)",
