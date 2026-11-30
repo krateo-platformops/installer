@@ -15134,7 +15134,108 @@
                                         "description": "One ClickHouse user. EVERY user must declare its authentication exactly one way -- `password_sha256_hex` or `no_password` -- OR, for a BUILT-IN ClickHouse user only, a `grants` override with no authentication key at all -- and `anyOf` enforces that a user declaring none of the three is REFUSED. That refusal is the point: a user object with no authentication key is accepted by ClickHouse as passwordless and reachable, so a typo in the key name would silently create an open account. The third arm exists because krateo-observability 0.1.66 declares the built-in `app` user with only a `grants` override: a built-in user is already authenticated and a grant override does not create it, so it needs no authentication key. The arm requires `grants` positively, so a typo in an authentication key name still satisfies nothing and is REFUSED. Declared without a `default:` on any sub-key, because crdgen materialises installer-schema defaults into every CR and the CR then beats the chart's own values.yaml."
                                       },
                                       "description": "username -> user definition. USE password_sha256_hex, NOT password.\n\nWHY THIS MATTERS MORE THAN STYLE. The component chart's own defaults are PLAINTEXT literals (hyperdx.secrets.CLICKHOUSE_PASSWORD: \"otelcollectorpass\", CLICKHOUSE_APP_PASSWORD: \"hyperdx\") and the chart offers no secret reference for them -- its only *SecretName knob is mongodb's scram. A `password:` set here therefore travels as cleartext into the Installer CR, into etcd, and into the helm release Secret, readable by anything with get on them. `password_sha256_hex` is a verifier rather than a secret and is ClickHouse's native field for exactly this, so it is what this knob is for. The installer's own credential-reference pattern (registryAuth.passwordRef, a name/namespace/key Secret ref) is NOT available here, because the chart templates the password as a plain string into the cluster CR and resolves no ref. Making a ref work is a krateo-observability chart change.\n\nSCOPE THE GRANTS. `INSERT ON default.*` includes default.krateo_audit, so a third-party writer granted it can insert rows that krateo_audit_worm_mv hashes and seals as genuine -- a forgery path through the tamper-evidence the audit trail exists to provide. Grant per table, never per database, for anything that is not the audit writer itself.",
-                                      "type": "object"
+                                      "type": "object",
+                                      "properties": {
+                                        "default": {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "@replace": {
+                                              "type": "string",
+                                              "enum": [
+                                                "replace"
+                                              ],
+                                              "description": "A ClickHouse XML ATTRIBUTE on this user element, NOT a chart directive: the chart renders the users map into a users.d YAML file, and in ClickHouse's YAML config format a key starting with `@` is an XML attribute on its parent element, so `default: {\"@replace\": \"replace\", ...}` becomes `<default replace=\"replace\">...</default>`. ClickHouse's config preprocessor merges users.d files over users.yaml element by element; an element carrying `replace` REPLACES the earlier element of the same name wholesale instead of merging its children. (`remove` is the sibling attribute that deletes an element; it is deliberately not declared, so the enum's single value is intentional.) WHY IT IS NEEDED: the clickhouse-operator writes its own `default` user into /etc/clickhouse-server/users.yaml with `no_password`; merged with the chart's `password_sha256_hex`, one user would carry two password kinds and ClickHouse refuses the config -- the server exits at start with code 91. ClickHouse honours the attribute on any element, but the chart uses it only on `users.default`, the one user the operator also defines, which is why it is declared on that user alone. ABSENCE MEANS MERGE (ClickHouse's default element-merge), so no schema default is declared."
+                                            },
+                                            "grants": {
+                                              "description": "Grant statements applied to this user. EXACTLY ONE ITEM, and maxItems enforces it: each list item becomes its own <grants> element in ClickHouse's preprocessed users.xml, and CLICKHOUSE READS ONLY THE FIRST, SILENTLY. Measured on krateo-057 at installer 0.3.532 \u2014 a chops user declared with 8 separate items received exactly one grant (SELECT ON system.disks) while both the Installer CR and the pod's 99-extra-users-config.yaml held all 8. The user logged in and every other check passed, so nothing failed: it was simply under-privileged, and a refusal for lack of a grant is indistinguishable from a refusal by design. Put every privilege in ONE statement, comma-separated, as the built-in `app` user does: \"GRANT SELECT ON system.disks, SELECT ON system.parts, ALTER DELETE, ALTER MATERIALIZE TTL ON default.otel_logs\". Reported as observability#117.",
+                                              "items": {
+                                                "additionalProperties": false,
+                                                "properties": {
+                                                  "query": {
+                                                    "description": "A single GRANT statement.",
+                                                    "type": "string"
+                                                  }
+                                                },
+                                                "required": [
+                                                  "query"
+                                                ],
+                                                "type": "object"
+                                              },
+                                              "maxItems": 1,
+                                              "type": "array"
+                                            },
+                                            "password_sha256_hex": {
+                                              "description": "This user's password hash, in EITHER of the two forms the chart itself uses.\n  * a literal lowercase SHA-256 hex digest -- what 057 and demo carry today for `chops`;\n  * `{'@from_env': '<ENV NAME>'}` -- the form krateo-observability adopted in 0.1.59, where\n    the hash is delivered to the ClickHouse container as an environment variable from a\n    Secret and never appears in values or in the Installer CR at all.\nBOTH are declared because the chart ships the second for 12 of its 13 users as of 0.1.59, and a schema that accepts only the literal cannot express the chart's own defaults -- the object would be PRUNED on the way into the CR while the write reported success, and the chart's default would silently win. PREFER the `@from_env` form for anything new: a literal hash in values is a credential in git, which is what observability#218 moved `chops` away from. The literal stays declarable because removing it would refuse the two live clusters' current CRs.",
+                                              "oneOf": [
+                                                {
+                                                  "description": "A literal lowercase SHA-256 hex digest.",
+                                                  "type": "string",
+                                                  "pattern": "^[0-9a-f]{64}$"
+                                                },
+                                                {
+                                                  "description": "Read the hash from an environment variable the chart wires from a Secret. The name must match an entry the chart puts on the ClickHouse container; a name nothing supplies yields an empty hash, and ClickHouse then refuses every login for this user.",
+                                                  "type": "object",
+                                                  "additionalProperties": false,
+                                                  "required": [
+                                                    "@from_env"
+                                                  ],
+                                                  "properties": {
+                                                    "@from_env": {
+                                                      "description": "The environment variable's name, e.g. CLICKHOUSE_USER_CHOPS_SHA256.",
+                                                      "type": "string",
+                                                      "pattern": "^[A-Z][A-Z0-9_]*$",
+                                                      "minLength": 1
+                                                    }
+                                                  }
+                                                }
+                                              ]
+                                            },
+                                            "profile": {
+                                              "description": "ClickHouse settings profile, e.g. default.",
+                                              "type": "string"
+                                            },
+                                            "no_password": {
+                                              "description": "Declares this user as passwordless, INSTEAD OF `password_sha256_hex` -- the two are alternatives and `anyOf` below requires exactly one path. The chart ships this for `exec_reader` (0.1.58), paired with `networks.ip` restricted to loopback: a user reachable only from inside the pod needs no secret, and giving it one would create a credential nobody rotates. NEVER set this without `networks`: a passwordless user with no network restriction is reachable from anywhere the service is.",
+                                              "type": "boolean"
+                                            },
+                                            "networks": {
+                                              "description": "Restricts where this user may connect from. Required in practice whenever `no_password` is set. The chart ships `ip: ['127.0.0.1', '::1']` for `exec_reader`, which is what makes a passwordless user safe: it is dialable only from inside the ClickHouse pod.",
+                                              "type": "object",
+                                              "additionalProperties": false,
+                                              "properties": {
+                                                "ip": {
+                                                  "description": "Literal addresses or CIDRs this user may connect from.",
+                                                  "type": "array",
+                                                  "items": {
+                                                    "type": "string",
+                                                    "minLength": 1
+                                                  },
+                                                  "minItems": 1
+                                                }
+                                              }
+                                            }
+                                          },
+                                          "type": "object",
+                                          "anyOf": [
+                                            {
+                                              "required": [
+                                                "password_sha256_hex"
+                                              ]
+                                            },
+                                            {
+                                              "required": [
+                                                "no_password"
+                                              ]
+                                            },
+                                            {
+                                              "required": [
+                                                "grants"
+                                              ]
+                                            }
+                                          ],
+                                          "description": "The ClickHouse `default` user, which the clickhouse-operator also defines. Same shape as any other user, plus the `@replace` attribute. Keep in lockstep with the generic user schema in additionalProperties, which types every other user name; this entry exists because a named property takes precedence over additionalProperties and the generic schema must NOT accept `@replace`. One ClickHouse user. EVERY user must declare its authentication exactly one way -- `password_sha256_hex` or `no_password` -- OR, for a BUILT-IN ClickHouse user only, a `grants` override with no authentication key at all -- and `anyOf` enforces that a user declaring none of the three is REFUSED. That refusal is the point: a user object with no authentication key is accepted by ClickHouse as passwordless and reachable, so a typo in the key name would silently create an open account. The third arm exists because krateo-observability 0.1.66 declares the built-in `app` user with only a `grants` override: a built-in user is already authenticated and a grant override does not create it, so it needs no authentication key. The arm requires `grants` positively, so a typo in an authentication key name still satisfies nothing and is REFUSED. Declared without a `default:` on any sub-key, because crdgen materialises installer-schema defaults into every CR and the CR then beats the chart's own values.yaml."
+                                        }
+                                      }
                                     },
                                     "profiles": {
                                       "description": "ClickHouse settings profiles, referenced by a user's `profile`. Undeclarable before this release: `extraUsersConfig` is `additionalProperties: false` and only `users` was declared, so the whole node was PRUNED on the way into the Installer CR while the write reported success. The chart has shipped 8 profiles since 0.1.57, and krateo-observability 0.1.58 added `exec_reader`. Mirrors the chart's own values.yaml, which is the authority here because the chart's values.schema.json stops at `cluster` and does not reach this path.",
@@ -15821,6 +15922,17 @@
               "additionalProperties": false,
               "description": "Context keys the composition-dynamic-controller injects when this chart installs as a component (plumbing InjectGlobalValues), plus the helm-standard imageRegistry override.",
               "properties": {
+                "clickhouseDefaultUser": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "description": "Closes ClickHouse's `default` user. Added in krateo-observability 0.1.68.",
+                  "properties": {
+                    "closed": {
+                      "type": "boolean",
+                      "description": "Closes ClickHouse's `default` user: true = password from Secret `clickhouse-default-password`, localhost only, GRANT ALL without GRANT OPTION. false (chart default) = open as before. Flip only after query_log shows no network `default` queries. No schema default is declared on purpose: the chart's own values.yaml default (false) stands."
+                    }
+                  }
+                },
                 "compositionApiVersion": {
                   "type": "string"
                 },
