@@ -307,6 +307,31 @@ def main():
         else:
             failures.append("SHOULD BE REFUSED BUT WAS ACCEPTED: %s" % label)
 
+    # defaultAlerts.alerts[].signal. Not a ClickHouse user, but the same 0.1.69 pin PR needed both,
+    # and this script already owns "the chart's own values must be expressible here". The enum
+    # mirrors the chart's own schema, which refuses any other value at render; refusing here
+    # moves that refusal to admission, where the operator sees it at apply time.
+    def alert(sig):
+        rule = {"name": "r", "threshold": "1", "thresholdType": "above", "interval": "5m"}
+        if sig is not None:
+            rule["signal"] = sig
+        return {"componentValues": {"krateo-observability": {"defaultAlerts": {"alerts": [rule]}}}}
+    for label, doc, want in [
+            ("an alert with signal: containerLogs", alert("containerLogs"), True),
+            ("an alert with NO signal (absent means not gated)", alert(None), True),
+            ("an alert with a signal other than containerLogs", alert("traces"), False)]:
+        checked += 1
+        try:
+            jsonschema.validate(doc, schema)
+            ok, msg = True, ""
+        except jsonschema.ValidationError as exc:
+            ok, msg = False, str(exc).split("\n")[0][:96]
+        if ok == want:
+            print("  ok   %-8s %s" % ("accepted" if ok else "refused", label))
+        else:
+            failures.append("alert signal case wrong (%s): %s -- %s"
+                            % ("should be accepted" if want else "should be refused", label, msg))
+
     print()
     if failures:
         for f in failures:
