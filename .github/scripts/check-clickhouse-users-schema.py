@@ -32,6 +32,7 @@ case 5 alone fails; change the `oneOf` back to a bare string type and cases 1, 2
 import json
 import io
 import os
+import re
 import subprocess
 import sys
 
@@ -106,6 +107,22 @@ CASES = [
     ("a quota other than the built-in default on users.default",
      {"users": {"default": {"@replace": "replace", "profile": "default", "quota": "other",
                             "no_password": True, "networks": {"ip": ["127.0.0.1", "::1"]}}}}, False),
+    ("an @from_env Helm template whose branches both render to valid names",
+     {"users": {"default": {"@replace": "replace", "no_password": True,
+                            "networks": {"ip": ["127.0.0.1"]},
+                            "password_sha256_hex": {"@from_env":
+                                "{{ if dig \"x\" false .Values.global }}NAME_A{{ else }}NAME_B_OPEN{{ end }}"}}}},
+     True),
+    ("an @from_env Helm template with a branch that renders to lowercase_name",
+     {"users": {"default": {"@replace": "replace", "no_password": True,
+                            "networks": {"ip": ["127.0.0.1"]},
+                            "password_sha256_hex": {"@from_env":
+                                "{{ if .Values.x }}NAME_A{{ else }}lowercase_name{{ end }}"}}}},
+     False),
+    ("an @from_env template using an action the expander does not understand",
+     {"users": {"default": {"@replace": "replace", "no_password": True,
+                            "networks": {"ip": ["127.0.0.1"]},
+                            "password_sha256_hex": {"@from_env": "{{ .Values.name }}"}}}}, False),
     ("quota on a user other than default",
      {"users": {"chops": {"password_sha256_hex": HEX, "quota": "default"}}}, False),
 ]
@@ -155,13 +172,99 @@ def chart_extra_users():
     print("  read the PINNED chart: %s %s from %s" % (chart, version, repo))
     return node, None
 
+# THE CHART TEMPLATES ITS OWN DEFAULT USER, AND THE SCHEMA IS RIGHT NOT TO ACCEPT THAT TEXT.
+# krateo-observability 0.1.68 ships `users.default.password_sha256_hex.@from_env` as a Helm
+# template -- `{{ if dig "clickhouseDefaultUser" "closed" false .Values.global }}NAME_A{{ else }}
+# NAME_B{{ end }}` -- which the chart renders itself before ClickHouse reads it. Both branches
+# render to names `^[A-Z][A-Z0-9_]*$` accepts, so the pattern is correct about the RENDERED value
+# and wrong only about the chart's unrendered TEXT. The text is chart-internal: an operator sets
+# componentValues from a values file and never writes a brace-wrapped env var name. Widening the
+# schema to accept `{{ ... }}` would make the installer accept that string from any operator, on
+# any user, forever, to accommodate a chart templating its own default -- weakening an
+# operator-facing validation for a chart-internal one. So the GATE does the work instead: case 1
+# is a PROXY for "can an operator express what the chart offers", and that proxy breaks when the
+# chart templates a value. Each `@from_env` template is expanded to its literal branches and EVERY
+# branch is validated, so a template whose branch renders to an invalid name (`lowercase_name`) is
+# still refused. A template this expander cannot fully resolve FAILS the gate; it is never skipped.
+_IF = re.compile(r"\{\{-?\s*if\b[^}]*\}\}(?P<a>[^{}]*)\{\{-?\s*else\s*-?\}\}(?P<b>[^{}]*)"
+                 r"\{\{-?\s*end\s*-?\}\}")
+
+
+def expand_template(text):
+    """Return every literal a `{{ if }}A{{ else }}B{{ end }}` template can render to, or None when
+    the text holds any action this expander does not understand (the caller must treat None as a
+    failure, not a skip)."""
+    out = [text]
+    for _ in range(8):
+        nxt, changed = [], False
+        for t in out:
+            m = _IF.search(t)
+            if m is None:
+                nxt.append(t)
+                continue
+            changed = True
+            nxt.append(t[:m.start()] + m.group("a") + t[m.end():])
+            nxt.append(t[:m.start()] + m.group("b") + t[m.end():])
+        out = nxt
+        if not changed:
+            break
+    if any("{{" in t or "}}" in t for t in out):
+        return None
+    return out
+
+
+def from_env_variants(node):
+    """Yield (variants, error). `variants` are copies of `node` with every `@from_env` template
+    replaced by one of its rendered literals (variant i takes alternative i of each template, so
+    every branch of every template appears in at least one variant). `error` is set when a
+    template cannot be expanded."""
+    templates = []
+
+    def walk(n):
+        if isinstance(n, dict):
+            for k, v in n.items():
+                if k == "@from_env" and isinstance(v, str) and "{{" in v:
+                    templates.append(v)
+                else:
+                    walk(v)
+        elif isinstance(n, list):
+            for v in n:
+                walk(v)
+    walk(node)
+    if not templates:
+        return [node], None
+    expanded = {}
+    for t in templates:
+        alts = expand_template(t)
+        if not alts:
+            return [], "cannot expand the Helm template %r into literals" % t[:70]
+        expanded[t] = alts
+    width = max(len(a) for a in expanded.values())
+
+    def build(n, i):
+        if isinstance(n, dict):
+            return {k: (expanded[v][i % len(expanded[v])]
+                        if k == "@from_env" and isinstance(v, str) and v in expanded
+                        else build(v, i)) for k, v in n.items()}
+        if isinstance(n, list):
+            return [build(v, i) for v in n]
+        return n
+    return [build(node, i) for i in range(width)], None
+
 
 def validates(schema, doc):
-    try:
-        jsonschema.validate(doc, schema)
-        return True, ""
-    except jsonschema.ValidationError as exc:
-        return False, str(exc).split("\n")[0][:96]
+    node = doc["componentValues"][COMPONENT]
+    for key in PATH:
+        node = node[key]
+    variants, err = from_env_variants(node)
+    if err:
+        return False, err
+    for v in variants:
+        try:
+            jsonschema.validate(wrap(v), schema)
+        except jsonschema.ValidationError as exc:
+            return False, str(exc).split("\n")[0][:96]
+    return True, ""
 
 
 def main():
