@@ -20,6 +20,7 @@ the guard can SEE must not widen what it will ACCEPT.
 """
 import importlib.util
 import io
+import json
 import contextlib
 import pathlib
 import subprocess
@@ -177,7 +178,7 @@ def _provenance_fixtures():
         print(f"  {'ok  ' if ok else 'FAIL'} {label:<48} -> {got!r}")
 
     src = (ROOT / ".github" / "scripts" / "check-pin-ci.py").read_text()
-    i_inf = src.find('checked.append((slug, verdict, f"[{route}] {detail}")')
+    i_inf = src.find('checked.append((slug, verdict, f"[{route}] {detail}", sha))')
     i_guard = src.find("if not checked:\n            st_slug, st_sha = stamped_provenance(meta)")
     ordering_ok = i_inf >= 0 and i_guard >= 0 and i_inf < i_guard
     if not ordering_ok:
@@ -433,6 +434,166 @@ def _base_cases():
     return failures, n
 
 
+# ---------------------------------------------------------------------------------------------
+# WAIVERS (.github/pin-ci-waivers.yaml). Each case drives the real ci_at() with a stubbed `sh`, so
+# the verdict under test is the one the gate computes, not one the fixture asserts.
+# ---------------------------------------------------------------------------------------------
+W_SHA = "e7b1e1a9c5d0218606725e8ce7c6e6f578ccb462"
+W_CHECK = "clickstack-upgrade (d41ee9dd, 2.39.1, --expect-no-restart)"
+W_RUN = "46452169262"
+
+
+def _stub_ci(runs, events):
+    """Stub pc.sh: check-runs [{n,c,s,u}] and actions/runs [{i,e}]. Returns the restore fn."""
+    real = pc.sh
+
+    def fake(*args, check=False):
+        a = " ".join(args)
+        if "/check-runs" in a:
+            return json.dumps(runs), 0, ""
+        if "/actions/runs" in a:
+            return json.dumps([{"i": i, "e": e} for i, e in events.items()]), 0, ""
+        return "", 1, "unstubbed"
+    pc.sh = fake
+    return lambda: setattr(pc, "sh", real)
+
+
+def _run(name, concl, run_id):
+    return {"n": name, "c": concl, "s": "completed",
+            "u": f"https://github.com/o/r/actions/runs/{run_id}/job/1"}
+
+
+def _waiver(**kw):
+    w = {"component": "krateo-observability", "sha": W_SHA, "run": W_RUN, "check": W_CHECK,
+         "reason": "stale assertion, not a regression", "confirmed_by": "owner, 2026-11-30"}
+    w.update(kw)
+    return w
+
+
+def _waiver_fixtures():
+    failures, n = [], 0
+
+    def check(label, ok, got=""):
+        nonlocal n
+        n += 1
+        print(f"  {'ok  ' if ok else 'FAIL'} {label}" + ("" if ok else f" -> {got}"))
+        if not ok:
+            failures.append(label)
+
+    def verdict_and_decision(runs, events, waivers, component="krateo-observability"):
+        pc.DISPATCH_FAILS.clear()
+        restore = _stub_ci(runs, events)
+        try:
+            v, d = pc.ci_at("o/r", W_SHA)
+        finally:
+            restore()
+        waived, matched = pc.waiver_decision(v, waivers, component, W_SHA,
+                                             pc.DISPATCH_FAILS.get(("o/r", W_SHA), []))
+        return v, d, waived, matched
+
+    own_ok = _run("test", "success", 1)
+    disp_fail = _run(W_CHECK, "failure", W_RUN)
+    ev = {"1": "push", W_RUN: "schedule"}
+
+    v, d, waived, matched = verdict_and_decision([own_ok, disp_fail], ev, [_waiver()])
+    check("dispatch-red WITH a matching waiver -> waived", v == "dispatch-red" and waived, (v, waived))
+    line = pc.describe_waiver(matched[0]) if matched else ""
+    check("  ...and the printed line carries component, sha, run, confirmer and reason",
+          all(x in line for x in ("krateo-observability", W_SHA, W_RUN, "owner, 2026-11-30",
+                                  "stale assertion")), line)
+
+    v, d, waived, _ = verdict_and_decision([own_ok, disp_fail], ev, [])
+    check("dispatch-red with NO waiver -> still blocks", v == "dispatch-red" and not waived, (v, waived))
+
+    v, d, waived, _ = verdict_and_decision([own_ok, disp_fail], ev,
+                                           [_waiver(check="some other check")])
+    check("dispatch-red, waiver for a DIFFERENT check name at the same sha -> still blocks",
+          v == "dispatch-red" and not waived, (v, waived))
+
+    v, d, waived, _ = verdict_and_decision([own_ok, disp_fail], ev, [_waiver(sha="a" * 40)])
+    check("dispatch-red, waiver for a different sha -> still blocks",
+          v == "dispatch-red" and not waived, (v, waived))
+
+    v, d, waived, _ = verdict_and_decision([own_ok, disp_fail], ev, [_waiver(run="999")])
+    check("dispatch-red, waiver for a different RUN of the same check -> still blocks",
+          v == "dispatch-red" and not waived, (v, waived))
+
+    v, d, waived, _ = verdict_and_decision([own_ok, disp_fail], ev,
+                                           [_waiver(component="someone-else")])
+    check("dispatch-red, waiver for a different component -> still blocks",
+          v == "dispatch-red" and not waived, (v, waived))
+
+    other = _run("another-dispatch", "failure", "777")
+    v, d, waived, _ = verdict_and_decision([own_ok, disp_fail, other],
+                                           dict(ev, **{"777": "workflow_dispatch"}), [_waiver()])
+    check("TWO dispatch failures, only one waived -> still blocks (a waiver cannot cover its neighbour)",
+          v == "dispatch-red" and not waived, (v, waived))
+
+    # THE IMPORTANT ONE: a failed push/pull_request run, with a waiver naming that very check.
+    own_bad = _run(W_CHECK, "failure", "2")
+    v, d, waived, _ = verdict_and_decision([own_ok, own_bad], {"1": "push", "2": "push"}, [_waiver(run="2")])
+    check("hard RED (failed push run) WITH a matching waiver -> STILL BLOCKS",
+          v == "red" and not waived, (v, waived))
+    v, d, waived, _ = verdict_and_decision([own_ok, own_bad, disp_fail], dict(ev, **{"2": "push"}),
+                                           [_waiver(), _waiver(run="2")])
+    check("hard RED alongside a waived dispatch failure -> STILL BLOCKS", v == "red" and not waived, (v, waived))
+    # Defence in depth: the decision itself refuses every verdict but dispatch-red.
+    fails = [{"n": W_CHECK, "run": W_RUN, "ev": "schedule"}]
+    check("waiver_decision refuses any verdict other than dispatch-red",
+          all(not pc.waiver_decision(vd, [_waiver()], "krateo-observability", W_SHA, fails)[0]
+              for vd in ("red", "norun", "notested", "tree-tested", "testskipped", "running", "green")))
+
+    # Malformed files fail loudly.
+    good = {"waivers": [_waiver()]}
+    check("a well-formed waiver parses with no errors", pc.validate_waivers(good)[1] == [], pc.validate_waivers(good))
+    for field in ("component", "sha", "run", "check", "reason", "confirmed_by"):
+        w = _waiver()
+        del w[field]
+        w2 = _waiver(**{field: "  "})
+        check(f"malformed: missing/blank `{field}` -> errors",
+              bool(pc.validate_waivers({"waivers": [w]})[1]) and bool(pc.validate_waivers({"waivers": [w2]})[1]))
+    check("malformed: sha is not 40-hex -> error", bool(pc.validate_waivers({"waivers": [_waiver(sha="e7b1e1a9")]})[1]))
+    check("malformed: non-numeric run -> error", bool(pc.validate_waivers({"waivers": [_waiver(run="abc")]})[1]))
+    check("malformed: unknown field (typo) -> error", bool(pc.validate_waivers({"waivers": [dict(_waiver(), cheeck="x")]})[1]))
+    check("malformed: `waivers` not a list -> error", bool(pc.validate_waivers({"waivers": {"a": 1}})[1]))
+    check("malformed: stray top-level key -> error", bool(pc.validate_waivers({"waivers": [], "waiver": []})[1]))
+    check("malformed: entry not a mapping -> error", bool(pc.validate_waivers({"waivers": ["x"]})[1]))
+    with tempfile.TemporaryDirectory() as td:
+        bad = pathlib.Path(td) / "w.yaml"
+        bad.write_text("waivers: [ {unclosed\n")
+        _, errs = pc.load_waivers(str(bad))
+        check("malformed: unparseable YAML -> error", bool(errs), errs)
+        # ...and main() itself exits non-zero rather than ignoring the file.
+        saved = pc.WAIVERS_PATH
+        pc.WAIVERS_PATH = str(bad)
+        real_cp = pc.changed_pins
+        pc.changed_pins = lambda base: {"pins": [], "compared": 0, "base_sha": "x"}
+        try:
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                rc = pc.main()
+        finally:
+            pc.WAIVERS_PATH, pc.changed_pins = saved, real_cp
+        check("malformed file -> main() FAILS, even when no pin changed", rc == 1 and "REFUSED" in out.getvalue(), rc)
+        absent = pc.load_waivers(str(pathlib.Path(td) / "none.yaml"))
+        check("no waiver file -> no waivers, no error", absent == ([], []), absent)
+
+    # Unused waiver: reported, not fatal (the report is a warning; nothing here turns it into a fail).
+    stale = _waiver(sha="b" * 40)
+    unused = pc.unused_waivers([_waiver(), stale], {("krateo-observability", W_SHA, W_CHECK, W_RUN)})
+    check("a waiver whose sha is pinned nowhere is reported unused (and the used one is not)",
+          unused == [stale], unused)
+    src = (ROOT / ".github" / "scripts" / "check-pin-ci.py").read_text()
+    i = src.index("for w in unused_waivers(")
+    j = src.index("if failures:", i)
+    check("the unused report is a ::warning:: and appends no failure",
+          "::warning::" in src[i:j] and "failures.append" not in src[i:j])
+
+    # The committed file must itself be valid.
+    waivers, errs = pc.load_waivers()
+    check(f"the committed pin-ci-waivers.yaml is valid ({len(waivers)} waiver(s))", not errs, errs)
+    return failures, n
+
+
 def main():
     failures = []
     for label, text, targets, want in CASES:
@@ -468,11 +629,14 @@ def main():
     print()
     base_failures, base_n = _base_cases()
     failures.extend(base_failures)
+    print()
+    w_failures, w_n = _waiver_fixtures()
+    failures.extend(w_failures)
     if failures:
         print(f"::error::{len(failures)} fixture(s) failed: {', '.join(failures)}")
         return 1
     print(f"check-pin-ci-fixtures: OK — {len(CASES)} Makefile cases + {prov_n} provenance "
-          f"cases + {mc_n} multi-chart-tag cases + {base_n} base-readability cases, both directions, "
+          f"cases + {mc_n} multi-chart-tag cases + {base_n} base-readability cases + {w_n} waiver cases, both directions, "
           f"no network")
     return 0
 
