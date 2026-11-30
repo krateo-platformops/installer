@@ -238,6 +238,18 @@ ships and installs (deps, requiresApiGroups, configKeys, readerGroups).
 
 This answers only "may this component be enabled". What must be HEALTHY before it renders is
 `deps`, which is separate and unaffected.
+
+WHY `requiresFeatures`. `alsoFeatures` is ANY-of: a component several features need, owned by none.
+`requiresFeatures` is ALL-of: a component that is useless without ANOTHER feature's component.
+Enabled = (`feature` OR any `alsoFeatures`) AND every `requiresFeatures`. Absent or empty is
+vacuously true, so a pin that does not carry it behaves exactly as before.
+
+Neither existing key can say it. `deps` is an ORDERING constraint only: inst.depsReady SKIPS a dep
+whose own feature is disabled. That is how installer 0.3.474 broke krateo-demo: builder-gate
+(`feature: portal`, `deps: [portal, kagent]`) was emitted on a portal-ON / coreAgents-OFF cluster,
+and chart-inspector 500'd on the RemoteMCPServer kind. `requiresApiGroups` keys on RENDERABILITY (is
+the group's CRD served), so using it for "useless without X" is a proxy, and a wrong one when the
+component renders none of that group's kinds.
 */}}
 {{- define "inst.compEnabled" -}}
 {{- $top := index . 0 -}}{{- $c := index . 1 -}}
@@ -246,6 +258,9 @@ This answers only "may this component be enabled". What must be HEALTHY before i
 {{- range $f := (default list $c.alsoFeatures) -}}
 {{- if eq (include "inst.featureEnabled" (list $top $f)) "true" -}}{{- $on = "true" -}}{{- end -}}
 {{- end -}}
+{{- end -}}
+{{- range $f := (default list $c.requiresFeatures) -}}
+{{- if ne (include "inst.featureEnabled" (list $top $f)) "true" -}}{{- $on = "" -}}{{- end -}}
 {{- end -}}
 {{- $on -}}
 {{- end -}}
