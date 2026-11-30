@@ -272,6 +272,170 @@ def tag_sha(slug, tag):
     return sha or None
 
 
+def resolve_chart_tag(slug, chart, version, lookup=None):
+    """(tag, sha, prefixed). PREFER `<chart>-<version>`; fall back to the bare `<version>` only
+    when the prefixed tag does not exist. `lookup` is injectable so the preference is testable
+    offline.
+
+    WHY. A repo that ships SEVERAL charts cannot use the bare version as a tag, because two charts
+    would claim it -- so it tags `<chart>-<version>`. But it may ALSO carry bare tags from an
+    earlier life. krateo-platformops/observability does:
+        refs/tags/0.1.20                              -> 8acd78be  an old krateo-observability
+                                                                   release; charts/otel-collector-
+                                                                   tailsampling DOES NOT EXIST there
+        refs/tags/otel-collector-tailsampling-0.1.20  -> 86a4b1db  the actual chart release
+    Resolving the bare tag first checked an unrelated commit and reported, confidently, that it had
+    no code tests -- a true statement about the wrong commit, presented as a finding about the
+    release. The bare tags 0.1.15, 0.1.16, 0.1.20, 0.1.21, 0.1.22 and 0.1.23 all exist there.
+
+    `chart` is the name the REGISTRY sees: a pin's `chart:` key when present, else its `name`
+    (frontend-crd ships `frontend-crds`)."""
+    lookup = lookup or tag_sha
+    prefixed = f"{chart}-{version}"
+    sha = lookup(slug, prefixed)
+    if sha:
+        return prefixed, sha, True
+    sha = lookup(slug, str(version))
+    if sha:
+        return str(version), sha, False
+    return None, None, False
+
+
+def _tree_paths(slug, sha):
+    """(paths, truncated). (None, None) if unreadable."""
+    out, rc, _err = sh("gh", "api", f"repos/{slug}/git/trees/{sha}?recursive=1",
+                       "--jq", "{t: .truncated, p: [.tree[].path]}")
+    if rc != 0:
+        return None, None
+    try:
+        d = json.loads(out or "{}")
+    except json.JSONDecodeError:
+        return None, None
+    return d.get("p") or [], bool(d.get("t"))
+
+
+def _read_file(slug, sha, path):
+    """File text at `sha`, or None if it cannot be read."""
+    out, rc, _err = sh("gh", "api", f"repos/{slug}/contents/{path}?ref={sha}",
+                       "-H", "Accept: application/vnd.github.raw")
+    return out if rc == 0 else None
+
+
+# How many Chart.yaml files may be READ to look for a chart by name when no conventional path holds
+# it. Beyond this a repo is a catalogue (krateo-gcp-blueprint has 183), and reading them all per pin
+# is not a gate's job.
+ASSERT_READ_CAP = 12
+_SEMVER_RE = re.compile(r"^v?\d+\.\d+\.\d+")
+
+
+def _candidate_order(chart, chart_yamls):
+    """Chart.yaml paths most likely to be THIS chart's, best first. Layouts measured across the
+    three registries' source repos, not invented: charts/<chart>/ (observability, core-provider),
+    helm/<chart>/ (nightly-review), operator/<chart>/ (krateo-gcp-blueprint), root and chart/
+    (single-chart repos), and <group>/<suffix>/ where the chart is `<group>-<suffix>` (krateo-
+    openstack-blueprint: blueprints/openstack/capabilities holds `openstack-capabilities`)."""
+    def rank(path):
+        parent = path.rsplit("/", 1)[0] if "/" in path else ""
+        base = parent.rsplit("/", 1)[-1] if parent else ""
+        if path == f"charts/{chart}/Chart.yaml":
+            return 0
+        if base == chart:
+            return 1
+        if path in ("Chart.yaml", "chart/Chart.yaml"):
+            return 2
+        if base and base != "chart" and chart.endswith("-" + base):
+            return 3
+        return None
+    ranked = sorted((r, p) for p in chart_yamls for r in [rank(p)] if r is not None)
+    return [p for _, p in ranked]
+
+
+def assert_chart_at(chart, version, prefixed, paths, truncated, read):
+    """(ok, detail). ASSERT that the commit a tag resolved to actually carries this chart at this
+    version -- PART 2 of the multi-chart fix, and the part that is the repair.
+
+    Preferring `<chart>-<version>` fixes today. This converts the NEXT wrong resolution from a
+    confident verdict about an unrelated commit into a loud refusal. `paths` is the commit's tree
+    and `read(path)` returns that file's text or None.
+
+    The question is "does a Chart.yaml at this commit say name == chart and version == version?",
+    asked of the conventional locations first and, failing that, of every Chart.yaml in the tree
+    when there are few enough to read:
+
+      found, name and version match            -> ACCEPT.
+      found, name matches, COMMITTED semver
+        differs from the pin                   -> REFUSE (kagent-crds 0.1.6 resolves to a commit
+                                                  whose kagent-crds says 0.1.3).
+      found, name matches, version is a
+        non-semver placeholder                 -> ACCEPT, and say so. nightly-review and
+                                                  clickhouse-mcp-server keep `version: CHART_VERSION`
+                                                  in source and stamp it at release, so equality
+                                                  cannot be demanded of them.
+      no Chart.yaml names this chart           -> REFUSE (observability@8acd78be: six charts, none
+                                                  of them otel-collector-tailsampling).
+      a file is in the tree but unreadable,
+        or the tree is truncated               -> REFUSE: absence cannot be asserted.
+      > ASSERT_READ_CAP Chart.yaml files, none
+        by a conventional name, BARE tag       -> ACCEPT with an explicit NOT-ASSERTED note (a
+                                                  catalogue repo). A PREFIXED tag names this chart
+                                                  outright, so there it is REFUSED instead.
+
+    A single-chart repo is NOT special-cased: its chart is found at root, chart/ or helm/<chart>/
+    by the same search, and a layout the search cannot see is reported, never implied checked."""
+    chart_yamls = sorted(p for p in paths if p == "Chart.yaml" or p.endswith("/Chart.yaml"))
+    tried = []
+
+    def examine(path):
+        """None if this file is not this chart; else (ok, detail)."""
+        tried.append(path)
+        text = read(path)
+        if text is None:
+            return False, f"{path} is in the tree but could not be read"
+        try:
+            meta = yaml.safe_load(text) or {}
+        except yaml.YAMLError as e:
+            return False, f"{path} does not parse ({e})"
+        if not isinstance(meta, dict) or str(meta.get("name")) != chart:
+            return None
+        got = str(meta.get("version"))
+        if got == str(version):
+            return True, f"{path}: name={chart} version={got}"
+        if _SEMVER_RE.match(got):
+            return False, f"{path}: name={chart} but COMMITTED version {got}, pin is {version}"
+        return True, (f"{path}: name={chart} version={got!r} (release-time placeholder, not a "
+                      f"version claim, so not asserted)")
+
+    for path in _candidate_order(chart, chart_yamls):
+        r = examine(path)
+        if r is not None:
+            return r
+    rest = [p for p in chart_yamls if p not in tried]
+    if len(chart_yamls) <= ASSERT_READ_CAP:
+        for path in rest:
+            r = examine(path)
+            if r is not None:
+                return r
+    elif not prefixed and not truncated:
+        return True, (f"NOT ASSERTED: {len(chart_yamls)} Chart.yaml files, more than the "
+                      f"{ASSERT_READ_CAP} this reads, and none at a path that names `{chart}`")
+    if truncated:
+        return False, (f"no Chart.yaml naming `{chart}` was found, but the commit's tree is "
+                       f"TRUNCATED, so its absence cannot be asserted")
+    shape = (f"the tag `{chart}-{version}` names this chart" if prefixed
+             else f"the bare tag `{version}` is an unrelated release")
+    return False, (f"no Chart.yaml at this commit names `{chart}` (examined {len(tried)} of "
+                   f"{len(chart_yamls)}; e.g. {', '.join(chart_yamls[:2]) or 'none in tree'}): "
+                   f"{shape}")
+
+
+def verify_chart_commit(slug, sha, chart, version, prefixed):
+    paths, truncated = _tree_paths(slug, sha)
+    if paths is None:
+        return False, f"the tree at {sha[:8]} could not be read, so its chart cannot be asserted"
+    return assert_chart_at(chart, version, prefixed, paths, truncated,
+                           lambda path: _read_file(slug, sha, path))
+
+
 # Recognises a check-run that TESTS CODE, as opposed to building, scanning or publishing it.
 # Built from the names actually in use across this estate, not from imagination:
 #
@@ -929,10 +1093,19 @@ def main():
             if not slug:
                 continue
             route, sha = None, None
-            cv_sha = tag_sha(slug, version)
+            cv_tag, cv_sha, cv_prefixed = resolve_chart_tag(slug, chart, version)
             how = "ciRepo" if pin["ciRepo"] else "sources"
             if cv_sha:
-                route, sha = f"chartVersion->tag {version} via {how}", cv_sha
+                # PART 2: the tag resolved, but does that commit carry THIS chart at THIS version?
+                # A wrong resolution is refused here, loudly, instead of being judged as the release.
+                a_ok, a_detail = verify_chart_commit(slug, cv_sha, chart, version, cv_prefixed)
+                if not a_ok:
+                    failures.append(
+                        f"{name} {version}: {slug} tag `{cv_tag}` -> {cv_sha[:8]} REFUSED — that "
+                        f"commit does not carry chart `{chart}` at {version}: {a_detail}. The gate "
+                        f"would be judging a commit that is not this release. Not a pass.")
+                    continue
+                route, sha = f"chartVersion->tag {cv_tag} via {how}; chart asserted: {a_detail}", cv_sha
             elif not pin["upstream"]:
                 av_sha = tag_sha(slug, app)
                 if av_sha:
