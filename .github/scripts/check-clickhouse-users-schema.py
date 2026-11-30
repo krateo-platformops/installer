@@ -99,6 +99,15 @@ CASES = [
      {"profiles": {"p": {"constraints": {"max_threads": {"min": 2}}}}}, False),
     ("an EMPTY constraints entry",
      {"profiles": {"p": {"constraints": {"max_threads": {}}}}}, False),
+    ("quota: default on users.default, as 0.1.68 restates the operator's own binding",
+     {"users": {"default": {"@replace": "replace", "profile": "default", "quota": "default",
+                            "no_password": True, "networks": {"ip": ["127.0.0.1", "::1"]},
+                            "grants": [{"query": "GRANT ALL ON *.*"}]}}}, True),
+    ("a quota other than the built-in default on users.default",
+     {"users": {"default": {"@replace": "replace", "profile": "default", "quota": "other",
+                            "no_password": True, "networks": {"ip": ["127.0.0.1", "::1"]}}}}, False),
+    ("quota on a user other than default",
+     {"users": {"chops": {"password_sha256_hex": HEX, "quota": "default"}}}, False),
 ]
 
 
