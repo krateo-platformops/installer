@@ -276,6 +276,38 @@ This answers only "may this component be enabled". What must be HEALTHY before i
 {{- if not (hasKey $m $leaf) -}}{{- $_ := set $m $leaf $value -}}{{- end -}}
 {{- end -}}
 
+{{/* ---------------------------------------------------------------------------------------
+     inst.agentikoMcpAuthMapping -- the agentiko-mcp-server delegation mapping (installer#1093).
+     arg: the root context. Returns JSON {derive: bool, oidcConfig: string, audience: string}.
+
+     derive is true only when the component's componentValues say auth.mode == exchange AND
+     auth.mapping.create is not false (absent means true, the bridge chart's own default). Then
+     both source leaves must be non-empty strings or the render FAILS naming the leaf. There is
+     deliberately no fallback value anywhere in this helper.
+     --------------------------------------------------------------------------------------- */}}
+{{- define "inst.agentikoMcpAuthMapping" -}}
+{{- $cvs := ($.Values.componentValues | default dict) -}}
+{{- $mine := (index $cvs "agentiko-mcp-server" | default dict) -}}
+{{- $mode := dig "auth" "mode" "" $mine -}}
+{{- $create := dig "auth" "mapping" "create" true $mine -}}
+{{- $out := dict "derive" false "oidcConfig" "" "audience" "" -}}
+{{- if and (eq (toString $mode) "exchange") (ne (toString $create) "false") -}}
+{{- $realm := (index $cvs "krateo-keycloak-realm" | default dict) -}}
+{{- $name := dig "oidcConfig" "name" "" $realm -}}
+{{- $aud := dig "mcp" "audience" "" $realm -}}
+{{- if or (not (kindIs "string" $name)) (eq $name "") -}}
+{{- fail "installer: agentiko-mcp-server runs auth.mode=exchange with auth.mapping.create enabled, so auth.mapping.oidcConfig is derived from componentValues.krateo-keycloak-realm.oidcConfig.name, and that leaf is unset or empty. Set it explicitly: there is deliberately no default, because a copied default drifts and a wrong value fails sign-in with a 401 while everything reports Ready." -}}
+{{- end -}}
+{{- if or (not (kindIs "string" $aud)) (eq $aud "") -}}
+{{- fail "installer: agentiko-mcp-server runs auth.mode=exchange with auth.mapping.create enabled, so auth.mapping.subjectAudiences[0] is derived from componentValues.krateo-keycloak-realm.mcp.audience, and that leaf is unset or empty. Set it explicitly: there is deliberately no default, because a copied default drifts and a wrong value fails sign-in with a 401 while everything reports Ready." -}}
+{{- end -}}
+{{- $_ := set $out "derive" true -}}
+{{- $_ := set $out "oidcConfig" $name -}}
+{{- $_ := set $out "audience" $aud -}}
+{{- end -}}
+{{- $out | toJson -}}
+{{- end -}}
+
 {{/* inst.forcePath — like inst.fillPath but ALWAYS overwrites the leaf, even if already present.
      args: same as inst.fillPath. Use only where a componentValues override cannot be trusted to
      mean what it says: a boolean whose own schema declares a default reads identically whether a

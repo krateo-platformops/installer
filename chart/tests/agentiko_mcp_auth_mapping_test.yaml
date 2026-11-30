@@ -1,0 +1,136 @@
+# agentiko-mcp-server's delegation mapping: derived from krateo-keycloak-realm, or the render dies.
+#
+# installer#1093. The bridge chart requires auth.mapping.subjectAudiences[0] to equal the realm's
+# mcp.audience byte for byte, and a mismatch fails sign-in with a 401 while every condition reports
+# Ready. The derivation turns that silent failure into a render refusal that NAMES THE LEAF.
+#
+# agentiko-mcp-server is not pinned yet, so no Composition document exists to read the derived
+# values from. What these cases CAN pin down is the refusal: the helper runs once before the
+# component loop, so an unset leaf fails the render whether or not the component is emitted. Each
+# refusal case asserts the failure MESSAGE, because a case that passes on "the chart failed to
+# render" would also pass when the failure had nothing to do with this change. The cases that must
+# NOT fail carry notFailedTemplate, which is what stops the refusals passing vacuously: a template
+# that always failed would satisfy every refusal case and none of the control cases.
+suite: "agentiko-mcp-server auth mapping - refuse the render when a source leaf is unset"
+templates:
+  - templates/compositions.yaml
+tests:
+  - it: "CASE 1 CONTROL: exchange + create=true + both leaves set -> renders"
+    set:
+      bootstrap.coreProvider.enabled: false
+      componentValues:
+        agentiko-mcp-server:
+          auth:
+            mode: exchange
+            mapping:
+              create: true
+        krateo-keycloak-realm:
+          oidcConfig:
+            name: keycloak
+          mcp:
+            audience: https://portal.krateo.dev/mcp
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: "CASE 2 CONTROL: exchange + create unset (defaults true) + both leaves set -> renders"
+    set:
+      bootstrap.coreProvider.enabled: false
+      componentValues:
+        agentiko-mcp-server:
+          auth:
+            mode: exchange
+        krateo-keycloak-realm:
+          oidcConfig:
+            name: keycloak
+          mcp:
+            audience: https://portal.krateo.dev/mcp
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: "CASE 3: exchange + oidcConfig.name MISSING -> refused, message names the leaf and its component"
+    set:
+      bootstrap.coreProvider.enabled: false
+      componentValues:
+        agentiko-mcp-server:
+          auth:
+            mode: exchange
+        krateo-keycloak-realm:
+          mcp:
+            audience: https://portal.krateo.dev/mcp
+    asserts:
+      - failedTemplate:
+          errorPattern: 'componentValues\.krateo-keycloak-realm\.oidcConfig\.name, and that leaf is unset or empty'
+
+  - it: "CASE 4: exchange + mcp.audience MISSING -> refused, message names the leaf and its component"
+    set:
+      bootstrap.coreProvider.enabled: false
+      componentValues:
+        agentiko-mcp-server:
+          auth:
+            mode: exchange
+        krateo-keycloak-realm:
+          oidcConfig:
+            name: keycloak
+    asserts:
+      - failedTemplate:
+          errorPattern: 'componentValues\.krateo-keycloak-realm\.mcp\.audience, and that leaf is unset or empty'
+
+  - it: "CASE 5: exchange + mcp.audience EMPTY STRING -> refused (empty is not set)"
+    set:
+      bootstrap.coreProvider.enabled: false
+      componentValues:
+        agentiko-mcp-server:
+          auth:
+            mode: exchange
+        krateo-keycloak-realm:
+          oidcConfig:
+            name: keycloak
+          mcp:
+            audience: ""
+    asserts:
+      - failedTemplate:
+          errorPattern: 'componentValues\.krateo-keycloak-realm\.mcp\.audience, and that leaf is unset or empty'
+
+  - it: "CASE 6: exchange + oidcConfig.name EMPTY STRING -> refused (empty is not set)"
+    set:
+      bootstrap.coreProvider.enabled: false
+      componentValues:
+        agentiko-mcp-server:
+          auth:
+            mode: exchange
+        krateo-keycloak-realm:
+          oidcConfig:
+            name: ""
+          mcp:
+            audience: https://portal.krateo.dev/mcp
+    asserts:
+      - failedTemplate:
+          errorPattern: 'componentValues\.krateo-keycloak-realm\.oidcConfig\.name, and that leaf is unset or empty'
+
+  - it: "CASE 7 FALSIFIER: passthrough mode with BOTH leaves unset -> nothing derived, nothing refused"
+    set:
+      bootstrap.coreProvider.enabled: false
+      componentValues:
+        agentiko-mcp-server:
+          auth:
+            mode: passthrough
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: "CASE 8 FALSIFIER: no auth.mode at all with BOTH leaves unset -> nothing derived, nothing refused"
+    set:
+      bootstrap.coreProvider.enabled: false
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: "CASE 9 FALSIFIER: exchange + create=false with BOTH leaves unset -> nothing derived, nothing refused"
+    set:
+      bootstrap.coreProvider.enabled: false
+      componentValues:
+        agentiko-mcp-server:
+          auth:
+            mode: exchange
+            mapping:
+              create: false
+    asserts:
+      - notFailedTemplate: {}
