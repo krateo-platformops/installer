@@ -115,7 +115,12 @@ FAILED_REASONS = ("Unavailable", "CreateOutcomeUnknown", "HooksMayNotHaveRun",
                   # FIRST install; kept while a retry is in flight. core-provider asked for this
                   # reason to be reported on sight during the 0.3.705 roll and this tool could not
                   # have named it -- check-ready-reasons-current caught that it was unclassified.
-                  "InstallFailing")
+                  "InstallFailing",
+                  # core-provider 2.13.148 (unstructured-runtime v1.38.2), mirrored 2026-11-30.
+                  # Both Ready=False, verdict failed. CreateOutcomeUnknown escalates to
+                  # CreateOutcomeUnresolved after 15 minutes; its own verdict is unchanged.
+                  # DeletionWaitsOnCreateOutcome: deleted while unresolved, finalizer NOT released.
+                  "CreateOutcomeUnresolved", "DeletionWaitsOnCreateOutcome")
 
 # The COMPOSITIONDEFINITION failed set, which is a DIFFERENT namespace from the one above.
 # ready-reasons.yaml carries both and check-roll-snapshot.yaml cross-checks each against its own
@@ -2862,6 +2867,12 @@ def _self_test():
          lambda: _co("False/ReasonThatWillNeverBeShipped") == (True, False)),
         ("InstallFailing is now FAILED, not unclassified (core-provider#636, classified 11-24)",
          lambda: _co("False/InstallFailing") == (False, True)),
+        ("CreateOutcomeUnresolved is FAILED, not unclassified (core-provider 2.13.148)",
+         lambda: _co("False/CreateOutcomeUnresolved") == (False, True)),
+        ("DeletionWaitsOnCreateOutcome is FAILED, not unclassified (core-provider 2.13.148)",
+         lambda: _co("False/DeletionWaitsOnCreateOutcome") == (False, True)),
+        ("CreateOutcomeUnknown keeps its verdict: FAILED, unchanged by the escalation",
+         lambda: _co("False/CreateOutcomeUnknown") == (False, True)),
         ("a second unknown reason behaves the same (not special-cased)",
          lambda: _co("False/SomeReasonNobodyShippedYet") == (True, False)),
         ("FALSIFIER: a KNOWN failed reason is FAILED, not unclassified",
