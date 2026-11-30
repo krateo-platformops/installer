@@ -32,6 +32,10 @@
 {{- $imagePullOn := eq (include "inst.imagePullOn" $) "true" }}
 {{- $ipsName := include "inst.imagePullSecretName" $ }}
 {{- $ipComps := (include "inst.privateImageComponents" $ | fromYaml).components }}
+{{/* agentiko-mcp-server auth mapping (installer#1093): resolved ONCE, before the loop, so an unset source
+     leaf refuses the render here whether or not the component is pinned/emitted yet, and the
+     refusal is testable. The component's own block below reuses the same helper. */}}
+{{- $_ := include "inst.agentikoMcpAuthMapping" $ }}
 {{/* LIST all CRDs ONCE and thread the slice into the gating helpers, instead of each inst.crdExists
      re-LISTing all CRDs per component/dep — see inst.crdExists (D9). */}}
 {{- $allCRDs := (lookup "apiextensions.k8s.io/v1" "CustomResourceDefinition" "" "").items }}
@@ -515,6 +519,34 @@
 {{- $_ := include "inst.forcePath" (dict "target" $spec "path" (list "keycloak" "baseUrl") "value" $kog.baseUrl) }}
 {{- $_ := include "inst.forcePath" (dict "target" $spec "path" (list "auth" "externalSecret" "tokenEndpoint") "value" $kog.tokenEndpoint) }}
 {{- $_ := include "inst.forcePath" (dict "target" $spec "path" (list "auth" "bootstrap" "namespace") "value" $kog.bootstrapNamespace) }}
+{{- end }}
+{{- /* agentiko-mcp-server's DELEGATION MAPPING, derived from krateo-keycloak-realm (installer#1093).
+
+       auth.mapping.oidcConfig       STRING  = componentValues.krateo-keycloak-realm.oidcConfig.name
+       auth.mapping.subjectAudiences LIST OF EXACTLY ONE STRING
+                                             = [ componentValues.krateo-keycloak-realm.mcp.audience ]
+
+       The bridge chart requires subjectAudiences[0] to equal the realm's mcp.audience byte for byte
+       (no trailing slash), and a mismatch fails sign-in with a 401 while every condition reports
+       Ready. values.schema.json keeps `auth.mapping` closed to `create` only, so this block is the
+       ONLY writer of the two keys.
+
+       ONLY WHEN auth.mode == exchange AND auth.mapping.create is not false (absent means true, the
+       chart's own default). In passthrough mode the chart renders no mapping, so NOTHING is derived.
+
+       NO FALLBACK. An unset or empty source leaf REFUSES THE RENDER and names the leaf: a copied
+       default would be drift in a new place, and the failure it prevents is silent. The value is
+       passed through unchanged -- nothing is trimmed, added or normalised.
+
+       forcePath onto $spec BEFORE the componentValues merge below: `merge` keeps the destination, so
+       the derived pair stays authoritative. The mode and create flag are read from the component's
+       own componentValues, which is not merged into $spec yet at this point. */}}
+{{- if eq $c.name "agentiko-mcp-server" }}
+{{- $am := (include "inst.agentikoMcpAuthMapping" $top) | fromJson }}
+{{- if $am.derive }}
+{{- $_ := include "inst.forcePath" (dict "target" $spec "path" (list "auth" "mapping" "oidcConfig") "value" $am.oidcConfig) }}
+{{- $_ := include "inst.forcePath" (dict "target" $spec "path" (list "auth" "mapping" "subjectAudiences") "value" (list $am.audience)) }}
+{{- end }}
 {{- end }}
 {{- /* componentValues: per-component spec overrides, deep-merged into the rendered spec. The
        installer-computed wiring above (service/config/vertexAI/hitlApproval) stays AUTHORITATIVE
