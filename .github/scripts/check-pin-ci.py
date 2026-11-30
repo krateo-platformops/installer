@@ -485,6 +485,112 @@ def _run_events(slug, sha):
     return {r["i"]: r.get("e") for r in rows if r.get("i")}
 
 
+# ---------------------------------------------------------------------------------------------
+# DECLARED WAIVERS for `dispatch-red`  (.github/pin-ci-waivers.yaml)
+#
+# WHY. The `dispatch-red` verdict asks someone to "record, on this PR, why that dispatch failure
+# is expected" -- but the gate never read a PR comment, so recording it changed nothing. And the
+# failure cannot be cleared from the component's side: ci_at() judges EVERY check-run at the sha,
+# not the latest per name, so a failed manual run stays attached to the commit for good and a green
+# re-dispatch does not help. That left "merge while red" or "never pin this version". A waiver is
+# the third option: a judgement a person made, written down in a reviewed diff, with their name.
+#
+# THE RULES, each asserted in check-pin-ci-fixtures.py:
+#   1. It converts `dispatch-red` and NOTHING ELSE. `red` (a failed push/pull_request run, the
+#      commit's own CI) is never waivable -- waiver_decision() refuses any other verdict by itself,
+#      and ci_at() never reaches `dispatch-red` while a push/pull_request run is failing.
+#   2. NARROW: component AND full sha AND exact check name AND run id. EVERY dispatch failure at
+#      that commit must be covered, so a different failing check at the same sha still blocks.
+#   3. PRINTED on every run it is used: component, sha, run, confirmer, reason.
+#   4. An unused waiver is REPORTED (warning), so the file does not collect dead entries.
+#   5. A malformed file FAILS the gate. A waiver file that silently does nothing is worse than none.
+#   6. Nothing is deleted and no existing check is relaxed.
+# ---------------------------------------------------------------------------------------------
+WAIVERS_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+                            ".github", "pin-ci-waivers.yaml")
+WAIVER_REQUIRED = ("component", "sha", "run", "check", "reason", "confirmed_by")
+WAIVER_KNOWN = WAIVER_REQUIRED + ("job",)
+DISPATCH_FAILS = {}
+
+
+def load_waivers(path=None):
+    """(waivers, errors). A missing file is no waivers; anything present but wrong is an error."""
+    path = path or WAIVERS_PATH
+    if not os.path.exists(path):
+        return [], []
+    try:
+        with open(path) as f:
+            doc = yaml.safe_load(f)
+    except (OSError, yaml.YAMLError) as e:
+        return [], [f"{path}: unreadable or unparseable: {e}"]
+    return validate_waivers(doc)
+
+
+def validate_waivers(doc):
+    if doc is None:
+        return [], []
+    if not isinstance(doc, dict) or set(doc) - {"waivers"}:
+        return [], ["top level must be a mapping with the single key `waivers`"]
+    items = doc.get("waivers")
+    if items is None:
+        return [], []
+    if not isinstance(items, list):
+        return [], ["`waivers` must be a list"]
+    out, errors = [], []
+    for i, w in enumerate(items):
+        where = f"waivers[{i}]"
+        if not isinstance(w, dict):
+            errors.append(f"{where}: must be a mapping")
+            continue
+        bad = False
+        for k in WAIVER_REQUIRED:
+            v = w.get(k)
+            if v is None or not str(v).strip():
+                errors.append(f"{where}: missing mandatory field `{k}`")
+                bad = True
+        for k in sorted(set(w) - set(WAIVER_KNOWN)):
+            errors.append(f"{where}: unknown field `{k}` (a typo here would silently narrow nothing)")
+            bad = True
+        if bad:
+            continue
+        if not re.fullmatch(r"[0-9a-f]{40}", str(w["sha"])):
+            errors.append(f"{where}: `sha` must be a full 40-hex commit sha, got {str(w['sha'])!r}")
+            continue
+        if not re.fullmatch(r"\d+", str(w["run"])):
+            errors.append(f"{where}: `run` must be a numeric workflow run id, got {str(w['run'])!r}")
+            continue
+        out.append({k: str(w[k]).strip() for k in WAIVER_KNOWN if w.get(k) is not None})
+    return out, errors
+
+
+def waiver_decision(verdict, waivers, component, sha, fails):
+    """(waived, matched_waivers). Only `dispatch-red` is ever waivable, and only if EVERY dispatch
+    failure at the commit is covered by a waiver naming the same component, sha, check and run."""
+    if verdict != "dispatch-red" or not fails:
+        return False, []
+    matched = []
+    for f in fails:
+        hit = [w for w in waivers
+               if w["component"] == component and w["sha"] == sha
+               and w["check"] == f["n"] and f.get("run") and w["run"] == str(f["run"])]
+        if not hit:
+            return False, []
+        matched.append(hit[0])
+    return True, matched
+
+
+def describe_waiver(w):
+    return (f"WAIVER APPLIED: component={w['component']} sha={w['sha']} run={w['run']} "
+            f"check={w['check']!r} confirmed_by={w['confirmed_by']!r} reason: "
+            f"{' '.join(w['reason'].split())}")
+
+
+def unused_waivers(waivers, used_keys):
+    """Waivers that did not convert a dispatch-red in this run."""
+    return [w for w in waivers
+            if (w["component"], w["sha"], w["check"], w["run"]) not in used_keys]
+
+
 def ci_at(slug, sha, chart=None):
     """(verdict, detail). verdict in {green, red, norun, notested, running}.
 
@@ -550,6 +656,13 @@ def ci_at(slug, sha, chart=None):
             if code_bad:
                 return "red", f"{len(runs)} check-runs at {sha[:8]}, FAILED: {code_bad[:4]}"
             if disp_bad:
+                # Structured form of the same failures, for the waiver matcher. The text in
+                # `detail` is for people; matching on prose would be matching on a message that
+                # someone will reword. Keyed by (slug, sha) so a second pin at another commit
+                # cannot read this one's failures.
+                DISPATCH_FAILS[(slug, sha)] = [
+                    {"n": r["n"], "run": _run_id_from_url(r.get("u") or ""), "ev": _ev(r)}
+                    for r in bad_runs if _ev(r) not in ("push", "pull_request", None)]
                 n_push = sum(1 for e in events.values() if e in ("push", "pull_request"))
                 return "dispatch-red", (
                     f"{len(runs)} check-runs at {sha[:8]}: the commit's own CI "
@@ -944,6 +1057,16 @@ def main():
         print(f"::error::pin-ci REFUSES: cannot read its input, so it cannot judge it. {e}")
         print("pin-ci: REFUSED — base unreadable; this is NOT a pass and NOT 'no pin changed'")
         return 1
+    # BEFORE the "no pin changed" early return: a PR that only edits the waiver file changes no
+    # pin, and a malformed file must not slip through as "nothing to check".
+    WAIVERS, waiver_errors = load_waivers()
+    USED = set()
+    if waiver_errors:
+        for e in waiver_errors:
+            print(f"::error::pin-ci: malformed waiver file {os.path.relpath(WAIVERS_PATH)}: {e}")
+        print("pin-ci: REFUSED — a waiver file that cannot be read as written must not be "
+              "silently ignored")
+        return 1
     pins = res["pins"]
     denom = f"{len(pins)} changed of {res['compared']} pin entries compared against {base} @ {res['base_sha']}"
     if not pins:
@@ -1113,7 +1236,7 @@ def main():
             if not sha:
                 continue
             verdict, detail = ci_at(slug, sha, chart)
-            checked.append((slug, verdict, f"[{route}] {detail}"))
+            checked.append((slug, verdict, f"[{route}] {detail}", sha))
 
         if not checked:
             st_slug, st_sha = stamped_provenance(meta)
@@ -1121,7 +1244,8 @@ def main():
                 verdict, detail = ci_at(st_slug, st_sha, chart)
                 checked.append((st_slug, verdict,
                                 f"[stamped {st_sha[:8]} -- appVersion {app} matched no Krateo tag, "
-                                f"so this is the CHART's own commit, not the app's] {detail}"))
+                                f"so this is the CHART's own commit, not the app's] {detail}",
+                                st_sha))
 
         if not checked and pin["upstream"]:
             # DECLARED THIRD-PARTY APP (`upstream: true` on the pin). The gate's claim is "the
@@ -1177,7 +1301,7 @@ def main():
                     f"Not a pass: an unresolvable pin is where an untested commit hides.")
             continue
 
-        for slug, verdict, detail in checked:
+        for slug, verdict, detail, ci_sha in checked:
             # ONE line per pin per source. The `notests` arm used to print a second line, which
             # read as the check disagreeing with itself — the same defect verify-roll.sh had when
             # it emitted `ok` and `FAIL` for one object.
@@ -1205,14 +1329,20 @@ def main():
             elif verdict == "testskipped":
                 failures.append(f"{name} {version}: {slug} — {detail}")
             elif verdict == "dispatch-red":
-                # Fails the gate, with a message that does not claim the CODE was red. The remedy
-                # is a human statement recorded on the PR -- not a change to this gate, and not a
-                # deleted check-run: deleting a red run to satisfy a gate is weakening it.
+                waived, matched = waiver_decision(verdict, WAIVERS, name, ci_sha,
+                                                  DISPATCH_FAILS.get((slug, ci_sha), []))
+                if waived:
+                    # Never silent: a judgement was applied and the log says by whom.
+                    for w in matched:
+                        USED.add((w["component"], w["sha"], w["check"], w["run"]))
+                        print(f"    {describe_waiver(w)}")
+                    continue
                 failures.append(
-                    f"{name} {version}: {slug} — {detail} Resolve it by recording, on this PR, "
-                    f"why that dispatch failure is expected (e.g. a deliberate negative control "
-                    f"on the PREVIOUS version), with the run id and who confirmed it. Do not "
-                    f"delete the run and do not relax this gate.")
+                    f"{name} {version}: {slug} — {detail} Resolve it by adding a declared waiver "
+                    f"to .github/pin-ci-waivers.yaml (component, full sha, run id, the exact check "
+                    f"name, a reason and who confirmed it) -- it must match the failing check AND "
+                    f"run, and it can never waive a failed push/pull_request run. Do not delete "
+                    f"the run and do not relax this gate.")
             elif verdict != "green" and verdict != "notests":
                 # FAIL CLOSED ON A VERDICT THIS DISPATCH DOES NOT KNOW. Until this arm existed the
                 # chain ended at `tree-tested` with no `else`, so a verdict added to ci_at() and not
@@ -1241,13 +1371,21 @@ def main():
                   f"this org's picker has no Checks permission at all, so a PAT resolves the tag and "
                   f"then 403s on /check-runs.")
 
+    for w in unused_waivers(WAIVERS, USED):
+        print(f"::warning::pin-ci: waiver for {w['component']} @ {w['sha'][:8]} (check "
+              f"{w['check']!r}, run {w['run']}) was not used by this run -- its pin is not among "
+              f"the pins this PR changes, or the failure it covers is gone. If that component no "
+              f"longer pins this commit, delete the entry so the file does not collect dead waivers.")
+
     if failures:
         print("::error::pin-ci: a bumped pin points at a commit whose own repo CI is not green "
               "(installer: frontend 1.8.12 was pinned and rolled over a red main):")
         for f in failures:
             print(f"  {f}")
         return 1
-    print(f"pin-ci: OK — {len(pins)} changed pin(s), every resolved source repo green at its tagged commit")
+    waived_note = (f", {len(USED)} dispatch failure(s) passed on a DECLARED WAIVER (printed above)"
+                   if USED else "")
+    print(f"pin-ci: OK — {len(pins)} changed pin(s), every resolved source repo green at its tagged commit{waived_note}")
     return 0
 
 
