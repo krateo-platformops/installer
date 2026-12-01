@@ -5923,11 +5923,34 @@ components:
   #   limit, and stating it made every upgrade across 0.1.70 disrupt MongoDB TWICE (the automation
   #   agent restarts mongod in place for the changed config, then the StatefulSet replaces the pod
   #   ~40s later for the changed resources).
-  #   componentValues.krateo-observability STILL DECLARES that key, and chart/values.yaml sets NO
-  #   componentValues entry for krateo-observability at all, so nothing in this repo re-adds it.
-  #   Left declared on purpose: the coverage ratchet forbids OMITTING a key the chart offers, and a
-  #   declared key the chart no longer offers is inert. A CLUSTER override that sets it would
-  #   re-add it and bring the double disruption back -- not checked here, no cluster was read.
+  #   THE KEY IS NOT DEAD, AND THE DISTINCTION DECIDES WHETHER THE SCHEMA NODE MAY BE REMOVED.
+  #   A key the chart stops READING would make our schema node a silent no-op; this is not that
+  #   case, measured from the subchart rather than inferred from the removal:
+  #     - templates/mongodb/community.yaml renders `spec: {{ tpl (toYaml .Values.mongodb.spec) . }}`
+  #       -- the WHOLE map, verbatim, into the MongoDBCommunity spec. So a value set at that path is
+  #       still passed through at 0.1.73 and would still be honoured.
+  #     - the CHART's own values.schema.json never DECLARED the key in either version: it leaves
+  #       `clickstack.mongodb` OPEN (additionalProperties: true, enumerating only enabled and
+  #       persistence). 0.1.71 and 0.1.73 ship a BYTE-IDENTICAL schema
+  #       (sha256 53a9000631cf99926f8716f168df91ab0da38c2d2bac7222876a778a15d4b99e), so ZERO keys
+  #       were removed on the schema side. Only the chart's values.yaml DEFAULT went away.
+  #   => DO NOT REMOVE componentValues.krateo-observability's declaration of it. It is ONE LITERAL
+  #   DOTTED KEY, `storage.wiredTiger.engineConfig.cacheSizeGB` under additionalMongodConfig, not
+  #   four levels of nesting; type number, no schema default. Removing it would make a key the chart
+  #   still honours UNSETTABLE, which is the pruning hazard the coverage ratchet exists to prevent.
+  #   NOTHING IN THIS REPO SETS IT: chart/values.yaml has no componentValues entry for
+  #   krateo-observability at all, and neither clusters/057/installer-values.yaml (2 other
+  #   components) nor clusters/demo/installer-components.yaml (none) sets it. So the installer is
+  #   NOT carrying a value the new chart ignores. A CLUSTER override that set it would be honoured
+  #   and would bring the double disruption back -- no cluster was read for this PR.
+  #   THE CACHE SIZE DOES NOT MOVE, which is what the publisher's post-roll probe
+  #   ("mongod cache still 268435456 bytes") is checking. The mongod container's limits.memory is
+  #   1Gi in BOTH 0.1.71 and 0.1.73 (requests 512Mi, both), and under that limit mongod's computed
+  #   default is its 256 MB floor = 268435456 = exactly what the explicit 0.25 meant. DERIVED from
+  #   the chart's own documented derivation plus the limits read from both values.yaml files, NOT
+  #   measured against a running mongod. It holds only while the limit stays 1Gi: raise it and the
+  #   computed default rises with it (at 2Gi, 512 MB), so state a cache size again only together
+  #   with a limit change.
   # NO KEY THE CHART OFFERS IS UNSETTABLE BY THIS SCHEMA: values.schema.json is BYTE-IDENTICAL
   #   between 0.1.71 and 0.1.73 (it is not in the file-level diff at all), and the only key-set
   #   movement is the removal above, so componentValues.krateo-observability needs no widening.
