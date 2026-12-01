@@ -724,7 +724,10 @@ def ci_at(slug, sha, chart=None):
     if invoked:
         return "green", (f"all {len(runs)} passed at {sha[:8]}; no check-run NAME says test, but "
                          f"{len(invoked)} green job(s) invoke one: " +
-                         ", ".join(f"{j} -> {s}" for j, s in sorted(invoked)[:3]))
+                         ", ".join(f"{j} -> {s}" for j, s in sorted(invoked)) +
+                         ". LIMIT: this names the jobs that ran green on the COMMIT; in a monorepo "
+                         "some may exercise a different chart than the pinned one, so green means "
+                         "this commit was tested, not that this chart was")
     # Distinguish "unrecognised" from "absent" by looking at the tree, not at names.
     has_tests, examined, sample = _repo_has_test_paths(slug, sha, chart)
     if has_tests is False:
@@ -973,8 +976,45 @@ TEST_CMD_RE = re.compile(
     r"(^|[\s/])test[-_][\w.-]+\.(py|sh|js|ts)"      # scripts/test-foo.py
     r"|(^|[\s/])[\w.-]+[-_]test\.(py|sh|js|ts)"      # foo_test.py
     r"|\bgo\s+test\b|\bpytest\b|\bnpm\s+(run\s+)?test\b|\byarn\s+test\b"
-    r"|\bvitest\b|\bjest\b|\bhelm\s+unittest\b|\bgo\s+vet\b",
-    re.I)
+    r"|\bvitest\b|\bjest\b|\bhelm\s+unittest\b|\bgo\s+vet\b"
+    # A script that lives under a `test/` or `tests/` DIRECTORY and is EXECUTED: the directory is the
+    # convention, the filename is free (`tests/e2e-kind.sh`, `tests/slo-dashboard-kind.py`).
+    # Legitimate evidence because the repo itself declares that directory as its test suite, and
+    # anchored to an invocation, not a path mention: the script must be the operand of an
+    # interpreter (`bash`, `python3 -I`, `node`, ...) or sit in command position (line start or
+    # after `;` `&` `|`). So `echo tests/x.py`, `cat tests/fixtures/data.json`, `cp -r tests/ /tmp`
+    # and `ls tests/` stay unmatched. Third instance of one class (see core-provider, portal
+    # 1.8.85 above and in ci_at): extend the recognition, never add a waiver.
+    r"|(^|[;&|]\s*|\b(bash|sh|zsh|python3?|node|tsx|ts-node|deno)\s+(-[\w-]+\s+)*)"
+    r"(\./)?([\w.-]+/)*tests?/[\w.-]+\.(py|sh|js|ts)\b",
+    re.I | re.M)
+
+
+_MATRIX_SUFFIX_RE = re.compile(r"\s*\([^)]*\)\s*$")
+
+
+def _jobs_that_ran(doc, ran_names):
+    """[(label, job_key, job)] for the workflow jobs whose check-run is among ran_names.
+
+    A check-run carries the job's display name, falling back to its key. THIRD distinct blindness
+    of this resolver (after the filename-only regex and name-vs-key): GitHub APPENDS the matrix
+    values to a matrix job's check-run name, `clickstack-upgrade (0516cd2e, 2.35.0)`, so a matrix
+    job's check-run never equals its job key and the job -- the one that actually exercised the
+    pinned chart -- was silently dropped while sibling jobs were listed. Match BOTH the raw name
+    and the suffix-stripped one. Never replace the raw with the stripped: a display name may
+    legitimately end in parentheses (`name: "build (linux)"`), and the stripped form only ever
+    ADDS a candidate, so it can turn a miss into a hit but never a correct hit into a wrong one.
+    """
+    names = set(ran_names)
+    names |= {_MATRIX_SUFFIX_RE.sub("", n) for n in ran_names}
+    out = []
+    for job_key, job in (doc.get("jobs") or {}).items():
+        if not isinstance(job, dict):
+            continue
+        label = str(job.get("name") or job_key)
+        if label in names or job_key in names:
+            out.append((label, job_key, job))
+    return out
 
 
 def _test_invocations(repo, sha, ran_names):
@@ -1015,13 +1055,7 @@ def _test_invocations(repo, sha, ran_names):
         except (ValueError, yaml.YAMLError) as e:
             print(f"  note: {name} at {sha[:8]} did not parse ({type(e).__name__}); skipping it")
             continue
-        for job_key, job in (doc.get("jobs") or {}).items():
-            if not isinstance(job, dict):
-                continue
-            label = str(job.get("name") or job_key)
-            # The check-run carries the job's display name, falling back to its key.
-            if label not in ran_names and job_key not in ran_names:
-                continue
+        for label, job_key, job in _jobs_that_ran(doc, ran_names):
             for step in (job.get("steps") or []):
                 run = step.get("run") if isinstance(step, dict) else None
                 if not isinstance(run, str):

@@ -594,6 +594,99 @@ def _waiver_fixtures():
     return failures, n
 
 
+# The third blindness of one class (core-provider: filename lookup; portal 1.8.85: check-run name;
+# krateo-observability 0.1.71: a tests/ DIRECTORY with descriptive filenames). Recognition is
+# extended, never waived -- and in BOTH directions: the invocation must match, a mention must not.
+OLD_TEST_CMD_RE = __import__("re").compile(
+    r"(^|[\s/])test[-_][\w.-]+\.(py|sh|js|ts)"
+    r"|(^|[\s/])[\w.-]+[-_]test\.(py|sh|js|ts)"
+    r"|\bgo\s+test\b|\bpytest\b|\bnpm\s+(run\s+)?test\b|\byarn\s+test\b"
+    r"|\bvitest\b|\bjest\b|\bhelm\s+unittest\b|\bgo\s+vet\b",
+    __import__("re").I)
+TESTS_DIR_POS = [  # the four real krateo-observability commands at 1b051543
+    "bash charts/krateo-audit-worm/tests/e2e-kind.sh",
+    "bash charts/krateo-slo-rollup/tests/e2e-kind.sh",
+    "python3 tests/clickstack-upgrade-kind.py --self-test",
+    "python3 tests/slo-dashboard-kind.py",
+]
+TESTS_DIR_EXTRA_POS = [
+    "python3 -I tests/x.py", "./tests/x.sh", "set -e\ntests/run.sh", "make x && bash test/a.sh",
+    "node tests/e2e.js",
+]
+EXISTING_POS = ["go test ./...", "helm unittest charts/x", "pytest -q", "npm test",
+                "npm run test", "python3 scripts/test-foo.py", "python3 foo_test.py",
+                "go vet ./...", "yarn test"]
+TESTS_DIR_NEG = ["cat tests/fixtures/data.json", "cp -r tests/ /tmp/", "ls tests/",
+                 "echo tests/x.py", "cat tests/README.md", "tests/README.md",
+                 "grep -r foo tests/x.py"]
+
+
+def _tests_dir_fixtures():
+    failures, n = [], 0
+
+    def check(label, ok):
+        nonlocal n
+        n += 1
+        print(f"  {'ok  ' if ok else 'FAIL'} {label}")
+        if not ok:
+            failures.append(label)
+
+    for c in TESTS_DIR_POS + TESTS_DIR_EXTRA_POS:
+        check(f"tests/ dir invocation recognised: {c!r}", bool(pc.TEST_CMD_RE.search(c)))
+    for c in TESTS_DIR_POS:  # the falsifier: the NEW alternative is what changed the answer
+        check(f"falsifier: OLD regex misses {c!r}", not OLD_TEST_CMD_RE.search(c))
+    for c in EXISTING_POS:
+        check(f"existing convention still recognised: {c!r}", bool(pc.TEST_CMD_RE.search(c)))
+    for c in TESTS_DIR_NEG:
+        check(f"mention, not a run, NOT recognised: {c!r}", not pc.TEST_CMD_RE.search(c))
+    return failures, n
+
+
+MATRIX_DOC = {"jobs": {
+    "clickstack-upgrade": {"strategy": {"matrix": {"v": [1]}}, "steps": [
+        {"run": "python3 tests/clickstack-upgrade-kind.py"}]},
+    "build": {"steps": [{"run": "make build"}]},
+    "build-linux": {"name": "build (linux)", "steps": [{"run": "go test ./..."}]},
+    "lint": {"steps": [{"run": "make lint"}]},
+}}
+
+
+def _old_jobs_that_ran(doc, ran):  # the derivation before the matrix-suffix candidate
+    out = []
+    for k, j in (doc.get("jobs") or {}).items():
+        label = str(j.get("name") or k)
+        if label in ran or k in ran:
+            out.append((label, k, j))
+    return out
+
+
+def _matrix_fixtures():
+    failures, n = [], 0
+
+    def check(label, ok):
+        nonlocal n
+        n += 1
+        print(f"  {'ok  ' if ok else 'FAIL'} {label}")
+        if not ok:
+            failures.append(label)
+
+    mx = "clickstack-upgrade (0516cd2ef10fba2c97ccbf9e192922b4aaf7297b, 2.35.0)"
+    got = [l for l, _, _ in pc._jobs_that_ran(MATRIX_DOC, {mx})]
+    check("a matrix-labelled check-run resolves to its job", got == ["clickstack-upgrade"])
+    check("falsifier: the old derivation does not resolve the matrix check-run",
+          _old_jobs_that_ran(MATRIX_DOC, {mx}) == [])
+    got = [l for l, _, _ in pc._jobs_that_ran(MATRIX_DOC, {"build (linux)"})]
+    check("a display name ending in parentheses still matches itself", "build (linux)" in got)
+    check("the stripped candidate only ADDS: the sibling `build` is a candidate but runs no test",
+          "build" in got and not any(pc.TEST_CMD_RE.search(s.get("run", ""))
+                                     for l, _, j in pc._jobs_that_ran(MATRIX_DOC, {"build (linux)"})
+                                     if l == "build" for s in j["steps"]))
+    got = [l for l, _, _ in pc._jobs_that_ran(MATRIX_DOC, {"lint"})]
+    check("a plain name still matches only itself", got == ["lint"])
+    check("an unrelated check-run matches nothing", pc._jobs_that_ran(MATRIX_DOC, {"zzz (1)"}) == [])
+    return failures, n
+
+
 def main():
     failures = []
     for label, text, targets, want in CASES:
@@ -632,11 +725,17 @@ def main():
     print()
     w_failures, w_n = _waiver_fixtures()
     failures.extend(w_failures)
+    print()
+    td_failures, td_n = _tests_dir_fixtures()
+    failures.extend(td_failures)
+    print()
+    mx_failures, mx_n = _matrix_fixtures()
+    failures.extend(mx_failures)
     if failures:
         print(f"::error::{len(failures)} fixture(s) failed: {', '.join(failures)}")
         return 1
     print(f"check-pin-ci-fixtures: OK — {len(CASES)} Makefile cases + {prov_n} provenance "
-          f"cases + {mc_n} multi-chart-tag cases + {base_n} base-readability cases + {w_n} waiver cases, both directions, "
+          f"cases + {mc_n} multi-chart-tag cases + {base_n} base-readability cases + {w_n} waiver cases + {td_n} tests-dir recognition cases + {mx_n} matrix-label cases, both directions, "
           f"no network")
     return 0
 
