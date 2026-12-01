@@ -990,6 +990,33 @@ TEST_CMD_RE = re.compile(
     re.I | re.M)
 
 
+_MATRIX_SUFFIX_RE = re.compile(r"\s*\([^)]*\)\s*$")
+
+
+def _jobs_that_ran(doc, ran_names):
+    """[(label, job_key, job)] for the workflow jobs whose check-run is among ran_names.
+
+    A check-run carries the job's display name, falling back to its key. THIRD distinct blindness
+    of this resolver (after the filename-only regex and name-vs-key): GitHub APPENDS the matrix
+    values to a matrix job's check-run name, `clickstack-upgrade (0516cd2e, 2.35.0)`, so a matrix
+    job's check-run never equals its job key and the job -- the one that actually exercised the
+    pinned chart -- was silently dropped while sibling jobs were listed. Match BOTH the raw name
+    and the suffix-stripped one. Never replace the raw with the stripped: a display name may
+    legitimately end in parentheses (`name: "build (linux)"`), and the stripped form only ever
+    ADDS a candidate, so it can turn a miss into a hit but never a correct hit into a wrong one.
+    """
+    names = set(ran_names)
+    names |= {_MATRIX_SUFFIX_RE.sub("", n) for n in ran_names}
+    out = []
+    for job_key, job in (doc.get("jobs") or {}).items():
+        if not isinstance(job, dict):
+            continue
+        label = str(job.get("name") or job_key)
+        if label in names or job_key in names:
+            out.append((label, job_key, job))
+    return out
+
+
 def _test_invocations(repo, sha, ran_names):
     """{(job, script)} for workflow jobs that BOTH ran green and invoke something test-shaped.
 
@@ -1028,13 +1055,7 @@ def _test_invocations(repo, sha, ran_names):
         except (ValueError, yaml.YAMLError) as e:
             print(f"  note: {name} at {sha[:8]} did not parse ({type(e).__name__}); skipping it")
             continue
-        for job_key, job in (doc.get("jobs") or {}).items():
-            if not isinstance(job, dict):
-                continue
-            label = str(job.get("name") or job_key)
-            # The check-run carries the job's display name, falling back to its key.
-            if label not in ran_names and job_key not in ran_names:
-                continue
+        for label, job_key, job in _jobs_that_ran(doc, ran_names):
             for step in (job.get("steps") or []):
                 run = step.get("run") if isinstance(step, dict) else None
                 if not isinstance(run, str):
