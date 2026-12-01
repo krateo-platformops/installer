@@ -250,3 +250,56 @@ lines:
       Portal's charts are released and tested together at one tag and share helpers by
       byte-identical copy (_facets.tpl, _agents-gateway.tpl, _duration.tpl, _zendesk.tpl) and
       RESTActions across charts, so a mixed set is a combination no portal CI ever ran.
+
+  # ---------------------------------------------------------------------------------------------
+  # identity-lifecycle / identity-lifecycle-crd. DECLARED 2026-12-01.
+  #
+  # NOTE THE TWO SPELLINGS, because they differ and the gate matches the COMPONENT name:
+  #   component `identity-lifecycle`      kind IdentityLifecycle      chart identity-lifecycle
+  #   component `identity-lifecycle-crd`  kind IdentityLifecycleCrds  chart identity-lifecycle-crds
+  # The component is -crd (singular) and its chart is -crds (plural). Members below are the
+  # COMPONENT names as chart/files/component-pins.yaml spells them; a typo'd member would make the
+  # whole line vacuous, which evaluate() refuses rather than ignores.
+  #
+  # Declared while the pair is IN STEP (both 0.6.0), not to repair a live skew.
+  #
+  # EVIDENCE, read at the primary source: krateo-platformops/identity-lifecycle
+  # .github/workflows/release-tag.yaml at main 4adb939 (tip confirmed, 2026-12-01T17:55:52Z).
+  # Line numbers are that file's:
+  #   L12-14  on: push tags ["[0-9]+.[0-9]+.[0-9]+"]  -- bare semver only
+  #   L15     workflow_dispatch with NO inputs
+  #   L24-25  jobs: `publish` is the ONLY job, and it declares no `needs`
+  #   L36-37  if GITHUB_REF_TYPE = tag, VERSION=${GITHUB_REF_NAME}  <- ONE version, from the tag ref
+  #   L39     otherwise VERSION=0.0.0-dev, so a manual run CANNOT publish a real version. That is an
+  #           extra guarantee worth recording: the only path to a real version is a tag push.
+  #   L100    set -euo pipefail
+  #   L102    find helm -mindepth 2 -maxdepth 2 -name Chart.yaml -exec dirname {} \; | while read
+  #   L111    sed -i "s/CHART_VERSION/${VERSION}/g" "$cf"   -- from the one job-scoped VERSION
+  #   L127    helm package "$dir" --version "${VERSION}" --destination /tmp/pkg
+  #   L128    bash "${CHART_PUSH}" "/tmp/pkg/${name}-${VERSION}.tgz" "${OCI_REPO}"
+  # Also present, not relied on above: L105-109 refuse a chart whose `name:` differs from its
+  # directory, L114-116 stamp values.yaml from the same VERSION, L120-125 write provenance
+  # annotations.
+  #
+  # WHAT THE LOOP FINDS IS A FACT ABOUT THE TREE, NOT ABOUT THE WORKFLOW, so it is recorded
+  # separately: at 4adb939, `helm/` contains exactly two chart directories --
+  # `identity-lifecycle` and `identity-lifecycle-crds`. The workflow would publish a third the day
+  # one is added; what makes the versions equal is the single VERSION variable, not the count.
+  #
+  # NOT CLAIMED: ATOMICITY, and the distinction is the point of this entry rather than a caveat on
+  # it. L128 pushes once per iteration, sequentially, so a run that fails partway leaves one chart
+  # published at a version the other never reached. This file asks for groups where the versions
+  # differing "has no valid reading at all" and check-same-version-line.py fails on DISAGREEMENT;
+  # it does not and cannot make a release transactional. A skew observed in the pins is therefore
+  # always an error to fix, which is exactly what this gate enforces -- but the upstream workflow
+  # is not what prevents one from arising.
+  - name: identity-lifecycle
+    members:
+      - identity-lifecycle
+      - identity-lifecycle-crd
+    reason: >-
+      One tag publishes both charts at one version: release-tag.yaml's single `publish` job sets
+      VERSION from the tag ref and loops `find helm -mindepth 2 -maxdepth 2 -name Chart.yaml`,
+      stamping and packaging every chart directory from that one variable. A skew between them has
+      no valid reading. NOT claimed: atomicity -- the pushes are sequential, so a failed run can
+      leave one chart published at a version the other never reached.
