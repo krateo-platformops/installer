@@ -316,6 +316,18 @@ def coverage_lines(scope, charts, sources, n_entries):
     return out
 
 
+def refusal_scope_line(scope, charts, sources):
+    """One line for a REFUSAL: how much of the scope was examined. Never names the members.
+
+    A refusal names the bad pin and implies it is the only finding; this says how many members
+    no declared publisher could speak for, without burying the error under their names.
+    """
+    checked, not_checked = coverage(scope, charts, sources)
+    return ("  scope: %d of %d pin(s)/dependency(ies) checked; %d not checked (no declared "
+            "publisher speaks for their chart; names are listed on a passing run)"
+            % (len(checked), len(scope), len(not_checked)))
+
+
 def failure_lines(bad, origin):
     """The refusal text for each retracted pin, one string per printed line."""
     out = []
@@ -415,6 +427,7 @@ def main() -> int:
         print(line)
 
     if bad:
+        print(refusal_scope_line(scope, charts, sources))
         print("::error::retracted-versions: a pin points at a version its own repo has "
               "retracted. This is the installer#675 class: frontend asked that 1.8.24 not be "
               "pinned, nothing in either repo recorded it, and it was pinned anyway and caught "
@@ -723,6 +736,25 @@ def _refusal_cases(real_charts, everything):
     check("7. live files: %d checked + %d not checked == %d in scope, both non-empty"
           % (len(real_c), len(real_n), len(everything)),
           len(real_c) + len(real_n) == len(everything) and real_c and real_n)
+
+    # 8. the REFUSAL path's scope line: one line, counts only, no names.
+    rl = refusal_scope_line(mixed, ccmap, srcs)
+    check("8. refusal scope line reports 2 of 4 checked, 2 not checked: %r" % rl,
+          "2 of 4" in rl and "2 not checked" in rl)
+    check("8. refusal scope line names NO uncovered pin and is a single line",
+          "authn" not in rl and "access-review" not in rl and "\n" not in rl)
+    rl_all = refusal_scope_line(allcov, ccmap, srcs)
+    check("8. all covered: '3 of 3 ... 0 not checked'", "3 of 3" in rl_all and "0 not checked" in rl_all)
+    # FALSIFIER: the absence the follow-up exists to remove. Capture main()'s refusal output
+    # shape: with the line missing, the assertion below must fail.
+    absent = "\n".join(failure_lines([("x", "x", "1", {"use": "2"}, "r/x")], {}))
+    check("8. FALSIFIER: refusal output WITHOUT the scope line fails the 'of 4 checked' assertion",
+          "of 4 checked" not in absent, falsifier=True)
+    main_src = Path(__file__).read_text()
+    i_bad = main_src.index("    if bad:\n        print(refusal_scope_line")
+    i_err = main_src.index("::error::retracted-versions: a pin", i_bad)
+    check("8. main() prints the scope line before the ::error:: on the refusal path",
+          0 < i_err - i_bad < 200)
 
     good = res["fail"] == 0
     print("check-retracted-versions: %s -- %d case(s), %d falsifier(s), %d failure(s) "
