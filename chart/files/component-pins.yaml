@@ -9586,6 +9586,37 @@ components:
   # sibling of internalUrls: compositions.yaml sets this to exposure.port when it is set.
   internalPorts:
   - path: jwt.jwks.port
+- name: agentiko-mcp-server
+  # ADDED at 0.3.0 -- a NEW component, not a bump. It is the MCP entry point: the bridge through
+  # which MCP clients reach the platform, delegating each caller's identity to the authn
+  # ServiceAccount it renders. It sits beside agentgateway-policies in the agent-gateway group,
+  # hence tier: platform and feature: agentGateway. Chart is in krateo-agentiko, NOT
+  # krateo-platformops: the pin's repo key is the registry authority.
+  kind: AgentikoMcpServer
+  version: 0.3.0
+  repo: oci://ghcr.io/krateo-agentiko/charts
+  tier: platform
+  feature: agentGateway
+  # requiresFeatures: [coreAgents] -- the bridge is useless without Agentiko, so it is emitted only
+  # when agentGateway AND coreAgents are both on (enabled = (feature OR alsoFeatures) AND ALL of
+  # requiresFeatures; mechanism merged as #1277, carried by tag 0.3.739). It is a FEATURE gate
+  # because `deps` cannot be one: deps is ORDERING-ONLY across features -- inst.depsReady SKIPS a
+  # dep whose own feature is disabled, so with agentGateway ON and coreAgents OFF the dep would
+  # report ready and the component would be emitted into a cluster with no Agentiko behind it.
+  # installer 0.3.474 did exactly that to krateo-demo through builder-gate.
+  requiresFeatures:
+  - coreAgents
+  # requiresApiGroups: serviceaccount.authn.krateo.io -- the chart renders an authn ServiceAccount
+  # (the delegation mapping: subject oidcConfig + audiences, audienceRequired: true) but does not
+  # ship that CRD; without it chart-inspector cannot render the chart at all. Group-level, as for
+  # the other authn consumers above.
+  requiresApiGroups:
+  - serviceaccount.authn.krateo.io
+  # deps are ORDERING only: agentiko (the agents the bridge fronts) and agentgateway-policies (the
+  # gateway it sits beside) first.
+  deps:
+  - agentiko
+  - agentgateway-policies
 - name: access-review-crd
   # NEW COMPONENT, wired 2026-11-04. The CRD half of access-review, split into its own chart by
   # acmp so it follows the 11-of-12 `-crds` convention instead of shipping crds/ inside the app

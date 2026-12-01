@@ -142,15 +142,30 @@ def verdict(feat, comps, base, off):
     return failures
 
 
+def components_by_feature(pins):
+    """feature -> names of the components a toggle of that feature removes. Pure, so the
+    self-test can hand it constructed pin lists (the same reason verdict() was extracted)."""
+    by_feature = collections.defaultdict(set)
+    for c in pins:
+        if isinstance(c, dict) and c.get("feature"):
+            by_feature[c["feature"]].add(str(c.get("name")))
+            # requiresFeatures is ALL-of (inst.compEnabled ANDs every entry), so each listed
+            # feature genuinely gates the component: turning ANY of them off removes it, and the
+            # gate must expect that removal against that feature too (installer#1277 shipped the
+            # key, installer#1287 is the first pin to use it). alsoFeatures is deliberately NOT
+            # read here: it is ANY-of, so with the other feature still on -- as in every
+            # `{**all_on, feat: False}` render -- the component stays rendered and nothing is removed.
+            for rf in c.get("requiresFeatures") or []:
+                by_feature[rf].add(str(c.get("name")))
+    return by_feature
+
+
 def main():
     schema = json.load(open(f"{CHART}/values.schema.json"))
     declared = sorted(schema["properties"]["features"].get("properties", {}))
     pins = yaml.safe_load(open(f"{CHART}/files/component-pins.yaml"))["components"]
 
-    by_feature = collections.defaultdict(set)
-    for c in pins:
-        if isinstance(c, dict) and c.get("feature"):
-            by_feature[c["feature"]].add(str(c.get("name")))
+    by_feature = components_by_feature(pins)
 
     gating = sorted(f for f in by_feature if f in declared)
     if not gating:

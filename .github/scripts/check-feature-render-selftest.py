@@ -108,6 +108,41 @@ case("#526 IN A NON-DEFAULT NAMESPACE: a companion removed from ns `kyverno` mus
      None)
 
 # ---------------------------------------------------------------------------------------------
+# RULE: requiresFeatures (ALL-of) gates a component on EVERY feature it lists. installer#1277
+# shipped the key and the first pin to use it is agentiko-mcp-server (feature agentGateway,
+# requiresFeatures [coreAgents]). The component set was built from `feature` alone, so turning
+# coreAgents off removed its CompositionDefinition and it read as UNDECLARED.
+_PINS = [
+    {"name": "bridge", "feature": "gwF", "requiresFeatures": ["agentsF"]},
+    {"name": "agent", "feature": "agentsF"},
+    {"name": "shared", "feature": "ingressF", "alsoFeatures": ["tlsF"]},
+]
+_BF = cfr.components_by_feature(_PINS)
+case("requiresFeatures: turning the REQUIRED feature off removes the bridge, and that is NOT a failure",
+     "agentsF", _BF["agentsF"],
+     {obj("CompositionDefinition", "agent"), obj("CompositionDefinition", "bridge")},
+     set(),
+     None)
+case("requiresFeatures FALSIFIER: with the old feature-only set the same removal reads UNDECLARED "
+     "(proves the case above discriminates, i.e. it fails without the fix)",
+     "agentsF", {"agent"},
+     {obj("CompositionDefinition", "agent"), obj("CompositionDefinition", "bridge")},
+     set(),
+     "not declared in COMPANIONS")
+case("requiresFeatures: a removal that is NOT a listed component still FAILS",
+     "agentsF", _BF["agentsF"],
+     {obj("CompositionDefinition", "agent"), obj("CompositionDefinition", "bridge"),
+      obj("CompositionDefinition", "unrelated")},
+     set(),
+     "not declared in COMPANIONS")
+# alsoFeatures is ANY-of and must NOT be folded in.
+case("alsoFeatures is NOT folded into the other feature's set (ANY-of, not ALL-of)",
+     "tlsF", _BF.get("tlsF", set()),
+     {obj("CompositionDefinition", "shared")},
+     {obj("CompositionDefinition", "shared")},
+     "none of its 0 components")
+
+# ---------------------------------------------------------------------------------------------
 # RULE: an OFF render that could not be produced is a failure, never a pass.
 case("an unproducible OFF render is a FAILURE, not silence",
      "ingress", {"cert-manager"},
