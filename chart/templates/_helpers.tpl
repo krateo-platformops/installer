@@ -329,6 +329,229 @@ component renders none of that group's kinds.
 {{- $out | toJson -}}
 {{- end -}}
 
+{{/* ---------------------------------------------------------------------------------------
+     inst.mcpEntryOauth -- agentgateway-policies' mcpEntry.oauth, DERIVED.
+     The SIBLING of inst.agentikoMcpAuthMapping above (installer#1093): same hazard, other end of
+     the same token. That one derives what the bridge EXCHANGES; this one derives what the gateway
+     VALIDATES.
+     arg: the root context. Returns JSON {derive, audience, issuer, jwksService, jwksPath}.
+
+     derive is true only when componentValues.agentgateway-policies.mcpEntry.enabled is true AND
+     mcpEntry.backend == "agentiko-mcp-server". ANY OTHER BACKEND DERIVES NOTHING: every cluster
+     today takes the agp chart's own default `kagent` (krateo-057 sets only {enabled: true}, so its
+     /mcp route still points at kagent-controller:8083), and those renders must stay byte-identical.
+
+     Then every source must be a non-empty string or the render FAILS naming the leaf. There is
+     deliberately no fallback value anywhere in this helper -- the same reason as
+     inst.agentikoMcpAuthMapping above, and the same sentence: a copied default drifts, and a wrong
+     issuer or audience fails sign-in with a 401 while everything reports Ready.
+
+     THE FOUR SOURCES, and the one that is not what it looks like:
+
+       audience      <- componentValues.krateo-keycloak-realm.mcp.audience
+                        The SAME leaf inst.agentikoMcpAuthMapping reads for subjectAudiences[0]: the
+                        realm mints the token, the gateway validates it. Two readers, one source.
+
+       issuer        <- componentValues.keycloak.keycloak.hostname + "/realms/" + <realm>
+                        hostname ALREADY CARRIES THE RELATIVE PATH, and relativePath must NOT be
+                        appended to it. Measured on krateo-057: hostname is
+                        `https://portal.krateo.dev/keycloak` while http.relativePath is `/keycloak`,
+                        so composing both yields
+                        `https://portal.krateo.dev/keycloak/keycloak/realms/krateo` -- a plausible
+                        string that validates nothing. The schema says what the leaf is: "the
+                        externally reachable base URL Keycloak issues tokens for".
+                        krateo-keycloak-realm 0.7.2's pin note states the coupling the same way:
+                        "the keycloak chart's hostname + /realms/krateo <-> mcpEntry.oauth.issuer,
+                        BYTE FOR BYTE".
+                        THE ISSUER IS THE SAME IN BOTH EXPOSURE MODES, and that is why it reads no
+                        exposure.* value: the public URL is that ONE per-cluster leaf in host mode and
+                        path mode alike, so there is no mode branch and no second way to compose it.
+                        (exposure IS read further down, but only to scope the relativePath refusal --
+                        it never feeds a derived string.)
+                        THE UNSET CASE IS WHY IT FAILS RATHER THAN FALLING BACK: the keycloak chart's
+                        own default for this leaf is the PLACEHOLDER `https://keycloak.example.com`
+                        (chart 0.4.2, read from the chart). So an unset leaf does not mean "derive it
+                        from somewhere else", it means Keycloak is advertising a hostname that
+                        validates nothing -- and an issuer built from it would 401 every sign-in.
+                        VERIFIED AGAINST GROUND TRUTH, not against a chart value. Keycloak's own
+                        discovery document at
+                        .../keycloak/realms/krateo/.well-known/openid-configuration reports
+                        issuer   https://portal.krateo.dev/keycloak/realms/krateo
+                        jwks_uri https://portal.krateo.dev/keycloak/realms/krateo/protocol/openid-connect/certs
+                        and this helper reproduces both byte for byte from 057's leaves. The same
+                        string also reaches Keycloak itself: the operator CR
+                        keycloaks.k8s.keycloak.org/keycloak carries spec.hostname.hostname and the
+                        pod carries KC_HOSTNAME, both byte-identical to this leaf.
+
+     A SIXTEENTH COUPLING, KNOWN AND DELIBERATELY NOT FIXED HERE.
+     componentValues.krateo-keycloak-realm.oidcConfig.keycloakUrl is a SECOND hand-written copy of
+     componentValues.keycloak.keycloak.hostname -- on krateo-057 both read
+     `https://portal.krateo.dev/keycloak`. They agree today and NOTHING enforces that they keep
+     agreeing. It belongs to the value-couplings work, not here: deriving it as well would widen this
+     change from one component's oauth block into the realm's own config.
+
+       jwks.service  <- the `keycloak` component pin's svcMatch
+                        THE DECLARED SOURCE, by this repo's own definition of the field.
+                        component-pins.yaml line 451 states it as a negative, on a component that has
+                        none: "No svcMatch: that is for browser-facing components (HTTPRoutes, peer
+                        URLs, derived hostnames)." A JWKS service name is a derived hostname, so this
+                        is the field for it rather than one borrowed for the purpose, and
+                        `keycloak.svcMatch = keycloak-service` is its declared value. Two gate
+                        scripts already consume svcMatch as the authority for a component's Service
+                        (check-platform-routes.py, check-intake-route.py), as does inst.svcname.
+
+                        THE ALTERNATIVE, AND WHY MEASUREMENT COULD NOT DECIDE BETWEEN THEM. The other
+                        candidate was the Keycloak OPERATOR's naming convention -- it calls the
+                        Service `<Keycloak CR name>-service`, and that CR name comes from
+                        componentValues.keycloak.keycloak.name. On krateo-057 the Service
+                        `keycloak-service` does carry an ownerReference to Keycloak/keycloak
+                        (k8s.keycloak.org/v2beta1, managed-by keycloak-operator). But the two
+                        derivations produce the SAME STRING on every cluster reachable from here,
+                        because every Keycloak CR is named `keycloak` (checked on krateo-057 and
+                        krateo-demo). Two derivations that agree on every observable case cannot be
+                        separated by observation, so this choice is reasoned, NOT measured -- a
+                        uniform population refutes nothing.
+                        svcMatch WINS ON FAILURE MODE: it is declared in this repo, so it changes only
+                        by a visible edit to a file under review here, while the operator convention
+                        would break SILENTLY on an upstream rename that nothing in this repo can see.
+                        DO NOT "SIMPLIFY" THIS TO keycloak.keycloak.name + "-service". It would look
+                        equivalent on every cluster you could test it on, and that is precisely the
+                        problem.
+                        jwks.port is NOT derived: Keycloak serves http on 8080 (and management on
+                        9000) and the agp chart's own default jwks.port is already 8080, so there is
+                        nothing to reconcile.
+
+       jwks.path     <- componentValues.keycloak.keycloak.http.relativePath
+                        + "/realms/" + <realm> + "/protocol/openid-connect/certs"
+                        An IN-CLUSTER path on that Service, so this one uses relativePath and NOT
+                        the hostname. inst.kogUrls composes its two URLs from the same leaf the same
+                        way.
+                        REQUIRED IN PATH MODE ONLY, and that gate is the whole subtlety. An EMPTY
+                        relativePath FAILS the render when exposure.type=Gateway AND
+                        exposure.gatewayMode=path -- the SAME condition under which
+                        inst.platformRoutes' keycloakRealm derivation fires its own refusal for this
+                        leaf, so the two agree about when the prefix is mandatory.
+                        WHY PATH MODE MAKES IT MANDATORY, measured in-cluster on krateo-057:
+                        /keycloak/realms/krateo/protocol/openid-connect/certs answers 200 while the
+                        same path without /keycloak answers 404. A JWKS path missing the prefix is
+                        fetched from nowhere -- the 401-while-Ready failure again.
+                        WHY IT IS NOT MANDATORY OTHERWISE, and this is the correction that matters:
+                        the keycloak chart's OWN default for http.relativePath is "" (chart 0.4.2),
+                        i.e. Keycloak served at the ROOT, which is a legitimate shape on a host-mode
+                        cluster where Keycloak has its own subdomain. There "" is a VALID VALUE and
+                        not a missing one, and the derivation already handles it correctly, producing
+                        /realms/<realm>/protocol/openid-connect/certs. Refusing it unconditionally
+                        would refuse a working configuration, so the refusal is scoped to the mode
+                        that actually needs the prefix.
+
+       <realm>       <- componentValues.krateo-keycloak-realm.realm.name
+                        REQUIRED, deliberately UNLIKE inst.platformRoutes, which falls back to
+                        "krateo" for the route prefix. That asymmetry is the point: a wrong prefix
+                        404s where somebody notices, while a wrong realm inside an issuer is the
+                        401-while-everything-reports-Ready failure this helper exists to prevent.
+
+     trimSuffix "/" on hostname: its schema carries NO pattern, so `https://host/keycloak/` is
+     expressible and would compose `...//realms/...`, a prefix that can never match. relativePath's
+     schema pattern already refuses a trailing slash; it is trimmed anyway for the same reason
+     inst.kogUrls trims it -- a value written before that pattern existed, which a schema cannot
+     repair retroactively.
+
+     THE GATE IS componentValues-ONLY, not features.agentGateway, and unlike inst.platformRoutes
+     that is safe here. platformRoutes had to check enablement first because its derivation was
+     keyed on a PIN FIELD (gatewayPathsFrom), so it fired for every cluster carrying that pin
+     whether or not the component was installed. These two keys are an explicit operator opt-in that
+     does nothing at all unless agentgateway-policies is installed, so no cluster that has not asked
+     for this backend can reach the failure.
+     --------------------------------------------------------------------------------------- */}}
+{{- define "inst.mcpEntryOauth" -}}
+{{- $cvs := ($.Values.componentValues | default dict) -}}
+{{- $mine := (index $cvs "agentgateway-policies" | default dict) -}}
+{{- $enabled := dig "mcpEntry" "enabled" false $mine -}}
+{{- $backend := dig "mcpEntry" "backend" "" $mine -}}
+{{- $out := dict "derive" false "audience" "" "issuer" "" "jwksService" "" "jwksPath" "" -}}
+{{- if and (eq (toString $enabled) "true") (eq (toString $backend) "agentiko-mcp-server") -}}
+{{- $kc := (index $cvs "keycloak" | default dict) -}}
+{{- $rcv := (index $cvs "krateo-keycloak-realm" | default dict) -}}
+{{- $aud := dig "mcp" "audience" "" $rcv -}}
+{{- $realm := dig "realm" "name" "" $rcv -}}
+{{- $host := trimSuffix "/" (toString (dig "keycloak" "hostname" "" $kc)) -}}
+{{- $rel := trimSuffix "/" (toString (dig "keycloak" "http" "relativePath" "" $kc)) -}}
+{{- $svc := "" -}}
+{{- range $kcomp := (include "inst.componentsYaml" $ | fromYaml).components -}}
+{{- if eq (toString $kcomp.name) "keycloak" -}}{{- $svc = (toString ($kcomp.svcMatch | default "")) -}}{{- end -}}
+{{- end -}}
+{{- if or (not (kindIs "string" $aud)) (eq (toString $aud) "") -}}
+{{- fail "installer: agentgateway-policies runs mcpEntry.enabled with mcpEntry.backend=agentiko-mcp-server, so mcpEntry.oauth.audience is derived from componentValues.krateo-keycloak-realm.mcp.audience, and that leaf is unset or empty. Set it explicitly: there is deliberately no default, because a copied default drifts and a wrong value fails sign-in with a 401 while everything reports Ready." -}}
+{{- end -}}
+{{- if eq $host "" -}}
+{{- fail "installer: agentgateway-policies runs mcpEntry.enabled with mcpEntry.backend=agentiko-mcp-server, so mcpEntry.oauth.issuer is derived from componentValues.keycloak.keycloak.hostname, and that leaf is unset or empty. Set it explicitly: there is deliberately no default, because a copied default drifts and a wrong value fails sign-in with a 401 while everything reports Ready." -}}
+{{- end -}}
+{{- if or (not (kindIs "string" $realm)) (eq (toString $realm) "") -}}
+{{- fail "installer: agentgateway-policies runs mcpEntry.enabled with mcpEntry.backend=agentiko-mcp-server, so mcpEntry.oauth.issuer and mcpEntry.oauth.jwks.path are derived from componentValues.krateo-keycloak-realm.realm.name, and that leaf is unset or empty. Set it explicitly: there is deliberately no default, because a copied default drifts and a wrong value fails sign-in with a 401 while everything reports Ready." -}}
+{{- end -}}
+{{- if eq $svc "" -}}
+{{- fail "installer: agentgateway-policies runs mcpEntry.enabled with mcpEntry.backend=agentiko-mcp-server, so mcpEntry.oauth.jwks.service is derived from the `keycloak` component pin's svcMatch in chart/files/component-pins.yaml, and that field is unset or empty. Set it explicitly: there is deliberately no default, because a copied default drifts and a wrong value fails sign-in with a 401 while everything reports Ready." -}}
+{{- end -}}
+{{/* PATH MODE ONLY -- the same compound condition compositions.yaml calls $gwPathMode, so this
+     refusal fires exactly where inst.platformRoutes' keycloakRealm refusal does. In host mode an
+     empty relativePath means Keycloak is served at the ROOT, which is valid and derives correctly.
+     READ THROUGH `dig` RATHER THAN .Values.exposure.type, unlike compositions.yaml:63 which can
+     assume the umbrella's own values.yaml. This helper is also exercised DIRECTLY by a probe chart
+     built from _helpers.tpl alone (the shape check-kog-urls and check-platform-routes use), and an
+     unguarded deref is a nil-pointer panic there -- which would make the instrument unusable rather
+     than report a wrong value. Semantically identical on the real chart, where exposure always
+     exists. */}}
+{{- $exp := ($.Values.exposure | default dict) -}}
+{{- $pathMode := and (eq (toString (dig "type" "" $exp)) "Gateway") (eq (toString (dig "gatewayMode" "host" $exp)) "path") -}}
+{{- if and $pathMode (eq $rel "") -}}
+{{- fail "installer: agentgateway-policies runs mcpEntry.enabled with mcpEntry.backend=agentiko-mcp-server on a gatewayMode=path cluster, so mcpEntry.oauth.jwks.path is derived from componentValues.keycloak.keycloak.http.relativePath, and that leaf is unset or empty. Measured on krateo-057: /keycloak/realms/<realm>/protocol/openid-connect/certs answers 200 while the same path without the prefix answers 404, so a JWKS path built without it is fetched from nowhere. Set it explicitly (e.g. /keycloak, no trailing slash): there is deliberately no default, because a copied default drifts and a wrong value fails sign-in with a 401 while everything reports Ready." -}}
+{{- end -}}
+{{- $_ := set $out "derive" true -}}
+{{- $_ := set $out "audience" (toString $aud) -}}
+{{- $_ := set $out "issuer" (printf "%s/realms/%s" $host (toString $realm)) -}}
+{{- $_ := set $out "jwksService" $svc -}}
+{{- $_ := set $out "jwksPath" (printf "%s/realms/%s/protocol/openid-connect/certs" $rel (toString $realm)) -}}
+{{- end -}}
+{{- $out | toJson -}}
+{{- end -}}
+
+{{/* inst.agreePath — set a nested key to a DERIVED value, but FAIL if the target already carries a
+     DIFFERENT one. args: (dict "target" $spec "path" (list "a" "b") "value" X "leaf" "<dotted name
+     for the message>"). Mutates `target`, renders nothing.
+
+     THE THIRD MEMBER OF THE fillPath/forcePath FAMILY, and the posture chosen for the derived
+     mcpEntry.oauth leaves. fillPath lets a hand-written value win SILENTLY; forcePath overwrites one
+     SILENTLY. Both leave two sources of truth for a value whose entire purpose is that two charts
+     agree byte for byte, and both hide the moment they stop agreeing.
+
+     AN EQUAL HAND-WRITTEN VALUE PASSES. A cluster already carrying the right string is not broken
+     and must not be refused -- so the failure is about DISAGREEMENT, not about the key being
+     present, and a CR that pins the value it would have been given keeps rendering.
+
+     Compared with toString: these leaves are strings, and a YAML scalar that parses to one is the
+     same string the component chart will read. */}}
+{{- define "inst.agreePath" -}}
+{{- $m := .target -}}
+{{- $path := .path -}}
+{{- $value := .value -}}
+{{- $leaf := last $path -}}
+{{- range $seg := (initial $path) -}}
+{{- $next := index $m $seg -}}
+{{- if not (kindIs "map" $next) -}}
+{{- $next = dict -}}
+{{- $_ := set $m $seg $next -}}
+{{- end -}}
+{{- $m = $next -}}
+{{- end -}}
+{{- if hasKey $m $leaf -}}
+{{- if ne (toString (index $m $leaf)) (toString $value) -}}
+{{- fail (printf "installer: componentValues.%s is set to %q but the installer derives %q from the keycloak and krateo-keycloak-realm componentValues. A hand-written value that DISAGREES with the derivation is REFUSED rather than silently preferred either way: this string has to match the realm byte for byte on both sides, and two sources of truth is how one of them drifts and sign-in starts failing with a 401 while everything reports Ready. Remove the override to take the derived value, or correct the source leaf it is derived from." .leaf (index $m $leaf) $value) -}}
+{{- end -}}
+{{- else -}}
+{{- $_ := set $m $leaf $value -}}
+{{- end -}}
+{{- end -}}
+
 {{/* inst.forcePath — like inst.fillPath but ALWAYS overwrites the leaf, even if already present.
      args: same as inst.fillPath. Use only where a componentValues override cannot be trusted to
      mean what it says: a boolean whose own schema declares a default reads identically whether a
