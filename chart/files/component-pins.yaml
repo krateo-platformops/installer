@@ -10163,7 +10163,23 @@ components:
   kind: IdentityLifecycleCrds
   chart: identity-lifecycle-crds
   # LOCKSTEP with identity-lifecycle.
-  version: 0.6.0
+  #
+  # 0.6.1 IS A CONTENT-FREE BUMP OF THIS CHART, and that is measured rather than assumed. Pulled
+  # 0.6.0 and 0.6.1 and hashed every file: 10 files each, and the ONLY one that differs is
+  # Chart.yaml. All SIX CRD templates are byte-identical --
+  # identity.krateo.io_{accessrequestconfirmations,accessrequests,accessrequestsubmissions,
+  # agentregistrationcleanups,groupmemberships,userlifecycles}.yaml -- as are README.md,
+  # values.yaml and values.schema.json. So this moves ONLY because the publisher's tag packages
+  # both charts at one version, exactly the nightly-review 0.2.3 case.
+  #
+  # IT ADDS NO CEL RULE, which is the thing that would make a -crd bump a refusal. Stated
+  # precisely, because the first wording was wrong and the correction is the point: these CRDs
+  # DO carry CEL. 0.6.1 has 10 x-kubernetes-validations across 5 of the 6 templates
+  # (accessrequests 3; accessrequestsubmissions, groupmemberships, agentregistrationcleanups 2
+  # each; accessrequestconfirmations 1; userlifecycles 0). All 10 are ALREADY LIVE at the 0.6.0
+  # we run, and since every template is byte-identical the bump adds, removes and retightens
+  # NOTHING -- so no live object can newly fail admission. x-kubernetes-preserve-unknown-fields: 0.
+  version: 0.6.1
   tier: platform
   feature: identityLifecycle
 - name: kyverno
@@ -10288,7 +10304,45 @@ components:
   kind: IdentityLifecycle
   # 0.3.0 (AUDIT-4, Diego-approved, live-proven on GKE). Its extraEnv was ALREADY declared in
   # componentValues, so unlike access-review it needs no widening -- checked rather than assumed.
-  version: 0.6.0
+  #
+  # 0.6.1, demo's prerequisite for access requests (#51). FOUR files move from 0.6.0, hashed per
+  # file rather than taken from the release note: Chart.yaml, templates/intake.yaml,
+  # values.yaml and values.schema.json. The other 7 are byte-identical. The whole change is ONE
+  # NetworkPolicy on the intake pods: only the Gateway data-plane pods of the route's parentRef
+  # may reach the intake's http port, because trustedProxies has to be the entire pod CIDR, so
+  # without the policy ANY pod could call the Service directly and pick the X-Forwarded-For key
+  # it is rate-limited under. The metrics port (9090) is deliberately not opened.
+  #
+  # THE TRAP, AND IT POINTS AT THIS CLUSTER'S OWN ROUTING MODEL. The new key defaults
+  # accessRequest.intake.networkPolicy.enabled TRUE with extraFrom [], and intake.yaml:221 then
+  # FAILS THE RENDER outright when the chart's own route is off:
+  #
+  #   {{- if and (not $in.route.enabled) (not .extraFrom) }}{{- fail "...needs a peer..." }}
+  #
+  # accessRequest.intake.route.enabled defaults FALSE and this installer never sets it, because
+  # we route the intake BY PATH through inst.platformRoutes (expose/svcMatch/gatewayPathsFrom
+  # above) -- check-intake-route.py exists for exactly that, and records that IL's own
+  # intake.route "renders only for a HOST-mode gateway". So the failing combination is not
+  # exotic: it is our default the moment anyone sets accessRequest.enabled and
+  # accessRequest.intake.enabled, which is what #51 asks for.
+  #
+  # Nothing breaks on THIS pin, measured, not reasoned: accessRequest.enabled and
+  # intake.enabled both default false, the whole intake template is gated on
+  # `and .enabled .intake.enabled`, and no cluster values file in this repo sets either
+  # (clusters/057/installer-values.yaml and clusters/demo/installer-components.yaml mention
+  # identity-lifecycle 0 times; demo's 27-entry components list has no override, so demo takes
+  # this pin). The bump is inert until the feature is turned on.
+  #
+  # WHAT THE PERSON TURNING #51 ON MUST DO, and it is a real cost, not a footnote: in path mode
+  # the ONLY way to keep the policy is extraFrom naming the agentgateway data-plane pods, and
+  # componentValues CANNOT express extraFrom -- its items are a bare `{type: object}`, an
+  # implicitly-open node that check-no-unknowns.py refuses and crdgen would rewrite to
+  # x-kubernetes-preserve-unknown-fields on the live Installer CRD. So the only declarable
+  # escape is componentValues.identity-lifecycle.accessRequest.intake.networkPolicy.enabled:
+  # false, which turns the new protection OFF. Enabling the intake WITHOUT setting it aborts the
+  # component render. Declaring extraFrom safely needs a typed NetworkPolicyPeer shape, which is
+  # its own change with its own schema-budget cost; it is not needed while the feature is dark.
+  version: 0.6.1
   deps:
   - identity-lifecycle-crd
   tier: platform
