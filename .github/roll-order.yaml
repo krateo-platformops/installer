@@ -1,0 +1,180 @@
+# Roll-order constraints: what must be true of a roll, and WHETHER anything checks it.
+#
+# installer#1095 collected these from seven separate message threads because none of them was
+# written where a future reader would find it. A list that only SAYS the constraints is prose that
+# goes stale. So every entry declares which kind it is, and check-roll-order.py reads this file:
+#
+#   enforcement: mechanised   a script under .github/scripts/ enforces it. `checked_by` names that
+#                             script, and the gate fails if the file is missing or no workflow runs
+#                             it -- a mechanised claim cannot outlive its check.
+#   enforcement: prose-only   NOTHING enforces it. `why_not_mechanised` says what would be needed.
+#                             Read these as obligations on a human, not as guarantees.
+#
+# A prose-only entry is not a failure and a mechanised one is not a proof of correctness: the gate
+# verifies that the check EXISTS and is WIRED, not that the check is sufficient. Its sufficiency is
+# that script's own self-test.
+#
+# `known_gap` (prose-only entries only) marks a constraint that SHOULD be mechanised and names the
+# change that would do it, so the gap is visible rather than assumed covered.
+
+constraints:
+  # ---- MECHANISED -----------------------------------------------------------------------------
+  - id: same-version-line
+    constraint: >-
+      Charts in one version line move together: frontend, frontend-crd and builder-gate; the
+      portal line together. An app pinned past its -crd prunes fields silently.
+    enforcement: mechanised
+    checked_by: .github/scripts/check-same-version-line.py
+
+  - id: chart-requires-floors
+    constraint: A component's declared floors must be satisfied by the pinned set.
+    enforcement: mechanised
+    checked_by: .github/scripts/check-chart-requires-floors.py
+
+  - id: no-retracted-pin
+    constraint: No pin may move to a retracted version.
+    enforcement: mechanised
+    checked_by: .github/scripts/check-retracted-versions.py
+
+  - id: pin-source-green
+    constraint: A changed pin's source repo must be green at its tagged commit.
+    enforcement: mechanised
+    checked_by: .github/scripts/check-pin-ci.py
+
+  - id: pins-min-in-sync
+    constraint: The min pin file must match the full one.
+    enforcement: mechanised
+    checked_by: .github/scripts/check-pins-min-in-sync.py
+
+  - id: tag-declares-delta
+    constraint: A tag's message must declare exactly what it carries.
+    enforcement: mechanised
+    checked_by: .github/scripts/check-tag-delta.py
+
+  - id: no-silent-downgrade
+    constraint: No silent downgrade; the changed set must equal the intended set.
+    enforcement: mechanised
+    checked_by: .github/scripts/check-no-silent-downgrade.py
+
+  # ---- PROSE-ONLY -----------------------------------------------------------------------------
+  - id: one-tag-at-a-time
+    constraint: One installer tag at a time. Concurrent rolls collide on tag numbers.
+    enforcement: prose-only
+    why_not_mechanised: >-
+      Tag numbering is shared state across sessions with no lock. A gate would need a mutex that
+      every session takes before choosing a number; nothing in the repo provides one.
+
+  - id: measurement-roll-is-single-pin
+    constraint: >-
+      A roll meant to measure anything must carry nothing else. Extra restarts track pin movement,
+      so a measurement roll must be a single-pin tag.
+    enforcement: prose-only
+    why_not_mechanised: >-
+      "Meant to measure" is not expressible in the repo. A gate would need a declared roll intent
+      (for example a field in the tag message) to compare against the pin delta.
+
+  - id: never-reuse-values
+    constraint: Never pass --reuse-values on the base installer; it masks image tags.
+    enforcement: prose-only
+    why_not_mechanised: >-
+      It is a property of the command a human runs, not of anything committed to the repo. Only
+      wrapping or auditing the helm invocation itself could check it.
+
+  - id: features-are-cr-only
+    constraint: >-
+      features.* in a values file is silently inert on upgrade; enabling a feature is an
+      Installer CR edit.
+    enforcement: prose-only
+    why_not_mechanised: >-
+      A gate cannot see what a roller passes to helm. It would have to read the values the roller
+      supplies at upgrade time, which are not committed.
+
+  - id: cd-version-bump-migrates-live
+    constraint: >-
+      A CompositionDefinition chart-version bump migrates every existing composition in place, so
+      bumping a catalogue entry upgrades live tenants and must be stated before it is done.
+    enforcement: prose-only
+    why_not_mechanised: >-
+      Whether a bump is announced before it happens is a statement made to the owner, not a repo
+      state. A gate could flag a catalogue-entry version change in a PR, but could not know it was
+      communicated.
+
+  - id: owner-go-is-direct
+    constraint: >-
+      A roll needs the owner's direct in-session go; a relayed approval is not authorization.
+    enforcement: prose-only
+    why_not_mechanised: Social, not mechanisable. Authorization is given in a session, not committed.
+
+  - id: root-schema-gate-misses-appended-blueprints
+    constraint: >-
+      chart-root-schema-gate must see every blueprint chart a cluster installs. It reads
+      component-pins.yaml only, so appended catalogue blueprints (present per-cluster in
+      .Values.components, for example selfservice-krateo on demo) are structurally invisible to it.
+    enforcement: prose-only
+    why_not_mechanised: >-
+      KNOWN GAP, measured: demo's selfservice-krateo chart defaults fail its own schema in both
+      0.2.80 and 0.2.81 (instanceName: '' against pattern ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$ with
+      instanceName in the root required list), and no gate can see it.
+    known_gap: >-
+      Widen check-chart-root-schema-gate.py's input beyond component-pins.yaml to include appended
+      catalogue blueprints (the per-cluster .Values.components entries).
+
+  # ---- FROM installer#1095 (queue constraints; all prose-only) --------------------------------
+  - id: authn-before-snowplow-delegated
+    constraint: >-
+      authn 0.55.0 is rolled before snowplow #1560, in two tags, authn first. Against authn <
+      0.55.0 the delegated Secrets do not exist and every delegated call 401s with
+      DelegatedCredentialMissing. The reverse order is safe.
+    enforcement: prose-only
+    why_not_mechanised: >-
+      check-chart-requires-floors.py could enforce it only if snowplow declared a floor on authn
+      in its chart; it does not, and a floor checks pins, not the order of two tags.
+
+  - id: portal-483-before-agentgateway-1-7
+    constraint: >-
+      portal #483 is pinned and live before agentgateway v1.7.0; agents-cost reads the 1.6+ access
+      log and the page reads a format that no longer exists otherwise.
+    enforcement: prose-only
+    why_not_mechanised: >-
+      "Live" is cluster state, not repo state. A pin-set floor could express "portal >= #483 when
+      agentgateway >= 1.7.0" but needs the portal version that carries #483 and a declared
+      cross-component requirement.
+
+  - id: agentgateway-1-7-ships-scope-guards
+    constraint: >-
+      The agentgateway v1.7.0 bump and the agentgateway-policies scope guards ship in one release.
+      1.7 guards ToolOutput by default, so the 4 Reject and 3 Mask prompt guards need
+      scope: [SystemPrompt, Messages], or every tool result through them 403s.
+    enforcement: prose-only
+    why_not_mechanised: >-
+      The two live in different charts and repos with no declared coupling. A same-release rule
+      would need an entry in pin-version-lines.yaml, which holds same-artifact groups only.
+
+  - id: incident-provider-crd-before-controller
+    constraint: >-
+      incident-provider 0.15.0: the CRD chart is applied before the controller (needs k8s >= 1.32);
+      otherwise the controller restart-loops until the selectableFields entry exists.
+    enforcement: prose-only
+    why_not_mechanised: >-
+      #1095 records that incident-provider is not declared in .github/pin-version-lines.yaml, so
+      check-same-version-line.py does not enforce it. Adding the entry is a pull request with a
+      reason. It would enforce equal versions, not apply order.
+
+  - id: componentvalues-schema-before-pin
+    constraint: >-
+      A componentValues schema widening (for example agentiko-mcp-server) is on a cluster before
+      any CR carries those keys; componentValues is additionalProperties: false, so the apiserver
+      prunes them while the write reports success.
+    enforcement: prose-only
+    why_not_mechanised: >-
+      The order is between two tags on a cluster. A repo gate sees one tree and cannot know which
+      schema a cluster currently holds.
+
+  - id: frontend-with-portal-same-roll
+    constraint: >-
+      frontend 1.8.60 rolls with portal 1.8.151 in the same roll; without it each empty slot shows
+      a 16px gap. Cosmetic, not broken.
+    enforcement: prose-only
+    why_not_mechanised: >-
+      Soft, cosmetic constraint; same-roll is a property of a tag, and frontend and portal are
+      not declared as one line for this range.
