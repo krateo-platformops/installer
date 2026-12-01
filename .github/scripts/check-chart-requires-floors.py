@@ -20,6 +20,39 @@ the pair or neither" was a sentence in a chat message -- which is exactly the th
 retracted-versions.yaml's own header warns about: prose is not a control, because nothing evaluates
 it and the only thing between a cluster and a bad combination is a human remembering at pin time.
 
+BUT A FLOOR IS NOT ALWAYS A PRUNE, AND UNTIL 2026-12-01 THIS GATE SAID IT WAS. Every violated
+floor printed "THIS IS THE SILENT-PRUNE SHAPE" and the keycloak measurement above as if it were
+what the floor MEANT. That is true of a CRD-SCHEMA floor and false of the others. Three floors read
+off the published charts on 2026-12-01, none of which prunes anything:
+
+    core-provider  2.13.155  requires-portal               >= 1.8.251
+        a UX/feature dependency -- nothing is dropped, a page renders differently.
+    portal         1.8.258   requires-snowplow             >= 1.12.87
+        jq's `sha256` builtin lands in 1.12.87. BELOW it the RESTAction fails LOUDLY with
+        "unable to compile jq query" -- the exact opposite of a silent prune.
+    dashboard-page 1.8.247   requires-krateo-observability >= 0.1.57
+
+So the refusal sent whoever read it hunting for a silently dropped CR field when the real failure
+was a jq compile error, or a changed page. A CORRECT REFUSAL THAT NAMES THE WRONG FAILURE MODE
+COSTS MORE THAN ONE WITH NO EXPLANATION, because an explanation is acted on and a blank is asked
+about. The refusal logic was never wrong; only its story was.
+
+THE PUBLISHER MAY NOW SAY WHICH. Beside any floor, a chart may declare the consequence:
+
+    krateo.io/requires-portal: ">= 1.8.251"
+    krateo.io/requires-portal-reason: "renders CreateOutcomeUnanswerable's action text"
+
+and the `-reason` text is printed VERBATIM in place of the generic explanation. It is OPTIONAL and
+NO PUBLISHED CHART CARRIES ONE YET -- core-provider ships the first -- so absence is the normal
+case, and the fallback text names the three observed kinds above without asserting any of them.
+Where this gate does not know, it now says it does not know.
+
+A `-reason` KEY IS NOT A FLOOR, and classifying it is not cosmetic. ANNOT_RE matches
+`krateo.io/requires-portal-reason` as a floor on a component named `portal-reason`, so the first
+chart to publish one would have reddened this gate with "`portal-reason` IS NOT PINNED" -- a
+refusal of a correct chart, from the gate that asked for the annotation. See split_requires() for
+the three-way classification and why an orphan `-reason` is still a refusal.
+
 DISTINCT FROM check-hard-dep-requires-gate.py. That one is about `requiresApiGroups` -- whether a
 chart that CREATES objects in an API group declares the group it needs served. Its unit is an API
 group precisely because a component-keyed requirement suppressed working compositions on
@@ -60,6 +93,9 @@ DEFAULT_REPO = "oci://ghcr.io/krateo-platformops/charts"
 ANNOT_RE = re.compile(r"^krateo\.io/requires-(?P<comp>[a-z0-9][a-z0-9-]*)$")
 # A term is an operator and a version, or a bare version (treated as ==). Anything else is a refusal.
 TERM_RE = re.compile(r"^(?P<op>>=|<=|==|!=|>|<)?\s*(?P<ver>\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?)$")
+# `krateo.io/requires-<comp>-reason` carries the publisher's reason for the floor on <comp>. It is
+# matched by ANNOT_RE as well, so it has to be told apart from a floor -- split_requires() does it.
+REASON_SUFFIX = "-reason"
 
 
 def sh(*argv, timeout=300):
@@ -118,6 +154,98 @@ def satisfies(version, constraint):
         if not ok:
             return False
     return True
+
+
+def split_requires(annots, known=()):
+    """Classify a chart's `krateo.io/requires-*` annotations.
+
+    -> (floors, reasons, ambiguous, n_keys)
+        floors    {component: constraint}  what this gate EVALUATES -- the behaviour is unchanged
+        reasons   {component: text}        the publisher's consequence; EMPTY TEXT COUNTS AS ABSENT
+        ambiguous [(base, comp)]           keys this refuses to classify at all
+        n_keys    int                      every requires-* key seen, for the "no annotation" line
+
+    THE RULE, AND ITS TWO FAIL-CLOSED EDGES. A `-reason` key is a reason ONLY when its base floor is
+    declared on the SAME chart.
+
+      - an ORPHAN `-reason` (no `krateo.io/requires-portal` beside it) stays a FLOOR and keeps the
+        refusal it already got. Reading it as a reason would make a publisher's typo vanish: the
+        chart would then declare nothing, and a chart that declares nothing is exactly the inert
+        declaration this gate exists to catch. The refusal gains a sentence saying which key is
+        missing; it does not become a pass.
+      - a `-reason` whose own name is ALSO a component in `known` is a REFUSAL rather than a
+        choice. `krateo.io/requires-portal-reason: ">= 2.0.0"` on a chart that also declares
+        `krateo.io/requires-portal` is readable both ways, and the two readings differ in the worst
+        possible direction: as a reason it SILENTLY DROPS a real floor. No component is named
+        `*-reason` today, so this edge has never fired -- it is here so that the day one is, the
+        gate stops instead of guessing.
+
+    `known` is the component universe. Passing nothing makes every `-reason` beside its floor a
+    reason, which is the right default for a caller that has no universe to consult."""
+    keyed = {}
+    for key, raw in annots.items():
+        m = ANNOT_RE.match(key)
+        if m:
+            keyed[m.group("comp")] = str(raw)
+    floors, reasons, ambiguous = {}, {}, []
+    for comp in sorted(keyed):
+        base = comp[:-len(REASON_SUFFIX)] if comp.endswith(REASON_SUFFIX) else ""
+        if base and base in keyed:
+            if comp in known:
+                ambiguous.append((base, comp))
+                continue
+            text = keyed[comp].strip()
+            if text:
+                reasons[base] = text
+            continue
+        floors[comp] = keyed[comp].strip()
+    return floors, reasons, ambiguous, len(keyed)
+
+
+# WHAT A VIOLATED FLOOR MEANS WHEN THE PUBLISHER DID NOT SAY. This text deliberately ASSERTS NO
+# MECHANISM. It used to assert one -- the keycloak prune -- for every floor of every kind, which was
+# right for one floor and wrong for the three measured in the module docstring. The measurement is
+# kept because it is real and useful; it is attributed as ONE OF THREE OBSERVED KINDS, not as the
+# meaning of the word "requires".
+UNKNOWN_CONSEQUENCE = (
+    "The publisher declared no reason for this floor (krateo.io/requires-%s-reason), so WHAT A "
+    "VIOLATION DOES IS NOT KNOWN TO THIS GATE. Floors of this kind have been measured to mean "
+    "three different things, which need three different fixes: a SILENTLY PRUNED CR field "
+    "(krateo-keycloak-realm 0.5.3 against keycloak-config-kog 0.9.1 -- the stored CR kept "
+    "`rememberMe: true`, lost both timeouts and stayed Ready); a LOUD runtime failure (portal "
+    "1.8.258 requires snowplow >= 1.12.87 because jq's `sha256` builtin lands there, and below it "
+    "the RESTAction fails with \"unable to compile jq query\"); or a feature that merely RENDERS "
+    "DIFFERENTLY (core-provider 2.13.155 requires portal >= 1.8.251). Do not go looking for a "
+    "dropped field until you know which of the three this is. Pin the pair or neither."
+)
+
+
+def consequence(dep, reason):
+    """The explanation half of a violated-floor refusal: the publisher's words, or an honest gap."""
+    if reason:
+        return ("The publisher declares what this floor protects: %s. Pin the pair or neither."
+                % reason)
+    return UNKNOWN_CONSEQUENCE % dep
+
+
+def orphan_reason_hint(comp):
+    """The extra sentence an orphan `-reason` refusal carries. "" for any other component name."""
+    if not comp.endswith(REASON_SUFFIX):
+        return ""
+    return (" If this was meant as the reason text for krateo.io/requires-%s, THAT FLOOR "
+            "ANNOTATION IS MISSING from this chart: a -reason key is read as a reason only when "
+            "the floor it explains is declared beside it, and on its own it is a floor like any "
+            "other." % comp[:-len(REASON_SUFFIX)])
+
+
+def ambiguous_text(chart, chart_ver, base, comp):
+    """A `-reason` key whose name is also a real component: refuse, do not choose."""
+    return ("%s %s declares both krateo.io/requires-%s and krateo.io/requires-%s, and %r is ITSELF "
+            "a component in this chart's universe. This gate will not guess which the second key "
+            "is: read as a floor on %r it asserts a version range, read as the reason for the "
+            "first it SILENTLY DROPS that floor, and a dropped floor is the inert declaration this "
+            "gate exists to prevent. Rename the component or the annotation."
+            % (chart, chart_ver, base, comp, comp, comp))
 
 
 def chart_ref(pin):
@@ -243,21 +371,19 @@ def evaluate(pins, scope, fetch=chart_annotations):
                 "%s %s: COULD NOT READ the chart's annotations (%s). Not a pass: a floor gate that "
                 "cannot read a floor has not checked it." % (name, pin["version"], err))
             continue
-        found = 0
-        for key, raw in sorted(annots.items()):
-            m = ANNOT_RE.match(key)
-            if not m:
-                continue
-            found += 1
-            dep = m.group("comp")
-            constraint = str(raw).strip()
+        floors, reasons, ambiguous, found = split_requires(annots, known=set(pins))
+        for base, comp in ambiguous:
+            failures.append(ambiguous_text(name, pin["version"], base, comp))
+        for dep in sorted(floors):
+            constraint = floors[dep]
+            key = "krateo.io/requires-%s" % dep
             dep_pin = pins.get(dep)
             if dep_pin is None:
                 failures.append(
                     "%s %s declares %s %r, and %r IS NOT PINNED in this chart. Either the "
                     "annotation names a component by a name this chart does not use, or a required "
-                    "peer is missing. Both are refusals: an unpinned peer cannot satisfy a floor."
-                    % (name, pin["version"], key, constraint, dep))
+                    "peer is missing. Both are refusals: an unpinned peer cannot satisfy a floor.%s"
+                    % (name, pin["version"], key, constraint, dep, orphan_reason_hint(dep)))
                 continue
             try:
                 ok = satisfies(dep_pin["version"], constraint)
@@ -271,14 +397,13 @@ def evaluate(pins, scope, fetch=chart_annotations):
                          % (name, pin["version"], dep, constraint, dep_pin["version"],
                             "ok" if ok else "VIOLATED"))
             if not ok:
+                # The reason belongs to the FAILURE only. A satisfied floor prints nothing extra:
+                # the publisher's sentence explains a refusal, and on a pass there is nothing to
+                # explain -- printing it anyway would put consequence text next to the word "ok".
                 failures.append(
-                    "%s %s requires %s %s but %s is pinned at %s. THIS IS THE SILENT-PRUNE SHAPE: "
-                    "a chart writing a field the pinned peer's CRD does not declare has that field "
-                    "DROPPED by the apiserver, with the object reported as accepted and the "
-                    "composition staying Ready. Measured on krateo-keycloak-realm 0.5.3 against "
-                    "keycloak-config-kog 0.9.1: the stored CR kept `rememberMe: true` and lost both "
-                    "timeouts. Pin the pair or neither."
-                    % (name, pin["version"], dep, constraint, dep, dep_pin["version"]))
+                    "%s %s requires %s %s but %s is pinned at %s. %s"
+                    % (name, pin["version"], dep, constraint, dep, dep_pin["version"],
+                       consequence(dep, reasons.get(dep))))
         if not found:
             lines.append("  %-26s %-8s %s(no krateo.io/requires-* annotation)"
                          % (name, pin["version"], "[Chart.yaml dep] " if pin.get("_from") else ""))
@@ -310,12 +435,17 @@ def evaluate_delta(pins, changed, fetch=chart_annotations):
                 "changed component(s) %s. Not a skip: an unreadable chart might declare the very "
                 "floor this PR violates." % (name, pin["version"], err, ", ".join(sorted(changed))))
             continue
-        for key, raw in sorted(annots.items()):
-            m = ANNOT_RE.match(key)
-            if not m or m.group("comp") not in changed:
+        floors, reasons, ambiguous, _n = split_requires(annots, known=set(pins))
+        for base, comp in ambiguous:
+            # Only when it touches a changed component. The delta must not redden on an ambiguity in
+            # a chart this PR did not move -- that is --all's job, as with the unpinned-peer case.
+            if base in changed or comp in changed:
+                failures.append("[reverse] " + ambiguous_text(name, pin["version"], base, comp))
+        for dep in sorted(floors):
+            if dep not in changed:
                 continue
-            dep = m.group("comp")
-            constraint = str(raw).strip()
+            constraint = floors[dep]
+            key = "krateo.io/requires-%s" % dep
             dep_pin = pins[dep]
             try:
                 ok = satisfies(dep_pin["version"], constraint)
@@ -331,10 +461,9 @@ def evaluate_delta(pins, changed, fetch=chart_annotations):
                 failures.append(
                     "[reverse] %s %s requires %s %s but this PR leaves %s at %s, and %s's own pin "
                     "did NOT change. A dependent's floor is re-evaluated whenever its dependency "
-                    "moves, in either direction. THIS IS THE SILENT-PRUNE SHAPE: the dependent "
-                    "writes fields the lowered CRD does not declare, and the apiserver drops them "
-                    "while the composition stays Ready."
-                    % (name, pin["version"], dep, constraint, dep, dep_pin["version"], name))
+                    "moves, in either direction. %s"
+                    % (name, pin["version"], dep, constraint, dep, dep_pin["version"], name,
+                       consequence(dep, reasons.get(dep))))
     return lines, failures
 
 
@@ -439,6 +568,12 @@ def P(**kw):
     return {n: {"name": n, "version": v} for n, v in kw.items()}
 
 
+def PH(**kw):
+    """Like P(), with `_` in a kwarg standing for `-` so real hyphenated names can be written."""
+    return {n.replace("_", "-"): {"name": n.replace("_", "-"), "version": v}
+            for n, v in kw.items()}
+
+
 # (label, pins AS THE PR LEAVES THEM, annotations, changed set, want_fail, substrings in failures)
 DELTA_TESTS = [
     ("THE GAP: dependency lowered below a dependent's floor, dependent unchanged -> REFUSED",
@@ -498,6 +633,133 @@ def self_test_delta():
     return failures
 
 
+# ---------------------------------------------------------------------------------------------
+# THE REASON ANNOTATION. Fixtures, not charts: `krateo.io/requires-<x>-reason` is on NO published
+# chart (core-provider ships the first), so there is nothing live to test against and its ABSENCE
+# is the case every real run takes. Every case here asserts the TEXT, because the text is the whole
+# change -- the verdicts are the ones the suites above already pin down, and must not move.
+FLOOR_K = "krateo.io/requires-portal"
+REASON_K = "krateo.io/requires-portal-reason"
+PUBLISHED = "renders CreateOutcomeUnanswerable's action text"
+# Markers, so a case asserts WHICH text was chosen rather than matching a whole paragraph.
+PUB_MARK = "The publisher declares what this floor protects"
+GEN_MARK = "WHAT A VIOLATION DOES IS NOT KNOWN TO THIS GATE"
+# THE FALSIFIER. The claim this change removes. It must appear in NO output, ever again.
+DEAD_CLAIM = "THIS IS THE SILENT-PRUNE SHAPE"
+
+# (label, direction, pins, annotations, scope-or-changed, want_fail, must_appear, must_NOT_appear)
+REASON_TESTS = [
+    ("a publisher-declared reason is printed VERBATIM", "fwd",
+     PH(core_provider="2.13.155", portal="1.8.247"),
+     {"core-provider": {FLOOR_K: ">= 1.8.251", REASON_K: PUBLISHED}},
+     {"core-provider"}, True, [PUBLISHED, PUB_MARK], [GEN_MARK, DEAD_CLAIM]),
+
+    ("the SAME floor with NO reason falls back to generic text", "fwd",
+     PH(core_provider="2.13.155", portal="1.8.247"),
+     {"core-provider": {FLOOR_K: ">= 1.8.251"}},
+     {"core-provider"}, True, [GEN_MARK, REASON_K, "core-provider 2.13.155 requires portal",
+                               "pinned at 1.8.247"], [PUB_MARK, DEAD_CLAIM]),
+
+    ("an EMPTY reason is treated as ABSENT -- generic text, no empty explanation", "fwd",
+     PH(core_provider="2.13.155", portal="1.8.247"),
+     {"core-provider": {FLOOR_K: ">= 1.8.251", REASON_K: "   "}},
+     {"core-provider"}, True, [GEN_MARK], [PUB_MARK, DEAD_CLAIM, "protects: ."]),
+
+    ("a reason on a SATISFIED floor is NEVER printed -- a pass explains nothing", "fwd",
+     PH(core_provider="2.13.155", portal="1.8.251"),
+     {"core-provider": {FLOOR_K: ">= 1.8.251", REASON_K: PUBLISHED}},
+     {"core-provider"}, False, [], [PUBLISHED, PUB_MARK, GEN_MARK, DEAD_CLAIM]),
+
+    ("A -REASON KEY IS NOT A FLOOR: no `portal-reason IS NOT PINNED` refusal", "fwd",
+     PH(core_provider="2.13.155", portal="1.8.251"),
+     {"core-provider": {FLOOR_K: ">= 1.8.251", REASON_K: PUBLISHED}},
+     {"core-provider"}, False, [], ["IS NOT PINNED", "portal-reason"]),
+
+    ("an ORPHAN -reason with no floor beside it is STILL REFUSED, and names the gap", "fwd",
+     PH(core_provider="2.13.155", portal="1.8.251"),
+     {"core-provider": {REASON_K: PUBLISHED}},
+     {"core-provider"}, True, ["IS NOT PINNED", "THAT FLOOR ANNOTATION IS MISSING",
+                               "krateo.io/requires-portal,"], []),
+
+    ("a -reason whose NAME is itself a component is REFUSED, not guessed", "fwd",
+     PH(core_provider="2.13.155", portal="1.8.251", portal_reason="3.0.0"),
+     {"core-provider": {FLOOR_K: ">= 1.8.251", REASON_K: ">= 9.0.0"}},
+     {"core-provider"}, True, ["will not guess", "SILENTLY DROPS"], []),
+
+    ("a reason containing a % is printed, not swallowed by formatting", "fwd",
+     PH(core_provider="2.13.155", portal="1.8.247"),
+     {"core-provider": {FLOOR_K: ">= 1.8.251", REASON_K: "100% of the layout keys move"}},
+     {"core-provider"}, True, ["100% of the layout keys move"], [GEN_MARK, DEAD_CLAIM]),
+
+    ("[reverse] a violation carries the publisher's reason too", "rev",
+     PH(core_provider="2.13.155", portal="1.8.247"),
+     {"core-provider": {FLOOR_K: ">= 1.8.251", REASON_K: PUBLISHED}, "portal": {}},
+     {"portal"}, True, ["[reverse]", PUBLISHED, PUB_MARK], [GEN_MARK, DEAD_CLAIM]),
+
+    ("[reverse] with no reason gets the generic text and the prune claim is GONE", "rev",
+     PH(core_provider="2.13.155", portal="1.8.247"),
+     {"core-provider": {FLOOR_K: ">= 1.8.251"}, "portal": {}},
+     {"portal"}, True, ["[reverse]", GEN_MARK], [PUB_MARK, DEAD_CLAIM]),
+
+    ("[reverse] a satisfied floor with a reason stays silent", "rev",
+     PH(core_provider="2.13.155", portal="1.8.251"),
+     {"core-provider": {FLOOR_K: ">= 1.8.251", REASON_K: PUBLISHED}, "portal": {}},
+     {"portal"}, False, [], [PUBLISHED, PUB_MARK, GEN_MARK, DEAD_CLAIM]),
+]
+
+
+def _reason_fetch(annot_map):
+    def fetch(pin, _m=annot_map):
+        a = _m.get(pin["name"], {})
+        return (None, "injected read failure") if a is None else (a, None)
+    return fetch
+
+
+def self_test_reasons():
+    failures = 0
+    every_blob = []
+    for label, mode, pins, annots, scope, want_fail, needles, forbidden in REASON_TESTS:
+        fn = evaluate_delta if mode == "rev" else evaluate
+        ls, fails = fn(pins, scope, fetch=_reason_fetch(annots))
+        got = bool(fails)
+        # The WHOLE output, lines included. "never printed on a pass" is a claim about everything
+        # the gate emits, and a check that read only `failures` could not see a leak into the table.
+        blob = "\n".join(ls + fails)
+        every_blob.append(blob)
+        missing = [n for n in needles if n not in blob]
+        leaked = [n for n in forbidden if n in blob]
+        ok = got == want_fail and not missing and not leaked
+        print("  %s %-66s %s%s%s"
+              % ("ok  " if ok else "FAIL", label[:66], "refused" if got else "accepted",
+                 "" if not missing else "  MISSING %s" % missing,
+                 "" if not leaked else "  LEAKED %s" % leaked))
+        failures += 0 if ok else 1
+
+    # THE FALSIFIER, over every suite in this file and not only the cases above: the removed claim
+    # must not survive anywhere. If this passes while the text is unchanged, the suite is useless.
+    for _l, p, a, s, _w in SELF_TESTS:
+        ls, fs = evaluate(p, s, fetch=_reason_fetch(a))
+        every_blob.append("\n".join(ls + fs))
+    for _l, p, a, c, _w, _n in DELTA_TESTS:
+        ls, fs = evaluate_delta(p, c, fetch=_reason_fetch(a))
+        every_blob.append("\n".join(ls + fs))
+    all_out = "\n".join(every_blob)
+    gone = DEAD_CLAIM not in all_out
+    print("  %s [falsifier] %-54s %s"
+          % ("ok  " if gone else "FAIL", "%r appears in NO output" % DEAD_CLAIM,
+             "absent from %d case(s)" % len(every_blob) if gone else "STILL PRESENT"))
+    failures += 0 if gone else 1
+
+    # And the falsifier's own control: the marker IS findable when it is there, so the search above
+    # is not matching nothing. A falsifier that cannot fire proves nothing about what it did not find.
+    control = DEAD_CLAIM in ("x " + DEAD_CLAIM + " y")
+    print("  %s [control]   %-54s %s"
+          % ("ok  " if control else "FAIL", "the same search DOES find the claim when present",
+             "found" if control else "BROKEN SEARCH"))
+    failures += 0 if control else 1
+    return failures
+
+
 def self_test():
     bad = []
     for label, pins, annot_map, scope, want_fail in SELF_TESTS:
@@ -525,8 +787,14 @@ def self_test():
         print("::error::check-chart-requires-floors --self-test: %d delta case(s) failed" % df)
         return 1
 
+    rf = self_test_reasons()
+    if rf:
+        print("::error::check-chart-requires-floors --self-test: %d reason case(s) failed" % rf)
+        return 1
+
     print("check-chart-requires-floors: OK -- %d constraint case(s) + %d universe case(s) + "
-          "%d delta case(s)" % (len(SELF_TESTS), UNIVERSE_CASES, len(DELTA_TESTS)))
+          "%d delta case(s) + %d reason case(s) + 1 falsifier + 1 control"
+          % (len(SELF_TESTS), UNIVERSE_CASES, len(DELTA_TESTS), len(REASON_TESTS)))
     return 0
 
 
