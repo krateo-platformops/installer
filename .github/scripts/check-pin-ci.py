@@ -973,8 +973,18 @@ TEST_CMD_RE = re.compile(
     r"(^|[\s/])test[-_][\w.-]+\.(py|sh|js|ts)"      # scripts/test-foo.py
     r"|(^|[\s/])[\w.-]+[-_]test\.(py|sh|js|ts)"      # foo_test.py
     r"|\bgo\s+test\b|\bpytest\b|\bnpm\s+(run\s+)?test\b|\byarn\s+test\b"
-    r"|\bvitest\b|\bjest\b|\bhelm\s+unittest\b|\bgo\s+vet\b",
-    re.I)
+    r"|\bvitest\b|\bjest\b|\bhelm\s+unittest\b|\bgo\s+vet\b"
+    # A script that lives under a `test/` or `tests/` DIRECTORY and is EXECUTED: the directory is the
+    # convention, the filename is free (`tests/e2e-kind.sh`, `tests/slo-dashboard-kind.py`).
+    # Legitimate evidence because the repo itself declares that directory as its test suite, and
+    # anchored to an invocation, not a path mention: the script must be the operand of an
+    # interpreter (`bash`, `python3 -I`, `node`, ...) or sit in command position (line start or
+    # after `;` `&` `|`). So `echo tests/x.py`, `cat tests/fixtures/data.json`, `cp -r tests/ /tmp`
+    # and `ls tests/` stay unmatched. Third instance of one class (see core-provider, portal
+    # 1.8.85 above and in ci_at): extend the recognition, never add a waiver.
+    r"|(^|[;&|]\s*|\b(bash|sh|zsh|python3?|node|tsx|ts-node|deno)\s+(-[\w-]+\s+)*)"
+    r"(\./)?([\w.-]+/)*tests?/[\w.-]+\.(py|sh|js|ts)\b",
+    re.I | re.M)
 
 
 def _test_invocations(repo, sha, ran_names):
