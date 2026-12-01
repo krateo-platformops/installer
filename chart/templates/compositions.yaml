@@ -1028,6 +1028,22 @@
 {{- include "inst.forcePath" (dict "target" $spec "path" (list "rollGuard") "value" $mcpHash) }}
 {{- end }}
 {{- end }}
+{{- /* cert-manager-issuers ROOT `required: [internalCA, acme]` (chart 0.18.0). Neither key has a default
+     in its values.schema.json, crdgen keeps `required` in the generated CRD, and this CR is built
+     from componentValues, NOT from the chart's values.yaml -- so a key nobody sets is simply absent
+     and the apiserver refuses the CR: `spec.acme: Required value`. Measured by the snowplow bench
+     (snowplow#1694 run 34, 2026-12-01, installer 0.3.735, fresh GKE): the apply aborted, the
+     Installer stayed Ready=False (revision 53 -> 54) and only 7 of 66 component CRs were created.
+     The internalCA.namespace force below covered ONE of the two keys, and only with internalTls on;
+     krateo-057 worked only because its own CR carries `acme: {}`.
+     An EMPTY MAP suffices: the CRD defaults the inside of an object that EXISTS.
+     fillPath, NOT forcePath: an operator's acme/internalCA content must win; we only guarantee the
+     keys exist. Runs for every render of this component, including internalTls OFF (the component
+     also renders under features.ingress), where internalCA was equally absent. */ -}}
+{{- if eq $c.name "cert-manager-issuers" }}
+{{- include "inst.fillPath" (dict "target" $spec "path" (list "acme") "value" dict) }}
+{{- include "inst.fillPath" (dict "target" $spec "path" (list "internalCA") "value" dict) }}
+{{- end }}
 {{- /* INTERNAL TLS (authn#145) -- ONE value, TWO consumers, derived here so they cannot disagree.
      .Values.internalTls.certManagerNamespace must name the namespace cert-manager RUNS in, because
      that is where cert-manager reads cluster CA Secrets from (--cluster-resource-namespace) and
