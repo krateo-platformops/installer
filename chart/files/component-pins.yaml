@@ -10164,9 +10164,9 @@ components:
   chart: identity-lifecycle-crds
   # LOCKSTEP with identity-lifecycle.
   #
-  # 0.6.1 IS A CONTENT-FREE BUMP OF THIS CHART, and that is measured rather than assumed. Pulled
-  # 0.6.0 and 0.6.1 and hashed every file: 10 files each, and the ONLY one that differs is
-  # Chart.yaml. All SIX CRD templates are byte-identical --
+  # 0.6.1 AND 0.6.2 ARE BOTH CONTENT-FREE BUMPS OF THIS CHART, measured rather than assumed.
+  # Pulled 0.6.0, 0.6.1 and 0.6.2 and hashed every file: 10 files each, and across BOTH steps the
+  # ONLY file that differs is Chart.yaml. All SIX CRD templates are byte-identical --
   # identity.krateo.io_{accessrequestconfirmations,accessrequests,accessrequestsubmissions,
   # agentregistrationcleanups,groupmemberships,userlifecycles}.yaml -- as are README.md,
   # values.yaml and values.schema.json. So this moves ONLY because the publisher's tag packages
@@ -10174,12 +10174,12 @@ components:
   #
   # IT ADDS NO CEL RULE, which is the thing that would make a -crd bump a refusal. Stated
   # precisely, because the first wording was wrong and the correction is the point: these CRDs
-  # DO carry CEL. 0.6.1 has 10 x-kubernetes-validations across 5 of the 6 templates
+  # DO carry CEL. 0.6.2 has 10 x-kubernetes-validations across 5 of the 6 templates
   # (accessrequests 3; accessrequestsubmissions, groupmemberships, agentregistrationcleanups 2
   # each; accessrequestconfirmations 1; userlifecycles 0). All 10 are ALREADY LIVE at the 0.6.0
   # we run, and since every template is byte-identical the bump adds, removes and retightens
   # NOTHING -- so no live object can newly fail admission. x-kubernetes-preserve-unknown-fields: 0.
-  version: 0.6.1
+  version: 0.6.2
   tier: platform
   feature: identityLifecycle
 - name: kyverno
@@ -10305,26 +10305,53 @@ components:
   # 0.3.0 (AUDIT-4, Diego-approved, live-proven on GKE). Its extraEnv was ALREADY declared in
   # componentValues, so unlike access-review it needs no widening -- checked rather than assumed.
   #
-  # 0.6.1, demo's prerequisite for access requests (#51). FOUR files move from 0.6.0, hashed per
-  # file rather than taken from the release note: Chart.yaml, templates/intake.yaml,
-  # values.yaml and values.schema.json. The other 7 are byte-identical. The whole change is ONE
-  # NetworkPolicy on the intake pods: only the Gateway data-plane pods of the route's parentRef
-  # may reach the intake's http port, because trustedProxies has to be the entire pod CIDR, so
-  # without the policy ANY pod could call the Service directly and pick the X-Forwarded-For key
-  # it is rate-limited under. The metrics port (9090) is deliberately not opened.
+  # 0.6.2, demo's prerequisite for access requests (#51). PINNED AT 0.6.2 AND NOT 0.6.1: 0.6.1
+  # added this NetworkPolicy and could not render it under our routing model, and 0.6.2 is the
+  # fix. The span 0.6.0 -> 0.6.2 adds ONE NetworkPolicy on the intake pods -- only the Gateway
+  # data-plane pods of accessRequest.intake.route.parentRef may reach the intake's http port,
+  # because trustedProxies has to be the entire pod CIDR, so without the policy ANY pod could
+  # call the Service directly and pick the X-Forwarded-For key it is rate-limited under. The
+  # metrics port (9090) is deliberately not opened.
   #
-  # THE TRAP, AND IT POINTS AT THIS CLUSTER'S OWN ROUTING MODEL. The new key defaults
-  # accessRequest.intake.networkPolicy.enabled TRUE with extraFrom [], and intake.yaml:221 then
-  # FAILS THE RENDER outright when the chart's own route is off:
+  # Hashed per file rather than taken from a release note. 0.6.1 -> 0.6.2 moves 3 of 11 files
+  # (Chart.yaml, templates/intake.yaml, values.yaml); the other 8 are byte-identical, and
+  # values.schema.json IS ONE OF THE UNCHANGED ONES -- which is why the schema below still
+  # declares exactly what it declared for 0.6.1.
+  #
+  # WHY 0.6.1 COULD NOT SHIP HERE, kept because it is the reason this pin carries a comment at
+  # all. 0.6.1 keyed the policy's peer on `route.enabled`:
   #
   #   {{- if and (not $in.route.enabled) (not .extraFrom) }}{{- fail "...needs a peer..." }}
   #
   # accessRequest.intake.route.enabled defaults FALSE and this installer never sets it, because
   # we route the intake BY PATH through inst.platformRoutes (expose/svcMatch/gatewayPathsFrom
   # above) -- check-intake-route.py exists for exactly that, and records that IL's own
-  # intake.route "renders only for a HOST-mode gateway". So the failing combination is not
-  # exotic: it is our default the moment anyone sets accessRequest.enabled and
+  # intake.route "renders only for a HOST-mode gateway". So with networkPolicy.enabled
+  # defaulting TRUE, 0.6.1 aborted the render the moment anyone set accessRequest.enabled and
   # accessRequest.intake.enabled, which is what #51 asks for.
+  #
+  # 0.6.2 TAKES THE PEER FROM route.parentRef REGARDLESS OF route.enabled, so path mode works on
+  # the chart's own defaults. MEASURED on the published charts, four arms, same values file
+  # (accessRequest+intake on, route.enabled false, defaults otherwise):
+  #
+  #   0.6.1  exit 1  intake.yaml:222 "networkPolicy.enabled needs a peer"      <- the control
+  #   0.6.2  exit 0  renders NetworkPolicy identity-lifecycle-intake, from =
+  #                  namespaceSelector kubernetes.io/metadata.name=krateo-system +
+  #                  podSelector gateway.networking.k8s.io/gateway-name=krateo-gateway,
+  #                  ports http/TCP only, policyTypes [Ingress], and 0 HTTPRoute
+  #   0.6.2  exit 1  with ONLY parentRef.name set            <- the NEW refusal, see below
+  #   0.6.2  exit 1  with parentRef empty and no extraFrom   <- still no peer, correctly
+  #
+  # The 0.6.1 arm is the positive control: without it the 0.6.2 pass proves nothing.
+  #
+  # A NEW REFUSAL ARRIVES WITH 0.6.2 and it reaches our schema: setting exactly ONE of
+  # route.parentRef.name / .namespace now fails the render (0.6.1 accepted it silently in path
+  # mode). componentValues declares parentRef closed over [name, namespace, sectionName], so a
+  # partial set IS expressible from an Installer CR. Nothing in this repo trips it today --
+  # walked all 112 YAML files structurally for a `parentRef` mapping and found ZERO, with a
+  # detect-proof first (a planted partial is flagged, a planted complete one is not), so the
+  # zero is a measurement and not a broken walker. `parentRefs` (plural) in
+  # chart/templates/httproutes.yaml is the Gateway API HTTPRoute key, a different field.
   #
   # Nothing breaks on THIS pin, measured, not reasoned: accessRequest.enabled and
   # intake.enabled both default false, the whole intake template is gated on
@@ -10333,10 +10360,11 @@ components:
   # identity-lifecycle 0 times; demo's 27-entry components list has no override, so demo takes
   # this pin). The bump is inert until the feature is turned on.
   #
-  # WHAT THE PERSON TURNING #51 ON MUST DO: in path mode the only way to KEEP the policy is
-  # extraFrom naming the agentgateway data-plane pods, so BOTH knobs are declared in
-  # componentValues.identity-lifecycle.accessRequest.intake.networkPolicy -- `enabled` and
-  # `extraFrom`. Enabling the intake and setting NEITHER aborts the component render.
+  # WHAT #51 MUST DO ON DEMO: nothing beyond enabling the feature. demo's Gateway is the default
+  # krateo-gateway in krateo-system, which is what parentRef already names, so the policy renders
+  # and Calico enforces it. 057 WOULD need route.parentRef.name set, because neither of its
+  # Gateways is named krateo-gateway -- but 057 has no NetworkPolicy enforcement, #51 is
+  # demo-only, and no 057 values change belongs in this PR.
   #
   # extraFrom IS TIGHTENED RATHER THAN MIRRORED, and omitting it was not an option. The chart
   # declares `items: {type: object}` with no properties: an implicitly-open node that
@@ -10348,7 +10376,13 @@ components:
   # shape (podSelector / namespaceSelector / ipBlock, each additionalProperties:false, with
   # matchLabels as a typed string map), exactly as `extraEnv` items are closed to the EnvVar
   # shape. Both gates pass and the schema keeps 0 implicitly-open nodes.
-  version: 0.6.1
+  #
+  # STILL TRUE AT 0.6.2, re-measured rather than assumed: values.schema.json is byte-identical
+  # between 0.6.1 and 0.6.2, so the chart still OFFERS extraFrom and the ratchet still refuses
+  # omitting it. 0.6.2 makes it OPTIONAL (the peer now comes from parentRef), and optional is not
+  # absent: the coverage gate refuses a key the chart offers and this schema cannot set, whether
+  # or not the chart requires it. Measured both ways -- see the schema node's own description.
+  version: 0.6.2
   deps:
   - identity-lifecycle-crd
   tier: platform
