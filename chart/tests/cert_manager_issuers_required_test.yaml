@@ -1,0 +1,349 @@
+# cert-manager-issuers: the chart's ROOT `required: [internalCA, acme]` must be satisfiable by the
+# CR the installer builds from componentValues.
+#
+# THE BUG (snowplow bench, snowplow#1694 run 34, 2026-12-01, installer 0.3.735 on fresh GKE):
+#   CertManagerIssuers.composition.krateo.io "cert-manager-issuers" is invalid: spec.acme: Required value
+# The apply aborted, the Installer sat Ready=False retrying (revision 53 -> 54) and only 7 of 66
+# declared component CRs were created. cert-manager-issuers 0.18.0 declares root
+# required: [internalCA, acme] with no defaults; crdgen keeps `required` in the CRD; the CR is built
+# from componentValues, not values.yaml. The installer forced internalCA.namespace but never wrote
+# acme. krateo-057 only worked because its CR carries `acme: {}`. An empty map suffices: the CRD
+# defaults the inside of an acme that EXISTS.
+suite: cert-manager-issuers - root required keys are always present
+templates:
+  - templates/compositions.yaml
+tests:
+  - it: "THE FAILING CASE: only acmeDns01 set, internalTls on -> spec carries acme and internalCA"
+    set:
+      features.internalTls: true
+      internalTls.certManagerNamespace: cert-manager
+      componentValues.internal-ca-bundle.target.namespaces: [krateo-system]
+      componentValues.cert-manager-issuers.acmeDns01.enabled: false
+      bootstrap.coreProvider.enabled: false
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr:
+            version: v1
+            group: apiextensions.k8s.io
+            resource: customresourcedefinitions
+      objects:
+        # the three composition CRDs, each served at its pinned version
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: certmanagerissuerses.composition.krateo.io}
+          spec:
+            group: composition.krateo.io
+            names: {kind: CertManagerIssuers}
+            versions: [{name: v0-18-0, served: true}]   # ingress-blueprint 0.18.0: the ROOT CA
+            # rotationPolicy. 0.16.0 ran on cert-manager defaults -- 90d and, since v1.18,
+            # rotationPolicy: Always, so the ROOT got a NEW KEY at every re-issue. The bundle
+            # would switch to the new ca.crt while an unrotated leaf kept the old key, so every
+            # bundle-trusting client refuses that service until ITS own renewal -- ~2h per cycle
+            # on 057. 0.18.0 sets duration 87600h, renewBefore 8760h, rotationPolicy: Never.
+            # authn measured both directions on a disposable cluster: with the old spec a root
+            # renewal changed the key and the unchanged leaf FAILED; with this one the key is
+            # kept and the leaf VERIFIES. THE UPGRADE RE-ISSUES NOTHING on an existing cluster
+            # (same serial, notAfter still 90d) -- it takes effect at the root's NEXT renewal,
+            # which on 057 is 2027-01-14T20:09Z. So the pin must land BEFORE that date.
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: trustmanagers.composition.krateo.io}
+          spec:
+            group: composition.krateo.io
+            names: {kind: TrustManager}
+            versions: [{name: v0-17-0, served: true}]   # the WRAPPER's version.
+            # The pin moved from quay.io/jetstack 0.20.0 to ingress-blueprint 0.17.0.
+            # jetstack's Chart.yaml says `version: v0.20.0`, so core-provider generated the
+            # CD apiVersion as vv0-20-0 while inst.emitTag -- which reads the PIN -- wanted
+            # v0-20-0: mismatch, arm 3, the composition WITHHELD and the feature silently
+            # inert. Our own version has no leading v, so both sides agree at v0-17-0.
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: internalcabundles.composition.krateo.io}
+          spec:
+            group: composition.krateo.io
+            names: {kind: InternalCaBundle}
+            versions: [{name: v0-16-0, served: true}]
+        # requiresApiGroups: cert-manager.io for issuers and trust-manager,
+        # trust.cert-manager.io for the bundle. Without these the components are withheld
+        # and every assertion below would pass vacuously on an empty render.
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: clusterissuers.cert-manager.io}
+          spec:
+            group: cert-manager.io
+            names: {kind: ClusterIssuer}
+            versions: [{name: v1, served: true}]
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: bundles.trust.cert-manager.io}
+          spec:
+            group: trust.cert-manager.io
+            names: {kind: Bundle}
+            versions: [{name: v1alpha1, served: true}]
+    asserts:
+      - notFailedTemplate: {}
+      - isKind: {of: CertManagerIssuers}
+        documentSelector: {path: kind, value: CertManagerIssuers}
+      - exists:
+          path: spec.acme
+        documentSelector:
+          path: kind
+          value: CertManagerIssuers
+      - equal:
+          path: spec.acme
+          value: {}
+        documentSelector:
+          path: kind
+          value: CertManagerIssuers
+      - equal:
+          path: spec.internalCA.namespace
+          value: cert-manager
+        documentSelector:
+          path: kind
+          value: CertManagerIssuers
+      - equal:
+          path: spec.acmeDns01.enabled
+          value: false
+        documentSelector:
+          path: kind
+          value: CertManagerIssuers
+
+  - it: "an operator's acme content WINS (fillPath, not forcePath)"
+    set:
+      features.internalTls: true
+      internalTls.certManagerNamespace: cert-manager
+      componentValues.internal-ca-bundle.target.namespaces: [krateo-system]
+      componentValues.cert-manager-issuers.acme.email: ops@example.com
+      bootstrap.coreProvider.enabled: false
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr:
+            version: v1
+            group: apiextensions.k8s.io
+            resource: customresourcedefinitions
+      objects:
+        # the three composition CRDs, each served at its pinned version
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: certmanagerissuerses.composition.krateo.io}
+          spec:
+            group: composition.krateo.io
+            names: {kind: CertManagerIssuers}
+            versions: [{name: v0-18-0, served: true}]   # ingress-blueprint 0.18.0: the ROOT CA
+            # rotationPolicy. 0.16.0 ran on cert-manager defaults -- 90d and, since v1.18,
+            # rotationPolicy: Always, so the ROOT got a NEW KEY at every re-issue. The bundle
+            # would switch to the new ca.crt while an unrotated leaf kept the old key, so every
+            # bundle-trusting client refuses that service until ITS own renewal -- ~2h per cycle
+            # on 057. 0.18.0 sets duration 87600h, renewBefore 8760h, rotationPolicy: Never.
+            # authn measured both directions on a disposable cluster: with the old spec a root
+            # renewal changed the key and the unchanged leaf FAILED; with this one the key is
+            # kept and the leaf VERIFIES. THE UPGRADE RE-ISSUES NOTHING on an existing cluster
+            # (same serial, notAfter still 90d) -- it takes effect at the root's NEXT renewal,
+            # which on 057 is 2027-01-14T20:09Z. So the pin must land BEFORE that date.
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: trustmanagers.composition.krateo.io}
+          spec:
+            group: composition.krateo.io
+            names: {kind: TrustManager}
+            versions: [{name: v0-17-0, served: true}]   # the WRAPPER's version.
+            # The pin moved from quay.io/jetstack 0.20.0 to ingress-blueprint 0.17.0.
+            # jetstack's Chart.yaml says `version: v0.20.0`, so core-provider generated the
+            # CD apiVersion as vv0-20-0 while inst.emitTag -- which reads the PIN -- wanted
+            # v0-20-0: mismatch, arm 3, the composition WITHHELD and the feature silently
+            # inert. Our own version has no leading v, so both sides agree at v0-17-0.
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: internalcabundles.composition.krateo.io}
+          spec:
+            group: composition.krateo.io
+            names: {kind: InternalCaBundle}
+            versions: [{name: v0-16-0, served: true}]
+        # requiresApiGroups: cert-manager.io for issuers and trust-manager,
+        # trust.cert-manager.io for the bundle. Without these the components are withheld
+        # and every assertion below would pass vacuously on an empty render.
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: clusterissuers.cert-manager.io}
+          spec:
+            group: cert-manager.io
+            names: {kind: ClusterIssuer}
+            versions: [{name: v1, served: true}]
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: bundles.trust.cert-manager.io}
+          spec:
+            group: trust.cert-manager.io
+            names: {kind: Bundle}
+            versions: [{name: v1alpha1, served: true}]
+    asserts:
+      - notFailedTemplate: {}
+      - equal:
+          path: spec.acme.email
+          value: ops@example.com
+        documentSelector:
+          path: kind
+          value: CertManagerIssuers
+
+  - it: "057's shape is unchanged: acme {}, internalCA {}, acmeDns01 set"
+    set:
+      features.internalTls: true
+      internalTls.certManagerNamespace: cert-manager
+      componentValues.internal-ca-bundle.target.namespaces: [krateo-system]
+      componentValues.cert-manager-issuers.acme: {}
+      componentValues.cert-manager-issuers.internalCA: {}
+      componentValues.cert-manager-issuers.acmeDns01.enabled: true
+      bootstrap.coreProvider.enabled: false
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr:
+            version: v1
+            group: apiextensions.k8s.io
+            resource: customresourcedefinitions
+      objects:
+        # the three composition CRDs, each served at its pinned version
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: certmanagerissuerses.composition.krateo.io}
+          spec:
+            group: composition.krateo.io
+            names: {kind: CertManagerIssuers}
+            versions: [{name: v0-18-0, served: true}]   # ingress-blueprint 0.18.0: the ROOT CA
+            # rotationPolicy. 0.16.0 ran on cert-manager defaults -- 90d and, since v1.18,
+            # rotationPolicy: Always, so the ROOT got a NEW KEY at every re-issue. The bundle
+            # would switch to the new ca.crt while an unrotated leaf kept the old key, so every
+            # bundle-trusting client refuses that service until ITS own renewal -- ~2h per cycle
+            # on 057. 0.18.0 sets duration 87600h, renewBefore 8760h, rotationPolicy: Never.
+            # authn measured both directions on a disposable cluster: with the old spec a root
+            # renewal changed the key and the unchanged leaf FAILED; with this one the key is
+            # kept and the leaf VERIFIES. THE UPGRADE RE-ISSUES NOTHING on an existing cluster
+            # (same serial, notAfter still 90d) -- it takes effect at the root's NEXT renewal,
+            # which on 057 is 2027-01-14T20:09Z. So the pin must land BEFORE that date.
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: trustmanagers.composition.krateo.io}
+          spec:
+            group: composition.krateo.io
+            names: {kind: TrustManager}
+            versions: [{name: v0-17-0, served: true}]   # the WRAPPER's version.
+            # The pin moved from quay.io/jetstack 0.20.0 to ingress-blueprint 0.17.0.
+            # jetstack's Chart.yaml says `version: v0.20.0`, so core-provider generated the
+            # CD apiVersion as vv0-20-0 while inst.emitTag -- which reads the PIN -- wanted
+            # v0-20-0: mismatch, arm 3, the composition WITHHELD and the feature silently
+            # inert. Our own version has no leading v, so both sides agree at v0-17-0.
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: internalcabundles.composition.krateo.io}
+          spec:
+            group: composition.krateo.io
+            names: {kind: InternalCaBundle}
+            versions: [{name: v0-16-0, served: true}]
+        # requiresApiGroups: cert-manager.io for issuers and trust-manager,
+        # trust.cert-manager.io for the bundle. Without these the components are withheld
+        # and every assertion below would pass vacuously on an empty render.
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: clusterissuers.cert-manager.io}
+          spec:
+            group: cert-manager.io
+            names: {kind: ClusterIssuer}
+            versions: [{name: v1, served: true}]
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: bundles.trust.cert-manager.io}
+          spec:
+            group: trust.cert-manager.io
+            names: {kind: Bundle}
+            versions: [{name: v1alpha1, served: true}]
+    asserts:
+      - notFailedTemplate: {}
+      - equal:
+          path: spec
+          value: {acme: {}, acmeDns01: {enabled: true}, internalCA: {namespace: cert-manager}}
+        documentSelector:
+          path: kind
+          value: CertManagerIssuers
+
+  - it: "internalTls OFF, ingress ON: the component renders and BOTH required keys are present"
+    set:
+      features.ingress: true
+      componentValues.cert-manager-issuers.acmeDns01.enabled: false
+      bootstrap.coreProvider.enabled: false
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr:
+            version: v1
+            group: apiextensions.k8s.io
+            resource: customresourcedefinitions
+      objects:
+        # the three composition CRDs, each served at its pinned version
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: certmanagerissuerses.composition.krateo.io}
+          spec:
+            group: composition.krateo.io
+            names: {kind: CertManagerIssuers}
+            versions: [{name: v0-18-0, served: true}]   # ingress-blueprint 0.18.0: the ROOT CA
+            # rotationPolicy. 0.16.0 ran on cert-manager defaults -- 90d and, since v1.18,
+            # rotationPolicy: Always, so the ROOT got a NEW KEY at every re-issue. The bundle
+            # would switch to the new ca.crt while an unrotated leaf kept the old key, so every
+            # bundle-trusting client refuses that service until ITS own renewal -- ~2h per cycle
+            # on 057. 0.18.0 sets duration 87600h, renewBefore 8760h, rotationPolicy: Never.
+            # authn measured both directions on a disposable cluster: with the old spec a root
+            # renewal changed the key and the unchanged leaf FAILED; with this one the key is
+            # kept and the leaf VERIFIES. THE UPGRADE RE-ISSUES NOTHING on an existing cluster
+            # (same serial, notAfter still 90d) -- it takes effect at the root's NEXT renewal,
+            # which on 057 is 2027-01-14T20:09Z. So the pin must land BEFORE that date.
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: trustmanagers.composition.krateo.io}
+          spec:
+            group: composition.krateo.io
+            names: {kind: TrustManager}
+            versions: [{name: v0-17-0, served: true}]   # the WRAPPER's version.
+            # The pin moved from quay.io/jetstack 0.20.0 to ingress-blueprint 0.17.0.
+            # jetstack's Chart.yaml says `version: v0.20.0`, so core-provider generated the
+            # CD apiVersion as vv0-20-0 while inst.emitTag -- which reads the PIN -- wanted
+            # v0-20-0: mismatch, arm 3, the composition WITHHELD and the feature silently
+            # inert. Our own version has no leading v, so both sides agree at v0-17-0.
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: internalcabundles.composition.krateo.io}
+          spec:
+            group: composition.krateo.io
+            names: {kind: InternalCaBundle}
+            versions: [{name: v0-16-0, served: true}]
+        # requiresApiGroups: cert-manager.io for issuers and trust-manager,
+        # trust.cert-manager.io for the bundle. Without these the components are withheld
+        # and every assertion below would pass vacuously on an empty render.
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: clusterissuers.cert-manager.io}
+          spec:
+            group: cert-manager.io
+            names: {kind: ClusterIssuer}
+            versions: [{name: v1, served: true}]
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: bundles.trust.cert-manager.io}
+          spec:
+            group: trust.cert-manager.io
+            names: {kind: Bundle}
+            versions: [{name: v1alpha1, served: true}]
+    asserts:
+      - notFailedTemplate: {}
+      - exists:
+          path: spec.acme
+        documentSelector:
+          path: kind
+          value: CertManagerIssuers
+      - exists:
+          path: spec.internalCA
+        documentSelector:
+          path: kind
+          value: CertManagerIssuers
