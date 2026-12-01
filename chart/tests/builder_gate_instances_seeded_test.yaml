@@ -1,0 +1,130 @@
+# THE FRESH-INSTALL CR MUST CARRY builder-gate's THREE GATE INSTANCES.
+#
+# values.schema.json has always DECLARED componentValues.builder-gate.instances with these three as
+# its default. That default was unreachable: defaulting never descends into a parent that is absent,
+# and `builder-gate` was not one of chart/values.yaml's componentValues sections. So a cluster whose
+# Installer CR nobody had hand-written got no builder-gate section at all -- measured on origin/main
+# as 19 componentValues sections in the rendered CR, with builder-gate not among them.
+#
+# AND THE COMPONENT FAILS CLOSED ON THAT GAP. Every object in the builder-gate chart sits inside
+# `range .Values.instances`, so the chart refuses an empty list rather than rendering nothing and
+# reporting success, and chart-inspector answers 400 TemplateRefused for the whole component. So the
+# missing section is an install-stopper on a fresh cluster, not a quiet degradation.
+#
+# WHY NO EXISTING SUITE OR GATE CAUGHT IT, which is the part worth keeping:
+#   * krateo-057's live CR already carries the section from before this chart line, so the only
+#     cluster anyone looks at cannot exhibit it. Only a genuinely fresh install exercises the
+#     shipped set.
+#   * check-rendered-names.py SUPPLIES builder-gate's instances as a CI FIXTURE
+#     ({"instances": [{"name": "portal-builder", ...}]}) so that it can render the chart at all.
+#     A gate that hands the component the value the installer should have shipped cannot see the
+#     installer not shipping it.
+#
+# THE ASSERTION IS ABOUT THE installer-self-cr ConfigMap, not a CompositionDefinition. The
+# fresh-install path is bootstrap mode (bootstrap.coreProvider.enabled=true), where the umbrella
+# writes the Installer CR into that ConfigMap for a post-install hook to apply, and
+# compositions.yaml renders ZERO CompositionDefinitions. There is no CD to assert on.
+#
+# CHECKED IN BOTH DIRECTIONS: every assert below FAILS on origin/main's chart/values.yaml (the
+# section is absent, so no pattern matches) and PASSES with the section added.
+#
+# CASE 3 IS THE CONTROL, and without it cases 1 and 2 prove less than they look: they would pass
+# against a template that emitted these three names as a constant. Case 3 feeds a DIFFERENT instance
+# set and requires the rendered CR to carry the operator's value and NOT the shipped one -- so the
+# same instrument gives a different answer when the input changes, which is what makes its answer in
+# cases 1 and 2 a reading rather than an echo.
+suite: builder-gate instances are seeded, so a fresh-install CR carries all three
+templates:
+  - templates/self-bootstrap.yaml
+tests:
+  - it: "CASE 1 -- the fresh-install Installer CR carries all three gate instances"
+    set:
+      bootstrap.coreProvider.enabled: true
+    asserts:
+      # The parent section itself. On origin/main this key does not exist, which is the defect.
+      - matchRegex:
+          path: data["installer.yaml"]
+          pattern: "\n    builder-gate:\n"
+        documentSelector:
+          path: metadata.name
+          value: installer-self-cr
+      # Each instance, with its NAME bound to its OWN builders list. Asserted per instance rather
+      # than as one block so that a new sibling key under builder-gate -- toYaml sorts, so
+      # `buildersNamespace` would land between the parent and `instances` -- does not break a test
+      # about the instances.
+      - matchRegex:
+          path: data["installer.yaml"]
+          pattern: "      - builders:\n        - portal-builder\n        name: portal-builder\n"
+        documentSelector:
+          path: metadata.name
+          value: installer-self-cr
+      - matchRegex:
+          path: data["installer.yaml"]
+          pattern: "      - builders:\n        - blueprint-builder\n        name: blueprint-builder\n"
+        documentSelector:
+          path: metadata.name
+          value: installer-self-cr
+      - matchRegex:
+          path: data["installer.yaml"]
+          pattern: "      - builders:\n        - controller-builder\n        name: controller-builder\n"
+        documentSelector:
+          path: metadata.name
+          value: installer-self-cr
+
+  - it: "CASE 2 -- the UPGRADE patch writes the same builder-gate shape as the fresh-install CR"
+    set:
+      bootstrap.coreProvider.enabled: true
+    asserts:
+      # self-bootstrap.yaml's own note: "a fresh install writes the same CR shape as an upgrade
+      # patch, or the freeze would reappear only on new clusters". componentValues rides the
+      # post-upgrade RFC-7386 merge patch, so a section present on one path and absent on the other
+      # is exactly the divergence that note exists to prevent -- before this change BOTH omitted
+      # builder-gate, and both must now carry it identically.
+      #
+      # Asserted as the EXACT compact JSON object, deliberately stricter than CASE 1: this is the
+      # loud copy. CASE 1 keeps passing through a cosmetic shape change; this one does not, so a
+      # change to what the installer ships for builder-gate has to be made on purpose here.
+      - matchRegex:
+          path: data["components-patch.json"]
+          pattern: '"builder-gate":\{"instances":\[\{"builders":\["portal-builder"\],"name":"portal-builder"\},\{"builders":\["blueprint-builder"\],"name":"blueprint-builder"\},\{"builders":\["controller-builder"\],"name":"controller-builder"\}\]\}'
+        documentSelector:
+          path: metadata.name
+          value: installer-self-cr
+
+  - it: "CASE 3 CONTROL -- an operator's own instance set still WINS on both paths"
+    set:
+      bootstrap.coreProvider.enabled: true
+      componentValues:
+        builder-gate:
+          instances:
+            - name: only-portal
+              builders:
+                - portal-builder
+    asserts:
+      - matchRegex:
+          path: data["installer.yaml"]
+          pattern: "      - builders:\n        - portal-builder\n        name: only-portal\n"
+        documentSelector:
+          path: metadata.name
+          value: installer-self-cr
+      # Helm REPLACES a list override wholesale, so the seeded three must be GONE rather than
+      # unioned with the operator's. blueprint-builder appears nowhere else in the CR, so its
+      # absence is specific to this section.
+      - notMatchRegex:
+          path: data["installer.yaml"]
+          pattern: "blueprint-builder"
+        documentSelector:
+          path: metadata.name
+          value: installer-self-cr
+      - matchRegex:
+          path: data["components-patch.json"]
+          pattern: '"builder-gate":\{"instances":\[\{"builders":\["portal-builder"\],"name":"only-portal"\}\]\}'
+        documentSelector:
+          path: metadata.name
+          value: installer-self-cr
+      - notMatchRegex:
+          path: data["components-patch.json"]
+          pattern: "blueprint-builder"
+        documentSelector:
+          path: metadata.name
+          value: installer-self-cr

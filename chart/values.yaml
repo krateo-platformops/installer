@@ -793,6 +793,45 @@ componentValues:
     modelConfig:
       name: gemini-flash
 
+  # builder-gate's three gate instances -- the MCP server an authoring agent calls to validate a
+  # Builder draft, one Deployment + Service + RemoteMCPServer per instance.
+  #
+  # SEEDED HERE BECAUSE THE SCHEMA DEFAULT CANNOT REACH A FRESH INSTALL. values.schema.json already
+  # declares componentValues.builder-gate.instances with exactly these three, and that default is
+  # correct -- but defaulting never descends into a parent that is absent, and `builder-gate` was
+  # not one of this file's componentValues sections. So the key had no reachable default on a
+  # cluster whose Installer CR nobody had hand-written: a bootstrap render carried 19 componentValues
+  # sections and no builder-gate at all. This is the SAME trap recorded above for
+  # componentValues.portal.agents, which is why that one is seeded here too rather than left to its
+  # schema default.
+  #
+  # AND THE COMPONENT FAILS CLOSED ON THE GAP, which is what makes it an install-stopper rather than
+  # a quiet degradation: every object in the builder-gate chart sits inside `range .Values.instances`,
+  # so the chart refuses an empty list ("would render NOTHING and report success") and
+  # chart-inspector answers 400 TemplateRefused for the whole component. krateo-057 never showed it
+  # because its live CR already carried the section from before the chart line existed; only a
+  # genuinely fresh install exercises the shipped set.
+  #
+  # NOT EVERY INSTALL: the pin is `feature: coreAgents`, which defaults false, so this is reached by a
+  # fresh install that enables the agent layer -- not by a default `portal`-only one.
+  #
+  # CONSEQUENCE: keep these three IN LOCKSTEP with the `instances` default in values.schema.json. The
+  # two now say the same thing in two places, and this one wins.
+  #
+  # To turn the gate OFF, disable the FEATURE rather than emptying instances -- an empty list is the
+  # vacuous render the chart exists to refuse, not an off switch.
+  builder-gate:
+    instances:
+      - name: portal-builder
+        builders:
+          - portal-builder
+      - name: blueprint-builder
+        builders:
+          - blueprint-builder
+      - name: controller-builder
+        builders:
+          - controller-builder
+
   # The Config Connector operator image. SEEDED HERE DELIBERATELY, even though the
   # krateo-gcp-configconnector chart already defaults it correctly.
   #
