@@ -5907,7 +5907,77 @@ components:
   #   validates against componentValues' users schema; containerTemplate.env is NOT declared there
   #   and is not set here. No krateo.io/requires-* annotation. The owner predicts one ClickHouse pod
   #   roll from the spec change; that is their prediction, not measured here.
-  version: 0.1.71
+  # 0.1.73 (pinned 2026-12-01) TOGETHER WITH alert-provider 0.2.90 in ONE PR, because the floor
+  # 0.1.73 introduces is satisfied WITHIN the change. 0.1.73 is the FIRST version of this chart to
+  # carry krateo.io/requires-* at all -- 0.1.71 declares NEITHER. Read from the two PUBLISHED
+  # Chart.yamls rather than from the request:
+  #     krateo.io/requires-alert-provider: '>= 0.2.90'   main pinned 0.2.89, moved here
+  #     krateo.io/requires-snowplow:       '>= 1.12.88'  main pins 1.12.90 (#1313), already met
+  #   So 0.1.73 ALONE is REFUSED by check-chart-requires-floors. Both arms were run rather than
+  #   assumed: with only this pin moved the gate exits 1 naming the alert-provider floor; with both
+  #   moved it exits 0. The negative arm is what makes the floor VERIFIED rather than unevaluated.
+  # VALUES KEY SET 424 -> 423: ZERO ADDED, exactly ONE REMOVED --
+  #   clickstack.mongodb.spec.additionalMongodConfig.storage.wiredTiger.engineConfig.cacheSizeGB.
+  #   The publisher's claim was "no new values keys", which holds; the REMOVAL is mine to notice.
+  #   The chart stopped stating 0.25 because mongod's own default is the same 256 MB under the 1Gi
+  #   limit, and stating it made every upgrade across 0.1.70 disrupt MongoDB TWICE (the automation
+  #   agent restarts mongod in place for the changed config, then the StatefulSet replaces the pod
+  #   ~40s later for the changed resources).
+  #   THE KEY IS NOT DEAD, AND THE DISTINCTION DECIDES WHETHER THE SCHEMA NODE MAY BE REMOVED.
+  #   A key the chart stops READING would make our schema node a silent no-op; this is not that
+  #   case, measured from the subchart rather than inferred from the removal:
+  #     - templates/mongodb/community.yaml renders `spec: {{ tpl (toYaml .Values.mongodb.spec) . }}`
+  #       -- the WHOLE map, verbatim, into the MongoDBCommunity spec. So a value set at that path is
+  #       still passed through at 0.1.73 and would still be honoured.
+  #     - the CHART's own values.schema.json never DECLARED the key in either version: it leaves
+  #       `clickstack.mongodb` OPEN (additionalProperties: true, enumerating only enabled and
+  #       persistence). 0.1.71 and 0.1.73 ship a BYTE-IDENTICAL schema
+  #       (sha256 53a9000631cf99926f8716f168df91ab0da38c2d2bac7222876a778a15d4b99e), so ZERO keys
+  #       were removed on the schema side. Only the chart's values.yaml DEFAULT went away.
+  #   => DO NOT REMOVE componentValues.krateo-observability's declaration of it. It is ONE LITERAL
+  #   DOTTED KEY, `storage.wiredTiger.engineConfig.cacheSizeGB` under additionalMongodConfig, not
+  #   four levels of nesting; type number, no schema default. Removing it would make a key the chart
+  #   still honours UNSETTABLE, which is the pruning hazard the coverage ratchet exists to prevent.
+  #   NOTHING IN THIS REPO SETS IT: chart/values.yaml has no componentValues entry for
+  #   krateo-observability at all, and neither clusters/057/installer-values.yaml (2 other
+  #   components) nor clusters/demo/installer-components.yaml (none) sets it. So the installer is
+  #   NOT carrying a value the new chart ignores. A CLUSTER override that set it would be honoured
+  #   and would bring the double disruption back -- no cluster was read for this PR.
+  #   THE CACHE SIZE DOES NOT MOVE, which is what the publisher's post-roll probe
+  #   ("mongod cache still 268435456 bytes") is checking. The mongod container's limits.memory is
+  #   1Gi in BOTH 0.1.71 and 0.1.73 (requests 512Mi, both), and under that limit mongod's computed
+  #   default is its 256 MB floor = 268435456 = exactly what the explicit 0.25 meant. DERIVED from
+  #   the chart's own documented derivation plus the limits read from both values.yaml files, NOT
+  #   measured against a running mongod. It holds only while the limit stays 1Gi: raise it and the
+  #   computed default rises with it (at 2Gi, 512 MB), so state a cache size again only together
+  #   with a limit change.
+  # NO KEY THE CHART OFFERS IS UNSETTABLE BY THIS SCHEMA: values.schema.json is BYTE-IDENTICAL
+  #   between 0.1.71 and 0.1.73 (it is not in the file-level diff at all), and the only key-set
+  #   movement is the removal above, so componentValues.krateo-observability needs no widening.
+  # 0.1.72 IS SKIPPED and its content is included -- the alert prose names 0.1.72 for the empty-
+  #   window change and 0.1.73 for dropping the cache line.
+  # THE REST OF THE DIFF, from the pulled charts (3 files differ: Chart.yaml, values.yaml,
+  #   templates/_slo-dashboard.tpl). Three alert `where` clauses move:
+  #   - sre-rbac-denied-burst and sre-upstream-timeouts each gain an arm reading snowplow's error
+  #     as the OBJECT `err` (status 403, and 504/429 respectively). THAT ARM IS WHY
+  #     requires-snowplow EXISTS: below 1.12.88 snowplow does not write `err` that way and the arm
+  #     matches nothing. Harmless-but-dead, not broken, which is why the floor is >= and not ==.
+  #   - sre-certificate-expiry-warning excludes cert-manager's own in-process renewal line
+  #     (dynamic_source.go "Certificate needs renewal"), which was firing the rule on a routine
+  #     renewal. Scoped to that message from that file; Error lines from the same file still count.
+  #   - sre-clickhouse-disk-headroom no longer fires on a window with NO points, which is the
+  #     requires-alert-provider half: see the alert-provider entry for the mechanism and for the
+  #     HyperDX version this depends on.
+  # PROBES, chart `krateo-observability` on the DEFAULT registry (no `repo:` key on this entry, so
+  #   oci://ghcr.io/krateo-platformops/charts):
+  #     0.1.73  sha256:023093dacee0f52c05aa50923e5a15d5b45400fb026bb0d4559bdbf84729d13c
+  #     0.1.71  sha256:9420d0852e53bb61c67f07110289a8f5591054ae62a322b0a6713d0b2b183fe9  OUTGOING
+  #             pin, the POSITIVE CONTROL -- had it missed, the registry path would be wrong
+  #     9.9.9   not found (negative control)
+  #   Each .tgz was asserted present on disk before extracting, both sides.
+  # NO entry in .github/pin-version-lines.yaml contains krateo-observability (or alert-provider),
+  #   so check-same-version-line's exit 0 is VACUOUS for this pin and is not evidence about it.
+  version: 0.1.73
   deps:
   - clickhouse-operator
   - mongodb-operator
@@ -8382,7 +8452,26 @@ components:
   # chart ABSENT once; always resolve `chart:` before concluding a version is unpublished.
   # 0.2.83: carries status.stateSince. Pinned WITH alert-provider, never behind it -- an older
   # -crds prunes the field the newer controller writes, silently. Analysis on the app entry.
-  version: 0.2.89
+  # 0.2.90: PURE LOCKSTEP with alert-provider, and the "no CRD schema change" is MEASURED from the
+  # charts rather than taken from the publisher's summary. sha256 per file over the whole chart,
+  # 5 files on each side, and ONLY Chart.yaml differs (version plus the three
+  # org.opencontainers.image.* annotations):
+  #     templates/crd.alert.yaml   08afa7444718ce57c6baf393fd4414ca370b25a2  BOTH
+  #     templates/crd.metric.yaml  8ccca965939488941a8f7157a5af412f5a5fe749  BOTH
+  #     values.schema.json         9c096c8259f1c81aa6d3b8eb8334c2c832c4e3b8  BOTH
+  #     values.yaml                9e9a5cb3a7d045b27dbefc15694294655665b65d  BOTH
+  # So no new property, no new `required`, no new CEL rule -- the three things that can make an
+  # existing Alert unupdatable at its next write. 0.2.90's new status condition type
+  # (EmptyWindowSafe, reasons ShortfallEvaluated / HyperDXTooOld / HyperDXVersionUnknown) is Go
+  # CONSTANTS only, read from the tag-to-tag diff of apis/alert/v1alpha1/types.go (+12/-0, all of
+  # it inside a `const` block, no struct field), and conditions ride the generic status.conditions
+  # list this CRD already declares. Moved anyway because the lockstep rule is unconditional.
+  # PROBES, chart `alert-provider-crdS` -- PLURAL, from the `chart:` key above, never the pin name:
+  #     0.2.90  sha256:66202dfd98d555f61a1db6ca3c10a9253b6faa01a5eb27ad13bac939aeab7923
+  #     0.2.89  sha256:6a36babc69c871a07ffeac6c0a163d0dbf5baec9df8a442829330917d81b10a4  OUTGOING
+  #             pin, the POSITIVE CONTROL
+  #     9.9.9   not found (negative control)
+  version: 0.2.90
   tier: observability
   # feature: portal, NOT specialistAgents (installer#482). This chart contains exactly ONE resource --
   # crd/alerts.observability.krateo.io -- and its consumer is krateo-observability, which is gated on
@@ -8557,7 +8646,46 @@ components:
   # things that would make existing Alert objects unupdatable at their next write.
   # Consumer: frontend's /alerts overview (portal #432) reads stateSince and DEGRADES to
   # "since: unknown" without it, so this is not blocking for them.
-  version: 0.2.89
+  # 0.2.90 (pinned 2026-12-01), in ONE PR with krateo-observability 0.1.73 and NOT separable from
+  # it: 0.1.73 declares krateo.io/requires-alert-provider '>= 0.2.90', so the observability half
+  # alone is refused by check-chart-requires-floors. Floor analysis on the krateo-observability
+  # entry, including the negative arm that proves the floor is evaluated and not merely quiet.
+  # NO NEW VALUES KEYS, and this is sha EQUALITY rather than a key-set diff: the chart is
+  # BYTE-IDENTICAL to 0.2.89 in all 9 files but Chart.yaml --
+  #     values.schema.json  900d6ca762f7799926253187625849baeb192cff  BOTH
+  #     values.yaml         cbf2316232a9c6e9cfe88b278b25cfb391d07333  BOTH
+  #     all 7 templates/ files (deployment, bootstrap-job, the two clusterroles, the role, the
+  #     serviceaccount, NOTES.txt) identical too.
+  #   So componentValues.alert-provider -- a CLOSED node, additionalProperties:false -- needs NO
+  #   widening, and there is no key this chart offers that the schema cannot set. That matters here
+  #   specifically because this component's 0.2.66 pin DID need a widening first (otel.enabled),
+  #   and the failure mode when it is missed is a silent prune with the write reporting success.
+  # WHAT MOVES IS THE IMAGE, not the chart: appVersion 0.2.89 -> 0.2.90, revision
+  #   e25c433b24c465829f90793aa8841b7d9bd50291. The tag-to-tag diff is 15 files and contains NO
+  #   chart/, helm/ or crd file at all -- two commits, #141 (a metric `below` rule does not fire on
+  #   a window with no data) and #142 (the hyperdx-proof harness rides out HyperDX's per-key 429).
+  # THE MECHANISM THE FLOOR IS ABOUT, from types.go's own doc comment at 0.2.90: HyperDX reads an
+  #   empty window as 0, which a `below`/`below_or_equal` rule fires on. 0.2.90 pushes such a rule
+  #   as its SHORTFALL (threshold minus value, `above 0`), which an empty window does not exceed,
+  #   while a disk that really is full still reports ~0 and fires. An older alert-provider against
+  #   krateo-observability 0.1.73 fires on the empty window exactly as before, so the floor is not
+  #   cosmetic: 0.1.73's sre-clickhouse-disk-headroom relies on it to stop going CRITICAL on every
+  #   new tenant child cluster for the ~15 minutes before the first scrape arrives.
+  #   THE CONDITION IS THE ESCAPE HATCH, and it has a version dependency worth knowing before the
+  #   roll: against a HyperDX OLDER THAN 2.39 the shortfall form would be misread, so the provider
+  #   pushes the rule as written and sets EmptyWindowSafe=False (ReasonHyperDXTooOld), i.e. the old
+  #   empty-window firing returns and SAYS SO on the Alert. Chart-side that is not the case here --
+  #   krateo-observability 0.1.73 depends on clickstack 3.8.0, whose appVersion is 2.46.0, and the
+  #   HyperDX image tag is empty in clickstack's values.yaml ("Defaults to Chart appVersion when
+  #   empty") with no override in the krateo wrapper. So the shipped path is ShortfallEvaluated.
+  #   NOT verified against any cluster -- 057 is frozen and nothing was read from it -- so a
+  #   cluster that overrides the HyperDX tag is outside this check.
+  # PROBES, chart `alert-provider` on the DEFAULT registry (no `repo:` key on this entry):
+  #     0.2.90  sha256:e8668e602438abdc1e988b7da74c406f3d47735149d5209d8b6b09ffeac6a0a0
+  #     0.2.89  sha256:6e0a27f1f595bd88381b228c361cd1cc7791c784053b8e969e69d6fb9005b15b  OUTGOING
+  #             pin, the POSITIVE CONTROL
+  #     9.9.9   not found (negative control)
+  version: 0.2.90
   # 0.2.57 carries alert-provider#76 (provider-runtime v1.7.2) and #77, which adds 'incident-provider' to
   # DEFAULT_ALERTS_JSON's reconcile-error `NOT IN` list. Measured on the published chart here, not taken
   # from the release notes: rendered at --kube-version 1.33.0, rc=0, 294 -> 331 lines (floor asserted, so
