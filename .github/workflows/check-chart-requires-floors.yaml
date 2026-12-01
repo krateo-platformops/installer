@@ -26,10 +26,19 @@ on:
   push:
     branches: [main]
   schedule:
-    # Nightly --all sweep. REQUIRED, not a nicety: the PR scan reads the floors DECLARED BY the
-    # changed charts, so a floor declared ABOUT a changed component by an UNCHANGED chart is only
-    # caught here. Bumping A can violate a floor that unchanged B declares about A, and nothing in
-    # A's own PR would say so.
+    # Nightly --all sweep. REQUIRED, not a nicety, and the reason has changed twice -- so it is
+    # stated as of 2026-12-01 rather than left to accumulate. It is no longer "the PR scan misses
+    # the reverse direction": the PR scan reads floors declared BY the changed charts AND floors
+    # declared ABOUT them by every other pinned chart, so both directions of an edge the PR TOUCHES
+    # are covered there. The nightly covers what a delta structurally cannot -- an edge neither of
+    # whose ends this PR moved, which goes violated the moment a chart is REPUBLISHED at a pinned
+    # version with a new floor, or a floor is read for the first time after being added upstream.
+    #
+    # IT IS ALSO THE ONLY FULL SWEEP NOW. Until 2026-12-01 every pull_request run silently swept all
+    # 96 charts, because the base ref never arrived and the gate fell back; PRs were paying for a
+    # standing audit nobody asked them for and the delta path had never executed. With the base
+    # delivered, a PR checks its own edges and this job is what checks the rest. If it stops
+    # running, no run checks an untouched edge again.
     - cron: "19 3 * * *"
   workflow_dispatch:
     inputs:
@@ -135,4 +144,20 @@ jobs:
           # None and the gate silently fell back to --all on its first CI run. The fallback is the
           # right SAFETY net (it cannot pass vacuously) but it is the wrong NORMAL path: --all pulls
           # 91 charts on every PR. A sha is resolvable with fetch-depth: 0 and needs no refspec.
-          GITHUB_BASE_REF: ${{ github.event.pull_request.base.sha || '' }}
+          #
+          # AND IT WAS CALLED `GITHUB_BASE_REF`, WHICH THE RUNNER OWNS, SO IT NEVER ARRIVED. The
+          # reasoning above is right and the delivery was not: a `GITHUB_`-prefixed name in an
+          # `env:` block is echoed into the log's env group and then loses to the runner's own
+          # value, which is the base BRANCH NAME. Measured on four consecutive pull_request runs of
+          # this gate -- the step's env group lists a 40-char sha, and twelve lines later the same
+          # step prints `could not read chart/files/component-pins.yaml at main`. `main` is not a
+          # ref in a PR checkout, so EVERY run since this gate was written took the fallback: a
+          # 96-chart sweep that passed, looked thorough, and left the gate's reverse-dependency arm
+          # with an empty set to iterate over while it printed a sentence promising otherwise.
+          #
+          # BASE_REF is not reserved, and is already the name check-pin-ci, check-no-silent-downgrade
+          # and check-retired-components pass their base under. Those three also add an explicit
+          # `git fetch origin <base>:refs/remotes/origin/<base>` step because they pass a branch
+          # REF; a sha needs no refspec, so this gate keeps its one-step form. On push and schedule
+          # there is no PR base: this is empty, and the script's own default takes over.
+          BASE_REF: ${{ github.event.pull_request.base.sha || '' }}

@@ -77,6 +77,37 @@ The reverse half exists because a PR that lowers a dependency while changing no 
 print "nothing to check" -- core-provider was lowered 2.13.136 -> 2.13.130 exactly that way to cut a
 tag. It is a DELTA, not a standing sweep, on purpose: it only evaluates edges that touch a component
 this PR changed, so it cannot go red on a violation nobody in the PR touched.
+
+AND THE REVERSE HALF HAD NEVER EXECUTED IN CI, WHILE THIS FILE PRINTED A SENTENCE SAYING IT DID.
+Measured on 2026-12-01 over four consecutive pull_request runs. Two independent causes, either of
+which was enough on its own:
+
+  1. THE BASE REF NEVER ARRIVED. The workflow passed the PR's base sha as `GITHUB_BASE_REF`, which
+     is a name the ACTIONS RUNNER OWNS. The step's own `env:` group in the log shows a 40-char sha;
+     twelve lines later the same step printed `could not read ... at main`. The runner's automatic
+     value -- the base BRANCH NAME -- won, and `git show main:<path>` cannot resolve in a PR
+     checkout, where actions/checkout creates the merge ref and no local `main`. So every PR run
+     took the "base unreadable" fallback. The variable is now BASE_REF, which the runner does not
+     own, and which four sibling gates already use for exactly this.
+  2. THE FALLBACK EMPTIED THE ARM. On that path scope became every pin while sweep_all stayed
+     False, so evaluate_delta() ran with changed == the whole universe and `others` -- the set it
+     reads reverse floors from -- was pins minus pins, i.e. EMPTY. It then printed the delta
+     sentence promising a [reverse] half that had nothing to iterate.
+
+NOTHING ESCAPED, AND THAT IS WHY IT SURVIVED. A full forward sweep SUBSUMES the reverse direction:
+a floor B declares about A is B's own forward edge, so reading every chart evaluates every edge in
+both directions and the fallback refused everything the arm would have. The damage was not a missed
+violation; it was a gate that asserted its own coverage in prose, a 96-chart serial pull on every
+pull request, and an arm whose only exercise was its self-tests. THE FIX FOR THAT CLASS OF BUG IS
+NOT A COMMENT: every path now PRINTS A CENSUS of what it read and how many edges it evaluated, so
+"the reverse half ran" is a number in the log instead of a sentence in this docstring. On every CI
+run between this arm being added and 2026-12-01 that census would have read
+
+    reverse: 0 of 0 other chart(s) read, 0 floor edge(s) on <96 components> evaluated
+
+which no one had to interpret. Measured on the real 96-component universe, the fixed delta path
+prints `reverse: 95 of 95 other chart(s) read, 7 floor edge(s) on krateo-observability evaluated`
+for a one-pin PR, and runs in 17s against the fallback's 115s.
 """
 import io
 import json
@@ -356,6 +387,7 @@ def evaluate(pins, scope, fetch=chart_annotations):
     it by any other pinned chart. The second direction is the one a naive changed-only scan misses
     -- bumping A can violate a floor that unchanged B declares about A."""
     lines, failures = [], []
+    n_read, n_edges = 0, 0
     # which charts must be READ: the ones in scope, plus any chart that might declare a floor about
     # a component in scope. We cannot know who declares what without reading, so for the reverse
     # direction the caller passes the full set via --all. Document the limit rather than hide it.
@@ -371,6 +403,7 @@ def evaluate(pins, scope, fetch=chart_annotations):
                 "%s %s: COULD NOT READ the chart's annotations (%s). Not a pass: a floor gate that "
                 "cannot read a floor has not checked it." % (name, pin["version"], err))
             continue
+        n_read += 1
         floors, reasons, ambiguous, found = split_requires(annots, known=set(pins))
         for base, comp in ambiguous:
             failures.append(ambiguous_text(name, pin["version"], base, comp))
@@ -393,6 +426,7 @@ def evaluate(pins, scope, fetch=chart_annotations):
                     "than guessing -- quote the constraint to whoever owns the chart."
                     % (name, pin["version"], key, constraint, e))
                 continue
+            n_edges += 1
             lines.append("  %-26s %-8s requires %-26s %-18s pinned %-8s %s"
                          % (name, pin["version"], dep, constraint, dep_pin["version"],
                             "ok" if ok else "VIOLATED"))
@@ -407,6 +441,12 @@ def evaluate(pins, scope, fetch=chart_annotations):
         if not found:
             lines.append("  %-26s %-8s %s(no krateo.io/requires-* annotation)"
                          % (name, pin["version"], "[Chart.yaml dep] " if pin.get("_from") else ""))
+    # THE CENSUS, and it is the control this gate was missing. Its reverse twin in evaluate_delta()
+    # would have printed `0 of 0 other chart(s) read` on every CI run since the reverse arm was
+    # added, which is the measurement no prose claim can fake. A gate that describes its own
+    # coverage in a sentence cannot be checked; one that counts it can.
+    lines.append("  forward: %d of %d chart(s) read, %d floor edge(s) evaluated"
+                 % (n_read, len(scope), n_edges))
     return lines, failures
 
 
@@ -422,6 +462,7 @@ def evaluate_delta(pins, changed, fetch=chart_annotations):
     did not touch)."""
     lines, failures = evaluate(pins, changed, fetch=fetch)
     others = sorted(set(pins) - set(changed))
+    n_read, n_edges = 0, 0
     # one `helm show chart` per other pin is network-bound and was ~2 minutes serial: read in parallel
     from concurrent.futures import ThreadPoolExecutor
     with ThreadPoolExecutor(max_workers=8) as ex:
@@ -435,6 +476,7 @@ def evaluate_delta(pins, changed, fetch=chart_annotations):
                 "changed component(s) %s. Not a skip: an unreadable chart might declare the very "
                 "floor this PR violates." % (name, pin["version"], err, ", ".join(sorted(changed))))
             continue
+        n_read += 1
         floors, reasons, ambiguous, _n = split_requires(annots, known=set(pins))
         for base, comp in ambiguous:
             # Only when it touches a changed component. The delta must not redden on an ambiguity in
@@ -454,6 +496,7 @@ def evaluate_delta(pins, changed, fetch=chart_annotations):
                     "[reverse] %s %s declares %s %r which this gate CANNOT EVALUATE (%s). Refusing "
                     "rather than guessing." % (name, pin["version"], key, constraint, e))
                 continue
+            n_edges += 1
             lines.append("  [reverse] %-26s %-8s requires %-26s %-18s pinned %-8s %s"
                          % (name, pin["version"], dep, constraint, dep_pin["version"],
                             "ok" if ok else "VIOLATED"))
@@ -464,6 +507,15 @@ def evaluate_delta(pins, changed, fetch=chart_annotations):
                     "moves, in either direction. %s"
                     % (name, pin["version"], dep, constraint, dep, dep_pin["version"], name,
                        consequence(dep, reasons.get(dep))))
+    # THE MISSING INSTRUMENT. `0 other chart(s)` means this half did not look at anything -- which
+    # is what every CI run of this gate did, unseen, because the only statement about the reverse
+    # half was a sentence that printed whether or not it ran. An empty `others` is REPORTED, not
+    # inferred from the absence of [reverse] lines: absence is also what a clean run looks like.
+    lines.append("  reverse: %d of %d other chart(s) read, %d floor edge(s) on %s evaluated%s"
+                 % (n_read, len(others), n_edges, ", ".join(sorted(changed)) or "(nothing)",
+                    "" if others else
+                    " -- NOTHING TO READ: every component is in the changed set, so this is a full"
+                    " sweep wearing a delta's name and the caller should have said --all"))
     return lines, failures
 
 
@@ -760,6 +812,170 @@ def self_test_reasons():
     return failures
 
 
+# ---------------------------------------------------------------------------------------------
+# WHICH PATH DID main() TAKE. The suites above test the RULES; every one of them calls evaluate()
+# or evaluate_delta() directly, with a scope handed to it. That is exactly how a reverse arm could
+# pass eleven delta cases and never execute in CI: nothing tested the CALLER. These cases run
+# main() itself, in a throwaway git repo, and assert the path, the printed sentence and the census.
+#
+# git is real here (a temp repo, no network); only the `helm show chart` boundary is stubbed. The
+# base ref resolution IS the thing under test, so faking git would test nothing.
+PATH_PINS_OK = [("page", "1.0.0"), ("crd", "1.8.80"), ("other", "2.0.0")]
+PATH_PINS_BAD = [("page", "1.0.0"), ("crd", "1.8.50"), ("other", "2.0.0")]
+PATH_ANNOTS = {"page": {"krateo.io/requires-crd": ">= 1.8.71"}, "crd": {}, "other": {}}
+
+
+def _pins_doc(rows):
+    return "components:\n" + "".join("- name: %s\n  version: %s\n" % r for r in rows)
+
+
+def _chart_doc():
+    return "apiVersion: v2\nname: installer\nversion: 0.0.0\n"
+
+
+def _helm_stub(annot_map):
+    """Stand in for sh(): serve `helm show chart` from a map, run git for real."""
+    real = sh
+
+    def stub(*argv, timeout=300):
+        if argv[0] != "helm":
+            return real(*argv, timeout=timeout)
+        name = argv[3].rsplit("/", 1)[-1]
+        ver = argv[argv.index("--version") + 1]
+        annots = annot_map.get(name)
+        if annots is None:
+            return "", 1, "stub: no such chart %s" % name
+        doc = {"apiVersion": "v2", "name": name, "version": ver}
+        if annots:
+            doc["annotations"] = annots
+        return yaml.safe_dump(doc), 0, ""
+    return stub
+
+
+def _run_main(argv, env):
+    """main(argv) with `env` applied to os.environ -> (rc, printed). Restores the environment."""
+    import contextlib
+    saved = {k: os.environ.get(k) for k in env}
+    for k, v in env.items():
+        if v is None:
+            os.environ.pop(k, None)
+        else:
+            os.environ[k] = v
+    buf = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(buf):
+            rc = main(argv)
+    finally:
+        for k, v in saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+    return rc, buf.getvalue()
+
+
+SWEEP_MARK = "FULL SWEEP"
+DELTA_MARK = "delta: forward floors declared by the changed chart(s)"
+REV_VIOLATION = "[reverse] page 1.0.0 requires crd >= 1.8.71"
+FWD_VIOLATION = "page 1.0.0 requires crd >= 1.8.71"
+
+
+def self_test_paths():
+    import tempfile
+    cases, failures = 0, 0
+
+    def check(label, cond, detail=""):
+        nonlocal cases, failures
+        cases += 1
+        print("  %s %-64s %s" % ("ok  " if cond else "FAIL", label[:64], detail))
+        if not cond:
+            failures += 1
+
+    cwd = os.getcwd()
+    with tempfile.TemporaryDirectory() as d:
+        repo = os.path.join(d, "repo")
+        os.makedirs(os.path.join(repo, "chart", "files"))
+        pins_path = os.path.join(repo, PINS)
+        io.open(os.path.join(repo, CHART), "w", encoding="utf-8").write(_chart_doc())
+        io.open(pins_path, "w", encoding="utf-8").write(_pins_doc(PATH_PINS_OK))
+        g = ["git", "-C", repo, "-c", "user.email=t@t", "-c", "user.name=t"]
+        for cmd in (["init", "-q"], ["add", "-A"], ["commit", "-qm", "base"]):
+            _o, rc, err = sh(*(g + cmd))
+            if rc != 0:
+                print("  SKIP path cases: git unavailable (%s)" % (err or "").strip()[:80])
+                return 0, 0
+        base_sha, rc, _e = sh("git", "-C", repo, "rev-parse", "HEAD")
+        base_sha = base_sha.strip()
+
+        real_sh = sh
+        globals()["sh"] = _helm_stub(PATH_ANNOTS)
+        try:
+            os.chdir(repo)
+
+            # (1) A NORMAL PR: base resolves, one pin moved, nothing violated.
+            io.open(pins_path, "w", encoding="utf-8").write(
+                _pins_doc([("page", "1.0.0"), ("crd", "1.8.90"), ("other", "2.0.0")]))
+            rc, out = _run_main([], {"BASE_REF": base_sha, "GITHUB_BASE_REF": None})
+            check("a resolvable base takes the DELTA path", DELTA_MARK in out and SWEEP_MARK not in out)
+            check("and says which pin moved against which base",
+                  "1 changed pin(s) against %s" % base_sha in out)
+            check("THE ARM EXECUTES: the reverse census is non-zero",
+                  "reverse: 2 of 2 other chart(s) read, 1 floor edge(s) on crd evaluated" in out)
+            check("a satisfied floor on the moved pin is accepted", rc == 0, "rc=%d" % rc)
+
+            # (2) THE GAP, on the path that is supposed to cover it: dependency lowered below an
+            # UNCHANGED dependent's floor. This is the case that had never run in CI.
+            io.open(pins_path, "w", encoding="utf-8").write(_pins_doc(PATH_PINS_BAD))
+            rc, out = _run_main([], {"BASE_REF": base_sha, "GITHUB_BASE_REF": None})
+            check("a lowered dependency is REFUSED by the reverse arm", rc == 1 and REV_VIOLATION in out,
+                  "rc=%d" % rc)
+            check("and the refusal is tagged [reverse]", "[reverse]" in out)
+
+            # (3) THE FALLBACK. An unreadable base must sweep EVERYTHING, say so, and not print the
+            # delta sentence it cannot honour.
+            rc, out = _run_main([], {"BASE_REF": "no/such/ref", "GITHUB_BASE_REF": None})
+            check("an unreadable base takes the FULL SWEEP path", SWEEP_MARK in out)
+            check("and does NOT print the delta sentence", DELTA_MARK not in out)
+            check("and names the ref it could not read", "'no/such/ref'" in out)
+            check("THE SUBSUMPTION: the sweep refuses the same violation, forward",
+                  rc == 1 and FWD_VIOLATION in out, "rc=%d" % rc)
+            check("with no [reverse] tag, because no reverse pass ran", "[reverse]" not in out)
+            check("and the forward census counts every chart", "forward: 3 of 3 chart(s) read" in out)
+
+            # (4) --all. Same sweep, reached deliberately rather than by failure.
+            rc, out = _run_main(["--all"], {"BASE_REF": None, "GITHUB_BASE_REF": None})
+            check("--all sweeps and refuses the same violation", rc == 1 and FWD_VIOLATION in out,
+                  "rc=%d" % rc)
+            check("--all prints the sweep sentence, not the delta one",
+                  "sweep: every chart's own floors" in out and DELTA_MARK not in out)
+
+            # (5) THE RESERVED NAME NO LONGER STEERS THIS GATE. Two controls that must DISAGREE: if
+            # both answered the same way, the assertion would prove nothing about which var is read.
+            rc, out = _run_main([], {"BASE_REF": base_sha, "GITHUB_BASE_REF": "no/such/ref"})
+            check("GITHUB_BASE_REF is IGNORED when BASE_REF resolves", DELTA_MARK in out)
+            rc, out = _run_main([], {"BASE_REF": None, "GITHUB_BASE_REF": base_sha})
+            check("and a base supplied ONLY as GITHUB_BASE_REF does NOT steer it",
+                  SWEEP_MARK in out and DELTA_MARK not in out)
+
+            # (6) Nothing changed: a real pass, naming the base it compared against.
+            io.open(pins_path, "w", encoding="utf-8").write(_pins_doc(PATH_PINS_OK))
+            rc, out = _run_main([], {"BASE_REF": base_sha, "GITHUB_BASE_REF": None})
+            check("an unchanged pin set reports no work, against a named base",
+                  rc == 0 and "nothing to check" in out and base_sha in out, "rc=%d" % rc)
+        finally:
+            globals()["sh"] = real_sh
+            os.chdir(cwd)
+
+    # (7) THE OLD BUG'S SHAPE, asserted directly: a "delta" whose changed set is everything reads
+    # no other chart, and must SAY it read none instead of printing an unqualified promise.
+    lines, _f = evaluate_delta(P(page="1.0.0", crd="1.8.50"), {"page", "crd"},
+                               fetch=_reason_fetch(PATH_ANNOTS))
+    blob = "\n".join(lines)
+    check("changed == the whole universe reports NOTHING TO READ", "NOTHING TO READ" in blob)
+    check("and the reverse census reads 0 of 0", "reverse: 0 of 0 other chart(s) read" in blob)
+    return cases, failures
+
+
 def self_test():
     bad = []
     for label, pins, annot_map, scope, want_fail in SELF_TESTS:
@@ -792,9 +1008,14 @@ def self_test():
         print("::error::check-chart-requires-floors --self-test: %d reason case(s) failed" % rf)
         return 1
 
+    pc, pf = self_test_paths()
+    if pf:
+        print("::error::check-chart-requires-floors --self-test: %d path case(s) failed" % pf)
+        return 1
+
     print("check-chart-requires-floors: OK -- %d constraint case(s) + %d universe case(s) + "
-          "%d delta case(s) + %d reason case(s) + 1 falsifier + 1 control"
-          % (len(SELF_TESTS), UNIVERSE_CASES, len(DELTA_TESTS), len(REASON_TESTS)))
+          "%d delta case(s) + %d reason case(s) + %d path case(s) + 1 falsifier + 1 control"
+          % (len(SELF_TESTS), UNIVERSE_CASES, len(DELTA_TESTS), len(REASON_TESTS), pc))
     return 0
 
 
@@ -842,24 +1063,52 @@ def main(argv):
         scope = set(pins)
         note = "ALL %d component(s), pins + %s dependencies" % (len(scope), CHART)
     else:
-        base = os.environ.get("GITHUB_BASE_REF") or "origin/main"
+        # BASE_REF, NOT GITHUB_BASE_REF, AND THE NAME IS THE WHOLE BUG. `GITHUB_BASE_REF` belongs to
+        # the Actions runner, which sets it to the base BRANCH NAME and ignores a step-level `env:`
+        # assignment of it -- measured on four consecutive pull_request runs, where the step's own
+        # env group listed a 40-char sha and the same step then printed `at main`. A bare branch name
+        # cannot be read in a PR checkout either: actions/checkout fetches the merge ref and creates
+        # no local `main`, so `git show main:<path>` fails and this fell through to the fallback
+        # EVERY TIME. check-pin-ci, check-no-silent-downgrade and check-retired-components all pass
+        # the base as BASE_REF for the same reason; this gate was the outlier.
+        #
+        # The automatic value is deliberately NOT consulted as a second chance. It is a branch name,
+        # so it would need an `origin/` prefix and a fetch to resolve, and a fallback that silently
+        # changes which commit the delta is measured against is how this gate came to report a
+        # coverage it did not have.
+        base = os.environ.get("BASE_REF") or "origin/main"
         ch = changed_pins(pins, base)
         if ch is None:
-            print("  could not read %s at %s -- falling back to --all so this cannot pass vacuously"
-                  % (PINS, base))
-            scope, note = set(pins), "ALL %d pins (base unreadable)" % len(pins)
+            # FAIL SAFE, AND SAY WHICH PATH THAT TOOK. This is a FULL SWEEP, so sweep_all goes True
+            # and evaluate() runs. It used to leave sweep_all False and call evaluate_delta() with
+            # changed == every component, which made `others` empty, the reverse half a no-op, and
+            # the printed delta sentence false. A sweep needs no reverse half: a floor B declares
+            # about A is B's own forward edge, so reading every chart covers every edge in both
+            # directions. self_test_paths() pins that equivalence down rather than asserting it.
+            print("  could not read %s at %s -- sweeping EVERYTHING instead, so this cannot pass "
+                  "vacuously" % (PINS, base))
+            sweep_all = True
+            scope = set(pins)
+            note = ("ALL %d component(s) -- FULL SWEEP, because the base ref %r could not be read"
+                    % (len(pins), base))
         elif not ch:
-            print("chart-requires-floors: no pin version changed in this PR -- nothing to check")
+            print("chart-requires-floors: no pin version changed against %s -- nothing to check"
+                  % base)
             return 0
         else:
             scope = ch
-            note = "%d changed pin(s): %s" % (len(ch), ", ".join(sorted(ch)))
+            note = "%d changed pin(s) against %s: %s" % (len(ch), base, ", ".join(sorted(ch)))
     print("  scope: %s" % note)
+    # ONE SENTENCE PER PATH, DESCRIBING THE PATH ACTUALLY TAKEN. The delta sentence used to print on
+    # the fallback too, promising a [reverse] half that had nothing to iterate over.
     if sweep_all:
+        print("  sweep: every chart's own floors, evaluated against the pins as this ref leaves "
+              "them. This covers reverse edges as well, forward: a floor one chart declares about "
+              "another IS that chart's own edge, and every chart is read.")
         lines, failures = evaluate(pins, scope)
     else:
         print("  delta: forward floors declared by the changed chart(s), plus [reverse] floors that "
-              "any other pinned chart declares about them")
+              "any other pinned chart declares about them. Both halves report a count below.")
         lines, failures = evaluate_delta(pins, scope)
     for ln in lines:
         print(ln)
