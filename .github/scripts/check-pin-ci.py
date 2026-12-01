@@ -724,7 +724,10 @@ def ci_at(slug, sha, chart=None):
     if invoked:
         return "green", (f"all {len(runs)} passed at {sha[:8]}; no check-run NAME says test, but "
                          f"{len(invoked)} green job(s) invoke one: " +
-                         ", ".join(f"{j} -> {s}" for j, s in sorted(invoked)[:3]))
+                         ", ".join(f"{j} -> {s}" for j, s in sorted(invoked)) +
+                         ". LIMIT: this names the jobs that ran green on the COMMIT; in a monorepo "
+                         "some may exercise a different chart than the pinned one, so green means "
+                         "this commit was tested, not that this chart was")
     # Distinguish "unrecognised" from "absent" by looking at the tree, not at names.
     has_tests, examined, sample = _repo_has_test_paths(slug, sha, chart)
     if has_tests is False:
