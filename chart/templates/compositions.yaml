@@ -39,6 +39,13 @@
      coreProvider.enabled=true, so the file is skipped at the top and this guard is never reached
      there. The component's own block below reuses the same helper. */}}
 {{- $_ := include "inst.agentikoMcpAuthMapping" $ }}
+{{/* agentgateway-policies mcpEntry.oauth (the sibling of installer#1093): resolved ONCE here for the
+     same reason as
+     the mapping above -- an unset source leaf refuses the COMPOSITIONS render whether or not the
+     component is emitted this pass, which is what makes the refusal testable without a fixture that
+     also has to satisfy agentgateway-policies' three requiresApiGroups and its Ready dep. The
+     component's own block below reuses the same helper and writes the four leaves. */}}
+{{- $_ := include "inst.mcpEntryOauth" $ }}
 {{/* LIST all CRDs ONCE and thread the slice into the gating helpers, instead of each inst.crdExists
      re-LISTing all CRDs per component/dep — see inst.crdExists (D9). */}}
 {{- $allCRDs := (lookup "apiextensions.k8s.io/v1" "CustomResourceDefinition" "" "").items }}
@@ -1011,6 +1018,33 @@
 {{- if gt (len $derived) 0 }}
 {{- $_ := set $spec "subAgents" $derived }}
 {{- end }}
+{{- end }}
+{{- end }}
+{{- /* mcpEntry.oauth (the sibling of installer#1093) — the gateway's MCP OAuth wiring, DERIVED so it
+       cannot disagree
+       with the realm that mints the tokens it validates. Four leaves, four sources, all in
+       inst.mcpEntryOauth; see its header for each source and for why the issuer does NOT get
+       relativePath appended.
+
+       GATED ON backend == agentiko-mcp-server. Every cluster today takes the agp chart's default
+       `kagent`, so this block derives NOTHING and those renders stay byte-identical — asserted by
+       the falsifier case in chart/tests/mcp_entry_oauth_derivation_test.yaml, which checks the
+       derived strings are ABSENT rather than merely checking the render succeeded.
+
+       inst.agreePath, NOT fillPath and NOT forcePath: a hand-written leaf that DISAGREES with the
+       derivation fails the render naming the leaf and showing both values. An EQUAL one passes. One
+       source of truth, and no silent precedence rule in either direction.
+
+       clientId, provider and scopes are deliberately NOT touched: agentiko-mcp-server's owner states
+       they are not coupled to the realm, so the agp chart's own defaults ("", "", [mcp]) continue to
+       apply. */ -}}
+{{- if eq $c.name "agentgateway-policies" }}
+{{- $mo := (include "inst.mcpEntryOauth" $top) | fromJson }}
+{{- if $mo.derive }}
+{{- include "inst.agreePath" (dict "target" $spec "path" (list "mcpEntry" "oauth" "audience") "value" $mo.audience "leaf" "agentgateway-policies.mcpEntry.oauth.audience") }}
+{{- include "inst.agreePath" (dict "target" $spec "path" (list "mcpEntry" "oauth" "issuer") "value" $mo.issuer "leaf" "agentgateway-policies.mcpEntry.oauth.issuer") }}
+{{- include "inst.agreePath" (dict "target" $spec "path" (list "mcpEntry" "oauth" "jwks" "service") "value" $mo.jwksService "leaf" "agentgateway-policies.mcpEntry.oauth.jwks.service") }}
+{{- include "inst.agreePath" (dict "target" $spec "path" (list "mcpEntry" "oauth" "jwks" "path") "value" $mo.jwksPath "leaf" "agentgateway-policies.mcpEntry.oauth.jwks.path") }}
 {{- end }}
 {{- end }}
 {{- /* Roll-guard stamps (#116) — $mcpHash is computed ONCE above (marker-based). The proxy carries it
