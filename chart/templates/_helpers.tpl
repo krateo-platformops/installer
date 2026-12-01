@@ -146,6 +146,12 @@ components:
   path:
   - plugin
   - imagePullSecrets
+{{/* agentiko-mcp-server (the agentiko bridge) runs the PRIVATE ghcr.io/krateo-agentiko/agentiko-mcp-server
+     image (anonymous token exchange answers 401). Its chart's top-level imagePullSecrets is rendered
+     into the Deployment, so without this entry the pod is ImagePullBackOff. */}}
+- name: agentiko-mcp-server
+  path:
+  - imagePullSecrets
 {{- end -}}
 
 {{/* inst.imagePullAuths — the image-pull credential REFERENCES for the private-image components, as a JSON
