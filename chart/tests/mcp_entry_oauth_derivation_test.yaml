@@ -1,0 +1,482 @@
+# agentgateway-policies mcpEntry.oauth: four values DERIVED from the realm that mints the tokens,
+# or the render dies. The SIBLING of installer#1093, which derived the bridge's auth.mapping: same
+# hazard, other end of the same token.
+#
+# WHY THIS SUITE EXISTS, AND WHY IT IS NOT A `helm template` CHECK. The derivation and its `fail`s
+# live in compositions.yaml, which LISTs every CRD with `lookup` at its head. `helm template`
+# DISABLES lookup, so that file renders ZERO composition objects: a check built on it would compare
+# two empty files and report a protection that does not exist. helm-unittest's kubernetesProvider
+# serves the CRD list and the dependency lookups, which is what makes the file testable at all.
+#
+# WHAT IS COUPLED. mcpEntry.oauth tells the gateway which issuer signed an MCP token and which
+# audience it must carry. Those strings have to equal the realm's byte for byte; a mismatch fails
+# sign-in with a 401 while every condition reports Ready. krateo-keycloak-realm 0.7.2's pin note
+# records the same coupling by hand ("the keycloak chart's hostname + /realms/krateo <->
+# mcpEntry.oauth.issuer, BYTE FOR BYTE") with nothing enforcing it. This derivation is the
+# enforcement.
+#
+# THE EXPECTED STRINGS BELOW ARE krateo-057's, AND THEY WERE VERIFIED RATHER THAN COPIED. They match
+# three independent sources byte for byte: the agp chart's own examples/mcp-entry-bridge/values.yaml,
+# the values agentiko-mcp-server's owner predicted, and what this derivation computes from 057's LIVE
+# Installer CR (hostname https://portal.krateo.dev/keycloak, relativePath /keycloak, realm.name
+# krateo, mcp.audience https://portal.krateo.dev/mcp, keycloak pin svcMatch keycloak-service).
+#
+# THE PAIR OF CASES THAT MAKES THIS SUITE NON-VACUOUS. CASE 1 asserts the four strings are ABSENT
+# when the backend is anything else, and that spec.mcpEntry is byte-identical to what was set. CASE 2
+# asserts they are PRESENT and correct when it is agentiko-mcp-server. Neither passes if the feature
+# does nothing, and neither passes if it fires unconditionally -- a suite of refusal cases alone
+# would be satisfied by a template that always failed, and a suite of control cases alone by a
+# template that never did.
+suite: agentgateway-policies mcpEntry.oauth - derived from the realm, or refused
+templates:
+  - templates/compositions.yaml
+tests:
+  # ---------------------------------------------------------------------------------------------
+  # CASE 1 + CASE 6 (the falsifier). Today's state on every cluster: 057 sets only
+  # {enabled: true}, so mcpEntry.backend takes the agp chart's default `kagent`. NOTHING may be
+  # derived, and the four strings must not appear anywhere in the object. The sources are all SET
+  # here on purpose -- if the gate were wrong, the derivation would succeed and these assertions
+  # would catch it, which a case with the sources unset could not do (it would fail on the refusal
+  # instead and look like a pass for the wrong reason).
+  - it: "CASE 1/6 FALSIFIER: backend not agentiko-mcp-server -> NOTHING derived, the strings are ABSENT"
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.agentGateway: true
+      componentValues.agentgateway-policies.mcpEntry.enabled: true
+      componentValues.keycloak.keycloak.hostname: https://portal.krateo.dev/keycloak
+      componentValues.keycloak.keycloak.http.relativePath: /keycloak
+      componentValues.krateo-keycloak-realm.realm.name: krateo
+      componentValues.krateo-keycloak-realm.mcp.audience: https://portal.krateo.dev/mcp
+    kubernetesProvider:
+      scheme: &scheme
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v0-4-0/AgentgatewayPolicies":
+          gvr: {group: composition.krateo.io, version: v0-4-0, resource: agentgatewaypolicieses}
+          namespaced: true
+        "composition.krateo.io/v0-3-3/AgentgatewayController":
+          gvr: {group: composition.krateo.io, version: v0-3-3, resource: agentgatewaycontrollers}
+          namespaced: true
+      objects: &objects
+        # The component's OWN CRD, served at the pinned version. Without it inst.crdExists is false
+        # and the component is withheld -- every assertion below would then pass vacuously on an
+        # empty render, which is why CASE 2 asserts positive values rather than only notFailedTemplate.
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: agentgatewaypolicieses.composition.krateo.io}
+          spec:
+            group: composition.krateo.io
+            names: {kind: AgentgatewayPolicies}
+            versions:
+              - {name: v0-4-0, served: true}
+        # deps: [agentgateway-controller] -- inst.depsReady needs its CRD *and* a Ready object.
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: agentgatewaycontrollers.composition.krateo.io}
+          spec:
+            group: composition.krateo.io
+            names: {kind: AgentgatewayController}
+            versions:
+              - {name: v0-3-3, served: true}
+        - apiVersion: composition.krateo.io/v0-3-3
+          kind: AgentgatewayController
+          metadata: {name: agentgateway-controller, namespace: krateo-system}
+          status:
+            conditions:
+              - {type: Ready, status: "True"}
+              - {type: Synced, status: "True"}
+        # requiresApiGroups on the agentgateway-policies pin: agentgateway.dev,
+        # serviceaccount.authn.krateo.io, observability.krateo.io. These are hard-ANDed, so without
+        # all three the component is BLOCKED from rendering and this suite would measure nothing.
+        # The CRD names are the live ones on krateo-057.
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: agentgatewaybackends.agentgateway.dev}
+          spec:
+            group: agentgateway.dev
+            names: {kind: AgentgatewayBackend}
+            versions:
+              - {name: v1alpha1, served: true}
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: serviceaccounts.serviceaccount.authn.krateo.io}
+          spec:
+            group: serviceaccount.authn.krateo.io
+            names: {kind: ServiceAccount}
+            versions:
+              - {name: v1alpha1, served: true}
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: alerts.observability.krateo.io}
+          spec:
+            group: observability.krateo.io
+            names: {kind: Alert}
+            versions:
+              - {name: v1alpha1, served: true}
+    asserts:
+      - notFailedTemplate: {}
+      # BYTE-IDENTICAL: the whole mcpEntry subtree is exactly what was set, nothing added.
+      - equal:
+          path: spec.mcpEntry
+          value:
+            enabled: true
+        documentSelector: &agp
+          path: metadata.name
+          value: agentgateway-policies
+      # THE FALSIFIER PROPER: oauth does not exist at all, so none of the four strings can be here.
+      - notExists:
+          path: spec.mcpEntry.oauth
+        documentSelector: *agp
+
+  # ---------------------------------------------------------------------------------------------
+  # CASE 2: the opt-in. All four leaves appear, with 057's verified strings.
+  - it: "CASE 2: backend agentiko-mcp-server + sources set -> the four values are derived, correct"
+    set: &on
+      bootstrap.coreProvider.enabled: false
+      features.agentGateway: true
+      componentValues.agentgateway-policies.mcpEntry.enabled: true
+      componentValues.agentgateway-policies.mcpEntry.backend: agentiko-mcp-server
+      componentValues.keycloak.keycloak.hostname: https://portal.krateo.dev/keycloak
+      componentValues.keycloak.keycloak.http.relativePath: /keycloak
+      componentValues.krateo-keycloak-realm.realm.name: krateo
+      componentValues.krateo-keycloak-realm.mcp.audience: https://portal.krateo.dev/mcp
+    kubernetesProvider:
+      scheme: *scheme
+      objects: *objects
+    asserts:
+      - notFailedTemplate: {}
+      - equal:
+          path: spec.mcpEntry.oauth.audience
+          value: https://portal.krateo.dev/mcp
+        documentSelector: *agp
+      # THE ONE THAT WOULD BE WRONG IF relativePath WERE APPENDED TO hostname: hostname ALREADY
+      # carries /keycloak, so composing both would give .../keycloak/keycloak/realms/krateo.
+      - equal:
+          path: spec.mcpEntry.oauth.issuer
+          value: https://portal.krateo.dev/keycloak/realms/krateo
+        documentSelector: *agp
+      - equal:
+          path: spec.mcpEntry.oauth.jwks.service
+          value: keycloak-service
+        documentSelector: *agp
+      - equal:
+          path: spec.mcpEntry.oauth.jwks.path
+          value: /keycloak/realms/krateo/protocol/openid-connect/certs
+        documentSelector: *agp
+      # NOT TOUCHED: agentiko-mcp-server's owner states these are not coupled to the realm, so the
+      # agp chart's own defaults ("", "", [mcp]) must continue to apply. If the derivation ever
+      # started writing them, the chart default would be shadowed by an installer-chosen value.
+      - notExists:
+          path: spec.mcpEntry.oauth.clientId
+        documentSelector: *agp
+      - notExists:
+          path: spec.mcpEntry.oauth.provider
+        documentSelector: *agp
+      - notExists:
+          path: spec.mcpEntry.oauth.scopes
+        documentSelector: *agp
+
+  # ---------------------------------------------------------------------------------------------
+  # CASE 3: one source empty -> refused, and the message NAMES THAT LEAF. Each case asserts the
+  # SENTENCE, not merely that the render failed: a case satisfied by "the chart failed somehow"
+  # would also pass when the failure had nothing to do with this change.
+  #
+  # These run WITHOUT the kubernetesProvider fixture on purpose. inst.mcpEntryOauth is called once
+  # before the component loop, so the refusal fires whether or not the component is emitted -- and
+  # a refusal case that needed the full fixture would be asserting the fixture as much as the guard.
+  - it: "CASE 3a: mcp.audience MISSING -> refused, message names the leaf and its component"
+    set:
+      bootstrap.coreProvider.enabled: false
+      componentValues.agentgateway-policies.mcpEntry.enabled: true
+      componentValues.agentgateway-policies.mcpEntry.backend: agentiko-mcp-server
+      componentValues.keycloak.keycloak.hostname: https://portal.krateo.dev/keycloak
+      componentValues.keycloak.keycloak.http.relativePath: /keycloak
+      componentValues.krateo-keycloak-realm.realm.name: krateo
+    asserts:
+      - failedTemplate:
+          errorPattern: 'componentValues\.krateo-keycloak-realm\.mcp\.audience, and that leaf is unset or empty'
+
+  - it: "CASE 3b: mcp.audience EMPTY STRING -> refused (empty is not set)"
+    set:
+      bootstrap.coreProvider.enabled: false
+      componentValues.agentgateway-policies.mcpEntry.enabled: true
+      componentValues.agentgateway-policies.mcpEntry.backend: agentiko-mcp-server
+      componentValues.keycloak.keycloak.hostname: https://portal.krateo.dev/keycloak
+      componentValues.keycloak.keycloak.http.relativePath: /keycloak
+      componentValues.krateo-keycloak-realm.realm.name: krateo
+      componentValues.krateo-keycloak-realm.mcp.audience: ""
+    asserts:
+      - failedTemplate:
+          errorPattern: 'componentValues\.krateo-keycloak-realm\.mcp\.audience, and that leaf is unset or empty'
+
+  - it: "CASE 3c: keycloak hostname MISSING -> refused, message names the hostname leaf"
+    set:
+      bootstrap.coreProvider.enabled: false
+      componentValues.agentgateway-policies.mcpEntry.enabled: true
+      componentValues.agentgateway-policies.mcpEntry.backend: agentiko-mcp-server
+      componentValues.keycloak.keycloak.http.relativePath: /keycloak
+      componentValues.krateo-keycloak-realm.realm.name: krateo
+      componentValues.krateo-keycloak-realm.mcp.audience: https://portal.krateo.dev/mcp
+    asserts:
+      - failedTemplate:
+          errorPattern: 'componentValues\.keycloak\.keycloak\.hostname, and that leaf is unset or empty'
+
+  - it: "CASE 3d: realm.name MISSING -> refused, naming it for BOTH leaves it feeds"
+    set:
+      bootstrap.coreProvider.enabled: false
+      componentValues.agentgateway-policies.mcpEntry.enabled: true
+      componentValues.agentgateway-policies.mcpEntry.backend: agentiko-mcp-server
+      componentValues.keycloak.keycloak.hostname: https://portal.krateo.dev/keycloak
+      componentValues.keycloak.keycloak.http.relativePath: /keycloak
+      componentValues.krateo-keycloak-realm.mcp.audience: https://portal.krateo.dev/mcp
+    asserts:
+      - failedTemplate:
+          errorPattern: 'componentValues\.krateo-keycloak-realm\.realm\.name, and that leaf is unset or empty'
+
+  # relativePath is REQUIRED IN PATH MODE ONLY, and these four cases are the whole of that rule.
+  # The refusal fires under the same compound condition compositions.yaml calls $gwPathMode
+  # (exposure.type=Gateway AND exposure.gatewayMode=path), which is where inst.platformRoutes'
+  # keycloakRealm derivation fires its own refusal for this same leaf.
+  #
+  # IN PATH MODE the prefix is load-bearing: measured in-cluster on krateo-057,
+  # /keycloak/realms/krateo/protocol/openid-connect/certs answers 200 while the same path without
+  # /keycloak answers 404. OUTSIDE PATH MODE an empty relativePath is a VALID value, not a missing
+  # one -- the keycloak chart's own default for it is "" (chart 0.4.2), meaning Keycloak served at
+  # the ROOT, which is a legitimate host-mode shape. Refusing it there would refuse a working
+  # configuration.
+  #
+  # BOTH TERMS of the condition are exercised below (3i varies gatewayMode, 3j varies type), because
+  # a gate with two terms can be wrong in two ways and one case would only catch one of them.
+  - it: "CASE 3e: PATH MODE + relativePath ABSENT -> refused, message names the relativePath leaf"
+    set:
+      bootstrap.coreProvider.enabled: false
+      exposure.type: Gateway
+      exposure.gatewayMode: path
+      componentValues.agentgateway-policies.mcpEntry.enabled: true
+      componentValues.agentgateway-policies.mcpEntry.backend: agentiko-mcp-server
+      componentValues.keycloak.keycloak.hostname: https://portal.krateo.dev/keycloak
+      componentValues.krateo-keycloak-realm.realm.name: krateo
+      componentValues.krateo-keycloak-realm.mcp.audience: https://portal.krateo.dev/mcp
+    asserts:
+      - failedTemplate:
+          errorPattern: 'componentValues\.keycloak\.keycloak\.http\.relativePath, and that leaf is unset or empty'
+
+  - it: "CASE 3f: PATH MODE + relativePath EMPTY STRING -> refused (empty is not set, in path mode)"
+    set:
+      bootstrap.coreProvider.enabled: false
+      exposure.type: Gateway
+      exposure.gatewayMode: path
+      componentValues.agentgateway-policies.mcpEntry.enabled: true
+      componentValues.agentgateway-policies.mcpEntry.backend: agentiko-mcp-server
+      componentValues.keycloak.keycloak.hostname: https://portal.krateo.dev/keycloak
+      componentValues.keycloak.keycloak.http.relativePath: ""
+      componentValues.krateo-keycloak-realm.realm.name: krateo
+      componentValues.krateo-keycloak-realm.mcp.audience: https://portal.krateo.dev/mcp
+    asserts:
+      - failedTemplate:
+          errorPattern: 'componentValues\.keycloak\.keycloak\.http\.relativePath, and that leaf is unset or empty'
+
+  # THE NARROWING, TESTED. Without this case someone re-broadens the refusal to every mode and no
+  # test objects.
+  - it: "CASE 3i: Gateway + gatewayMode HOST + relativePath empty -> root-served path, NO refusal"
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.agentGateway: true
+      exposure.type: Gateway
+      exposure.gatewayMode: host
+      componentValues.agentgateway-policies.mcpEntry.enabled: true
+      componentValues.agentgateway-policies.mcpEntry.backend: agentiko-mcp-server
+      componentValues.keycloak.keycloak.hostname: https://keycloak.example.org
+      componentValues.keycloak.keycloak.http.relativePath: ""
+      componentValues.krateo-keycloak-realm.realm.name: krateo
+      componentValues.krateo-keycloak-realm.mcp.audience: https://portal.krateo.dev/mcp
+    kubernetesProvider:
+      scheme: *scheme
+      objects: *objects
+    asserts:
+      - notFailedTemplate: {}
+      - equal:
+          path: spec.mcpEntry.oauth.jwks.path
+          value: /realms/krateo/protocol/openid-connect/certs
+        documentSelector: *agp
+      # the issuer still comes from hostname alone, which here carries no path at all.
+      - equal:
+          path: spec.mcpEntry.oauth.issuer
+          value: https://keycloak.example.org/realms/krateo
+        documentSelector: *agp
+
+  - it: "CASE 3j: the OTHER term -- type LoadBalancer (the default) + relativePath empty -> NO refusal"
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.agentGateway: true
+      exposure.type: LoadBalancer
+      componentValues.agentgateway-policies.mcpEntry.enabled: true
+      componentValues.agentgateway-policies.mcpEntry.backend: agentiko-mcp-server
+      componentValues.keycloak.keycloak.hostname: https://keycloak.example.org
+      componentValues.keycloak.keycloak.http.relativePath: ""
+      componentValues.krateo-keycloak-realm.realm.name: krateo
+      componentValues.krateo-keycloak-realm.mcp.audience: https://portal.krateo.dev/mcp
+    kubernetesProvider:
+      scheme: *scheme
+      objects: *objects
+    asserts:
+      - notFailedTemplate: {}
+      - equal:
+          path: spec.mcpEntry.oauth.jwks.path
+          value: /realms/krateo/protocol/openid-connect/certs
+        documentSelector: *agp
+
+  # jwks.service comes from the `keycloak` pin's svcMatch -- the declared source per
+  # component-pins.yaml line 451 ("that is for browser-facing components (HTTPRoutes, peer URLs,
+  # derived hostnames)"). THIS CASE IS THE DISCRIMINATOR, and it is the only one in the file that can
+  # tell the chosen derivation apart from the alternative that was rejected.
+  #
+  # The alternative was the Keycloak OPERATOR's `<CR name>-service` convention, i.e.
+  # componentValues.keycloak.keycloak.name + "-service". Both produce `keycloak-service` on every
+  # cluster, because every Keycloak CR is named `keycloak` -- so no measurement separates them and no
+  # other case here would notice if someone "simplified" the helper to the operator convention.
+  # Renaming the CR separates them: svcMatch does NOT move, the operator convention would.
+  - it: "CASE 3g DISCRIMINATOR: a renamed keycloak.keycloak.name does NOT move jwks.service"
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.agentGateway: true
+      componentValues.agentgateway-policies.mcpEntry.enabled: true
+      componentValues.agentgateway-policies.mcpEntry.backend: agentiko-mcp-server
+      componentValues.keycloak.keycloak.name: kc-alt
+      componentValues.keycloak.keycloak.hostname: https://portal.krateo.dev/keycloak
+      componentValues.keycloak.keycloak.http.relativePath: /keycloak
+      componentValues.krateo-keycloak-realm.realm.name: krateo
+      componentValues.krateo-keycloak-realm.mcp.audience: https://portal.krateo.dev/mcp
+    kubernetesProvider:
+      scheme: *scheme
+      objects: *objects
+    asserts:
+      - notFailedTemplate: {}
+      # STILL keycloak-service, from the pin -- NOT kc-alt-service.
+      - equal:
+          path: spec.mcpEntry.oauth.jwks.service
+          value: keycloak-service
+        documentSelector: *agp
+      # and the CR name does not leak into anything else either.
+      - equal:
+          path: spec.mcpEntry.oauth.issuer
+          value: https://portal.krateo.dev/keycloak/realms/krateo
+        documentSelector: *agp
+
+  # ---------------------------------------------------------------------------------------------
+  # CASE 4: an EQUAL hand-written value PASSES. This is what makes the refusal in CASE 5 a statement
+  # about DISAGREEMENT rather than about the key being present: a cluster whose CR already carries
+  # the right string is not broken and must keep rendering.
+  - it: "CASE 4: a hand-written leaf EQUAL to the derived value -> passes, value unchanged"
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.agentGateway: true
+      componentValues.agentgateway-policies.mcpEntry.enabled: true
+      componentValues.agentgateway-policies.mcpEntry.backend: agentiko-mcp-server
+      componentValues.agentgateway-policies.mcpEntry.oauth.issuer: https://portal.krateo.dev/keycloak/realms/krateo
+      componentValues.agentgateway-policies.mcpEntry.oauth.jwks.service: keycloak-service
+      componentValues.keycloak.keycloak.hostname: https://portal.krateo.dev/keycloak
+      componentValues.keycloak.keycloak.http.relativePath: /keycloak
+      componentValues.krateo-keycloak-realm.realm.name: krateo
+      componentValues.krateo-keycloak-realm.mcp.audience: https://portal.krateo.dev/mcp
+    kubernetesProvider:
+      scheme: *scheme
+      objects: *objects
+    asserts:
+      - notFailedTemplate: {}
+      - equal:
+          path: spec.mcpEntry.oauth.issuer
+          value: https://portal.krateo.dev/keycloak/realms/krateo
+        documentSelector: *agp
+      - equal:
+          path: spec.mcpEntry.oauth.jwks.service
+          value: keycloak-service
+        documentSelector: *agp
+      # the leaves NOT hand-written are still derived, so an equal override does not switch the
+      # whole block off.
+      - equal:
+          path: spec.mcpEntry.oauth.jwks.path
+          value: /keycloak/realms/krateo/protocol/openid-connect/certs
+        documentSelector: *agp
+
+  # ---------------------------------------------------------------------------------------------
+  # CASE 5: a DISAGREEING hand-written value is REFUSED, and the message shows BOTH values. Not
+  # "hand-written wins", not "derived wins" -- either of those leaves two sources of truth for a
+  # string that must match the realm byte for byte.
+  - it: "CASE 5a: a DISAGREEING issuer -> refused, message names the leaf and shows both values"
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.agentGateway: true
+      componentValues.agentgateway-policies.mcpEntry.enabled: true
+      componentValues.agentgateway-policies.mcpEntry.backend: agentiko-mcp-server
+      componentValues.agentgateway-policies.mcpEntry.oauth.issuer: https://portal.krateo.dev/realms/krateo
+      componentValues.keycloak.keycloak.hostname: https://portal.krateo.dev/keycloak
+      componentValues.keycloak.keycloak.http.relativePath: /keycloak
+      componentValues.krateo-keycloak-realm.realm.name: krateo
+      componentValues.krateo-keycloak-realm.mcp.audience: https://portal.krateo.dev/mcp
+    kubernetesProvider:
+      scheme: *scheme
+      objects: *objects
+    asserts:
+      - failedTemplate:
+          errorPattern: 'componentValues\.agentgateway-policies\.mcpEntry\.oauth\.issuer is set to "https://portal\.krateo\.dev/realms/krateo" but the installer derives "https://portal\.krateo\.dev/keycloak/realms/krateo"'
+
+  - it: "CASE 5b: a DISAGREEING jwks.path -> refused, message shows both values"
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.agentGateway: true
+      componentValues.agentgateway-policies.mcpEntry.enabled: true
+      componentValues.agentgateway-policies.mcpEntry.backend: agentiko-mcp-server
+      componentValues.agentgateway-policies.mcpEntry.oauth.jwks.path: /realms/krateo/protocol/openid-connect/certs
+      componentValues.keycloak.keycloak.hostname: https://portal.krateo.dev/keycloak
+      componentValues.keycloak.keycloak.http.relativePath: /keycloak
+      componentValues.krateo-keycloak-realm.realm.name: krateo
+      componentValues.krateo-keycloak-realm.mcp.audience: https://portal.krateo.dev/mcp
+    kubernetesProvider:
+      scheme: *scheme
+      objects: *objects
+    asserts:
+      - failedTemplate:
+          errorPattern: 'componentValues\.agentgateway-policies\.mcpEntry\.oauth\.jwks\.path is set to "/realms/krateo/protocol/openid-connect/certs" but the installer derives "/keycloak/realms/krateo/protocol/openid-connect/certs"'
+
+  - it: "CASE 5c: a DISAGREEING audience -> refused, message shows both values"
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.agentGateway: true
+      componentValues.agentgateway-policies.mcpEntry.enabled: true
+      componentValues.agentgateway-policies.mcpEntry.backend: agentiko-mcp-server
+      componentValues.agentgateway-policies.mcpEntry.oauth.audience: https://portal.krateo.dev/mcp-old
+      componentValues.keycloak.keycloak.hostname: https://portal.krateo.dev/keycloak
+      componentValues.keycloak.keycloak.http.relativePath: /keycloak
+      componentValues.krateo-keycloak-realm.realm.name: krateo
+      componentValues.krateo-keycloak-realm.mcp.audience: https://portal.krateo.dev/mcp
+    kubernetesProvider:
+      scheme: *scheme
+      objects: *objects
+    asserts:
+      - failedTemplate:
+          errorPattern: 'componentValues\.agentgateway-policies\.mcpEntry\.oauth\.audience is set to "https://portal\.krateo\.dev/mcp-old" but the installer derives "https://portal\.krateo\.dev/mcp"'
+
+  # ---------------------------------------------------------------------------------------------
+  # FALSIFIERS for the GATE itself. Both leave every source UNSET, so if the gate were ignored the
+  # refusals above would fire here and these cases would fail.
+  - it: "GATE FALSIFIER 1: mcpEntry.enabled unset -> nothing derived, nothing refused"
+    set:
+      bootstrap.coreProvider.enabled: false
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: "GATE FALSIFIER 2: enabled true but backend unset (chart default kagent) -> nothing refused"
+    set:
+      bootstrap.coreProvider.enabled: false
+      componentValues.agentgateway-policies.mcpEntry.enabled: true
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: "GATE FALSIFIER 3: backend agentiko-mcp-server but enabled FALSE -> nothing refused"
+    set:
+      bootstrap.coreProvider.enabled: false
+      componentValues.agentgateway-policies.mcpEntry.enabled: false
+      componentValues.agentgateway-policies.mcpEntry.backend: agentiko-mcp-server
+    asserts:
+      - notFailedTemplate: {}
