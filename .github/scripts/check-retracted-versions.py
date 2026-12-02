@@ -51,10 +51,13 @@ what I proposed.
 """
 import json
 import os
+import re
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import yaml
@@ -64,6 +67,8 @@ CHART = Path("chart/Chart.yaml")
 SOURCES = Path(".github/retraction-sources.yaml")
 RAW = "https://raw.githubusercontent.com/%s/%s/retracted-versions.yaml"
 API_REF = "https://api.github.com/repos/%s/commits/main"
+DEFAULT_REPO = "oci://ghcr.io/krateo-platformops/charts"
+SOURCE_KEY = "org.opencontainers.image.source"
 
 # The ENFORCE flag is GONE as of 2026-11-14. It existed because a gate that fails closed on a
 # file not yet published would block every PR here for a reason unrelated to the PR -- true while
@@ -203,6 +208,20 @@ def changed_deps():
     return {n: v for n, v in now.items() if before.get(n) != v}
 
 
+def sources_changed():
+    """True when this PR edits SOURCES (or it cannot be compared). Not a PR -> False.
+
+    A PR that removes a chart from a publisher's list changes no PIN, so the changed-only scope
+    would be empty and the forward arm would check nothing -- the one edit it exists to catch."""
+    mb = _merge_base()
+    if mb is None:
+        return False
+    r = subprocess.run(["git", "show", "%s:%s" % (mb, SOURCES)], capture_output=True, text=True)
+    if r.returncode != 0:
+        return True
+    return r.stdout != SOURCES.read_text()
+
+
 def index_entries(entries, repo=None, allowed=None):
     """((chart, version) -> (entry, repo)), and a list of shape/authority errors.
 
@@ -328,6 +347,192 @@ def refusal_scope_line(scope, charts, sources):
             % (len(checked), len(scope), len(not_checked)))
 
 
+# ---------------------------------------------------------------------------------------------
+# THE FORWARD ARM: a pinned chart whose PUBLISHER is declared must appear in that publisher's list.
+#
+# WHY. index_entries() refuses a repo that retracts a chart it is not declared to publish (the
+# REVERSE direction). Nothing refused the opposite: a pinned chart whose publisher IS declared but
+# which is absent from that publisher's `charts:` list. A retraction of it would then be rejected
+# by the reverse arm -- or never written, because the author consults the list -- and the gate
+# would report it "not checked" in a NOT CHECKED line a human had to read. portal's `public-pages`
+# sat in exactly that state: added to portal a day before the entry was written, pinned here, and
+# uncovered until someone counted 17 against the publisher's 19.
+#
+# THE MAPPING. sources are keyed on a GitHub repo and pins carry a registry path, so neither
+# yields the other. The PUBLISHED CHART does: it carries `org.opencontainers.image.source`, the
+# repo it was built from (public-pages -> krateo-platformops/portal). That is read from the chart
+# itself, not from a hand-kept table that could drift the way the charts list did.
+#
+# FOUR OUTCOMES FOR EVERY MEMBER OF THE SCOPE, and they must sum to the scope:
+#   checked      annotation names a DECLARED repo and that repo's list contains the chart
+#   undeclared   annotation names a repo this file does not declare (third parties, or ours not
+#                yet declared) -- NOT-CHECKED, and not a failure: nobody vouches for it
+#   no_source    the chart carries NO annotation -- we could not tell who publishes it. Reported
+#                as its own category, never folded into `undeclared`: "nobody vouches for this" and
+#                "we could not tell who publishes this" are different statements
+#   failures     MISSING (declared publisher, chart not in its list), CONTRADICTED (annotation says
+#                an undeclared repo but a declared source claims the chart), UNREADABLE (the chart
+#                could not be pulled)
+#
+# UNREADABLE FAILS CLOSED, and says whether the error looks transient. A gate that skips a chart it
+# could not read reports coverage it did not have; but a registry blip must not be mistaken for a
+# defect, so each failure is labelled and a transient-looking one is retried first.
+# ---------------------------------------------------------------------------------------------
+_GH = re.compile(r"^https?://github\.com/([^/\s]+)/([^/\s#?]+?)(?:\.git)?/?$")
+_TRANSIENT = ("timeout", "timed out", "eof", "connection reset", "connection refused",
+              "tls handshake", "no such host", "temporarily", "too many requests", " 429", " 500",
+              " 502", " 503", " 504", "bad gateway", "service unavailable")
+
+
+def normalise_source(value):
+    """'owner/repo' from an image.source annotation, or the raw string when it is not a GitHub URL."""
+    v = str(value).strip()
+    m = _GH.match(v)
+    return "%s/%s" % (m.group(1), m.group(2)) if m else v
+
+
+def chart_refs(scope):
+    """{name: (oci ref, version)} for each scope member, from the pins and Chart.yaml dependencies.
+
+    Mirrors how check-chart-requires-floors builds its ref: the pin's `repo:` (default registry
+    when absent) joined to its `chart:` (component name when absent). A Chart.yaml dependency's
+    chart IS its name and its registry is its `repository:`."""
+    out = {}
+    pd = yaml.safe_load(PINS.read_text()) or {}
+    for c in ((pd.get("components") if isinstance(pd, dict) else pd) or []):
+        if c["name"] in scope:
+            out[c["name"]] = ("%s/%s" % ((c.get("repo") or DEFAULT_REPO).rstrip("/"),
+                                         c.get("chart") or c["name"]), str(c.get("version")))
+    if CHART.is_file():
+        cd = yaml.safe_load(CHART.read_text()) or {}
+        for d in ((cd.get("dependencies") if isinstance(cd, dict) else None) or []):
+            if isinstance(d, dict) and d.get("name") in scope:
+                out[d["name"]] = ("%s/%s" % ((d.get("repository") or DEFAULT_REPO).rstrip("/"),
+                                             d["name"]), str(d.get("version")))
+    return out
+
+
+def helm_show_chart(ref, version):
+    """(stdout, returncode, stderr) of `helm show chart`. The one network boundary of the forward arm."""
+    try:
+        p = subprocess.run(["helm", "show", "chart", ref, "--version", version],
+                           capture_output=True, text=True, timeout=120)
+        return p.stdout, p.returncode, p.stderr
+    except subprocess.TimeoutExpired:
+        return "", 124, "timeout"
+    except FileNotFoundError:
+        return "", 127, "helm is not installed"
+
+
+def looks_transient(err):
+    e = (err or "").lower()
+    return any(t in e for t in _TRANSIENT)
+
+
+def read_publisher(ref, version, show=helm_show_chart, attempts=3, pause=2.0):
+    """('ok', repo) | ('none', None) | ('error', 'message [transient-looking|permanent-looking]').
+
+    `none` is a chart that READ FINE and carries no image.source annotation -- distinct from
+    `error`, which is a chart that could not be read at all. A transient-looking failure is
+    retried before it is reported; a permanent-looking one (not found, 401/403) is not."""
+    last = ""
+    for i in range(attempts):
+        out, rc, err = show(ref, version)
+        if rc == 0:
+            try:
+                meta = yaml.safe_load(out) or {}
+            except yaml.YAMLError as e:
+                return "error", "unparseable Chart.yaml: %s [permanent-looking]" % e
+            ann = meta.get("annotations") if isinstance(meta, dict) else None
+            src = ann.get(SOURCE_KEY) if isinstance(ann, dict) else None
+            return ("ok", normalise_source(src)) if src else ("none", None)
+        last = (err or "").strip().replace("\n", " ")[:200]
+        if not looks_transient(last):
+            break
+        if i + 1 < attempts:
+            time.sleep(pause)
+    return "error", "%s [%s]" % (last or "no error text", "transient-looking -- re-run before "
+                                 "treating it as a defect" if looks_transient(last)
+                                 else "permanent-looking")
+
+
+def read_publishers(refs, read=read_publisher, workers=8):
+    """{name: read_publisher(...)} in parallel -- one pull per chart, nothing else pulls them."""
+    names = sorted(refs)
+    with ThreadPoolExecutor(max_workers=workers) as ex:
+        return dict(zip(names, ex.map(lambda n: read(*refs[n]), names)))
+
+
+def forward_classify(scope, charts, sources, pubs):
+    """The four-way census. Pure. Raises when the parts do not sum to the scope.
+
+    Returns lists of names for checked / undeclared / no_source, lists of (name, chart, repo) for
+    missing / contradicted, (name, chart, detail) for unreadable, and repo_of: {name: repo}."""
+    declared = {repo: cs for repo, cs in sources}
+    claimed = set()
+    for cs in declared.values():
+        claimed |= set(cs)
+    r = {"checked": [], "undeclared": [], "no_source": [], "missing": [], "contradicted": [],
+         "unreadable": [], "repo_of": {}}
+    for name in sorted(scope or {}):
+        chart = charts.get(name, name)
+        status, val = pubs.get(name, ("error", "no result recorded for this member"))
+        if status == "error":
+            r["unreadable"].append((name, chart, val))
+        elif status == "none":
+            r["no_source"].append(name)
+        else:
+            r["repo_of"][name] = val
+            if val in declared:
+                if chart in declared[val]:
+                    r["checked"].append(name)
+                else:
+                    r["missing"].append((name, chart, val))
+            elif chart in claimed:
+                r["contradicted"].append((name, chart, val))
+            else:
+                r["undeclared"].append(name)
+    parts = sum(len(r[k]) for k in ("checked", "undeclared", "no_source", "missing",
+                                    "contradicted", "unreadable"))
+    if parts != len(scope or {}):
+        raise AssertionError("forward census does not reconcile: %d != %d" % (parts, len(scope or {})))
+    return r
+
+
+def forward_failures(r, sources_path=SOURCES):
+    """One string per failing member."""
+    out = []
+    for name, chart, repo in r["missing"]:
+        out.append("  FAIL  %s: chart %s is published by %s, which %s declares, but %s's `charts:` "
+                   "list does not contain it -- a retraction of it would be invisible. Add %s to "
+                   "that list (the publisher's own list is the authority)."
+                   % (name, chart, repo, sources_path, repo, chart))
+    for name, chart, repo in r["contradicted"]:
+        out.append("  FAIL  %s: chart %s says it was built from %s, which %s does NOT declare, yet "
+                   "a declared source lists the chart. The two disagree about who publishes it; "
+                   "fix the declaration." % (name, chart, repo, sources_path))
+    for name, chart, detail in r["unreadable"]:
+        out.append("  FAIL  %s: chart %s could not be read to find its publisher -- %s. FAILING "
+                   "CLOSED: an unread chart is coverage this gate did not have." % (name, chart, detail))
+    return out
+
+
+def forward_lines(scope, charts, sources, r):
+    """The census as printed. The denominator is the scope; the parts are printed and sum to it."""
+    n = len(scope)
+    nf = len(r["missing"]) + len(r["contradicted"]) + len(r["unreadable"])
+    out = ["publisher-forward: %d in scope = %d checked + %d not-checked (publisher not declared) "
+           "+ %d no-source-annotation (cannot tell who publishes) + %d failing"
+           % (n, len(r["checked"]), len(r["undeclared"]), len(r["no_source"]), nf)]
+    if r["undeclared"]:
+        out.append("  NOT CHECKED, publisher not declared in %s: %s"
+                   % (SOURCES, ", ".join("%s -> %s" % (m, r["repo_of"][m]) for m in r["undeclared"])))
+    if r["no_source"]:
+        out.append("  NO %s ANNOTATION, so who publishes these is UNKNOWN (not the same as "
+                   "undeclared): %s" % (SOURCE_KEY, ", ".join(r["no_source"])))
+    return out
+
+
 def failure_lines(bad, origin):
     """The refusal text for each retracted pin, one string per printed line."""
     out = []
@@ -412,6 +617,10 @@ def main() -> int:
         return 1
 
     cp, cd = changed_pins(), changed_deps()
+    if sources_changed():
+        print("  %s changed in this PR: checking EVERY pin and dependency, not only the changed ones"
+              % SOURCES)
+        cp = cd = None
     scope, origin = select_scope(pins, deps, cp, cd)
     if cp is None or cd is None:
         print("  scope: EVERY pin and Chart.yaml dependency (%d + %d) -- not a pull request, or "
@@ -423,6 +632,19 @@ def main() -> int:
 
     bad = evaluate(scope, charts, index)
 
+    # THE FORWARD ARM. Reads each scope member's published chart for its publisher. Runs BEFORE the
+    # refusal block below so both kinds of failure are printed in one run; the verdict is combined
+    # after it. The pull count and wall time are printed: the cost is a measurement, not a claim.
+    t0 = time.time()
+    refs = chart_refs(scope)
+    fwd = forward_classify(scope, charts, sources, read_publishers(refs))
+    print("  forward arm: read %d chart(s) in %.1fs, one pull each" % (len(refs), time.time() - t0))
+    fwd_lines = forward_failures(fwd)
+    for line in forward_lines(scope, charts, sources, fwd):
+        print(line)
+    for line in fwd_lines:
+        print(line)
+
     for line in failure_lines(bad, origin):
         print(line)
 
@@ -432,6 +654,14 @@ def main() -> int:
               "retracted. This is the installer#675 class: frontend asked that 1.8.24 not be "
               "pinned, nothing in either repo recorded it, and it was pinned anyway and caught "
               "only by someone reading main's pins before a tag. Bump to the `use` version.")
+        return 1
+
+    if fwd_lines:
+        print("::error::retracted-versions: %d pinned chart(s) are published by a DECLARED "
+              "publisher whose `charts:` list does not name them, disagree with their declaration, "
+              "or could not be read (labelled transient-looking or permanent-looking above; a "
+              "transient-looking one is a registry blip to re-run, not a defect in the pin)."
+              % len(fwd_lines))
         return 1
 
     print()
@@ -587,6 +817,7 @@ def self_test():
     #     changed-only scope and the unlisted-publisher hole are what they are documented to be.
     #     Synthetic data shaped like oasgen's real list (1.0.1 retracted, use: 1.0.0).
     ok = _refusal_cases(charts, everything) and ok
+    ok = _forward_cases(charts, everything) and ok
 
     print("\nself-test: %s" % ("PASS" if ok else "FAIL"))
     return ok
@@ -759,6 +990,151 @@ def _refusal_cases(real_charts, everything):
     good = res["fail"] == 0
     print("check-retracted-versions: %s -- %d case(s), %d falsifier(s), %d failure(s) "
           "(refusal and coverage cases only; the 14 checks above are separate)"
+          % ("OK" if good else "FAIL", res["cases"], res["fals"], res["fail"]))
+    return good
+
+
+def _forward_cases(real_charts, everything):
+    """The forward arm, asserted both ways. Offline: `show` is injected, no registry, no git."""
+    res = {"cases": 0, "fals": 0, "fail": 0}
+
+    def check(label, cond, falsifier=False):
+        res["cases"] += 1
+        res["fals"] += 1 if falsifier else 0
+        if not cond:
+            res["fail"] += 1
+        print("%s  %s%s" % ("ok  " if cond else "FAIL", "[falsifier] " if falsifier else "", label))
+
+    srcs = [("krateo-platformops/portal", {"portal", "alerts-page"}),
+            ("krateo-platformops/snowplow", {"snowplow"})]
+    cm = {"portal": "portal", "public-pages": "public-pages", "alerts-page": "alerts-page",
+          "snowplow": "snowplow", "cnpg": "cloudnative-pg", "kagent": "kagent",
+          "ghost": "ghost", "mixed-up": "alerts-page"}
+    P = lambda repo: ("ok", repo)
+    scope = {n: "1" for n in cm}
+
+    # 1. declared publisher, chart NOT in its list -> a failure that names the chart and repo.
+    r = forward_classify({"public-pages": "1"}, cm, srcs, {"public-pages": P("krateo-platformops/portal")})
+    lines = forward_failures(r)
+    check("1. declared publisher, chart absent from its list is a FAILURE: %d missing" % len(r["missing"]),
+          len(r["missing"]) == 1 and len(lines) == 1 and "public-pages" in lines[0]
+          and "krateo-platformops/portal" in lines[0])
+    r2 = forward_classify({"alerts-page": "1"}, cm, srcs, {"alerts-page": P("krateo-platformops/portal")})
+    check("1. FALSIFIER: the same publisher with the chart LISTED is checked, no failure: %s / %d"
+          % (r2["checked"], len(forward_failures(r2))),
+          r2["checked"] == ["alerts-page"] and not forward_failures(r2), falsifier=True)
+
+    # 2. third party with NO declared publisher: NOT-CHECKED, and NOT a failure.
+    r = forward_classify({"cnpg": "1"}, cm, srcs, {"cnpg": P("cloudnative-pg/cloudnative-pg")})
+    check("2. undeclared publisher is NOT-CHECKED and does not fail: %s, %d failure(s)"
+          % (r["undeclared"], len(forward_failures(r))),
+          r["undeclared"] == ["cnpg"] and not forward_failures(r), falsifier=True)
+
+    # 3. NO annotation is its own category, distinct from undeclared.
+    r = forward_classify({"kagent": "1", "cnpg": "1"}, cm, srcs,
+                         {"kagent": ("none", None), "cnpg": P("cloudnative-pg/cloudnative-pg")})
+    check("3. no annotation is a THIRD category, not folded into undeclared: no_source=%s "
+          "undeclared=%s" % (r["no_source"], r["undeclared"]),
+          r["no_source"] == ["kagent"] and r["undeclared"] == ["cnpg"] and not forward_failures(r))
+    txt = "\n".join(forward_lines({"kagent": 1, "cnpg": 1}, cm, srcs, r))
+    check("3. the printed census names both groups under different headings",
+          "NO %s ANNOTATION" % SOURCE_KEY in txt and "publisher not declared" in txt
+          and "kagent" in txt and "cloudnative-pg/cloudnative-pg" in txt)
+
+    # 4. an annotation naming an undeclared repo while a declared source claims the chart.
+    r = forward_classify({"mixed-up": "1"}, cm, srcs, {"mixed-up": P("someone/else")})
+    check("4. annotation vs declaration CONTRADICT -> failure: %d" % len(r["contradicted"]),
+          len(r["contradicted"]) == 1 and len(forward_failures(r)) == 1)
+
+    # 5. an unreadable chart FAILS CLOSED; a member with no recorded result does too.
+    r = forward_classify({"ghost": "1", "portal": "1"}, cm, srcs,
+                         {"ghost": ("error", "not found [permanent-looking]")})
+    check("5. unreadable chart fails closed, and so does a member with NO result: %d failure(s)"
+          % len(forward_failures(r)), len(r["unreadable"]) == 2 and len(forward_failures(r)) == 2)
+
+    # 6. the census sums to the scope with every category present.
+    pubs = {"portal": P("krateo-platformops/portal"), "alerts-page": P("krateo-platformops/portal"),
+            "public-pages": P("krateo-platformops/portal"), "snowplow": P("krateo-platformops/snowplow"),
+            "cnpg": P("cloudnative-pg/cloudnative-pg"), "kagent": ("none", None),
+            "ghost": ("error", "x"), "mixed-up": P("someone/else")}
+    r = forward_classify(scope, cm, srcs, pubs)
+    parts = [len(r[k]) for k in ("checked", "undeclared", "no_source", "missing", "contradicted",
+                                 "unreadable")]
+    check("6. checked + undeclared + no_source + missing + contradicted + unreadable == scope: "
+          "%s sums to %d of %d" % ("+".join(map(str, parts)), sum(parts), len(scope)),
+          sum(parts) == len(scope) and all(parts))
+    check("6. the printed line states the same denominator: %r"
+          % forward_lines(scope, cm, srcs, r)[0][:95],
+          forward_lines(scope, cm, srcs, r)[0].startswith(
+              "publisher-forward: %d in scope = %d checked + %d not-checked" % (len(scope), parts[0], parts[1])))
+
+    # 7. read_publisher through an injected show(): ok / none / error, and retry behaviour.
+    def stub(rc, out="", err=""):
+        calls = []
+        def show(ref, ver):
+            calls.append(1)
+            return out, rc, err
+        return show, calls
+    chart_with = "name: x\nannotations:\n  %s: https://github.com/krateo-platformops/portal.git\n" % SOURCE_KEY
+    show, calls = stub(0, chart_with)
+    check("7. annotation read and normalised: %s" % (read_publisher("r", "1", show),),
+          read_publisher("r", "1", show) == ("ok", "krateo-platformops/portal"))
+    show, _ = stub(0, "name: x\nannotations:\n  other: y\n")
+    show2, _ = stub(0, "name: x\n")
+    check("7. chart that reads FINE with no annotation is `none`, not an error: %s / %s"
+          % (read_publisher("r", "1", show)[0], read_publisher("r", "1", show2)[0]),
+          read_publisher("r", "1", show)[0] == "none" and read_publisher("r", "1", show2)[0] == "none")
+    show, calls = stub(1, "", "Error: failed to perform FetchReference: not found")
+    st, msg = read_publisher("r", "1", show, pause=0)
+    check("7. a NOT-FOUND chart is an error labelled permanent and is NOT retried: %d call(s), %r"
+          % (len(calls), msg[-24:]), st == "error" and len(calls) == 1 and "permanent-looking" in msg)
+    show, calls = stub(1, "", "Get https://ghcr.io/v2/: net/http: TLS handshake timeout")
+    st, msg = read_publisher("r", "1", show, pause=0)
+    check("7. a TRANSIENT-looking failure is retried 3 times then reported AS transient: %d call(s), %r"
+          % (len(calls), msg[-60:]), st == "error" and len(calls) == 3 and "transient-looking" in msg)
+    def flaky(ref, ver, _n=[0]):
+        _n[0] += 1
+        return ("", 1, "i/o timeout") if _n[0] < 3 else (chart_with, 0, "")
+    check("7. a blip that clears on the third attempt is NOT a failure: %s"
+          % (read_publisher("r", "1", flaky, pause=0),),
+          read_publisher("r", "1", flaky, pause=0) == ("ok", "krateo-platformops/portal"))
+
+    # 8. normalise_source.
+    n = normalise_source
+    check("8. normalise: .git, trailing slash, http, non-github kept raw: %s"
+          % [n("https://github.com/a/b.git"), n("https://github.com/a/b/"), n("http://github.com/a/b"),
+             n("https://gitlab.com/a/b")],
+          [n("https://github.com/a/b.git"), n("https://github.com/a/b/"), n("http://github.com/a/b"),
+           n("https://gitlab.com/a/b")] == ["a/b", "a/b", "a/b", "https://gitlab.com/a/b"])
+
+    # 9. the LIVE sources and pins. portal's declared list must carry what portal publishes that we
+    #    pin, and chart_refs must resolve EVERY member -- else read_publishers silently reads fewer.
+    live = dict(load_sources() or [])
+    portal = live.get("krateo-platformops/portal", set())
+    check("9. live: portal declares public-pages AND builder-publish, 19 charts in all: %d"
+          % len(portal), {"public-pages", "builder-publish"} <= portal and len(portal) == 19)
+    refs = chart_refs(everything)
+    check("9. live: chart_refs resolves every scope member: %d of %d" % (len(refs), len(everything)),
+          len(refs) == len(everything))
+    pp = [n for n, c in real_charts.items() if c == "public-pages"]
+    check("9. live: the public-pages pin resolves to .../charts/public-pages: %s"
+          % [refs[n][0] for n in pp], len(pp) == 1 and refs[pp[0]][0].endswith("/charts/public-pages"))
+    cp = [n for n in everything if refs[n][0].startswith("oci://ghcr.io/krateo-platformops/charts/")
+          and n == "core-provider"]
+    check("9. live: a Chart.yaml DEPENDENCY resolves too: %s" % [refs[n] for n in cp], len(cp) == 1)
+    # builder-publish is in the list but pinned nowhere: the forward arm cannot reach it.
+    pinned_charts = set(real_charts.values())
+    check("9. builder-publish is listed but NOT pinned, so the forward arm cannot enforce it",
+          "builder-publish" in portal and "builder-publish" not in pinned_charts)
+
+    # 10. main() runs the forward arm and fails on it.
+    src = Path(__file__).read_text()
+    check("10. main() classifies, prints, and returns 1 on forward failures",
+          "forward_classify(scope, charts, sources, read_publishers(refs))" in src
+          and "    if fwd_lines:" in src and src.index("    if fwd_lines:") > src.index("    if bad:\n        print(refusal_scope_line"))
+
+    good = res["fail"] == 0
+    print("check-retracted-versions forward arm: %s -- %d case(s), %d falsifier(s), %d failure(s)"
           % ("OK" if good else "FAIL", res["cases"], res["fals"], res["fail"]))
     return good
 
