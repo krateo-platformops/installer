@@ -308,7 +308,7 @@ def self_test():
         rc, out = cli()
         check("CLI: PASS path prints per-entry covered counts (1 and 2)",
               rc == 0 and "adminGroupReadAccess (PR 1) covered 1 removed" in out
-              and "agentgateway-policies (PR 2) covered 4 removed" in out)
+              and "agentgateway-policies (PR 2) covered 2 removed" in out)
         os.remove(os.path.join(td, ALLOW))
         write(_big(250))
         _git(td, "add", "-A")
