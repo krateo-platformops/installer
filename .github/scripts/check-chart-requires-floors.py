@@ -20,6 +20,39 @@ the pair or neither" was a sentence in a chat message -- which is exactly the th
 retracted-versions.yaml's own header warns about: prose is not a control, because nothing evaluates
 it and the only thing between a cluster and a bad combination is a human remembering at pin time.
 
+BUT A FLOOR IS NOT ALWAYS A PRUNE, AND UNTIL 2026-12-01 THIS GATE SAID IT WAS. Every violated
+floor printed "THIS IS THE SILENT-PRUNE SHAPE" and the keycloak measurement above as if it were
+what the floor MEANT. That is true of a CRD-SCHEMA floor and false of the others. Three floors read
+off the published charts on 2026-12-01, none of which prunes anything:
+
+    core-provider  2.13.155  requires-portal               >= 1.8.251
+        a UX/feature dependency -- nothing is dropped, a page renders differently.
+    portal         1.8.258   requires-snowplow             >= 1.12.87
+        jq's `sha256` builtin lands in 1.12.87. BELOW it the RESTAction fails LOUDLY with
+        "unable to compile jq query" -- the exact opposite of a silent prune.
+    dashboard-page 1.8.247   requires-krateo-observability >= 0.1.57
+
+So the refusal sent whoever read it hunting for a silently dropped CR field when the real failure
+was a jq compile error, or a changed page. A CORRECT REFUSAL THAT NAMES THE WRONG FAILURE MODE
+COSTS MORE THAN ONE WITH NO EXPLANATION, because an explanation is acted on and a blank is asked
+about. The refusal logic was never wrong; only its story was.
+
+THE PUBLISHER MAY NOW SAY WHICH. Beside any floor, a chart may declare the consequence:
+
+    krateo.io/requires-portal: ">= 1.8.251"
+    krateo.io/requires-portal-reason: "renders CreateOutcomeUnanswerable's action text"
+
+and the `-reason` text is printed VERBATIM in place of the generic explanation. It is OPTIONAL and
+NO PUBLISHED CHART CARRIES ONE YET -- core-provider ships the first -- so absence is the normal
+case, and the fallback text names the three observed kinds above without asserting any of them.
+Where this gate does not know, it now says it does not know.
+
+A `-reason` KEY IS NOT A FLOOR, and classifying it is not cosmetic. ANNOT_RE matches
+`krateo.io/requires-portal-reason` as a floor on a component named `portal-reason`, so the first
+chart to publish one would have reddened this gate with "`portal-reason` IS NOT PINNED" -- a
+refusal of a correct chart, from the gate that asked for the annotation. See split_requires() for
+the three-way classification and why an orphan `-reason` is still a refusal.
+
 DISTINCT FROM check-hard-dep-requires-gate.py. That one is about `requiresApiGroups` -- whether a
 chart that CREATES objects in an API group declares the group it needs served. Its unit is an API
 group precisely because a component-keyed requirement suppressed working compositions on
@@ -44,6 +77,37 @@ The reverse half exists because a PR that lowers a dependency while changing no 
 print "nothing to check" -- core-provider was lowered 2.13.136 -> 2.13.130 exactly that way to cut a
 tag. It is a DELTA, not a standing sweep, on purpose: it only evaluates edges that touch a component
 this PR changed, so it cannot go red on a violation nobody in the PR touched.
+
+AND THE REVERSE HALF HAD NEVER EXECUTED IN CI, WHILE THIS FILE PRINTED A SENTENCE SAYING IT DID.
+Measured on 2026-12-01 over four consecutive pull_request runs. Two independent causes, either of
+which was enough on its own:
+
+  1. THE BASE REF NEVER ARRIVED. The workflow passed the PR's base sha as `GITHUB_BASE_REF`, which
+     is a name the ACTIONS RUNNER OWNS. The step's own `env:` group in the log shows a 40-char sha;
+     twelve lines later the same step printed `could not read ... at main`. The runner's automatic
+     value -- the base BRANCH NAME -- won, and `git show main:<path>` cannot resolve in a PR
+     checkout, where actions/checkout creates the merge ref and no local `main`. So every PR run
+     took the "base unreadable" fallback. The variable is now BASE_REF, which the runner does not
+     own, and which four sibling gates already use for exactly this.
+  2. THE FALLBACK EMPTIED THE ARM. On that path scope became every pin while sweep_all stayed
+     False, so evaluate_delta() ran with changed == the whole universe and `others` -- the set it
+     reads reverse floors from -- was pins minus pins, i.e. EMPTY. It then printed the delta
+     sentence promising a [reverse] half that had nothing to iterate.
+
+NOTHING ESCAPED, AND THAT IS WHY IT SURVIVED. A full forward sweep SUBSUMES the reverse direction:
+a floor B declares about A is B's own forward edge, so reading every chart evaluates every edge in
+both directions and the fallback refused everything the arm would have. The damage was not a missed
+violation; it was a gate that asserted its own coverage in prose, a 96-chart serial pull on every
+pull request, and an arm whose only exercise was its self-tests. THE FIX FOR THAT CLASS OF BUG IS
+NOT A COMMENT: every path now PRINTS A CENSUS of what it read and how many edges it evaluated, so
+"the reverse half ran" is a number in the log instead of a sentence in this docstring. On every CI
+run between this arm being added and 2026-12-01 that census would have read
+
+    reverse: 0 of 0 other chart(s) read, 0 floor edge(s) on <96 components> evaluated
+
+which no one had to interpret. Measured on the real 96-component universe, the fixed delta path
+prints `reverse: 95 of 95 other chart(s) read, 7 floor edge(s) on krateo-observability evaluated`
+for a one-pin PR, and runs in 17s against the fallback's 115s.
 """
 import io
 import json
@@ -60,6 +124,9 @@ DEFAULT_REPO = "oci://ghcr.io/krateo-platformops/charts"
 ANNOT_RE = re.compile(r"^krateo\.io/requires-(?P<comp>[a-z0-9][a-z0-9-]*)$")
 # A term is an operator and a version, or a bare version (treated as ==). Anything else is a refusal.
 TERM_RE = re.compile(r"^(?P<op>>=|<=|==|!=|>|<)?\s*(?P<ver>\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?)$")
+# `krateo.io/requires-<comp>-reason` carries the publisher's reason for the floor on <comp>. It is
+# matched by ANNOT_RE as well, so it has to be told apart from a floor -- split_requires() does it.
+REASON_SUFFIX = "-reason"
 
 
 def sh(*argv, timeout=300):
@@ -118,6 +185,98 @@ def satisfies(version, constraint):
         if not ok:
             return False
     return True
+
+
+def split_requires(annots, known=()):
+    """Classify a chart's `krateo.io/requires-*` annotations.
+
+    -> (floors, reasons, ambiguous, n_keys)
+        floors    {component: constraint}  what this gate EVALUATES -- the behaviour is unchanged
+        reasons   {component: text}        the publisher's consequence; EMPTY TEXT COUNTS AS ABSENT
+        ambiguous [(base, comp)]           keys this refuses to classify at all
+        n_keys    int                      every requires-* key seen, for the "no annotation" line
+
+    THE RULE, AND ITS TWO FAIL-CLOSED EDGES. A `-reason` key is a reason ONLY when its base floor is
+    declared on the SAME chart.
+
+      - an ORPHAN `-reason` (no `krateo.io/requires-portal` beside it) stays a FLOOR and keeps the
+        refusal it already got. Reading it as a reason would make a publisher's typo vanish: the
+        chart would then declare nothing, and a chart that declares nothing is exactly the inert
+        declaration this gate exists to catch. The refusal gains a sentence saying which key is
+        missing; it does not become a pass.
+      - a `-reason` whose own name is ALSO a component in `known` is a REFUSAL rather than a
+        choice. `krateo.io/requires-portal-reason: ">= 2.0.0"` on a chart that also declares
+        `krateo.io/requires-portal` is readable both ways, and the two readings differ in the worst
+        possible direction: as a reason it SILENTLY DROPS a real floor. No component is named
+        `*-reason` today, so this edge has never fired -- it is here so that the day one is, the
+        gate stops instead of guessing.
+
+    `known` is the component universe. Passing nothing makes every `-reason` beside its floor a
+    reason, which is the right default for a caller that has no universe to consult."""
+    keyed = {}
+    for key, raw in annots.items():
+        m = ANNOT_RE.match(key)
+        if m:
+            keyed[m.group("comp")] = str(raw)
+    floors, reasons, ambiguous = {}, {}, []
+    for comp in sorted(keyed):
+        base = comp[:-len(REASON_SUFFIX)] if comp.endswith(REASON_SUFFIX) else ""
+        if base and base in keyed:
+            if comp in known:
+                ambiguous.append((base, comp))
+                continue
+            text = keyed[comp].strip()
+            if text:
+                reasons[base] = text
+            continue
+        floors[comp] = keyed[comp].strip()
+    return floors, reasons, ambiguous, len(keyed)
+
+
+# WHAT A VIOLATED FLOOR MEANS WHEN THE PUBLISHER DID NOT SAY. This text deliberately ASSERTS NO
+# MECHANISM. It used to assert one -- the keycloak prune -- for every floor of every kind, which was
+# right for one floor and wrong for the three measured in the module docstring. The measurement is
+# kept because it is real and useful; it is attributed as ONE OF THREE OBSERVED KINDS, not as the
+# meaning of the word "requires".
+UNKNOWN_CONSEQUENCE = (
+    "The publisher declared no reason for this floor (krateo.io/requires-%s-reason), so WHAT A "
+    "VIOLATION DOES IS NOT KNOWN TO THIS GATE. Floors of this kind have been measured to mean "
+    "three different things, which need three different fixes: a SILENTLY PRUNED CR field "
+    "(krateo-keycloak-realm 0.5.3 against keycloak-config-kog 0.9.1 -- the stored CR kept "
+    "`rememberMe: true`, lost both timeouts and stayed Ready); a LOUD runtime failure (portal "
+    "1.8.258 requires snowplow >= 1.12.87 because jq's `sha256` builtin lands there, and below it "
+    "the RESTAction fails with \"unable to compile jq query\"); or a feature that merely RENDERS "
+    "DIFFERENTLY (core-provider 2.13.155 requires portal >= 1.8.251). Do not go looking for a "
+    "dropped field until you know which of the three this is. Pin the pair or neither."
+)
+
+
+def consequence(dep, reason):
+    """The explanation half of a violated-floor refusal: the publisher's words, or an honest gap."""
+    if reason:
+        return ("The publisher declares what this floor protects: %s. Pin the pair or neither."
+                % reason)
+    return UNKNOWN_CONSEQUENCE % dep
+
+
+def orphan_reason_hint(comp):
+    """The extra sentence an orphan `-reason` refusal carries. "" for any other component name."""
+    if not comp.endswith(REASON_SUFFIX):
+        return ""
+    return (" If this was meant as the reason text for krateo.io/requires-%s, THAT FLOOR "
+            "ANNOTATION IS MISSING from this chart: a -reason key is read as a reason only when "
+            "the floor it explains is declared beside it, and on its own it is a floor like any "
+            "other." % comp[:-len(REASON_SUFFIX)])
+
+
+def ambiguous_text(chart, chart_ver, base, comp):
+    """A `-reason` key whose name is also a real component: refuse, do not choose."""
+    return ("%s %s declares both krateo.io/requires-%s and krateo.io/requires-%s, and %r is ITSELF "
+            "a component in this chart's universe. This gate will not guess which the second key "
+            "is: read as a floor on %r it asserts a version range, read as the reason for the "
+            "first it SILENTLY DROPS that floor, and a dropped floor is the inert declaration this "
+            "gate exists to prevent. Rename the component or the annotation."
+            % (chart, chart_ver, base, comp, comp, comp))
 
 
 def chart_ref(pin):
@@ -228,6 +387,7 @@ def evaluate(pins, scope, fetch=chart_annotations):
     it by any other pinned chart. The second direction is the one a naive changed-only scan misses
     -- bumping A can violate a floor that unchanged B declares about A."""
     lines, failures = [], []
+    n_read, n_edges = 0, 0
     # which charts must be READ: the ones in scope, plus any chart that might declare a floor about
     # a component in scope. We cannot know who declares what without reading, so for the reverse
     # direction the caller passes the full set via --all. Document the limit rather than hide it.
@@ -243,21 +403,20 @@ def evaluate(pins, scope, fetch=chart_annotations):
                 "%s %s: COULD NOT READ the chart's annotations (%s). Not a pass: a floor gate that "
                 "cannot read a floor has not checked it." % (name, pin["version"], err))
             continue
-        found = 0
-        for key, raw in sorted(annots.items()):
-            m = ANNOT_RE.match(key)
-            if not m:
-                continue
-            found += 1
-            dep = m.group("comp")
-            constraint = str(raw).strip()
+        n_read += 1
+        floors, reasons, ambiguous, found = split_requires(annots, known=set(pins))
+        for base, comp in ambiguous:
+            failures.append(ambiguous_text(name, pin["version"], base, comp))
+        for dep in sorted(floors):
+            constraint = floors[dep]
+            key = "krateo.io/requires-%s" % dep
             dep_pin = pins.get(dep)
             if dep_pin is None:
                 failures.append(
                     "%s %s declares %s %r, and %r IS NOT PINNED in this chart. Either the "
                     "annotation names a component by a name this chart does not use, or a required "
-                    "peer is missing. Both are refusals: an unpinned peer cannot satisfy a floor."
-                    % (name, pin["version"], key, constraint, dep))
+                    "peer is missing. Both are refusals: an unpinned peer cannot satisfy a floor.%s"
+                    % (name, pin["version"], key, constraint, dep, orphan_reason_hint(dep)))
                 continue
             try:
                 ok = satisfies(dep_pin["version"], constraint)
@@ -267,21 +426,27 @@ def evaluate(pins, scope, fetch=chart_annotations):
                     "than guessing -- quote the constraint to whoever owns the chart."
                     % (name, pin["version"], key, constraint, e))
                 continue
+            n_edges += 1
             lines.append("  %-26s %-8s requires %-26s %-18s pinned %-8s %s"
                          % (name, pin["version"], dep, constraint, dep_pin["version"],
                             "ok" if ok else "VIOLATED"))
             if not ok:
+                # The reason belongs to the FAILURE only. A satisfied floor prints nothing extra:
+                # the publisher's sentence explains a refusal, and on a pass there is nothing to
+                # explain -- printing it anyway would put consequence text next to the word "ok".
                 failures.append(
-                    "%s %s requires %s %s but %s is pinned at %s. THIS IS THE SILENT-PRUNE SHAPE: "
-                    "a chart writing a field the pinned peer's CRD does not declare has that field "
-                    "DROPPED by the apiserver, with the object reported as accepted and the "
-                    "composition staying Ready. Measured on krateo-keycloak-realm 0.5.3 against "
-                    "keycloak-config-kog 0.9.1: the stored CR kept `rememberMe: true` and lost both "
-                    "timeouts. Pin the pair or neither."
-                    % (name, pin["version"], dep, constraint, dep, dep_pin["version"]))
+                    "%s %s requires %s %s but %s is pinned at %s. %s"
+                    % (name, pin["version"], dep, constraint, dep, dep_pin["version"],
+                       consequence(dep, reasons.get(dep))))
         if not found:
             lines.append("  %-26s %-8s %s(no krateo.io/requires-* annotation)"
                          % (name, pin["version"], "[Chart.yaml dep] " if pin.get("_from") else ""))
+    # THE CENSUS, and it is the control this gate was missing. Its reverse twin in evaluate_delta()
+    # would have printed `0 of 0 other chart(s) read` on every CI run since the reverse arm was
+    # added, which is the measurement no prose claim can fake. A gate that describes its own
+    # coverage in a sentence cannot be checked; one that counts it can.
+    lines.append("  forward: %d of %d chart(s) read, %d floor edge(s) evaluated"
+                 % (n_read, len(scope), n_edges))
     return lines, failures
 
 
@@ -297,6 +462,7 @@ def evaluate_delta(pins, changed, fetch=chart_annotations):
     did not touch)."""
     lines, failures = evaluate(pins, changed, fetch=fetch)
     others = sorted(set(pins) - set(changed))
+    n_read, n_edges = 0, 0
     # one `helm show chart` per other pin is network-bound and was ~2 minutes serial: read in parallel
     from concurrent.futures import ThreadPoolExecutor
     with ThreadPoolExecutor(max_workers=8) as ex:
@@ -310,12 +476,18 @@ def evaluate_delta(pins, changed, fetch=chart_annotations):
                 "changed component(s) %s. Not a skip: an unreadable chart might declare the very "
                 "floor this PR violates." % (name, pin["version"], err, ", ".join(sorted(changed))))
             continue
-        for key, raw in sorted(annots.items()):
-            m = ANNOT_RE.match(key)
-            if not m or m.group("comp") not in changed:
+        n_read += 1
+        floors, reasons, ambiguous, _n = split_requires(annots, known=set(pins))
+        for base, comp in ambiguous:
+            # Only when it touches a changed component. The delta must not redden on an ambiguity in
+            # a chart this PR did not move -- that is --all's job, as with the unpinned-peer case.
+            if base in changed or comp in changed:
+                failures.append("[reverse] " + ambiguous_text(name, pin["version"], base, comp))
+        for dep in sorted(floors):
+            if dep not in changed:
                 continue
-            dep = m.group("comp")
-            constraint = str(raw).strip()
+            constraint = floors[dep]
+            key = "krateo.io/requires-%s" % dep
             dep_pin = pins[dep]
             try:
                 ok = satisfies(dep_pin["version"], constraint)
@@ -324,6 +496,7 @@ def evaluate_delta(pins, changed, fetch=chart_annotations):
                     "[reverse] %s %s declares %s %r which this gate CANNOT EVALUATE (%s). Refusing "
                     "rather than guessing." % (name, pin["version"], key, constraint, e))
                 continue
+            n_edges += 1
             lines.append("  [reverse] %-26s %-8s requires %-26s %-18s pinned %-8s %s"
                          % (name, pin["version"], dep, constraint, dep_pin["version"],
                             "ok" if ok else "VIOLATED"))
@@ -331,10 +504,18 @@ def evaluate_delta(pins, changed, fetch=chart_annotations):
                 failures.append(
                     "[reverse] %s %s requires %s %s but this PR leaves %s at %s, and %s's own pin "
                     "did NOT change. A dependent's floor is re-evaluated whenever its dependency "
-                    "moves, in either direction. THIS IS THE SILENT-PRUNE SHAPE: the dependent "
-                    "writes fields the lowered CRD does not declare, and the apiserver drops them "
-                    "while the composition stays Ready."
-                    % (name, pin["version"], dep, constraint, dep, dep_pin["version"], name))
+                    "moves, in either direction. %s"
+                    % (name, pin["version"], dep, constraint, dep, dep_pin["version"], name,
+                       consequence(dep, reasons.get(dep))))
+    # THE MISSING INSTRUMENT. `0 other chart(s)` means this half did not look at anything -- which
+    # is what every CI run of this gate did, unseen, because the only statement about the reverse
+    # half was a sentence that printed whether or not it ran. An empty `others` is REPORTED, not
+    # inferred from the absence of [reverse] lines: absence is also what a clean run looks like.
+    lines.append("  reverse: %d of %d other chart(s) read, %d floor edge(s) on %s evaluated%s"
+                 % (n_read, len(others), n_edges, ", ".join(sorted(changed)) or "(nothing)",
+                    "" if others else
+                    " -- NOTHING TO READ: every component is in the changed set, so this is a full"
+                    " sweep wearing a delta's name and the caller should have said --all"))
     return lines, failures
 
 
@@ -439,6 +620,12 @@ def P(**kw):
     return {n: {"name": n, "version": v} for n, v in kw.items()}
 
 
+def PH(**kw):
+    """Like P(), with `_` in a kwarg standing for `-` so real hyphenated names can be written."""
+    return {n.replace("_", "-"): {"name": n.replace("_", "-"), "version": v}
+            for n, v in kw.items()}
+
+
 # (label, pins AS THE PR LEAVES THEM, annotations, changed set, want_fail, substrings in failures)
 DELTA_TESTS = [
     ("THE GAP: dependency lowered below a dependent's floor, dependent unchanged -> REFUSED",
@@ -498,6 +685,297 @@ def self_test_delta():
     return failures
 
 
+# ---------------------------------------------------------------------------------------------
+# THE REASON ANNOTATION. Fixtures, not charts: `krateo.io/requires-<x>-reason` is on NO published
+# chart (core-provider ships the first), so there is nothing live to test against and its ABSENCE
+# is the case every real run takes. Every case here asserts the TEXT, because the text is the whole
+# change -- the verdicts are the ones the suites above already pin down, and must not move.
+FLOOR_K = "krateo.io/requires-portal"
+REASON_K = "krateo.io/requires-portal-reason"
+PUBLISHED = "renders CreateOutcomeUnanswerable's action text"
+# Markers, so a case asserts WHICH text was chosen rather than matching a whole paragraph.
+PUB_MARK = "The publisher declares what this floor protects"
+GEN_MARK = "WHAT A VIOLATION DOES IS NOT KNOWN TO THIS GATE"
+# THE FALSIFIER. The claim this change removes. It must appear in NO output, ever again.
+DEAD_CLAIM = "THIS IS THE SILENT-PRUNE SHAPE"
+
+# (label, direction, pins, annotations, scope-or-changed, want_fail, must_appear, must_NOT_appear)
+REASON_TESTS = [
+    ("a publisher-declared reason is printed VERBATIM", "fwd",
+     PH(core_provider="2.13.155", portal="1.8.247"),
+     {"core-provider": {FLOOR_K: ">= 1.8.251", REASON_K: PUBLISHED}},
+     {"core-provider"}, True, [PUBLISHED, PUB_MARK], [GEN_MARK, DEAD_CLAIM]),
+
+    ("the SAME floor with NO reason falls back to generic text", "fwd",
+     PH(core_provider="2.13.155", portal="1.8.247"),
+     {"core-provider": {FLOOR_K: ">= 1.8.251"}},
+     {"core-provider"}, True, [GEN_MARK, REASON_K, "core-provider 2.13.155 requires portal",
+                               "pinned at 1.8.247"], [PUB_MARK, DEAD_CLAIM]),
+
+    ("an EMPTY reason is treated as ABSENT -- generic text, no empty explanation", "fwd",
+     PH(core_provider="2.13.155", portal="1.8.247"),
+     {"core-provider": {FLOOR_K: ">= 1.8.251", REASON_K: "   "}},
+     {"core-provider"}, True, [GEN_MARK], [PUB_MARK, DEAD_CLAIM, "protects: ."]),
+
+    ("a reason on a SATISFIED floor is NEVER printed -- a pass explains nothing", "fwd",
+     PH(core_provider="2.13.155", portal="1.8.251"),
+     {"core-provider": {FLOOR_K: ">= 1.8.251", REASON_K: PUBLISHED}},
+     {"core-provider"}, False, [], [PUBLISHED, PUB_MARK, GEN_MARK, DEAD_CLAIM]),
+
+    ("A -REASON KEY IS NOT A FLOOR: no `portal-reason IS NOT PINNED` refusal", "fwd",
+     PH(core_provider="2.13.155", portal="1.8.251"),
+     {"core-provider": {FLOOR_K: ">= 1.8.251", REASON_K: PUBLISHED}},
+     {"core-provider"}, False, [], ["IS NOT PINNED", "portal-reason"]),
+
+    ("an ORPHAN -reason with no floor beside it is STILL REFUSED, and names the gap", "fwd",
+     PH(core_provider="2.13.155", portal="1.8.251"),
+     {"core-provider": {REASON_K: PUBLISHED}},
+     {"core-provider"}, True, ["IS NOT PINNED", "THAT FLOOR ANNOTATION IS MISSING",
+                               "krateo.io/requires-portal,"], []),
+
+    ("a -reason whose NAME is itself a component is REFUSED, not guessed", "fwd",
+     PH(core_provider="2.13.155", portal="1.8.251", portal_reason="3.0.0"),
+     {"core-provider": {FLOOR_K: ">= 1.8.251", REASON_K: ">= 9.0.0"}},
+     {"core-provider"}, True, ["will not guess", "SILENTLY DROPS"], []),
+
+    ("a reason containing a % is printed, not swallowed by formatting", "fwd",
+     PH(core_provider="2.13.155", portal="1.8.247"),
+     {"core-provider": {FLOOR_K: ">= 1.8.251", REASON_K: "100% of the layout keys move"}},
+     {"core-provider"}, True, ["100% of the layout keys move"], [GEN_MARK, DEAD_CLAIM]),
+
+    ("[reverse] a violation carries the publisher's reason too", "rev",
+     PH(core_provider="2.13.155", portal="1.8.247"),
+     {"core-provider": {FLOOR_K: ">= 1.8.251", REASON_K: PUBLISHED}, "portal": {}},
+     {"portal"}, True, ["[reverse]", PUBLISHED, PUB_MARK], [GEN_MARK, DEAD_CLAIM]),
+
+    ("[reverse] with no reason gets the generic text and the prune claim is GONE", "rev",
+     PH(core_provider="2.13.155", portal="1.8.247"),
+     {"core-provider": {FLOOR_K: ">= 1.8.251"}, "portal": {}},
+     {"portal"}, True, ["[reverse]", GEN_MARK], [PUB_MARK, DEAD_CLAIM]),
+
+    ("[reverse] a satisfied floor with a reason stays silent", "rev",
+     PH(core_provider="2.13.155", portal="1.8.251"),
+     {"core-provider": {FLOOR_K: ">= 1.8.251", REASON_K: PUBLISHED}, "portal": {}},
+     {"portal"}, False, [], [PUBLISHED, PUB_MARK, GEN_MARK, DEAD_CLAIM]),
+]
+
+
+def _reason_fetch(annot_map):
+    def fetch(pin, _m=annot_map):
+        a = _m.get(pin["name"], {})
+        return (None, "injected read failure") if a is None else (a, None)
+    return fetch
+
+
+def self_test_reasons():
+    failures = 0
+    every_blob = []
+    for label, mode, pins, annots, scope, want_fail, needles, forbidden in REASON_TESTS:
+        fn = evaluate_delta if mode == "rev" else evaluate
+        ls, fails = fn(pins, scope, fetch=_reason_fetch(annots))
+        got = bool(fails)
+        # The WHOLE output, lines included. "never printed on a pass" is a claim about everything
+        # the gate emits, and a check that read only `failures` could not see a leak into the table.
+        blob = "\n".join(ls + fails)
+        every_blob.append(blob)
+        missing = [n for n in needles if n not in blob]
+        leaked = [n for n in forbidden if n in blob]
+        ok = got == want_fail and not missing and not leaked
+        print("  %s %-66s %s%s%s"
+              % ("ok  " if ok else "FAIL", label[:66], "refused" if got else "accepted",
+                 "" if not missing else "  MISSING %s" % missing,
+                 "" if not leaked else "  LEAKED %s" % leaked))
+        failures += 0 if ok else 1
+
+    # THE FALSIFIER, over every suite in this file and not only the cases above: the removed claim
+    # must not survive anywhere. If this passes while the text is unchanged, the suite is useless.
+    for _l, p, a, s, _w in SELF_TESTS:
+        ls, fs = evaluate(p, s, fetch=_reason_fetch(a))
+        every_blob.append("\n".join(ls + fs))
+    for _l, p, a, c, _w, _n in DELTA_TESTS:
+        ls, fs = evaluate_delta(p, c, fetch=_reason_fetch(a))
+        every_blob.append("\n".join(ls + fs))
+    all_out = "\n".join(every_blob)
+    gone = DEAD_CLAIM not in all_out
+    print("  %s [falsifier] %-54s %s"
+          % ("ok  " if gone else "FAIL", "%r appears in NO output" % DEAD_CLAIM,
+             "absent from %d case(s)" % len(every_blob) if gone else "STILL PRESENT"))
+    failures += 0 if gone else 1
+
+    # And the falsifier's own control: the marker IS findable when it is there, so the search above
+    # is not matching nothing. A falsifier that cannot fire proves nothing about what it did not find.
+    control = DEAD_CLAIM in ("x " + DEAD_CLAIM + " y")
+    print("  %s [control]   %-54s %s"
+          % ("ok  " if control else "FAIL", "the same search DOES find the claim when present",
+             "found" if control else "BROKEN SEARCH"))
+    failures += 0 if control else 1
+    return failures
+
+
+# ---------------------------------------------------------------------------------------------
+# WHICH PATH DID main() TAKE. The suites above test the RULES; every one of them calls evaluate()
+# or evaluate_delta() directly, with a scope handed to it. That is exactly how a reverse arm could
+# pass eleven delta cases and never execute in CI: nothing tested the CALLER. These cases run
+# main() itself, in a throwaway git repo, and assert the path, the printed sentence and the census.
+#
+# git is real here (a temp repo, no network); only the `helm show chart` boundary is stubbed. The
+# base ref resolution IS the thing under test, so faking git would test nothing.
+PATH_PINS_OK = [("page", "1.0.0"), ("crd", "1.8.80"), ("other", "2.0.0")]
+PATH_PINS_BAD = [("page", "1.0.0"), ("crd", "1.8.50"), ("other", "2.0.0")]
+PATH_ANNOTS = {"page": {"krateo.io/requires-crd": ">= 1.8.71"}, "crd": {}, "other": {}}
+
+
+def _pins_doc(rows):
+    return "components:\n" + "".join("- name: %s\n  version: %s\n" % r for r in rows)
+
+
+def _chart_doc():
+    return "apiVersion: v2\nname: installer\nversion: 0.0.0\n"
+
+
+def _helm_stub(annot_map):
+    """Stand in for sh(): serve `helm show chart` from a map, run git for real."""
+    real = sh
+
+    def stub(*argv, timeout=300):
+        if argv[0] != "helm":
+            return real(*argv, timeout=timeout)
+        name = argv[3].rsplit("/", 1)[-1]
+        ver = argv[argv.index("--version") + 1]
+        annots = annot_map.get(name)
+        if annots is None:
+            return "", 1, "stub: no such chart %s" % name
+        doc = {"apiVersion": "v2", "name": name, "version": ver}
+        if annots:
+            doc["annotations"] = annots
+        return yaml.safe_dump(doc), 0, ""
+    return stub
+
+
+def _run_main(argv, env):
+    """main(argv) with `env` applied to os.environ -> (rc, printed). Restores the environment."""
+    import contextlib
+    saved = {k: os.environ.get(k) for k in env}
+    for k, v in env.items():
+        if v is None:
+            os.environ.pop(k, None)
+        else:
+            os.environ[k] = v
+    buf = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(buf):
+            rc = main(argv)
+    finally:
+        for k, v in saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+    return rc, buf.getvalue()
+
+
+SWEEP_MARK = "FULL SWEEP"
+DELTA_MARK = "delta: forward floors declared by the changed chart(s)"
+REV_VIOLATION = "[reverse] page 1.0.0 requires crd >= 1.8.71"
+FWD_VIOLATION = "page 1.0.0 requires crd >= 1.8.71"
+
+
+def self_test_paths():
+    import tempfile
+    cases, failures = 0, 0
+
+    def check(label, cond, detail=""):
+        nonlocal cases, failures
+        cases += 1
+        print("  %s %-64s %s" % ("ok  " if cond else "FAIL", label[:64], detail))
+        if not cond:
+            failures += 1
+
+    cwd = os.getcwd()
+    with tempfile.TemporaryDirectory() as d:
+        repo = os.path.join(d, "repo")
+        os.makedirs(os.path.join(repo, "chart", "files"))
+        pins_path = os.path.join(repo, PINS)
+        io.open(os.path.join(repo, CHART), "w", encoding="utf-8").write(_chart_doc())
+        io.open(pins_path, "w", encoding="utf-8").write(_pins_doc(PATH_PINS_OK))
+        g = ["git", "-C", repo, "-c", "user.email=t@t", "-c", "user.name=t"]
+        for cmd in (["init", "-q"], ["add", "-A"], ["commit", "-qm", "base"]):
+            _o, rc, err = sh(*(g + cmd))
+            if rc != 0:
+                print("  SKIP path cases: git unavailable (%s)" % (err or "").strip()[:80])
+                return 0, 0
+        base_sha, rc, _e = sh("git", "-C", repo, "rev-parse", "HEAD")
+        base_sha = base_sha.strip()
+
+        real_sh = sh
+        globals()["sh"] = _helm_stub(PATH_ANNOTS)
+        try:
+            os.chdir(repo)
+
+            # (1) A NORMAL PR: base resolves, one pin moved, nothing violated.
+            io.open(pins_path, "w", encoding="utf-8").write(
+                _pins_doc([("page", "1.0.0"), ("crd", "1.8.90"), ("other", "2.0.0")]))
+            rc, out = _run_main([], {"BASE_REF": base_sha, "GITHUB_BASE_REF": None})
+            check("a resolvable base takes the DELTA path", DELTA_MARK in out and SWEEP_MARK not in out)
+            check("and says which pin moved against which base",
+                  "1 changed pin(s) against %s" % base_sha in out)
+            check("THE ARM EXECUTES: the reverse census is non-zero",
+                  "reverse: 2 of 2 other chart(s) read, 1 floor edge(s) on crd evaluated" in out)
+            check("a satisfied floor on the moved pin is accepted", rc == 0, "rc=%d" % rc)
+
+            # (2) THE GAP, on the path that is supposed to cover it: dependency lowered below an
+            # UNCHANGED dependent's floor. This is the case that had never run in CI.
+            io.open(pins_path, "w", encoding="utf-8").write(_pins_doc(PATH_PINS_BAD))
+            rc, out = _run_main([], {"BASE_REF": base_sha, "GITHUB_BASE_REF": None})
+            check("a lowered dependency is REFUSED by the reverse arm", rc == 1 and REV_VIOLATION in out,
+                  "rc=%d" % rc)
+            check("and the refusal is tagged [reverse]", "[reverse]" in out)
+
+            # (3) THE FALLBACK. An unreadable base must sweep EVERYTHING, say so, and not print the
+            # delta sentence it cannot honour.
+            rc, out = _run_main([], {"BASE_REF": "no/such/ref", "GITHUB_BASE_REF": None})
+            check("an unreadable base takes the FULL SWEEP path", SWEEP_MARK in out)
+            check("and does NOT print the delta sentence", DELTA_MARK not in out)
+            check("and names the ref it could not read", "'no/such/ref'" in out)
+            check("THE SUBSUMPTION: the sweep refuses the same violation, forward",
+                  rc == 1 and FWD_VIOLATION in out, "rc=%d" % rc)
+            check("with no [reverse] tag, because no reverse pass ran", "[reverse]" not in out)
+            check("and the forward census counts every chart", "forward: 3 of 3 chart(s) read" in out)
+
+            # (4) --all. Same sweep, reached deliberately rather than by failure.
+            rc, out = _run_main(["--all"], {"BASE_REF": None, "GITHUB_BASE_REF": None})
+            check("--all sweeps and refuses the same violation", rc == 1 and FWD_VIOLATION in out,
+                  "rc=%d" % rc)
+            check("--all prints the sweep sentence, not the delta one",
+                  "sweep: every chart's own floors" in out and DELTA_MARK not in out)
+
+            # (5) THE RESERVED NAME NO LONGER STEERS THIS GATE. Two controls that must DISAGREE: if
+            # both answered the same way, the assertion would prove nothing about which var is read.
+            rc, out = _run_main([], {"BASE_REF": base_sha, "GITHUB_BASE_REF": "no/such/ref"})
+            check("GITHUB_BASE_REF is IGNORED when BASE_REF resolves", DELTA_MARK in out)
+            rc, out = _run_main([], {"BASE_REF": None, "GITHUB_BASE_REF": base_sha})
+            check("and a base supplied ONLY as GITHUB_BASE_REF does NOT steer it",
+                  SWEEP_MARK in out and DELTA_MARK not in out)
+
+            # (6) Nothing changed: a real pass, naming the base it compared against.
+            io.open(pins_path, "w", encoding="utf-8").write(_pins_doc(PATH_PINS_OK))
+            rc, out = _run_main([], {"BASE_REF": base_sha, "GITHUB_BASE_REF": None})
+            check("an unchanged pin set reports no work, against a named base",
+                  rc == 0 and "nothing to check" in out and base_sha in out, "rc=%d" % rc)
+        finally:
+            globals()["sh"] = real_sh
+            os.chdir(cwd)
+
+    # (7) THE OLD BUG'S SHAPE, asserted directly: a "delta" whose changed set is everything reads
+    # no other chart, and must SAY it read none instead of printing an unqualified promise.
+    lines, _f = evaluate_delta(P(page="1.0.0", crd="1.8.50"), {"page", "crd"},
+                               fetch=_reason_fetch(PATH_ANNOTS))
+    blob = "\n".join(lines)
+    check("changed == the whole universe reports NOTHING TO READ", "NOTHING TO READ" in blob)
+    check("and the reverse census reads 0 of 0", "reverse: 0 of 0 other chart(s) read" in blob)
+    return cases, failures
+
+
 def self_test():
     bad = []
     for label, pins, annot_map, scope, want_fail in SELF_TESTS:
@@ -525,8 +1003,19 @@ def self_test():
         print("::error::check-chart-requires-floors --self-test: %d delta case(s) failed" % df)
         return 1
 
+    rf = self_test_reasons()
+    if rf:
+        print("::error::check-chart-requires-floors --self-test: %d reason case(s) failed" % rf)
+        return 1
+
+    pc, pf = self_test_paths()
+    if pf:
+        print("::error::check-chart-requires-floors --self-test: %d path case(s) failed" % pf)
+        return 1
+
     print("check-chart-requires-floors: OK -- %d constraint case(s) + %d universe case(s) + "
-          "%d delta case(s)" % (len(SELF_TESTS), UNIVERSE_CASES, len(DELTA_TESTS)))
+          "%d delta case(s) + %d reason case(s) + %d path case(s) + 1 falsifier + 1 control"
+          % (len(SELF_TESTS), UNIVERSE_CASES, len(DELTA_TESTS), len(REASON_TESTS), pc))
     return 0
 
 
@@ -574,24 +1063,52 @@ def main(argv):
         scope = set(pins)
         note = "ALL %d component(s), pins + %s dependencies" % (len(scope), CHART)
     else:
-        base = os.environ.get("GITHUB_BASE_REF") or "origin/main"
+        # BASE_REF, NOT GITHUB_BASE_REF, AND THE NAME IS THE WHOLE BUG. `GITHUB_BASE_REF` belongs to
+        # the Actions runner, which sets it to the base BRANCH NAME and ignores a step-level `env:`
+        # assignment of it -- measured on four consecutive pull_request runs, where the step's own
+        # env group listed a 40-char sha and the same step then printed `at main`. A bare branch name
+        # cannot be read in a PR checkout either: actions/checkout fetches the merge ref and creates
+        # no local `main`, so `git show main:<path>` fails and this fell through to the fallback
+        # EVERY TIME. check-pin-ci, check-no-silent-downgrade and check-retired-components all pass
+        # the base as BASE_REF for the same reason; this gate was the outlier.
+        #
+        # The automatic value is deliberately NOT consulted as a second chance. It is a branch name,
+        # so it would need an `origin/` prefix and a fetch to resolve, and a fallback that silently
+        # changes which commit the delta is measured against is how this gate came to report a
+        # coverage it did not have.
+        base = os.environ.get("BASE_REF") or "origin/main"
         ch = changed_pins(pins, base)
         if ch is None:
-            print("  could not read %s at %s -- falling back to --all so this cannot pass vacuously"
-                  % (PINS, base))
-            scope, note = set(pins), "ALL %d pins (base unreadable)" % len(pins)
+            # FAIL SAFE, AND SAY WHICH PATH THAT TOOK. This is a FULL SWEEP, so sweep_all goes True
+            # and evaluate() runs. It used to leave sweep_all False and call evaluate_delta() with
+            # changed == every component, which made `others` empty, the reverse half a no-op, and
+            # the printed delta sentence false. A sweep needs no reverse half: a floor B declares
+            # about A is B's own forward edge, so reading every chart covers every edge in both
+            # directions. self_test_paths() pins that equivalence down rather than asserting it.
+            print("  could not read %s at %s -- sweeping EVERYTHING instead, so this cannot pass "
+                  "vacuously" % (PINS, base))
+            sweep_all = True
+            scope = set(pins)
+            note = ("ALL %d component(s) -- FULL SWEEP, because the base ref %r could not be read"
+                    % (len(pins), base))
         elif not ch:
-            print("chart-requires-floors: no pin version changed in this PR -- nothing to check")
+            print("chart-requires-floors: no pin version changed against %s -- nothing to check"
+                  % base)
             return 0
         else:
             scope = ch
-            note = "%d changed pin(s): %s" % (len(ch), ", ".join(sorted(ch)))
+            note = "%d changed pin(s) against %s: %s" % (len(ch), base, ", ".join(sorted(ch)))
     print("  scope: %s" % note)
+    # ONE SENTENCE PER PATH, DESCRIBING THE PATH ACTUALLY TAKEN. The delta sentence used to print on
+    # the fallback too, promising a [reverse] half that had nothing to iterate over.
     if sweep_all:
+        print("  sweep: every chart's own floors, evaluated against the pins as this ref leaves "
+              "them. This covers reverse edges as well, forward: a floor one chart declares about "
+              "another IS that chart's own edge, and every chart is read.")
         lines, failures = evaluate(pins, scope)
     else:
         print("  delta: forward floors declared by the changed chart(s), plus [reverse] floors that "
-              "any other pinned chart declares about them")
+              "any other pinned chart declares about them. Both halves report a count below.")
         lines, failures = evaluate_delta(pins, scope)
     for ln in lines:
         print(ln)

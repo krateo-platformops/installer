@@ -39,6 +39,13 @@
      coreProvider.enabled=true, so the file is skipped at the top and this guard is never reached
      there. The component's own block below reuses the same helper. */}}
 {{- $_ := include "inst.agentikoMcpAuthMapping" $ }}
+{{/* agentgateway-policies mcpEntry.oauth (the sibling of installer#1093): resolved ONCE here for the
+     same reason as
+     the mapping above -- an unset source leaf refuses the COMPOSITIONS render whether or not the
+     component is emitted this pass, which is what makes the refusal testable without a fixture that
+     also has to satisfy agentgateway-policies' three requiresApiGroups and its Ready dep. The
+     component's own block below reuses the same helper and writes the four leaves. */}}
+{{- $_ := include "inst.mcpEntryOauth" $ }}
 {{/* LIST all CRDs ONCE and thread the slice into the gating helpers, instead of each inst.crdExists
      re-LISTing all CRDs per component/dep — see inst.crdExists (D9). */}}
 {{- $allCRDs := (lookup "apiextensions.k8s.io/v1" "CustomResourceDefinition" "" "").items }}
@@ -1013,6 +1020,33 @@
 {{- end }}
 {{- end }}
 {{- end }}
+{{- /* mcpEntry.oauth (the sibling of installer#1093) — the gateway's MCP OAuth wiring, DERIVED so it
+       cannot disagree
+       with the realm that mints the tokens it validates. Four leaves, four sources, all in
+       inst.mcpEntryOauth; see its header for each source and for why the issuer does NOT get
+       relativePath appended.
+
+       GATED ON backend == agentiko-mcp-server. Every cluster today takes the agp chart's default
+       `kagent`, so this block derives NOTHING and those renders stay byte-identical — asserted by
+       the falsifier case in chart/tests/mcp_entry_oauth_derivation_test.yaml, which checks the
+       derived strings are ABSENT rather than merely checking the render succeeded.
+
+       inst.agreePath, NOT fillPath and NOT forcePath: a hand-written leaf that DISAGREES with the
+       derivation fails the render naming the leaf and showing both values. An EQUAL one passes. One
+       source of truth, and no silent precedence rule in either direction.
+
+       clientId, provider and scopes are deliberately NOT touched: agentiko-mcp-server's owner states
+       they are not coupled to the realm, so the agp chart's own defaults ("", "", [mcp]) continue to
+       apply. */ -}}
+{{- if eq $c.name "agentgateway-policies" }}
+{{- $mo := (include "inst.mcpEntryOauth" $top) | fromJson }}
+{{- if $mo.derive }}
+{{- include "inst.agreePath" (dict "target" $spec "path" (list "mcpEntry" "oauth" "audience") "value" $mo.audience "leaf" "agentgateway-policies.mcpEntry.oauth.audience") }}
+{{- include "inst.agreePath" (dict "target" $spec "path" (list "mcpEntry" "oauth" "issuer") "value" $mo.issuer "leaf" "agentgateway-policies.mcpEntry.oauth.issuer") }}
+{{- include "inst.agreePath" (dict "target" $spec "path" (list "mcpEntry" "oauth" "jwks" "service") "value" $mo.jwksService "leaf" "agentgateway-policies.mcpEntry.oauth.jwks.service") }}
+{{- include "inst.agreePath" (dict "target" $spec "path" (list "mcpEntry" "oauth" "jwks" "path") "value" $mo.jwksPath "leaf" "agentgateway-policies.mcpEntry.oauth.jwks.path") }}
+{{- end }}
+{{- end }}
 {{- /* Roll-guard stamps (#116) — $mcpHash is computed ONCE above (marker-based). The proxy carries it
        as gateway.mcpBackendHash (agentgateway-policies stamps the proxy pod template); every agent
        carries the SAME hash as `rollGuard` (its chart emits a KRATEO_ROLL_GUARD env that cache-busts
@@ -1027,6 +1061,22 @@
 {{- if eq (include "inst.canHold" (list $c.kind $emit $allCRDs "rollGuard")) "true" }}
 {{- include "inst.forcePath" (dict "target" $spec "path" (list "rollGuard") "value" $mcpHash) }}
 {{- end }}
+{{- end }}
+{{- /* cert-manager-issuers ROOT `required: [internalCA, acme]` (chart 0.18.0). Neither key has a default
+     in its values.schema.json, crdgen keeps `required` in the generated CRD, and this CR is built
+     from componentValues, NOT from the chart's values.yaml -- so a key nobody sets is simply absent
+     and the apiserver refuses the CR: `spec.acme: Required value`. Measured by the snowplow bench
+     (snowplow#1694 run 34, 2026-12-01, installer 0.3.735, fresh GKE): the apply aborted, the
+     Installer stayed Ready=False (revision 53 -> 54) and only 7 of 66 component CRs were created.
+     The internalCA.namespace force below covered ONE of the two keys, and only with internalTls on;
+     krateo-057 worked only because its own CR carries `acme: {}`.
+     An EMPTY MAP suffices: the CRD defaults the inside of an object that EXISTS.
+     fillPath, NOT forcePath: an operator's acme/internalCA content must win; we only guarantee the
+     keys exist. Runs for every render of this component, including internalTls OFF (the component
+     also renders under features.ingress), where internalCA was equally absent. */ -}}
+{{- if eq $c.name "cert-manager-issuers" }}
+{{- include "inst.fillPath" (dict "target" $spec "path" (list "acme") "value" dict) }}
+{{- include "inst.fillPath" (dict "target" $spec "path" (list "internalCA") "value" dict) }}
 {{- end }}
 {{- /* INTERNAL TLS (authn#145) -- ONE value, TWO consumers, derived here so they cannot disagree.
      .Values.internalTls.certManagerNamespace must name the namespace cert-manager RUNS in, because

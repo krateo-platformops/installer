@@ -1,0 +1,83 @@
+name: check-private-image-wiring
+
+# Installer-specific guard: a component whose chart declares a PRIVATE image must be listed in
+# inst.privateImageComponents (chart/templates/_helpers.tpl), the single source of truth for the
+# imagePullSecrets injection and the derived image-pull Secret.
+#
+# WHY. Tag 0.3.740 added agentiko-mcp-server, whose image is private, without listing it: the pod
+# would have been ImagePullBackOff and every check was green, because nothing compared a component's
+# images against that list. See the script header for the visibility test (ghcr anonymous token
+# exchange: 200 public, 401 private -- NOT a bare manifest GET, which is 401 for both).
+#
+# NO `branches:` and NO `paths:` filter, deliberately -- a stacked pull request must not skip it, and
+# a new pin can arrive from chart/files/component-pins.yaml or chart/Chart.yaml.
+
+on:
+  pull_request:
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  fixtures:
+    name: private-image-wiring fixtures (no network)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5 — was v4 (Node 20, deprecated)
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+      - name: Install PyYAML
+        run: python3 -m pip install --quiet 'pyyaml==6.0.2'
+      # Includes the FALSIFIER: the pre-fix eight-name list plus a private bridge must exit 3.
+      - name: Exercise the gate against synthetic inputs
+        run: python3 -I .github/scripts/check-private-image-wiring-fixtures.py
+
+  private-image-wiring:
+    name: private-image-wiring
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5 — was v4 (Node 20, deprecated)
+
+      - name: Helm setup
+        uses: azure/setup-helm@dda3372f752e03dde6b3237bc9431cdc2f7a02a2 # v5.0.0
+        with:
+          version: v3.19.0
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+
+      - name: Install PyYAML
+        run: python3 -m pip install --quiet 'pyyaml==6.0.2'
+
+      # The private charts live in the krateo-agentiko and krateo-blueprints orgs, so the run's own
+      # GITHUB_TOKEN cannot read them. Same credential and same fail-closed shape as check-pin-ci:
+      # a gate that cannot pull a chart cannot judge it.
+      - name: Registry login
+        run: |
+          if [ -z "${{ secrets.PACKAGES_TOKEN }}" ]; then
+            echo "::error::PAT is not set or not visible to this repository. This gate pulls every"
+            echo "::error::pinned chart to read its images, and private packages answer 401 to an"
+            echo "::error::unauthenticated runner. Failing rather than skipping."
+            exit 1
+          fi
+          echo "${{ secrets.PACKAGES_TOKEN }}" | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
+
+      # POSITIVE CONTROL: a login that succeeds proves a handshake, not read access. With STRICT_UNCHECKED
+      # below an unreadable chart already refuses, but this names the cause (the token's scope) instead of
+      # reporting dozens of components as unchecked.
+      - name: Prove the credential can read the private org
+        run: |
+          if ! helm show chart oci://ghcr.io/krateo-agentiko/charts/repo-mcp-server --version 0.1.5 >/dev/null; then
+            echo "::error::Registry login succeeded but the credential CANNOT READ krateo-agentiko."
+            echo "::error::FIX: grant read:packages on krateo-agentiko to the token behind PAT."
+            exit 1
+          fi
+
+      - name: Check private-image components are wired
+        env:
+          STRICT_UNCHECKED: "1"
+        run: python3 .github/scripts/check-private-image-wiring.py

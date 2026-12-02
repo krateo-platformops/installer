@@ -279,6 +279,55 @@ def select_scope(pins, deps, changed_p, changed_d):
     return scope, origin
 
 
+def coverage(scope, charts, sources):
+    """(checked, not_checked): scope members a declared publisher can speak for, and those none can.
+
+    A member is CHECKABLE only when its CHART (not its component name) is in some declared
+    source's chart set -- the same key evaluate() matches on. Everything else in `scope` is
+    matched against an index that can never hold its chart, so reporting it as "checked" is a
+    false denominator. Both lists are sorted by component name. Pure, so the self-test can hand
+    it constructed pins and sources. Raises when the two lists do not sum to the scope: two
+    numbers that do not add up must not be printed.
+    """
+    declared = set()
+    for _, cs in sources:
+        declared |= set(cs)
+    checked, not_checked = [], []
+    for name in sorted(scope or {}):
+        (checked if charts.get(name, name) in declared else not_checked).append(name)
+    if len(checked) + len(not_checked) != len(scope or {}):
+        raise AssertionError("coverage does not reconcile: %d + %d != %d"
+                             % (len(checked), len(not_checked), len(scope or {})))
+    return checked, not_checked
+
+
+def coverage_lines(scope, charts, sources, n_entries):
+    """The success text: what was checked, and the NAMED population that was not."""
+    checked, not_checked = coverage(scope, charts, sources)
+    out = ["retracted-versions: OK -- %d of %d pin(s)/dependency(ies) checked against %d "
+           "retraction entry(ies) from %d publisher(s), matched on the chart field rather than "
+           "the component name." % (len(checked), len(scope), n_entries, len(sources))]
+    if not_checked:
+        names = ["%s (chart %s)" % (n, charts[n]) if charts.get(n, n) != n else n
+                 for n in not_checked]
+        out.append("NOT CHECKED: %d pin(s)/dependency(ies) whose chart no declared publisher "
+                   "speaks for, so a retraction of any of these would be invisible here "
+                   "(alphabetical by component name): %s" % (len(not_checked), ", ".join(names)))
+    return out
+
+
+def refusal_scope_line(scope, charts, sources):
+    """One line for a REFUSAL: how much of the scope was examined. Never names the members.
+
+    A refusal names the bad pin and implies it is the only finding; this says how many members
+    no declared publisher could speak for, without burying the error under their names.
+    """
+    checked, not_checked = coverage(scope, charts, sources)
+    return ("  scope: %d of %d pin(s)/dependency(ies) checked; %d not checked (no declared "
+            "publisher speaks for their chart; names are listed on a passing run)"
+            % (len(checked), len(scope), len(not_checked)))
+
+
 def failure_lines(bad, origin):
     """The refusal text for each retracted pin, one string per printed line."""
     out = []
@@ -378,15 +427,16 @@ def main() -> int:
         print(line)
 
     if bad:
+        print(refusal_scope_line(scope, charts, sources))
         print("::error::retracted-versions: a pin points at a version its own repo has "
               "retracted. This is the installer#675 class: frontend asked that 1.8.24 not be "
               "pinned, nothing in either repo recorded it, and it was pinned anyway and caught "
               "only by someone reading main's pins before a tag. Bump to the `use` version.")
         return 1
 
-    print("\nretracted-versions: OK -- %d pin(s)/dependency(ies) checked against %d retraction "
-          "entry(ies) from %d publisher(s), matched on the chart field rather than the component "
-          "name." % (len(scope), n_entries, len(sources)))
+    print()
+    for line in coverage_lines(scope, charts, sources, n_entries):
+        print(line)
     print("WHAT THIS DOES NOT COVER: a repo absent from %s is not read at all, so its "
           "retractions are invisible here. Declared today: %s."
           % (SOURCES, ", ".join(r for r, _ in sources)))
@@ -536,13 +586,13 @@ def self_test():
     #     matcher can match; nothing above shows what a refused pin looks like, or that the
     #     changed-only scope and the unlisted-publisher hole are what they are documented to be.
     #     Synthetic data shaped like oasgen's real list (1.0.1 retracted, use: 1.0.0).
-    ok = _refusal_cases(charts) and ok
+    ok = _refusal_cases(charts, everything) and ok
 
     print("\nself-test: %s" % ("PASS" if ok else "FAIL"))
     return ok
 
 
-def _refusal_cases(real_charts):
+def _refusal_cases(real_charts, everything):
     """Cases asserted both ways. Calls index_entries, evaluate, select_scope and failure_lines --
     the same functions main() calls -- on in-memory data. No network, no git, no files read
     except through pin_charts() for the real component->chart map."""
@@ -636,9 +686,79 @@ def _refusal_cases(real_charts):
           % len(evaluate({"x": "9.9.9"}, {"x": "undeclared-chart"}, idx_all)),
           not evaluate({"x": "9.9.9"}, {"x": "undeclared-chart"}, idx_all), falsifier=True)
 
+    # 7. coverage(): the success line's denominator. Constructed inputs, so the result does not
+    #    depend on what the live files happen to contain.
+    srcs = [("krateo-platformops/frontend", {"frontend", "frontend-crds"}),
+            ("krateo-platformops/snowplow", {"snowplow"})]
+    ccmap = {"frontend": "frontend", "frontend-crd": "frontend-crds", "snowplow": "snowplow",
+             "authn": "authn", "access-review": "access-review"}
+    allcov = {"frontend": "1", "frontend-crd": "1", "snowplow": "1"}
+    c, n = coverage(allcov, ccmap, srcs)
+    check("7. every pin covered: %d of %d, none uncovered %s" % (len(c), len(allcov), n),
+          len(c) == 3 and n == [])
+    lines = coverage_lines(allcov, ccmap, srcs, 5)
+    check("7. every pin covered: line says 3 of 3 and prints no NOT CHECKED",
+          "3 of 3" in lines[0] and len(lines) == 1)
+    nonecov = {"authn": "1", "access-review": "1"}
+    c, n = coverage(nonecov, ccmap, srcs)
+    check("7. none covered: 0 of %d, names all: %s" % (len(nonecov), n),
+          c == [] and n == ["access-review", "authn"])
+    lines = coverage_lines(nonecov, ccmap, srcs, 5)
+    check("7. none covered: line says 0 of 2 and lists both",
+          "0 of 2" in lines[0] and len(lines) == 2 and "access-review" in lines[1]
+          and "authn" in lines[1])
+    mixed = {"frontend": "1", "snowplow": "1", "authn": "1", "access-review": "1"}
+    c, n = coverage(mixed, ccmap, srcs)
+    check("7. mixed: %d + %d == %d and the named list is exactly the uncovered set %s"
+          % (len(c), len(n), len(mixed), n),
+          len(c) + len(n) == len(mixed) and n == ["access-review", "authn"]
+          and c == ["frontend", "snowplow"])
+    lines = coverage_lines(mixed, ccmap, srcs, 5)
+    check("7. mixed: line reports 2 of 4, not the whole scope: %r" % lines[0][:60],
+          "2 of 4" in lines[0] and "4 of 4" not in lines[0])
+    check("7. FALSIFIER: the OLD count (len(scope)) reports 4 for the mixed case and would "
+          "wrongly satisfy 'checked == total'",
+          len(mixed) == 4 and len(c) != len(mixed), falsifier=True)
+    # chart, not name: frontend-crd is in no source by NAME; its chart frontend-crds is.
+    c, _ = coverage({"frontend-crd": "1"}, ccmap, srcs)
+    check("7. covered by CHART although the component name is in no source: %s" % c,
+          c == ["frontend-crd"] and "frontend-crd" not in srcs[0][1])
+    wrong = dict(ccmap)
+    wrong["frontend-crd"] = "frontend-crd"
+    _, n = coverage({"frontend-crd": "1"}, wrong, srcs)
+    check("7. FALSIFIER: matching on the NAME would call it uncovered: %s" % n,
+          n == ["frontend-crd"], falsifier=True)
+    lines = coverage_lines({"frontend-crd": "1", "authn": "1"},
+                           dict(ccmap, authn="authn-chart"), srcs, 1)
+    check("7. an uncovered pin whose chart differs from its name prints both: %r" % lines[-1][-40:],
+          "authn (chart authn-chart)" in lines[-1])
+    real_c, real_n = coverage(everything, real_charts, load_sources() or [])
+    check("7. live files: %d checked + %d not checked == %d in scope, both non-empty"
+          % (len(real_c), len(real_n), len(everything)),
+          len(real_c) + len(real_n) == len(everything) and real_c and real_n)
+
+    # 8. the REFUSAL path's scope line: one line, counts only, no names.
+    rl = refusal_scope_line(mixed, ccmap, srcs)
+    check("8. refusal scope line reports 2 of 4 checked, 2 not checked: %r" % rl,
+          "2 of 4" in rl and "2 not checked" in rl)
+    check("8. refusal scope line names NO uncovered pin and is a single line",
+          "authn" not in rl and "access-review" not in rl and "\n" not in rl)
+    rl_all = refusal_scope_line(allcov, ccmap, srcs)
+    check("8. all covered: '3 of 3 ... 0 not checked'", "3 of 3" in rl_all and "0 not checked" in rl_all)
+    # FALSIFIER: the absence the follow-up exists to remove. Capture main()'s refusal output
+    # shape: with the line missing, the assertion below must fail.
+    absent = "\n".join(failure_lines([("x", "x", "1", {"use": "2"}, "r/x")], {}))
+    check("8. FALSIFIER: refusal output WITHOUT the scope line fails the 'of 4 checked' assertion",
+          "of 4 checked" not in absent, falsifier=True)
+    main_src = Path(__file__).read_text()
+    i_bad = main_src.index("    if bad:\n        print(refusal_scope_line")
+    i_err = main_src.index("::error::retracted-versions: a pin", i_bad)
+    check("8. main() prints the scope line before the ::error:: on the refusal path",
+          0 < i_err - i_bad < 200)
+
     good = res["fail"] == 0
     print("check-retracted-versions: %s -- %d case(s), %d falsifier(s), %d failure(s) "
-          "(refusal cases only; the 14 checks above are separate)"
+          "(refusal and coverage cases only; the 14 checks above are separate)"
           % ("OK" if good else "FAIL", res["cases"], res["fals"], res["fail"]))
     return good
 
