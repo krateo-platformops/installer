@@ -425,7 +425,9 @@ compositionDefinition:
       # -- the machine-readable form of SchemaDefaultsDiffer's path list, because prose is not a
       # contract. Status only, omitted when Aligned. Neither this gate nor hack/roll-snapshot.py
       # collects it: the gate reads condition TYPES and REASONS from this table, and the snapshot
-      # keeps ten NAMED per-definition fields. Verified, not assumed.
+      # keeps eleven NAMED per-definition fields (ten until core-provider#785 added
+      # deletionTimestamp, which its TeardownAwaitingDecision exclusion keys on). Verified, not
+      # assumed.
       universal: true
       healthy:
         - Aligned
@@ -500,6 +502,38 @@ compositionDefinition:
   - SchemaDefaultContradiction
   - ValuesSchemaMissing
   - DerivedNameTooLong
+  # core-provider#785, fixing their #779. Vendored 2026-12-02 from their PUSHED HEAD 835e93d,
+  # which was NOT YET MERGED when this was written -- see ORDERING at the end of this comment for
+  # why that fact decides when the entry may land.
+  #
+  # Ready=False, parent verdict failed, writer core-provider. Observe sets it ONLY on a definition
+  # being deleted (metadata.deletionTimestamp set) whose remote target cannot be reached,
+  # identified, or its credentials read -- the KubernetesTarget or its kubeconfig Secret is gone or
+  # unreadable, or the read of the target's kube-system Namespace failed. The teardown therefore
+  # cannot tell what on the target is safe to delete, DELETES NOTHING, and HOLDS THE FINALIZER with
+  # the cause in the message. Terminal until a human acts: it clears by itself only if the target
+  # becomes reachable, and otherwise only when the definition is annotated
+  # core.krateo.io/abandon-remote-seed with a NON-EMPTY reason, which releases the finalizer and
+  # deletes nothing on the target. An empty value does not count, and if the target is reachable
+  # the annotation has no effect and the ownership-checked teardown runs.
+  #
+  # IT STAYS CLASSIFIED `failed` AND THAT IS DELIBERATE, not an oversight about teardowns.
+  # hack/roll-snapshot.py excludes it from its COMPOSITIONDEFINITIONS FAILED rollup only when the
+  # definition ALSO carries a deletionTimestamp, because only then is it the expected terminal
+  # state of a teardown rather than a roll regression. The reason ALONE, on an object with no
+  # deletionTimestamp, is a genuine failure and must still be reported -- so this classification
+  # must not be softened to make that exclusion simpler.
+  #
+  # ORDERING, MEASURED 2026-12-02 RATHER THAN ASSUMED. compare() in
+  # .github/scripts/check-ready-reasons-current.py is BIDIRECTIONAL on Ready reasons: it reports
+  # MISSING for an upstream reason absent here, and STALE for a reason named here that upstream's
+  # table does not list. core-provider main carried 63 table rows and ZERO occurrences of this
+  # reason; their 835e93d carries 64. So while #785 is unmerged this entry makes that gate exit 1
+  # with STALE -- measured, not predicted. A non-Ready condition_types entry CAN be vendored early,
+  # because that arm of compare() reports MISSING only (which is how #781's
+  # NumberOrStringPolicyChecked above is already staged); a Ready reason CANNOT. This entry
+  # therefore lands WITH or AFTER their merge, never before it.
+  - TeardownAwaitingDecision
   unevaluated:
   - NotObserved
 
