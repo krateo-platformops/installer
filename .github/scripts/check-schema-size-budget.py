@@ -186,27 +186,71 @@ VENDORED_DEP_OFFSET = 40_279
 RELEASE_WORKFLOW = ".github/workflows/release-oci.yaml"
 STRIP_INPUT = "values_schema_strip"
 
-# MIRROR of the algorithm in krateo-platformops/.github release-oci.yaml (`# BEGIN
-# values_schema_strip`, 3.7.0), kept identical on purpose: the point is to measure what that step
-# produces. It is schema-aware -- the keys of a properties-style map are NAMES (this schema really
-# has two properties called `description`, under defaultAlerts), and default/const/enum/examples
-# hold instance data -- so a naive recursive key delete would measure a different, smaller file.
-_NAME_MAPS = {"properties", "patternProperties", "$defs", "definitions", "dependentSchemas"}
-_DATA_KEYS = {"default", "const", "enum", "examples"}
+# THE STRIP IS NOT RE-IMPLEMENTED HERE. The release step runs krateo-platformops/.github's
+# values_schema_strip.py, and this repo VENDORS that exact file (fetched at the pinned ref, byte for
+# byte) and runs it on the measurement copy, so wall 3 measures what the release produces. It is
+# schema-aware: property NAMES survive (this schema really has two properties called `description`,
+# under defaultAlerts, and `required` names them) and default/const/enum/examples data is untouched.
+#
+# THE RULE THAT MAKES THE DRIFT CHECK MEAN SOMETHING: the vendored file and the `uses:` pin in
+# release-oci.yaml come from the SAME ref. At 3.7.0 (97f35327) the strip ran as an inline `run:`
+# block and no script was executed; at b11a7940 the script existed but the inline block was still
+# live. Vendoring from either while pinning the other diffs against a file nobody runs -- a drift
+# check that is green by construction. Only at 3.8.0 is the script what executes. So three things
+# must agree, and the gate refuses unless they do:
+#   1. VENDORED_STRIP_REF equals the SHA in the release-oci.yaml `uses:` line,
+#   2. the vendored file's sha256 equals VENDORED_STRIP_SHA256 (recorded from that ref),
+#   3. with --check-upstream, the vendored file equals the file AT that ref on GitHub.
+# To move the pin: change the `uses:` SHA, re-fetch the script from that SAME ref, update both
+# constants below.
+VENDORED_STRIP_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "actions",
+                                  "values-schema-strip", "values_schema_strip.py")
+VENDORED_STRIP_REF = "b963a32a7dc993fb2b342f4b5caed765e6ec2fea"   # tag 3.8.0
+VENDORED_STRIP_SHA256 = "52652226aa95e7c580f74867d47be011fd178ee18b1ea94263e480278b8493af"
+UPSTREAM_STRIP_URL = ("https://raw.githubusercontent.com/krateo-platformops/.github/%s/"
+                      ".github/actions/values-schema-strip/values_schema_strip.py")
 
 
-def strip_keys(node, keys, is_names=False):
-    """Copy of `node` with every key in `keys` removed, exactly as release-oci does."""
-    if isinstance(node, list):
-        return [strip_keys(x, keys) for x in node]
-    if not isinstance(node, dict):
-        return node
-    out = {}
-    for k, v in node.items():
-        if not is_names and k in keys:
-            continue
-        out[k] = v if (not is_names and k in _DATA_KEYS) else strip_keys(v, keys, not is_names and k in _NAME_MAPS)
-    return out
+def _sha256(b):
+    import hashlib
+    return hashlib.sha256(b).hexdigest()
+
+
+def pinned_release_ref(path=RELEASE_WORKFLOW):
+    """The commit SHA the release-oci.yaml `uses:` line pins, or None."""
+    try:
+        text = open(path, encoding="utf-8").read()
+    except OSError:
+        return None
+    m = re.search(r"uses:\s*krateo-platformops/\.github/\.github/workflows/release-oci\.yaml@([0-9a-f]{40})", text)
+    return m.group(1) if m else None
+
+
+def vendor_problems(vendored_path=VENDORED_STRIP_PATH, workflow=RELEASE_WORKFLOW,
+                    ref=VENDORED_STRIP_REF, sha=VENDORED_STRIP_SHA256, upstream=None):
+    """Reasons the vendored strip script cannot be trusted; [] means it is the file the release runs.
+    `upstream` is the bytes fetched at `ref`, or None to skip arm 3 (offline)."""
+    probs = []
+    try:
+        data = open(vendored_path, "rb").read()
+    except OSError as exc:
+        return ["vendored strip script unreadable: %s" % exc]
+    if pinned_release_ref(workflow) != ref:
+        probs.append("release-oci.yaml pins %s but the script was vendored from %s: different refs, "
+                     "so the drift check would diff a file the release does not run"
+                     % (pinned_release_ref(workflow), ref))
+    if _sha256(data) != sha:
+        probs.append("vendored script sha256 %s != recorded %s (edited locally, or re-fetched from "
+                     "another ref without updating the constants)" % (_sha256(data), sha))
+    if upstream is not None and upstream != data:
+        probs.append("vendored script differs from upstream at %s" % ref)
+    return probs
+
+
+def fetch_upstream(ref=VENDORED_STRIP_REF):
+    import urllib.request
+    with urllib.request.urlopen(UPSTREAM_STRIP_URL % ref, timeout=30) as r:
+        return r.read()
 
 
 def shipped_strip_keys(path=RELEASE_WORKFLOW):
@@ -224,16 +268,18 @@ def shipped_strip_keys(path=RELEASE_WORKFLOW):
     return frozenset(keys)
 
 
-def prepare_schema_copy(chart_dir, keys):
-    """Rewrite <chart_dir>/values.schema.json IN PLACE as the release step would. Only ever call
-    this on a COPY: the committed schema must keep its descriptions. Returns bytes after."""
+def prepare_schema_copy(chart_dir, keys, script=VENDORED_STRIP_PATH):
+    """Strip `keys` from <chart_dir>/values.schema.json IN PLACE by running the vendored release
+    script exactly as release-oci does (`python3 -I <script> <file> <keys>`). Only ever call this on
+    a COPY: the committed schema must keep its descriptions. Returns bytes after, or None if no keys."""
     if not keys:
         return None
     p = os.path.join(chart_dir, "values.schema.json")
-    text = json.dumps(strip_keys(json.load(open(p, encoding="utf-8")), keys),
-                      indent=2, ensure_ascii=False) + "\n"
-    open(p, "w", encoding="utf-8").write(text)
-    return len(text.encode("utf-8"))
+    r = subprocess.run([sys.executable, "-I", os.path.abspath(script), p, ",".join(sorted(keys))],
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        raise ValueError("strip script exited %d: %s" % (r.returncode, (r.stdout + r.stderr).strip()[:300]))
+    return os.path.getsize(p)
 
 
 def projected(minified_bytes: int) -> int:
@@ -544,7 +590,6 @@ def self_test() -> int:
         print("  ok  core_provider_version returns None when core-provider is absent (-> OFF)")
 
     # ---- WALL 3 measures what SHIPS: the strip is applied to a COPY, and the falsifier proves it ----
-    import copy
     import shutil
     import tempfile
     schema = {
@@ -558,7 +603,18 @@ def self_test() -> int:
         "$defs": {"d": {"description": "w" * 300, "type": "string"}},
         "required": ["description"],
     }
-    out = strip_keys(schema, {"description"})
+    # The traversal itself is upstream's, and is pinned by upstream's own suites (a `if k in keys:`
+    # mutation is caught there by name: "a property NAMED `description` survives, and `required`
+    # still resolves"). What is checked HERE is that the vendored script is wired in and does it.
+    _t = tempfile.mkdtemp(prefix="sizebudget-strip-")
+    try:
+        _d = os.path.join(_t, "c")
+        os.makedirs(_d)
+        open(os.path.join(_d, "values.schema.json"), "w").write(json.dumps(schema, indent=2) + "\n")
+        prepare_schema_copy(_d, frozenset({"description"}))
+        out = json.load(open(os.path.join(_d, "values.schema.json")))
+    finally:
+        shutil.rmtree(_t, ignore_errors=True)
     checks = (
         ("root description removed", "description" not in out),
         ("nested, items, allOf and $defs descriptions removed",
@@ -566,17 +622,43 @@ def self_test() -> int:
          "description" not in out["properties"]["a"]["items"] and
          "description" not in out["properties"]["a"]["allOf"][0] and
          "description" not in out["$defs"]["d"]),
-        ("a PROPERTY named description is kept (schema-aware, not a naive delete)",
-         "description" in out["properties"] and "description" not in out["properties"]["description"]),
+        ("a PROPERTY named description is kept and `required` still resolves",
+         "description" in out["properties"] and "description" not in out["properties"]["description"]
+         and out["required"] == ["description"]),
         ("instance data under default is untouched",
          out["properties"]["a"]["default"] == {"description": "data"}),
-        ("the input is not mutated", schema["properties"]["a"]["description"] == "x" * 400),
-        ("empty key set strips nothing", strip_keys(schema, set()) == schema),
     )
     for label, good in checks:
         if not good:
             bad += 1
-        print("  %s strip_keys: %s" % ("ok " if good else "FAIL", label))
+        print("  %s vendored strip: %s" % ("ok " if good else "FAIL", label))
+
+    # ---- the vendor/pin drift check, with a falsifier for each arm ----
+    good_probs = vendor_problems()
+    if good_probs:
+        bad += 1
+    print("  %s the vendored script, the pin and the recorded sha agree: %s"
+          % ("ok " if not good_probs else "FAIL", good_probs or "no problems"))
+    _t = tempfile.mkdtemp(prefix="sizebudget-drift-")
+    try:
+        data = open(VENDORED_STRIP_PATH, "rb").read()
+        tampered = os.path.join(_t, "v.py")
+        open(tampered, "wb").write(data + b"# edited\n")
+        other = os.path.join(_t, "w.yaml")
+        open(other, "w").write("uses: krateo-platformops/.github/.github/workflows/release-oci.yaml@"
+                               + "0" * 40 + " # x\n")
+        for label, probs in (
+                ("FALSIFIER: an edited vendored file is refused", vendor_problems(vendored_path=tampered)),
+                ("FALSIFIER: a pin at a DIFFERENT ref than the vendored file is refused",
+                 vendor_problems(workflow=other)),
+                ("FALSIFIER: an upstream that differs is refused", vendor_problems(upstream=data + b"x")),
+                ("an identical upstream is accepted", vendor_problems(upstream=data))):
+            good = bool(probs) if label.startswith("FALSIFIER") else not probs
+            if not good:
+                bad += 1
+            print("  %s %s" % ("ok " if good else "FAIL", label))
+    finally:
+        shutil.rmtree(_t, ignore_errors=True)
 
     tmp = tempfile.mkdtemp(prefix="sizebudget-selftest-")
     try:
@@ -653,6 +735,19 @@ def self_test() -> int:
 def main(argv) -> int:
     if "--self-test" in argv:
         return self_test()
+    up = None
+    if "--check-upstream" in argv:
+        try:
+            up = fetch_upstream()
+        except Exception as exc:
+            print("::error::check-schema-size-budget: could not fetch the vendored script at %s (%s). "
+                  "Unfetched is a REFUSAL, not a pass." % (VENDORED_STRIP_REF, exc))
+            return 2
+    probs = vendor_problems(upstream=up)
+    if probs:
+        for pr in probs:
+            print("::error::check-schema-size-budget: strip vendoring: %s" % pr)
+        return 1
     try:
         with open(SCHEMA) as fh:
             doc = json.load(fh)
