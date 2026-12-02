@@ -105,13 +105,47 @@ OPEN_ROW_CONDITIONS = {"ApiResolved"}
 
 
 
+def _split_cells(inner):
+    r"""Split a row's interior on UNESCAPED pipes; `\|` yields a literal pipe inside the cell.
+
+    `\|` is markdown's standard escape for a pipe that belongs to a cell's text rather than to the
+    table. core-provider#781 needs it: all three of its NumberOrStringPolicyChecked rows spell the
+    type `number|string` in the last column, and splitting on every pipe made each of them 7 cells
+    against a 6-cell header -- which parse_table refuses, correctly but for the wrong reason.
+
+    ONLY a pipe is unescaped. A backslash before any other character -- including another backslash
+    -- is left exactly as written, because the generated table's prose contains backslashes that
+    are not escapes and eating them would corrupt a cell this gate compares by value.
+    """
+    cells, buf, i, n = [], [], 0, len(inner)
+    while i < n:
+        c = inner[i]
+        if c == "\\" and i + 1 < n and inner[i + 1] == "|":
+            buf.append("|")
+            i += 2
+            continue
+        if c == "|":
+            cells.append("".join(buf))
+            buf = []
+            i += 1
+            continue
+        buf.append(c)
+        i += 1
+    cells.append("".join(buf))
+    return cells
+
+
 def _cells(line):
-    """The cells of a markdown table row, or None when the line is not one."""
+    r"""The cells of a markdown table row, or None when the line is not one.
+
+    A trailing `|` closes the row and is not a cell of its own -- unless it is ESCAPED, in which
+    case it is the last cell's own text and the row simply has no closing pipe."""
     s = line.strip()
     if not s.startswith("|"):
         return None
-    inner = s[1:-1] if s.endswith("|") else s[1:]
-    return [c.strip() for c in inner.split("|")]
+    closed = s.endswith("|") and not (len(s) >= 2 and s[-2] == "\\")
+    inner = s[1:-1] if closed else s[1:]
+    return [c.strip() for c in _split_cells(inner)]
 
 
 def parse_table(text):
@@ -144,9 +178,22 @@ def parse_table(text):
         if set("".join(cells)) <= set("-: "):
             continue
         if len(cells) != len(header):
+            # NAME THE ROW AND SAY WHAT TO DO. The bare cell-count error this used to raise is
+            # true but unactionable: it escapes main() as a traceback, and the reader is left to
+            # work out that one cell's prose contained a pipe. core-provider#781 spent a gate run
+            # on exactly that.
             raise ValueError(
-                "a row has %d cells but the header has %d: %r. A cell-count mismatch means the "
-                "column mapping cannot be trusted." % (len(cells), len(header), cells[:3]))
+                "row %r has %d cells but the header has %d, so the column mapping cannot be "
+                "trusted and this gate refuses the whole table rather than guess which pipe was "
+                "meant to be a column separator.\n"
+                "    the row, in full: %s\n"
+                "    TO FIX: a literal pipe in a cell's TEXT -- a type spelled number|string, "
+                "say -- must be written number\\|string in the generated table. An unescaped "
+                "pipe IS a cell separator, so it splits the row into more cells than the header "
+                "has. Escape it where the table is generated; a header column added or removed "
+                "upstream is the other cause, and then this gate's column mapping is what needs "
+                "the update."
+                % (cells[:3], len(cells), len(header), line.strip()))
         reason = cells[idx["reason"]].strip().strip("`")
         if not reason:
             continue
@@ -346,6 +393,178 @@ NAMESPACE_SELF_TESTS = [
 ]
 
 
+# --- the `\|` escape paths (core-provider#781). ---------------------------------------------------
+#
+# core-provider#781's three NumberOrStringPolicyChecked rows spell the type `number|string` in the
+# last column. Splitting on EVERY pipe made each row 7 cells against a 6-cell header, parse_table
+# refused the whole table, and main() let that ValueError escape as a traceback -- so the gate died
+# on a cell of prose.
+#
+# The rows below are #781's real ones, kept in the UNESCAPED form their head carried at ffd3bae,
+# because that form is this gate's refusal case and must stay one. Their head now writes them
+# ESCAPED (9ef2d3b, measured 2026-12-02), which is the form _R781_ESCAPED derives and the form the
+# accepting arms check -- so these literals are a deliberate fixture, not a stale copy of upstream.
+# Note that escaping alone was NOT enough: the pre-fix splitter broke on `\|` just as it broke on a
+# bare pipe, so upstream's escape only takes effect together with this change.
+_R781_HEADER = "| condition | reason | status | writer | parent verdict | written by |"
+_R781_SEP = "|---|---|---|---|---|---|"
+_R781_RAW = [
+    "| NumberOrStringPolicyChecked | `Checked` | True | core-provider | \u2014 | the admission "
+    "policy for the schema's number|string fields exists, is current, and the apiserver's type "
+    "check reported nothing; or the schema has none now |",
+    "| NumberOrStringPolicyChecked | `TypeCheckFailed` | False | core-provider | \u2014 | the "
+    "apiserver's type checker reported a problem in the number|string admission policy; with "
+    "failurePolicy Fail it may refuse writes of the kind; the message gives the policy and the "
+    "warnings (recomputed on every Observe) |",
+    "| NumberOrStringPolicyChecked | `NotChecked` | Unknown | core-provider | \u2014 | the schema "
+    "has number|string fields and the policy is missing or stale, or the apiserver has not "
+    "type-checked it yet; it is written on the next Update |",
+]
+# DERIVED, never retyped: the escaped rows must differ from the verbatim ones in the escape and in
+# nothing else, which is the only way the two arms below test the same three rows.
+_R781_ESCAPED = [r.replace("number|string", "number\\|string") for r in _R781_RAW]
+
+
+def _r781_table(rows):
+    return "\n".join([_R781_HEADER, _R781_SEP] + rows) + "\n"
+
+
+def _cells_before_the_escape(line):
+    r"""The PRE-#781 _cells(), kept as an ORACLE for input that carries no `\|`.
+
+    The escape is the ONLY intended behaviour change, so on every line of the generated tables as
+    they stand today -- not one of which contains an escape -- the two must agree exactly. The
+    cases below compare against this rather than against a typed-out expectation, so "everything
+    else about the parser is unchanged" is asserted instead of asserted-about."""
+    s = line.strip()
+    if not s.startswith("|"):
+        return None
+    inner = s[1:-1] if s.endswith("|") else s[1:]
+    return [c.strip() for c in inner.split("|")]
+
+
+NOT_A_ROW = object()
+
+# Lines with no escape in them. Each must parse IDENTICALLY to the pre-#781 parser; the awkward
+# shapes (no closing pipe, an empty final cell, a bare `|`, a stray backslash, the separator row)
+# are here because those are the paths a rewrite of the splitter would plausibly break.
+ESCAPE_FREE_LINES = [
+    _R781_HEADER,
+    _R781_SEP,
+    _R781_RAW[0],
+    "| Ready | `Available` | True | core-provider | healthy | Observe: the CRD serves it |",
+    "| a | b",
+    "| a | |",
+    "|",
+    "| a | C:\\temp | b |",
+    "not a table row at all",
+    "prose with a | pipe in it but no leading pipe",
+]
+
+CELLS_SELF_TESTS = [
+    # (label, line, expected cells -- or NOT_A_ROW when the line is not a table row at all)
+    ("a plain row is unchanged: six cells",
+     "| Ready | `Available` | True | core-provider | healthy | Observe: it is up |",
+     ["Ready", "`Available`", "True", "core-provider", "healthy", "Observe: it is up"]),
+    ("THE #781 ROW UNESCAPED still splits into SEVEN cells -- the fix does NOT quietly accept it",
+     _R781_RAW[0], _cells_before_the_escape(_R781_RAW[0])),
+    ("THE #781 ROW ESCAPED: SIX cells, and the meaning cell keeps a literal number|string",
+     _R781_ESCAPED[0],
+     (lambda o: o[:5] + [o[5] + "|" + o[6]])(_cells_before_the_escape(_R781_RAW[0]))),
+    (r"an escaped pipe at the END of the row is text, not the row's closing pipe",
+     "| a | b\\|", ["a", "b|"]),
+    (r"a row CLOSED after an escaped pipe keeps the pipe and drops the closer",
+     "| a | b\\| |", ["a", "b|"]),
+    (r"two escapes in one cell",
+     "| a | x\\|y\\|z |", ["a", "x|y|z"]),
+    (r"an escape in the FIRST cell",
+     "| number\\|string | b |", ["number|string", "b"]),
+    (r"FALSIFIER: an escape does NOT merge cells an UNESCAPED pipe separated",
+     "| a\\|b | c |", ["a|b", "c"]),
+    (r"a backslash before a NON-pipe is left exactly as written",
+     "| a | C:\\temp | \\* |", ["a", "C:\\temp", "\\*"]),
+    ("a line that is not a table row is still None",
+     "written by says when it is written.", NOT_A_ROW),
+    ("an empty final cell is still preserved", "| a | |", ["a", ""]),
+    ("the separator row still reads as a separator", "|---|---|", ["---", "---"]),
+]
+
+TABLE_SELF_TESTS = [
+    # (label, markdown, expected -- a dict parse_table must return exactly, or a substring the
+    #  refusal's message must contain)
+    ("#781's THREE REAL ROWS, ESCAPED, parse as three reasons with no parent verdict",
+     _r781_table(_R781_ESCAPED),
+     {("NumberOrStringPolicyChecked", "Checked"): (["True"], []),
+      ("NumberOrStringPolicyChecked", "TypeCheckFailed"): (["False"], []),
+      ("NumberOrStringPolicyChecked", "NotChecked"): (["Unknown"], [])}),
+    ("#781's THREE REAL ROWS, UNESCAPED, are STILL REFUSED -- and the message says how to fix it",
+     _r781_table(_R781_RAW), "number\\|string"),
+    ("the refusal NAMES the offending row",
+     _r781_table(_R781_RAW), "NumberOrStringPolicyChecked"),
+    ("a row with FEWER cells than the header is refused too",
+     "\n".join([_R781_HEADER, _R781_SEP, "| Ready | `Available` | True |"]) + "\n",
+     "cells but the header has 6"),
+    ("FALSIFIER: a table whose every row is escape-free still parses, so the arms above are not "
+     "measuring an empty table",
+     "\n".join([_R781_HEADER, _R781_SEP,
+                "| Ready | `Available` | True | core-provider | healthy | up |"]) + "\n",
+     {("Ready", "Available"): (["True"], ["healthy"])}),
+]
+
+
+def _escape_self_test():
+    """The `\\|` arms. Returns the number of failures."""
+    fails = 0
+    for line in ESCAPE_FREE_LINES:
+        got, want = _cells(line), _cells_before_the_escape(line)
+        if got != want:
+            print("FAIL  escape-free line parses differently from the pre-#781 parser: %r\n"
+                  "        now: %r\n        was: %r" % (line[:70], got, want))
+            fails += 1
+    if not fails:
+        print("ok    %-62s %d line(s)" % ("escape-free input is byte-identical to the old parser",
+                                          len(ESCAPE_FREE_LINES)))
+
+    for label, line, want in CELLS_SELF_TESTS:
+        got = _cells(line)
+        ok = (got is None) if want is NOT_A_ROW else (got == want)
+        if ok:
+            print("ok    %-62s %s" % (label[:62],
+                                      "None" if want is NOT_A_ROW else "%d cell(s)" % len(got)))
+        else:
+            print("FAIL  %-62s got %r want %r"
+                  % (label[:62], got, "None" if want is NOT_A_ROW else want))
+            fails += 1
+
+    for label, text, want in TABLE_SELF_TESTS:
+        try:
+            got = parse_table(text)
+        except ValueError as e:
+            if not isinstance(want, str):
+                print("FAIL  %-62s REFUSED, wanted %d row(s): %s" % (label[:62], len(want), e))
+                fails += 1
+            elif want in str(e):
+                print("ok    %-62s refused, message contains %r" % (label[:62], want))
+            else:
+                print("FAIL  %-62s refused but the message lacks %r:\n%s" % (label[:62], want, e))
+                fails += 1
+            continue
+        if isinstance(want, str):
+            # A parser that ACCEPTS a malformed row is worse than one that refuses it: the column
+            # mapping is then wrong and every comparison downstream is against the wrong cells.
+            print("FAIL  %-62s ACCEPTED %d row(s); a cell-count mismatch must be refused"
+                  % (label[:62], len(got)))
+            fails += 1
+            continue
+        actual = {k: (sorted(v["statuses"]), sorted(v["verdicts"])) for k, v in got.items()}
+        if actual != want:
+            print("FAIL  %-62s parsed %r want %r" % (label[:62], actual, want))
+            fails += 1
+        else:
+            print("ok    %-62s %d row(s) exactly" % (label[:62], len(actual)))
+    return fails
+
+
 def self_test():
     fails = 0
     for label, up, vend, want_refused in SELF_TESTS:
@@ -367,12 +586,20 @@ def self_test():
     for label, doc_ns, known_ns, want in NAMESPACE_SELF_TESTS:
         got = len(namespace_problems(doc_ns, known_ns))
         if got != want:
-            failures += 1
+            # `failures` until 2026-12-02, which is not defined anywhere in this file: a namespace
+            # case that FAILED raised NameError instead of counting, so this arm could report a
+            # pass but never a failure. Nothing had failed here yet, which is why it went unseen.
+            fails += 1
             print("FAIL  %-62s want %d refusal(s), got %d" % (label, want, got))
         else:
             print("ok    %-62s %s" % (label, "accepted" if not want else "%d refusal(s)" % want))
 
-    print("check-ready-reasons-current: %s" % ("OK -- %d cases" % (len(SELF_TESTS) + 1 + len(NAMESPACE_SELF_TESTS))
+    print()
+    fails += _escape_self_test()
+
+    cases = (len(SELF_TESTS) + 1 + len(NAMESPACE_SELF_TESTS) + 1 + len(CELLS_SELF_TESTS)
+             + len(TABLE_SELF_TESTS))
+    print("check-ready-reasons-current: %s" % ("OK -- %d cases" % cases
                                                if not fails else "%d FAILURE(S)" % fails))
     return 1 if fails else 0
 
