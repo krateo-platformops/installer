@@ -160,7 +160,41 @@ CD_FAILED_REASONS = ("Unavailable", "RemoteChartUnreachable", "SchemaDefaultCont
                      # dropped by the instrument watching for it is strictly worse than not having
                      # the signal, because the roll would read as clean. Found because
                      # aruba-provider-kog asked an unrelated question about a pin I do not carry.
-                     "CreateRefusedPersistently")
+                     "CreateRefusedPersistently",
+                     # core-provider#785, fixing their #779, MERGED 2026-12-02 at 4d5adf07 and
+                     # vendored the same day from their pre-merge head 835e93d, whose row was
+                     # verified byte-identical to the merged one. It ships in the core-provider tag
+                     # AFTER 2.13.157, which carries 63 table rows and none of this reason -- so
+                     # this branch is UNEXERCISED on any cluster until that tag rolls, and a clean
+                     # run proves nothing about it.
+                     # Ready=False, parent verdict failed, so it belongs in this
+                     # tuple -- and the classification point below excludes it ONLY when the
+                     # definition also carries a deletionTimestamp. The reason ALONE is a genuine
+                     # failure and stays loud; see CD_EXPECTED_WHILE_DELETING just below.
+                     "TeardownAwaitingDecision")
+
+# REASONS WHOSE `failed` VERDICT IS EXPECTED WHILE THE DEFINITION IS BEING DELETED, AND ONLY THEN.
+# Every reason here is ALSO in CD_FAILED_REASONS above: this set does not reclassify anything, it
+# narrows WHEN the failed classification is excluded from the rollup.
+#
+# THE EXCLUSION IS KEYED ON TWO FIELDS AND NEVER ON THE REASON ALONE. core-provider#785's
+# TeardownAwaitingDecision is written by Observe only on a definition carrying
+# metadata.deletionTimestamp, whose remote target cannot be reached, identified, or its credentials
+# read -- so the teardown deletes NOTHING and holds the finalizer with the cause in the message. It
+# is terminal until a human acts: it clears by itself only if the target becomes reachable, and
+# otherwise only when the definition is annotated core.krateo.io/abandon-remote-seed with a
+# non-empty reason. A definition sitting there during a teardown is an EXPECTED terminal state, not
+# a roll regression, and reporting it would make the failed list long on a roll that is doing
+# exactly what was asked -- the same argument that keeps Creating out of the failed bucket.
+#
+# AND THE OTHER DIRECTION IS WHY THE deletionTimestamp TEST IS NOT OPTIONAL. The same reason on an
+# object with NO deletionTimestamp is a genuine failure and MUST still be reported. core-provider's
+# row says Observe only sets it while deleting, so that combination should be impossible -- which is
+# precisely why it has to stay loud: an instrument that assumes a writer honours its own stated
+# precondition cannot report the writer violating it, and a reason-only exclusion would swallow
+# that case silently. The falsifiers in cdr_unit assert both directions, plus that a
+# deletionTimestamp does not excuse a DIFFERENT failed reason.
+CD_EXPECTED_WHILE_DELETING = ("TeardownAwaitingDecision",)
 
 # compositionDefinition.converging, mirrored for the same dependency-free reason.
 CD_CONVERGING_REASONS = ("Creating", "Deleting")
@@ -828,6 +862,17 @@ def capture(ctx, secrets=()):
             # 057 as a finding on its first run.
             "generation": m.get("generation"),
             "observedGeneration": st.get("observedGeneration"),
+            # metadata.deletionTimestamp, core-provider#785. THE SECOND FIELD THE
+            # TeardownAwaitingDecision EXCLUSION KEYS ON -- that reason is an expected terminal
+            # state only on a definition being deleted, and without this field the classifier
+            # cannot tell that case from the same reason on a live definition, which is a genuine
+            # failure. Captured as-is INCLUDING None, which means NOT BEING DELETED: the one
+            # reading that must never be inferred from the reason itself.
+            #
+            # IT IS ALSO THE FIELD THAT MAKES A TEARDOWN VISIBLE AT ALL. A definition whose
+            # deletion is held by a finalizer is alive in every other row this tool captures, so
+            # before this key a pre/post pair could not distinguish one from a healthy definition.
+            "deletionTimestamp": m.get("deletionTimestamp"),
         }
 
     # Secrets: metadata only. Never a value, and the data KEY NAMES only so a key appearing or
@@ -1410,13 +1455,25 @@ def diff(pre, post, expect_delta=None, matching=None):
     #                what keeps the old concern (no deadline) without the new noise.
     #   unclassified neither Available nor either of the above -> a problem, because an unknown
     #                reason is where this file having drifted from core-provider's table shows up
-    cd_failed, cd_conv_late, cd_other = {}, {}, {}
+    cd_failed, cd_conv_late, cd_other, cd_teardown = {}, {}, {}, {}
     for k, v in pod.items():
         ready = str(v.get("Ready", ""))
         if ready == "True/Available":
             continue
         reason = ready.split("/", 1)[-1]
         if reason in CD_FAILED_REASONS:
+            # THE ONE EXCLUSION, AND IT REQUIRES BOTH FIELDS -- see CD_EXPECTED_WHILE_DELETING.
+            # A definition being DELETED whose remote target cannot be reached is the expected
+            # terminal state of a teardown, so it is counted apart and quiet (the same shape as
+            # crds.relabelledOnly) rather than reported as a roll regression. The same reason with
+            # NO deletionTimestamp falls through to cd_failed and stays loud: this narrows WHEN the
+            # exclusion applies, never WHETHER the reason is a failure. The test is nested inside
+            # the failed branch deliberately -- if the reason were ever dropped from
+            # CD_FAILED_REASONS it would land in the UNCLASSIFIED bucket and be loud, which is the
+            # safe direction for a classifier to fail in.
+            if reason in CD_EXPECTED_WHILE_DELETING and v.get("deletionTimestamp"):
+                cd_teardown[k] = v.get("Ready")
+                continue
             cd_failed[k] = v.get("Ready")
         elif reason in CD_CONVERGING_REASONS:
             age = _age_seconds(v.get("readyAt"))
@@ -1426,6 +1483,13 @@ def diff(pre, post, expect_delta=None, matching=None):
                 cd_conv_late[k] = "%s for %.0fs" % (v.get("Ready"), age)
         else:
             cd_other[k] = v.get("Ready")
+    # COUNTED APART AND QUIET, and WRITTEN ALWAYS -- including empty, which is the denominator rule
+    # this file keeps applying: "nothing was excluded" and "this tool does not exclude" are
+    # different claims, and an ABSENT key here means a snapshot taken before #785 was vendored
+    # rather than a teardown-free cluster. The rows name the definitions, not just a count, because
+    # a definition whose finalizer is held pending a human decision is something an operator wants
+    # to read AFTER the roll even though it is not attributable to the roll.
+    out["definitions"]["failedExpectedWhileDeleting"] = cd_teardown
     # MigratedValuesValid, reported SEPARATELY from the Ready classification because it is a
     # different condition type and core-provider confirmed it never touches Ready. A definition can
     # be Ready=True/Available and still hold instances the served version refuses.
@@ -1458,8 +1522,9 @@ def diff(pre, post, expect_delta=None, matching=None):
         out["problems"].append(
             "COMPOSITIONDEFINITIONS FAILED: %d of %d -- %s. These reasons are classified `failed`"
             " in ready-reasons.yaml's compositionDefinition namespace, so this is NOT a settling"
-            " roll and waiting will not clear it."
-            % (len(cd_failed), len(pod), json.dumps(cd_failed, sort_keys=True)))
+            " roll and waiting will not clear it. The %d definition(s) held in a TEARDOWN awaiting"
+            " a human decision are NOT counted here -- see definitions.failedExpectedWhileDeleting."
+            % (len(cd_failed), len(pod), json.dumps(cd_failed, sort_keys=True), len(cd_teardown)))
     if cd_conv_late:
         out["problems"].append(
             "COMPOSITIONDEFINITIONS CONVERGING PAST %ds: %d of %d -- %s. Creating/Deleting is"
@@ -2266,15 +2331,30 @@ def _self_test():
     # in CD_FAILED_REASONS produces "COMPOSITIONDEFINITIONS FAILED"; an unknown one produces the
     # unclassified bucket instead. The last case is the falsifier -- an invented reason MUST NOT be
     # classified as failed, or the check would pass for any string at all.
-    def _cd_snap(reason):
-        return {"compositions": {}, "definitions": {"krateo-system/x": {
-            "Ready": "False/%s" % reason, "readyAt": "2026-11-22T10:00:00Z"}},
-            "releases": {}, "secrets": {}}
+    def _cd_snap(reason, deleting=None):
+        row = {"Ready": "False/%s" % reason, "readyAt": "2026-11-22T10:00:00Z"}
+        # ABSENT, not None, when the definition is not being deleted: that is what a real capture
+        # of a live definition carries, so the fixture must not hand the classifier a key the
+        # cluster would not.
+        if deleting:
+            row["deletionTimestamp"] = deleting
+        return {"compositions": {}, "definitions": {"krateo-system/x": row},
+                "releases": {}, "secrets": {}}
 
-    def _cd_problem_kind(reason):
-        probs = " ".join(_diff(_cd_snap(reason), _cd_snap(reason)).get("problems", []))
+    # THE EXCLUDED CASE IS ASSERTED ON THE OUTPUT ROW, NOT ON SILENCE. "no problem was raised" is
+    # satisfied by a classifier that dropped the definition on the floor, by one that never looked,
+    # and by the exclusion working -- three outcomes behind one reading. So the teardown verdict
+    # requires the row to NAME the definition in definitions.failedExpectedWhileDeleting AND the
+    # problem list to be empty, and `failed` is tested FIRST so a definition reported both ways
+    # can never read as excluded.
+    def _cd_problem_kind(reason, deleting=None):
+        d = _diff(_cd_snap(reason, deleting), _cd_snap(reason, deleting))
+        probs = " ".join(d.get("problems", []))
+        excl = (d.get("definitions") or {}).get("failedExpectedWhileDeleting") or {}
         if "COMPOSITIONDEFINITIONS FAILED" in probs:
             return "failed"
+        if "krateo-system/x" in excl and not probs:
+            return "teardown-excluded"
         if "COMPOSITIONDEFINITIONS" in probs and "classif" in probs.lower():
             return "unclassified"
         return "other:%s" % (probs[:40] or "<none>")
@@ -2286,10 +2366,25 @@ def _self_test():
          "CreateWithheldByPolicy", "failed"),
         ("FALSIFIER: an INVENTED reason must NOT be classified failed",
          "NotARealReasonAtAll", "unclassified"),
+        # core-provider#785. The two arms of the exclusion, plus the arm that keeps it from
+        # degenerating into a deletionTimestamp-only excuse.
+        ("core-provider#785: TeardownAwaitingDecision WITH a deletionTimestamp is EXCLUDED and\n"
+         "          named in definitions.failedExpectedWhileDeleting -- the expected terminal\n"
+         "          state of a teardown, not a roll regression",
+         ("TeardownAwaitingDecision", "2026-12-02T09:00:00Z"), "teardown-excluded"),
+        ("THE OTHER DIRECTION: the SAME reason with NO deletionTimestamp is STILL REPORTED as\n"
+         "          FAILED -- core-provider only writes it while deleting, so this combination\n"
+         "          should be impossible, which is exactly why it must stay loud",
+         ("TeardownAwaitingDecision", None), "failed"),
+        ("FALSIFIER: a deletionTimestamp does NOT excuse a DIFFERENT failed reason -- Unavailable\n"
+         "          while deleting stays FAILED, so the exclusion is keyed on the reason too and\n"
+         "          not on deletion alone",
+         ("Unavailable", "2026-12-02T09:00:00Z"), "failed"),
     ]
     bad_cdr = 0
     for label, reason, want in cdr_unit:
-        got = _cd_problem_kind(reason)
+        reason, deleting = reason if isinstance(reason, tuple) else (reason, None)
+        got = _cd_problem_kind(reason, deleting)
         ok = got == want
         bad_cdr += 0 if ok else 1
         print("  %-4s cd-reason: %s" % ("ok" if ok else "FAIL", label))
@@ -2849,6 +2944,17 @@ def _self_test():
                  if DEFINITION_DIFF_EXCLUDED else _excl_probe()),
         ("FALSIFIER: an IDENTICAL pair reports nothing, so the above are not vacuous",
          lambda: _defs_diff(dict(_BASE), dict(_BASE)) == {}),
+        # core-provider#785's DENOMINATOR, the same rule as crds.examined: the key is written on
+        # every diff, so a reader can tell "nothing was excluded" from "this tool does not
+        # exclude". Without this case an author could make the row conditional on being non-empty
+        # and every other case here would stay green.
+        ("core-provider#785: definitions.failedExpectedWhileDeleting is written EVEN WHEN EMPTY,\n"
+         "          so an ABSENT key means a pre-#785 snapshot, never a teardown-free cluster",
+         lambda: "failedExpectedWhileDeleting" in (_diff(
+             {"definitions": {"x/y": dict(_BASE)}, "compositions": {}, "releases": {},
+              "secrets": {}},
+             {"definitions": {"x/y": dict(_BASE)}, "compositions": {}, "releases": {},
+              "secrets": {}}).get("definitions") or {})),
     ]
     # co_unit, 2026-11-24. THE COMPOSITIONS UNCLASSIFIED BUCKET. Until today the compositions
     # classifier was a bare membership filter over FAILED_REASONS with no else, so a reason nobody
