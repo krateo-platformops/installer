@@ -1,0 +1,41 @@
+name: check-feature-symmetry
+
+# A feature flag must be SYMMETRIC: turning it OFF has to undo what turning it ON wrote.
+#
+# compositions.yaml forcePaths leaves onto component CRs when a feature is on. The CRs are applied
+# through a 3-way JSON merge patch, where a key the render merely OMITS is deleted only if the
+# previous manifest carried it -- so "Off => never written" leaves the value in place indefinitely.
+# Measured on krateo-057: IncidentAgent still carried repoSearch.graph.enabled=true with
+# features.repoGraph false. The fix is inst.forceOrClear (OFF writes an explicit null); this gate
+# refuses any feature-guarded inst.forcePath that lacks that arm, so a future feature cannot ship
+# one-way by accident.
+#
+# This workflow runs the detector's OWN self-test first, in the same job. A scan that passes
+# because the detector stopped detecting is the failure mode this gate would otherwise have.
+
+on:
+  pull_request:
+      # NO `branches:` filter, deliberately. A `branches: [main]` here means the gate does not run
+      # on a STACKED pull request, which then shows "all checks passed" with every gate skipped.
+      # Measured on the #623->#624->#625 stack: 25 checks vs 2.
+    # NO `paths:` filter, deliberately: a path-filtered workflow never STARTS on a PR that misses
+    # its paths, so a required context would wait forever on "Expected".
+  push:
+    branches: [main]
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  feature-symmetry:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: Install PyYAML
+        run: pip install --quiet pyyaml
+      - name: Prove the detector still detects
+        run: python3 .github/scripts/check-feature-symmetry.py --self-test
+      - name: Refuse a feature-guarded write that has no explicit-null OFF arm
+        run: python3 .github/scripts/check-feature-symmetry.py
