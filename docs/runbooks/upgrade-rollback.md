@@ -69,6 +69,30 @@ deps are Ready, so an under-capacity upgrade degrades to *slow*, not *broken*.
   `Synced`, which can be before every workload is `Ready` (a component may still be
   scheduling). That is the composition-status aggregation gap tracked in `core-provider#72`,
   not an installer bug — but do not read `deployed` as "every pod is up".
+- **core-provider 2.13.159: pin it only on a cluster already running ≥ 2.13.157.** This is
+  one hazard fenced from both sides (the backward half is under
+  [Rollback caveats](#rollback-caveats)). After 2.13.159 runs, live objects carry **only**
+  the new finalizer name: provider-runtime v1.28 swaps `finalizer.managedresource.krateo.io`
+  for `managedresource.krateo.io/finalizer` on a live object's first pass, treats either
+  name as present, and removes both on delete. A pre-v1.27.0 build **cannot remove the new
+  name**, so a delete of such an object hangs in `Terminating` with no event and no error.
+  The rule is *not* there because the migration would fail — v1.28 handles both names
+  regardless. It is there so that the cluster's known-good **rollback target** is already a
+  build that can remove the new name.
+  - **A cluster below 2.13.157 goes through an intermediate step.** 2.13.156 pins
+    provider-runtime v1.25.0; 2.13.157 **and** 2.13.158 both pin v1.27.0
+    (core-provider #782). So: (1) roll to 2.13.157 or 2.13.158 — either is a valid
+    intermediate; (2) let it **fully** roll out — one ReplicaSet, every pod on the new
+    image; (3) only then pin 2.13.159.
+  - **Why "fully", not just "roll".** During a roll a pre-v1.27 pod and a v1.28 pod run
+    together and write against each other, one write per pass, until one of them is gone.
+    That presents as flapping on the objects' finalizers; it is expected for the length of
+    the roll and is not a fault. Skipping step 2 makes it the steady state of a
+    half-finished roll.
+  - *Provenance:* the v1.28 behaviour is from a source reading by the core-provider team
+    (`reconciler.go:563`, `resource/api.go:186-194` in provider-runtime); the go.mod
+    provider-runtime version per core-provider tag, and the #782 bump, are also theirs. This
+    repo has not independently re-measured them — re-check against the tags if it matters.
 
 ### The pre-roll gate
 
@@ -230,6 +254,18 @@ blocked (e.g. the previous chart is unpublished).
   child (vcluster) is not rolled back by any of the above; its lifecycle is the trial
   layer's concern, and its control-plane PVC is deleted on child-delete (fixed in
   `selfservice-krateo` 0.2.27), so a deleted child does not resurrect stale state.
+- **Never roll core-provider below 2.13.157 on a cluster where 2.13.159 has ever run.** The
+  other half of the hazard described under [Preconditions](#preconditions): live objects
+  there carry only the new finalizer name, and a pre-v1.27.0 build cannot remove it. On 057
+  that is **80+ CompositionDefinitions** carrying a finalizer nothing can clear. The
+  installer's own teardown hook waits for zero CDs (`chart/templates/bootstrap-teardown.yaml`
+  lines 70-77), so it would spin its full timeout and then remove the only controller that
+  could have cleared them.
+  **The failure is silent.** The object sits in `Terminating` with no event and no error, so
+  it reads as a slow delete — not as a wedge — and is easy to wait on for the wrong reason.
+  For recovery, follow core-provider's provider-runtime `docs/log.md` under **v1.28.0**
+  (read the object's finalizers, then merge-patch back only the non-runtime ones). That file
+  is the authority and the procedure is deliberately not copied here.
 
 ## Verify (either direction)
 
