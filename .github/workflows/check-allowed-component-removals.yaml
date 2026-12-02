@@ -1,0 +1,38 @@
+name: check-allowed-component-removals
+
+# The appended-entry guard (chart/templates/appended-entry-guard.yaml) refuses a render that would drop
+# an APPENDED component entry live on the cluster, which prunes its CompositionDefinition and destroys
+# its instances. chart/files/allowed-component-removals.yaml is its deliberate opt-out. This gate
+# validates that file, reports stale entries, and runs the cases that need a different chart file
+# (the allow-list case and every malformed-file case) through helm-unittest, because `helm template`
+# DISABLES lookup and cannot exercise the guard at all.
+on:
+  pull_request:
+    # NO `branches:` or `paths:` filter, deliberately: a filtered workflow never starts on a PR that
+    # misses it, and a required context would wait forever on "Expected".
+  push:
+    branches: [main]
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  allowed-component-removals:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+      - name: Install PyYAML
+        run: pip install --quiet pyyaml
+      - name: Set up Helm
+        uses: azure/setup-helm@dda3372f752e03dde6b3237bc9431cdc2f7a02a2 # v5.0.0
+        with:
+          version: v3.19.0
+      - name: Install helm-unittest
+        uses: ./.github/actions/install-helm-unittest
+      - name: Validate the allow file and run the guard cases
+        run: python3 .github/scripts/check-allowed-component-removals.py
