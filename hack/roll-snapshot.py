@@ -161,8 +161,13 @@ CD_FAILED_REASONS = ("Unavailable", "RemoteChartUnreachable", "SchemaDefaultCont
                      # the signal, because the roll would read as clean. Found because
                      # aruba-provider-kog asked an unrelated question about a pin I do not carry.
                      "CreateRefusedPersistently",
-                     # core-provider#785, fixing their #779, vendored 2026-12-02 from their pushed
-                     # head 835e93d. Ready=False, parent verdict failed, so it belongs in this
+                     # core-provider#785, fixing their #779, MERGED 2026-12-02 at 4d5adf07 and
+                     # vendored the same day from their pre-merge head 835e93d, whose row was
+                     # verified byte-identical to the merged one. It ships in the core-provider tag
+                     # AFTER 2.13.157, which carries 63 table rows and none of this reason -- so
+                     # this branch is UNEXERCISED on any cluster until that tag rolls, and a clean
+                     # run proves nothing about it.
+                     # Ready=False, parent verdict failed, so it belongs in this
                      # tuple -- and the classification point below excludes it ONLY when the
                      # definition also carries a deletionTimestamp. The reason ALONE is a genuine
                      # failure and stays loud; see CD_EXPECTED_WHILE_DELETING just below.
