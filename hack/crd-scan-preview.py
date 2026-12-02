@@ -507,7 +507,12 @@ def self_test():
 
     # 9. findings(): every PATTERN fires on its own sample; benign text fires none
     SAMPLES = {"pem_private_key": "-----BEGIN RSA PRIVATE KEY-----", "gcp_sa_json": '"private_key_id": "x"',
-               "jwt": "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3.SflKxwRJSMeKKF2QT4fw",
+               # Built by join, like the ghp_/AKIA samples below, so NO jwt-shaped literal
+               # appears in this source: the repo's own gitleaks scan flags one (rule `jwt`)
+               # and allowlisting the path would blind that scanner to a REAL token added here
+               # later. The runtime value is identical, so the PATTERNS["jwt"] arm still fires.
+               "jwt": ".".join(["eyJhbGciOiJIUzI1NiJ9", "eyJzdWIiOiIxMjM0NTY3",
+                                "SflKxwRJSMeKKF2QT4fw"]),
                "github_token": "ghp_" + "a" * 24, "aws_key": "AKIA" + "A" * 16,
                "basic_auth_url": "https://user:pass@host/x", "bearer": "Bearer " + "a" * 24}
     ok("9 the sample table covers EXACTLY the PATTERNS keys (a new pattern forces a new sample)",
