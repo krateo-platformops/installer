@@ -621,6 +621,108 @@ TESTS_DIR_NEG = ["cat tests/fixtures/data.json", "cp -r tests/ /tmp/", "ls tests
                  "grep -r foo tests/x.py"]
 
 
+# ---------------------------------------------------------------------------------------------
+# NON_CORRECTNESS_CHECKS: `release-notes / notes` must stop vetoing, and NOTHING else may stop.
+# The two cases that carry the risk are "release-notes AND release-oci" and "release-notes AND
+# lint": excluding one job must not drop the others from the failure set. Each drives the real
+# ci_at() with a stubbed `sh`, and the `push` event is what the real failing run carried.
+# ---------------------------------------------------------------------------------------------
+RN = "release-notes / notes"
+
+
+def _release_notes_fixtures():
+    failures, n = [], 0
+
+    def check(label, ok, got=""):
+        nonlocal n
+        n += 1
+        print(f"  {'ok  ' if ok else 'FAIL'} {label}" + ("" if ok else f" -> {got}"))
+        if not ok:
+            failures.append(label)
+
+    def verdict(runs, events, sha="a" * 40):
+        restore = _stub_ci(runs, events)
+        try:
+            return pc.ci_at("o/r", sha)
+        finally:
+            restore()
+
+    test_ok = _run("test", "success", 1)
+    lint_ok = _run("lint", "success", 2)
+    notes_bad = _run(RN, "failure", 3)
+    ev = {"1": "push", "2": "push", "3": "push", "4": "push", "5": "push"}
+
+    v, d = verdict([test_ok, lint_ok, notes_bad], ev)
+    check("ONLY release-notes failed -> green (the new behaviour)", v == "green", (v, d))
+    check("  ... and the ignored failure is PRINTED, not silent", RN in d and "IGNORED" in d, d)
+
+    v, d = verdict([test_ok, lint_ok, _run("release-oci", "failure", 4), notes_bad], ev)
+    check("release-notes AND release-oci failed -> STAYS red", v == "red" and "release-oci" in d, (v, d))
+    check("  ... release-oci is named as the failure", "release-oci" in d, d)
+
+    v, d = verdict([test_ok, _run("lint", "failure", 2), notes_bad], ev)
+    check("release-notes AND lint failed -> STAYS red", v == "red" and "lint" in d, (v, d))
+
+    v, d = verdict([test_ok, lint_ok, _run("release-oci", "failure", 4)], ev)
+    check("release-oci alone failed -> red (unchanged)", v == "red", (v, d))
+
+    v, d = verdict([test_ok, lint_ok, _run("release-tag", "failure", 4), notes_bad], ev)
+    check("release-notes AND release-tag failed -> STAYS red (release-tag is not excluded)",
+          v == "red", (v, d))
+
+    v, d = verdict([test_ok, lint_ok, _run("release-notes / other", "failure", 4)], ev)
+    check("a DIFFERENT job under the release-notes workflow is NOT excluded (exact name, no prefix)",
+          v == "red", (v, d))
+
+    v, d = verdict([test_ok, lint_ok, _run("release-notes", "failure", 4)], ev)
+    check("the bare name `release-notes` is NOT excluded (exact name)", v == "red", (v, d))
+
+    v, d = verdict([test_ok, lint_ok], ev)
+    check("no failures -> green (unchanged), nothing reported ignored",
+          v == "green" and "IGNORED" not in d, (v, d))
+
+    # An UNREADABLE events map ({}) must not turn a red commit green; the exclusion sits before it.
+    v, d = verdict([test_ok, _run("lint", "failure", 2), notes_bad], {})
+    check("release-notes AND lint failed, run events UNREADABLE -> STAYS red", v == "red", (v, d))
+    v, d = verdict([test_ok, lint_ok, notes_bad], {})
+    check("ONLY release-notes failed, run events unreadable -> green (events are only read for failures)",
+          v == "green", (v, d))
+
+    # The exclusion removes a veto, it does not supply evidence: later verdicts still apply.
+    v, d = verdict([lint_ok, notes_bad], ev)
+    check("ONLY release-notes failed but NOTHING tests the code -> not green (still notested-class)",
+          v != "green" and v != "red", (v, d))
+    pend = dict(_run("lint", "success", 2), s="in_progress", c=None)
+    v, d = verdict([test_ok, pend, notes_bad], ev)
+    check("ONLY release-notes failed and another job still running -> running", v == "running", (v, d))
+
+    # UNREADABLE: never silently green. Both stubs predate any exclusion logic.
+    real = pc.sh
+    try:
+        pc.sh = lambda *a, check=False: ("", 1, "HTTP 403")
+        v, d = pc.ci_at("o/r", "b" * 40)
+        check("check-runs UNREADABLE (403) -> norun, with the reason", v == "norun" and "403" in d, (v, d))
+        pc.sh = lambda *a, check=False: ("[]", 0, "")
+        v, d = pc.ci_at("o/r", "c" * 40)
+        check("NO check-run at all -> norun", v == "norun", (v, d))
+        pc.sh = lambda *a, check=False: ("not json", 0, "")
+        v, d = pc.ci_at("o/r", "d" * 40)
+        check("check-runs UNPARSEABLE -> norun", v == "norun", (v, d))
+    finally:
+        pc.sh = real
+
+    # The release-notes failure ALONE must not manufacture a pass out of a repo with only that.
+    v, d = verdict([notes_bad], ev)
+    check("a commit whose ONLY check-run is the failed release-notes -> not green", v != "green", (v, d))
+
+    # The waiver mechanism must be untouched: a dispatch-red release-notes is still excluded
+    # (it is not a failure at all) and a dispatch failure of another job is still dispatch-red.
+    v, d = verdict([test_ok, _run("x", "failure", 6)], dict(ev, **{"6": "workflow_dispatch"}))
+    check("a dispatch failure of another job is still dispatch-red (waiver path untouched)",
+          v == "dispatch-red", (v, d))
+    return failures, n
+
+
 def _tests_dir_fixtures():
     failures, n = [], 0
 
@@ -731,11 +833,14 @@ def main():
     print()
     mx_failures, mx_n = _matrix_fixtures()
     failures.extend(mx_failures)
+    print()
+    rn_failures, rn_n = _release_notes_fixtures()
+    failures.extend(rn_failures)
     if failures:
         print(f"::error::{len(failures)} fixture(s) failed: {', '.join(failures)}")
         return 1
     print(f"check-pin-ci-fixtures: OK — {len(CASES)} Makefile cases + {prov_n} provenance "
-          f"cases + {mc_n} multi-chart-tag cases + {base_n} base-readability cases + {w_n} waiver cases + {td_n} tests-dir recognition cases + {mx_n} matrix-label cases, both directions, "
+          f"cases + {mc_n} multi-chart-tag cases + {base_n} base-readability cases + {w_n} waiver cases + {td_n} tests-dir recognition cases + {mx_n} matrix-label cases + {rn_n} release-notes-exclusion cases, both directions, "
           f"no network")
     return 0
 
