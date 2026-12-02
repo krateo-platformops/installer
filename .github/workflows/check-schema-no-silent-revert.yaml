@@ -1,0 +1,48 @@
+name: check-schema-no-silent-revert
+# Refuses a PR whose chart/values.schema.json LACKS a path the merge target has.
+#
+# A branch cut from a stale main carries the old schema and reverts every addition made since.
+# Measured 2026-12-02: 401 lines removed, 0 added, and every other gate green. It compares against
+# the MERGE TARGET, not a three-dot diff: `git diff origin/main...HEAD` shows only what the branch
+# added and says nothing about what main moved on to.
+#
+# Trigger is deliberate: ANY pull request, because the defect arrives on branches that never meant
+# to touch the schema (a pin branch), so a paths: filter on the schema would never fire on it.
+# The check is a single `git show` and a JSON walk, so running it everywhere is cheap.
+on:
+  pull_request:
+  workflow_dispatch: {}
+permissions:
+  contents: read
+jobs:
+  self-test:
+    name: schema-no-silent-revert self-test (offline)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5 — was v4 (Node 20, deprecated)
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+      - name: Install PyYAML
+        run: pip install --quiet pyyaml
+      - name: Exercise the gate, falsifiers included
+        run: python3 -I .github/scripts/check-schema-no-silent-revert.py --self-test
+
+  schema-no-silent-revert:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5 — was v4 (Node 20, deprecated)
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+      - name: Install PyYAML
+        run: pip install --quiet pyyaml
+      - name: Fetch the base branch
+        run: git fetch --no-tags origin "${{ github.base_ref }}:refs/remotes/origin/${{ github.base_ref }}"
+      - name: Refuse undeclared schema removals
+        env:
+          BASE_REF: origin/${{ github.base_ref }}
+        run: python3 -I .github/scripts/check-schema-no-silent-revert.py
