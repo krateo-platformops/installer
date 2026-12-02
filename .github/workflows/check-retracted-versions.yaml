@@ -50,6 +50,25 @@ jobs:
         # proves that scope is real, and it asserts both files yield members before asserting
         # anything about them.
         run: python3 .github/scripts/check-retracted-versions.py --self-test
+      # The forward arm reads each chart's `org.opencontainers.image.source` annotation to learn who
+      # publishes it, which means PULLING the chart -- and krateo-agentiko, krateo-blueprints and
+      # krateo-platformops/krateo-saas are private to an unauthenticated runner. Copied from
+      # check-chart-requires-floors.yaml, which solved the same problem. FAILS, never skips, when the
+      # secret is absent: a gate that quietly stops reading reports coverage it did not have. The
+      # self-test above is offline and runs first, so it does not depend on any of this.
+      - name: Set up helm
+        uses: azure/setup-helm@dda3372f752e03dde6b3237bc9431cdc2f7a02a2 # v5.0.0
+        with:
+          version: v3.19.0
+      - name: Registry login
+        run: |
+          if [ -z "${{ secrets.PACKAGES_TOKEN }}" ]; then
+            echo "::error::PACKAGES_TOKEN is not set or not visible to this repository. The forward"
+            echo "::error::arm pulls each chart to read its publisher; private packages answer 401 to"
+            echo "::error::an unauthenticated runner. Failing rather than skipping."
+            exit 1
+          fi
+          echo "${{ secrets.PACKAGES_TOKEN }}" | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
       - name: Assert no pin or Chart.yaml dependency points at a version its PUBLISHER retracted
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
