@@ -1,0 +1,48 @@
+# componentValues leaves that MUST hold the same value, because two charts each build the SAME
+# external object from their OWN copy of the setting and nothing reconciles them.
+#
+# This is the value-level sibling of pin-version-lines.yaml. That file declares pins that must
+# carry one VERSION; this one declares leaves that must carry one STRING. Each entry is a CLAIM
+# THAT GETS CHECKED by check-componentvalues-couplings.py, not a note: a coupling that is not
+# enforced rots into documentation.
+#
+# RULE, per values file and per coupling (a file is checked only if it carries componentValues):
+#   every leaf unset                 -> OK. Each chart falls back to its own default, and those
+#                                       defaults agree.
+#   every leaf set, all equal        -> OK.
+#   every leaf set, values differ    -> REFUSED.
+#   some leaves set, others unset    -> REFUSED. The unset side silently takes ITS chart's default,
+#                                       which is not the value the operator typed on the other side.
+# A leaf with no value in the file but a `default` in chart/values.schema.json takes that default.
+#
+# A leaf is read exactly as written (no trimming or case folding): the charts build a Kubernetes
+# object path from it, so "Foo" and "foo" are different namespaces.
+#
+# LIMIT: each file is judged alone. Files that are layered at install time (an example values file
+# over chart/values.yaml) are not merged here; a layered file that sets only one side is refused,
+# which is the safe direction.
+
+couplings:
+  - name: dashboard-layout-namespace
+    leaves:
+      - portal.layout.namespace
+      - dashboard-page.layout.namespace
+    reason: >-
+      portal (templates/_user-locale.tpl:17) and dashboard-page (templates/_layout.tpl:46) both
+      GET /api/v1/namespaces/<their own layout.namespace>/configmaps/dashboard-<h> to read a
+      person's saved layout, and dashboard-page's dashboard.layoutRef PATCHes the same path to
+      save it. When the two disagree the read answers 403 or 404, and BOTH templates carry the
+      byte-identical line `all($errs[]; type == "object" and (.code == 403 or .code == 404)) then
+      "disabled"`, so the broken state is indistinguishable from the legitimate "no provisioner
+      yet" state: the UI shows "Customize disabled" and a save PATCHes a ConfigMap the person
+      holds no Role on, which fails without any signal. Nothing observable separates the
+      misconfiguration from a supported configuration, which is why this is a gate and not prose.
+      Both leaves unset is legal: both charts default to krateo-user-layouts.
+
+# Files read for componentValues. Glob patterns, relative to the repository root. A pattern that
+# matches no file is a refusal (a renamed directory must not make the gate vacuous).
+sources:
+  - chart/values.yaml
+  - chart/values-agent-only.yaml
+  - clusters/*/*.yaml
+  - examples/*/*.yaml
