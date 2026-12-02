@@ -213,6 +213,27 @@ def main() -> int:
         doc = next(d for d in yaml.safe_load_all(p.stdout) if isinstance(d, dict) and d.get("kind") == "ConfigMap")
         data = doc.get("data") or {}
 
+        # DISCRIMINATION ARM, BEFORE any per-case line is printed. 14 of the CASES expect "" (BLOCK),
+        # so a helper that returns "" for every input satisfies 14 of them; a degenerate run must not
+        # get to print reassuring lines first. The denominator is asserted too: a render that dropped
+        # cases would otherwise be a smaller, still-green table.
+        rendered = [k for k in data if k.startswith("case")]
+        if len(rendered) != len(CASES):
+            print(f"::error::ready-gate: rendered {len(rendered)} case outputs for {len(CASES)} cases; "
+                  "the probe dropped some, so nothing below can be trusted")
+            return 1
+        outcomes = {data.get(f"case{i}") for i in range(len(CASES))}
+        wants = {w for _, _, w in CASES}
+        if wants != {"", "true"}:
+            print(f"::error::ready-gate: the case table is one-sided (wants {sorted(wants)}); it cannot "
+                  "tell a working helper from a constant one")
+            return 1
+        if outcomes != {"", "true"}:
+            print(f"::error::ready-gate: inst.readyFromConditions returned only {sorted(map(repr, outcomes))} "
+                  f"across {len(CASES)} inputs. A helper that cannot tell the cases apart passes a "
+                  "one-sided table while deciding nothing.")
+            return 1
+
         failures = []
         for i, (name, _conds, want) in enumerate(CASES):
             got = data.get(f"case{i}")

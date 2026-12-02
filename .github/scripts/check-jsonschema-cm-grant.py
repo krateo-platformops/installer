@@ -134,12 +134,21 @@ def main():
                                              [("v0-2-61", True)])]}, f)
             r = subprocess.run(["helm", "template", "probe", p, "-f", vf],
                                capture_output=True, text=True)
-        got = []
-        for d in yaml.safe_load_all(r.stdout):
-            if isinstance(d, dict) and d.get("kind") == "ConfigMap":
-                got = [x for x in ((d.get("data") or {}).get("names") or "").split() if x]
-        check(got != ["selfservicekrateoes-0.2.61-jsonschema-configmap"],
-              "NEGATIVE CONTROL: the dotted-version name must NOT be produced (got %s)" % got)
+        # A control that never ran must not read as a pass: an EMPTY `got` from a dead helm satisfies
+        # `got != [...]`, so assert the render succeeded AND produced a ConfigMap before interpreting it.
+        got = None
+        if r.returncode != 0:
+            check(False, "NEGATIVE CONTROL: render failed, so the control did not run: %s"
+                  % (r.stderr or "").strip().replace("\n", " ")[:160])
+        else:
+            for d in yaml.safe_load_all(r.stdout):
+                if isinstance(d, dict) and d.get("kind") == "ConfigMap":
+                    got = [x for x in ((d.get("data") or {}).get("names") or "").split() if x]
+            if got is None:
+                check(False, "NEGATIVE CONTROL: the render produced no ConfigMap, so the control did not run")
+            else:
+                check(got != ["selfservicekrateoes-0.2.61-jsonschema-configmap"],
+                      "NEGATIVE CONTROL: the dotted-version name must NOT be produced (got %s)" % got)
     finally:
         shutil.rmtree(td, ignore_errors=True)
 

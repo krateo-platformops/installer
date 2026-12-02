@@ -185,6 +185,19 @@ def findings(crd):
     return hits
 
 
+def load_crds(root, what):
+    """crds_from_dir(), refusing an EMPTY corpus. A pull that succeeded and yielded no
+    CustomResourceDefinition read NOTHING, and `report([])` would then print "nothing THE
+    CREDENTIAL SCAN would flag" -- a clean verdict from a scan that scanned nothing. Returns
+    (crds, None) or (None, message)."""
+    crds = crds_from_dir(root)
+    if not crds:
+        return None, ("%s: pulled OK but it holds 0 CustomResourceDefinition objects, so NOTHING was "
+                      "scanned and a clean report would be a verdict on nothing. Wrong chart, or CRDs "
+                      "in a layout this tool does not read." % what)
+    return crds, None
+
+
 def pull(chart, version, dest):
     r = subprocess.run(["helm", "pull", chart, "--version", version, "-d", dest, "--untar"],
                        capture_output=True, text=True, timeout=600)
@@ -252,6 +265,9 @@ def main(argv):
         items = json.loads(r.stdout).get("items", [])
         if a.group:
             items = [c for c in items if (c.get("spec") or {}).get("group") == a.group]
+        if not items:
+            print("  0 CRD object(s) read%s: NOTHING was scanned, so there is no clean verdict to give"
+                  % (" in group %s" % a.group if a.group else "")); return 2
         rows = []
         for c in items:
             rows += findings(c)
@@ -265,21 +281,29 @@ def main(argv):
         ok, err = pull(a.chart, a.new, os.path.join(td, "new"))
         if not ok:
             print("  pull %s %s failed: %s" % (a.chart, a.new, err[:160])); return 2
+        new_crds, err = load_crds(os.path.join(td, "new"), "%s %s" % (a.chart, a.new))
+        if new_crds is None:
+            print("  " + err); return 2
         new_rows = []
-        for c in crds_from_dir(os.path.join(td, "new")):
+        for c in new_crds:
             new_rows += findings(c)
         if not a.old:
-            report(new_rows, "%s %s: all findings" % (a.chart, a.new))
+            report(new_rows, "%s %s: all findings (%d CRD object(s) scanned)"
+                   % (a.chart, a.new, len(new_crds)))
             return 0
         ok, err = pull(a.chart, a.old, os.path.join(td, "old"))
         if not ok:
             print("  pull %s %s failed: %s" % (a.chart, a.old, err[:160])); return 2
+        old_crds, err = load_crds(os.path.join(td, "old"), "%s %s" % (a.chart, a.old))
+        if old_crds is None:
+            print("  " + err); return 2
         old_rows = set()
-        for c in crds_from_dir(os.path.join(td, "old")):
+        for c in old_crds:
             old_rows |= set(findings(c))
         added = [r for r in new_rows if r not in old_rows]
         removed = [r for r in old_rows if r not in set(new_rows)]
-        report(added, "%s %s -> %s: findings ADDED (these need allowlisting)" % (a.chart, a.old, a.new))
+        report(added, "%s %s -> %s: findings ADDED (these need allowlisting) (%d new + %d old CRD object(s) scanned)"
+               % (a.chart, a.old, a.new, len(new_crds), len(old_crds)))
         if removed:
             print()
             report(removed, "findings REMOVED (allowlist entries that will stop matching)")
