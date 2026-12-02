@@ -370,6 +370,44 @@ compositionDefinition:
         and False here; Unavailable is FAILED on Ready and False here; NotObserved is UNEVALUATED on Ready
         and Unknown here. Never classify any of these strings without its condition. Parent verdict `-`
         on all four, and Ready already carries the controller state, so this condition adds no Ready information.'
+    NumberOrStringPolicyChecked:
+      universal: false
+      healthy:
+      - Checked
+      unhealthy:
+      - TypeCheckFailed
+      unevaluated:
+      - NotChecked
+      note: >-
+        core-provider#781, rows read from their pushed head ffd3bae. Statuses, which are what the
+        three classes above are derived from: Checked=True, TypeCheckFailed=False,
+        NotChecked=Unknown. INFORMATIONAL -- parent verdict `-` on all three rows, so this condition
+        never reaches Ready. It does NOT touch the converged/converging/failed/unevaluated lists and
+        MUST NOT be added to hack/roll-snapshot.py's CD_FAILED_REASONS, which mirrors
+        compositionDefinition.failed and is gated on EQUALITY with it -- adding it in one place only
+        breaks that gate.
+
+        NOT UNIVERSAL: the condition is absent unless the chart's values schema has a number|string
+        field, so absence means NO SUCH FIELD, not a pass.
+
+        NotChecked is Unknown because the policy is MISSING OR STALE, or the apiserver has not
+        type-checked it yet -- NOT a fault; it is written on the next Update. Filing it as unhealthy
+        would be the forced misclassification the `unevaluated` class exists to prevent, the same
+        mistake as reading Unknown/ZeroEvidence as a stall.
+
+        TypeCheckFailed means the apiserver's type checker reported a problem in the policy. With
+        failurePolicy Fail it MAY REFUSE WRITES of the kind, and the message names the policy and
+        the warnings, recomputed on every Observe. core-provider envtest-proved on kube-apiserver
+        1.36 that STATUS WRITES ARE NEVER REFUSED, so a definition carrying this can still report.
+
+        WHEN #781 MERGES THIS GATE GOES RED ANYWAY, AND NOT FOR A MISSING CONDITION. All three of
+        their rows spell the type `number|string` UNESCAPED in the last column, so each row has 7
+        cells against a 6-cell header; _cells() in check-ready-reasons-current.py splits on EVERY
+        pipe and honours no backslash escape, so parse_table refuses the WHOLE table with a
+        cell-count error and main() lets that ValueError escape. Vendoring this entry does not
+        prevent it: either upstream drops the pipe from that column or _cells() learns the escape.
+        Measured 2026-12-02 against ffd3bae, with core-provider main at 56 rows carrying none of
+        this condition.
     SchemaDefaultsMatchValues:
       # core-provider#690 (PR #686), shipping in 2.13.137 ALONE -- not in 2.13.136 (cc4c07f).
       # INFORMATIONAL: it does NOT feed Ready and adds no Ready reason, so every row's parent
