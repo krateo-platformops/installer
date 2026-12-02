@@ -58,22 +58,30 @@ def classify(status: str, reason: str) -> str:
 
 
 def main() -> int:
-    bad = []
-    for status, reason, want, why in CASES:
-        got = classify(status, reason)
-        mark = "ok  " if got == want else "FAIL"
-        print(f"  {mark} Ready={status:<8} reason={reason or '<empty>':<14} -> {got:<12} ({why})")
-        if got != want:
-            bad.append((status, reason, want, got))
+    # Classify each case ONCE, and ask whether the classifier discriminated at all BEFORE printing a
+    # single per-case line. Measured against a classifier that printed the constant `fail`: the old
+    # order emitted 10 `ok` lines before refusing; this order emits 0.
+    results = [(status, reason, want, why, classify(status, reason))
+               for status, reason, want, why in CASES]
+    if len(results) != len(CASES) or not results:
+        print(f"::error::check-ready-classify: classified {len(results)} of {len(CASES)} cases")
+        return 1
 
     # The instrument must have discriminated, not merely run. A classify_ready that returned the
     # same answer for every input would satisfy a one-sided table silently.
-    distinct = {classify(s, r) for s, r, _, _ in CASES}
+    distinct = {got for _, _, _, _, got in results}
     if len(distinct) < 4:
         print(f"::error::check-ready-classify: the classifier returned only {sorted(distinct)} "
               f"across {len(CASES)} inputs. A classifier that cannot tell the cases apart passes "
               f"a one-sided table while deciding nothing.")
         return 1
+
+    bad = []
+    for status, reason, want, why, got in results:
+        mark = "ok  " if got == want else "FAIL"
+        print(f"  {mark} Ready={status:<8} reason={reason or '<empty>':<14} -> {got:<12} ({why})")
+        if got != want:
+            bad.append((status, reason, want, got))
 
     if bad:
         print("::error::check-ready-classify: hack/ready-classify.sh does not discriminate as required:")

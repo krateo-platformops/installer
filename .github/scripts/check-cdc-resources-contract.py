@@ -271,7 +271,12 @@ def main():
             f"{DEFS}, so this gate cannot prove it detects the original bug.")
     mcds, merr = render_cds(defs_text=mutant)
     if mcds is None:
-        print(f"  ok   FALSIFIER: the spec.resources mutant does not even render ({merr[:60]})")
+        # NOT a pass. A mutant that fails to render is indistinguishable here from a dead helm or a
+        # broken harness, and the healthy render above already succeeded -- so the falsifier was not
+        # BUILT, and a falsifier that cannot be built must never be reported as one that fired.
+        die("FALSIFIER could not be exercised: the spec.resources mutant failed to render "
+            f"({merr[:120]}), so rules 1 and 2 were never shown to refuse it. Change the mutant to a "
+            "shape that renders, or assert the specific refusal.")
     else:
         mroot = [cd["metadata"]["name"] for cd in mcds if "resources" in (cd.get("spec") or {})]
         if not mroot:
