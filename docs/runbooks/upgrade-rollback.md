@@ -259,8 +259,10 @@ blocked (e.g. the previous chart is unpublished).
   there carry only the new finalizer name, and a pre-v1.27.0 build cannot remove it. On 057
   that is **80+ CompositionDefinitions** carrying a finalizer nothing can clear. The
   installer's own teardown hook waits for zero CDs (`chart/templates/bootstrap-teardown.yaml`
-  lines 70-77), so it would spin its full timeout and then remove the only controller that
-  could have cleared them.
+  lines 70-77). It does not stop at a single all-zero read: it requires the zero state to
+  hold for several consecutive polls, so a CD stuck on this finalizer never yields even one
+  zero read, let alone a stable run. The hook spins its full timeout (120 polls, 5s apart)
+  and then removes the only controller that could have cleared them.
   **The failure is silent.** The object sits in `Terminating` with no event and no error, so
   it reads as a slow delete — not as a wedge — and is easy to wait on for the wrong reason.
   For recovery, follow core-provider's provider-runtime `docs/log.md` under **v1.28.0**
