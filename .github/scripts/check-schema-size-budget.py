@@ -170,6 +170,72 @@ ARCHIVE_BUDGET = 350_000
 RELEASE_SECRET_LIMIT = 1_048_576
 VENDORED_DEP_OFFSET = 40_279
 
+# WHAT SHIPS IS NOT WHAT IS COMMITTED. The release workflow passes `values_schema_strip: description`
+# to the org's release-oci.yaml, which rewrites chart/values.schema.json WITHOUT those keys between
+# the version substitutions and `helm package`. The committed file keeps its descriptions (strip at
+# BUILD time, keep the source documented), so wall 3 must measure a STRIPPED COPY or it budgets
+# against bytes that never reach the registry.
+#
+# MEASURED 2026-12-02 on main: dep-free archive 342,001 -> 191,706 (1.78x, NOT the ~7x the gzipped
+# schema FILE shrinks by: the archive also holds templates, values and Chart.yaml).
+#
+# The set of keys is READ from the release workflow rather than hard-coded here, so the gate cannot
+# drift from what ships: remove the input there and this gate measures the unstripped file again.
+# An unreadable workflow means NO strip, the conservative direction (a larger archive, never a
+# flattering one).
+RELEASE_WORKFLOW = ".github/workflows/release-oci.yaml"
+STRIP_INPUT = "values_schema_strip"
+
+# MIRROR of the algorithm in krateo-platformops/.github release-oci.yaml (`# BEGIN
+# values_schema_strip`, 3.7.0), kept identical on purpose: the point is to measure what that step
+# produces. It is schema-aware -- the keys of a properties-style map are NAMES (this schema really
+# has two properties called `description`, under defaultAlerts), and default/const/enum/examples
+# hold instance data -- so a naive recursive key delete would measure a different, smaller file.
+_NAME_MAPS = {"properties", "patternProperties", "$defs", "definitions", "dependentSchemas"}
+_DATA_KEYS = {"default", "const", "enum", "examples"}
+
+
+def strip_keys(node, keys, is_names=False):
+    """Copy of `node` with every key in `keys` removed, exactly as release-oci does."""
+    if isinstance(node, list):
+        return [strip_keys(x, keys) for x in node]
+    if not isinstance(node, dict):
+        return node
+    out = {}
+    for k, v in node.items():
+        if not is_names and k in keys:
+            continue
+        out[k] = v if (not is_names and k in _DATA_KEYS) else strip_keys(v, keys, not is_names and k in _NAME_MAPS)
+    return out
+
+
+def shipped_strip_keys(path=RELEASE_WORKFLOW):
+    """The keys the release workflow strips, as a frozenset; empty when it strips nothing or cannot be read."""
+    try:
+        import yaml
+        doc = yaml.safe_load(open(path, encoding="utf-8").read()) or {}
+    except Exception:
+        return frozenset()
+    keys = set()
+    for job in (doc.get("jobs") or {}).values():
+        raw = ((job or {}).get("with") or {}).get(STRIP_INPUT)
+        if isinstance(raw, str):
+            keys |= {k.strip() for k in raw.split(",") if k.strip()}
+    return frozenset(keys)
+
+
+def prepare_schema_copy(chart_dir, keys):
+    """Rewrite <chart_dir>/values.schema.json IN PLACE as the release step would. Only ever call
+    this on a COPY: the committed schema must keep its descriptions. Returns bytes after."""
+    if not keys:
+        return None
+    p = os.path.join(chart_dir, "values.schema.json")
+    text = json.dumps(strip_keys(json.load(open(p, encoding="utf-8")), keys),
+                      indent=2, ensure_ascii=False) + "\n"
+    open(p, "w", encoding="utf-8").write(text)
+    return len(text.encode("utf-8"))
+
+
 def projected(minified_bytes: int) -> int:
     """Compiled size of ONE served CRD version, from the minified schema size."""
     return int(minified_bytes * COMPILE_RATIO)
@@ -214,7 +280,7 @@ def compaction_active(cp_version):
 
 
 def verdict(disk_bytes: int, minified_bytes: int, baseline: int = None,
-            cp_version=None, archive_bytes=None):
+            cp_version=None, archive_bytes=None, stripped=()):
     """(ok, lines) -- pure, so the self-test exercises it without a file or a cluster."""
     per = projected(minified_bytes)
     compact = compaction_active(cp_version)
@@ -287,6 +353,10 @@ def verdict(disk_bytes: int, minified_bytes: int, baseline: int = None,
             "WALL 3  helm's release Secret (every revision is stored in one; 1 MiB DECODED)",
             "  dep-free packaged archive: %s bytes   budget %s   headroom %s"
             % (f"{archive_bytes:,}", f"{ARCHIVE_BUDGET:,}", f"{ARCHIVE_BUDGET - archive_bytes:+,}"),
+            ("  measured on a COPY with `%s` stripped from the schema, as release-oci ships it "
+             "(the committed file is untouched)" % ",".join(sorted(stripped))) if stripped else
+            "  measured on the schema AS COMMITTED: the release workflow strips nothing, so this "
+            "is what ships",
             "  + measured vendored-dependency offset %s -> published archive ~%s"
             % (f"{VENDORED_DEP_OFFSET:,}", f"{archive_bytes + VENDORED_DEP_OFFSET:,}"),
             "  ANCHORS (measured, not modelled): published 558,624 -> record 1,047,692 (+884, the "
@@ -296,7 +366,7 @@ def verdict(disk_bytes: int, minified_bytes: int, baseline: int = None,
     return (ok_wall1 and ok_mini and ok_arch), lines
 
 
-def dep_free_archive_bytes():
+def dep_free_archive_bytes(strip=None):
     """Bytes of `helm package` on a dependency-free copy of the chart, or (None, reason).
 
     WHY DEP-FREE. A checkout has no chart/charts/ -- the release workflow resolves dependencies at
@@ -308,7 +378,12 @@ def dep_free_archive_bytes():
     WHY NOT PROJECT THE RELEASE RECORD DIRECTLY. Measured: that projection reproduced an absolute
     record size to +4.54% and mis-projected a DELTA by +43%. A proxy whose error is known and
     bounded beats a model whose error is known to be large.
+
+    `strip` is the set of schema keys the release workflow removes (default: read from it). The
+    removal happens in the temporary COPY only.
     """
+    if strip is None:
+        strip = shipped_strip_keys()
     import shutil
     import tempfile
     if shutil.which("helm") is None:
@@ -318,6 +393,10 @@ def dep_free_archive_bytes():
     try:
         dst = os.path.join(tmp, "chart")
         shutil.copytree("chart", dst)
+        try:
+            prepare_schema_copy(dst, strip)
+        except (OSError, ValueError) as exc:
+            return None, "could not strip the measurement copy: %s" % exc
         try:
             import yaml
             cy = os.path.join(dst, "Chart.yaml")
@@ -464,6 +543,109 @@ def self_test() -> int:
     else:
         print("  ok  core_provider_version returns None when core-provider is absent (-> OFF)")
 
+    # ---- WALL 3 measures what SHIPS: the strip is applied to a COPY, and the falsifier proves it ----
+    import copy
+    import shutil
+    import tempfile
+    schema = {
+        "description": "root prose " * 50,
+        "properties": {
+            "description": {"type": "string", "description": "a property NAMED description"},
+            "a": {"type": "object", "description": "x" * 400, "default": {"description": "data"},
+                  "items": {"description": "y" * 300, "type": "string"},
+                  "allOf": [{"description": "z" * 300}]},
+        },
+        "$defs": {"d": {"description": "w" * 300, "type": "string"}},
+        "required": ["description"],
+    }
+    out = strip_keys(schema, {"description"})
+    checks = (
+        ("root description removed", "description" not in out),
+        ("nested, items, allOf and $defs descriptions removed",
+         "description" not in out["properties"]["a"] and
+         "description" not in out["properties"]["a"]["items"] and
+         "description" not in out["properties"]["a"]["allOf"][0] and
+         "description" not in out["$defs"]["d"]),
+        ("a PROPERTY named description is kept (schema-aware, not a naive delete)",
+         "description" in out["properties"] and "description" not in out["properties"]["description"]),
+        ("instance data under default is untouched",
+         out["properties"]["a"]["default"] == {"description": "data"}),
+        ("the input is not mutated", schema["properties"]["a"]["description"] == "x" * 400),
+        ("empty key set strips nothing", strip_keys(schema, set()) == schema),
+    )
+    for label, good in checks:
+        if not good:
+            bad += 1
+        print("  %s strip_keys: %s" % ("ok " if good else "FAIL", label))
+
+    tmp = tempfile.mkdtemp(prefix="sizebudget-selftest-")
+    try:
+        d = os.path.join(tmp, "chart")
+        os.makedirs(d)
+        open(os.path.join(d, "values.schema.json"), "w").write(json.dumps(schema, indent=2) + "\n")
+        before = open(os.path.join(d, "values.schema.json"), "rb").read()
+        d2 = os.path.join(tmp, "copy")
+        shutil.copytree(d, d2)
+        n = prepare_schema_copy(d2, frozenset({"description"}))
+        after = open(os.path.join(d2, "values.schema.json"), "rb").read()
+        orig = open(os.path.join(d, "values.schema.json"), "rb").read()
+        # FALSIFIER: if the strip were not applied the copy would be as large as the source.
+        for label, good in (
+                ("FALSIFIER: the stripped copy is SMALLER than the source (%d -> %d)" % (len(before), len(after)),
+                 len(after) < len(before) and n == len(after)),
+                ("the SOURCE file is byte-identical after measuring (descriptions kept)", orig == before),
+                ("no keys -> prepare_schema_copy touches nothing",
+                 prepare_schema_copy(d, frozenset()) is None and
+                 open(os.path.join(d, "values.schema.json"), "rb").read() == before)):
+            if not good:
+                bad += 1
+            print("  %s %s" % ("ok " if good else "FAIL", label))
+
+        # the same falsifier through `helm package`, where the real quantity lives
+        if shutil.which("helm") is None:
+            print("  SKIP helm falsifier: helm not on PATH (CI installs it; this is NOT a pass)")
+        else:
+            big = dict(schema)
+            big["properties"] = dict(schema["properties"])
+            big["properties"]["pad"] = {"type": "string",
+                                         "description": __import__("random").Random(7).randbytes(45000).hex()}
+            cd = os.path.join(tmp, "hchart", "chart")
+            os.makedirs(os.path.join(cd, "templates"))
+            open(os.path.join(cd, "Chart.yaml"), "w").write("apiVersion: v2\nname: t\nversion: 0.0.1\n")
+            open(os.path.join(cd, "values.schema.json"), "w").write(json.dumps(big, indent=2) + "\n")
+            here = os.getcwd()
+            try:
+                os.chdir(os.path.join(tmp, "hchart"))
+                kept, why1 = dep_free_archive_bytes(frozenset())
+                gone, why2 = dep_free_archive_bytes(frozenset({"description"}))
+            finally:
+                os.chdir(here)
+            good = kept is not None and gone is not None and gone < kept - 30_000
+            if not good:
+                bad += 1
+            print("  %s helm FALSIFIER: archive with strip %s < without %s (%s)"
+                  % ("ok " if good else "FAIL", gone, kept, why1 or why2 or "measured"))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+    # the gate and the workflow must agree about what ships
+    wf = ("jobs:\n  r:\n    uses: x/y@z\n    with:\n      values_schema_strip: description, title\n")
+    tf = os.path.join(tempfile.mkdtemp(prefix="sizebudget-wf-"), "w.yaml")
+    open(tf, "w").write(wf)
+    for label, got, want in (
+            ("workflow keys are read, comma-separated", shipped_strip_keys(tf), {"description", "title"}),
+            ("an unreadable workflow strips NOTHING (conservative)", shipped_strip_keys(tf + ".missing"), set())):
+        good = set(got) == want
+        if not good:
+            bad += 1
+        print("  %s shipped_strip_keys: %s" % ("ok " if good else "FAIL", label))
+    real = shipped_strip_keys()
+    good = real == {"description"}
+    if not good:
+        bad += 1
+    print("  %s the real %s strips %s (wanted {'description'})"
+          % ("ok " if good else "FAIL", RELEASE_WORKFLOW, sorted(real)))
+
     print("  self-test: %d failing" % bad)
     return 1 if bad else 0
 
@@ -507,8 +689,9 @@ def main(argv) -> int:
               f"check-schema-size-budget.yaml.")
         return 2
     cp = core_provider_version()
-    arch, arch_why = dep_free_archive_bytes()
-    ok, lines = verdict(disk, mini, base, cp_version=cp, archive_bytes=arch)
+    strip = shipped_strip_keys()
+    arch, arch_why = dep_free_archive_bytes(strip)
+    ok, lines = verdict(disk, mini, base, cp_version=cp, archive_bytes=arch, stripped=strip)
     if arch is None:
         lines.append("  reason: %s" % arch_why)
     print(f"check-schema-size-budget: {len(props)} component nodes examined")
