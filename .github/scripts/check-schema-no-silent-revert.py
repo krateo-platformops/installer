@@ -168,6 +168,10 @@ def run(base, head, schema, allow, cwd):
           f"removed {len(undeclared) + len(declared)} ({len(declared)} declared in {allow}).")
     for r in declared:
         print(f"  declared removal: {r}")
+    # Per-entry coverage, unconditional (pass path too): a too-broad entry must be visible.
+    for e in entries:
+        n = sum(1 for r in declared if covers(e["path"], r))
+        print(f"  allow-list entry {e['path']} (PR {e['pr']}) covered {n} removed path(s)")
     for e in stale:
         print(f"::warning::{allow}: stale entry, matches no removed path: path={e['path']} pr={e['pr']}. "
               f"Delete it.")
@@ -180,8 +184,8 @@ def run(base, head, schema, allow, cwd):
     for r in undeclared[:CAP]:
         print(f"  REMOVED: {r}")
     if len(undeclared) > CAP:
-        print(f"  ... {len(undeclared) - CAP} further removed path(s) suppressed (cap {CAP}); "
-              f"re-run locally to see them all.")
+        print(f"  ... showing {CAP} of {len(undeclared)} undeclared removed path(s); "
+              f"{len(undeclared) - CAP} suppressed. Re-run locally to see them all.")
     return 1, "\n".join(undeclared)
 
 
@@ -201,6 +205,10 @@ def _schema(extra_portal=True, extra_agp=True, enum=("a", "b"), allof=2, desc="d
         "portal": portal, "agentgateway-policies": agp,
         "mode": {"type": "string", "enum": list(enum)},
         "multi": {"allOf": [{"required": ["a"]} for _ in range(allof)]}}}}}
+
+
+def _big(n):
+    return {"type": "object", "properties": {f"k{i}": {"type": "string"} for i in range(n)}}
 
 
 def self_test():
@@ -293,7 +301,23 @@ def self_test():
             f.write("removals:\n- path: properties.componentValues\n  pr: 1\n")
         rc, _ = cli()
         check("FALSIFIER CLI: malformed allow-list fails even when nothing is removed-uncovered", rc == 1, True)
+        with open(os.path.join(td, ALLOW), "w") as f:
+            f.write("removals:\n- path: properties.componentValues.properties.portal.properties.adminGroupReadAccess\n"
+                    "  pr: 1\n  reason: r\n- path: properties.componentValues.properties.agentgateway-policies\n"
+                    "  pr: 2\n  reason: r\n")
+        rc, out = cli()
+        check("CLI: PASS path prints per-entry covered counts (1 and 2)",
+              rc == 0 and "adminGroupReadAccess (PR 1) covered 1 removed" in out
+              and "agentgateway-policies (PR 2) covered 4 removed" in out)
         os.remove(os.path.join(td, ALLOW))
+        write(_big(250))
+        _git(td, "add", "-A")
+        _git(td, "commit", "-q", "-m", "big")
+        _git(td, "update-ref", "refs/remotes/origin/main", "HEAD")
+        write({"type": "object"})
+        rc, out = cli()
+        check("FALSIFIER CLI: truncation states 'showing 200 of N'",
+              rc == 1 and re.search(r"showing 200 of \d+ undeclared", out) is not None, True)
         rc, _ = subprocess.run([sys.executable, "-I", me, "--base", "origin/nonexistent"], cwd=td,
                                capture_output=True, text=True).returncode, None
         check("FALSIFIER CLI: unreadable base ref is refused (2), not passed", rc == 2, True)

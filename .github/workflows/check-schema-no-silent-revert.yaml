@@ -45,4 +45,15 @@ jobs:
       - name: Refuse undeclared schema removals
         env:
           BASE_REF: origin/${{ github.base_ref }}
-        run: python3 -I .github/scripts/check-schema-no-silent-revert.py
+        # Exit 1 = JUDGED and bad (undeclared removals, or a malformed allow-list). Exit 2 = could
+        # NOT judge (base ref or schema unreadable). A plain failure for both would make an
+        # unreachable input indistinguishable from a real revert.
+        run: |
+          rc=0
+          python3 -I .github/scripts/check-schema-no-silent-revert.py || rc=$?
+          if [ "$rc" -eq 2 ]; then
+            echo "::error::REFUSED (exit 2): the gate could not read its input, so it did NOT judge this PR. This is not a finding about the schema; fix the checkout/fetch and re-run."
+          elif [ "$rc" -eq 1 ]; then
+            echo "::error::FAILED (exit 1): the gate judged this PR and found undeclared schema removals or a malformed .github/schema-removals.yaml. See the paths above."
+          fi
+          exit "$rc"
