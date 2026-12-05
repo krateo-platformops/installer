@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """CI guard: hack/crd-tightening-diff.py's OFFLINE fixture suite.
 
-Same pattern as check-chart-root-schema-gate.py: the hack/ tool is the pin-time instrument and
+Same pattern as selftest-chart-root-schema-gate.py: the hack/ tool is the pin-time instrument and
 needs the network (it pulls two chart versions); this runs its SELF-TEST, which is synthetic and
 offline, so the instrument cannot rot between pins.
 
