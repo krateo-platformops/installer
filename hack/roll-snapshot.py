@@ -1390,11 +1390,20 @@ def diff(pre, post, expect_delta=None, matching=None):
         # real defect (a second writer, a clear, a re-stamp), and an instrument that cannot see
         # that is worse than one that is noisy once.
         #
-        # THE COST: the first pair that spans the upstream release reports unset -> set on EVERY
-        # composition that was Ready at upgrade (the backfill). Upstream documents that in its
+        # THE COST: the first pair that spans the upstream release reports unset -> set on the
+        # compositions that were Ready at upgrade (the backfill). Upstream documents that in its
         # release notes, so it is expected and attributable. Suppressing the comparison to avoid
         # known one-time noise would be a workaround, and it would also blind the diff to the
         # defect above.
+        #
+        # THE BACKFILL IS NOT STRICTLY ONE-SHOT (upstream's wording, not verified here): with the
+        # idempotent write, any Ready composition still lacking the field -- e.g. its CRD not yet
+        # regenerated, so the write was pruned -- gets it on a LATER pass. What IS one-shot PER
+        # COMPOSITION is the moment the field FIRST APPEARS. So the fleet-wide wave can arrive
+        # spread across several passes as CRDs are regenerated, and consecutive snapshots may
+        # report the field appearing on DIFFERENT compositions each time. A second wave of
+        # appearances after the first roll is that, not a controller rewriting the field; a
+        # composition whose value CHANGES, or whose appeared value later disappears, is the defect.
         #
         # firstReadyTimeDeclared IS DIFFED TOO, and the choice is not symmetrical with the above.
         # It belongs to the CRD, so a CRD-only roll flips False -> True on every composition at
