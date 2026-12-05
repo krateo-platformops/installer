@@ -1,0 +1,83 @@
+{{- /*
+  appended-entry-guard -- refuse to DROP an APPENDED component entry that is live on the cluster.
+
+  THE ASYMMETRY THIS ENCODES. Two kinds of entry look identical in a values file:
+    PINNED   base layer = files/component-pins.min.yaml. Omitting it from .Values.components drops
+             nothing: the pin supplies it again. Inert, by design -- it is why a short values file works.
+    APPENDED no base layer. The live Installer CR's spec.components is the ONLY place it exists, and
+             self-bootstrap.yaml replaces that list wholesale on every upgrade. Omitting it REMOVES it.
+  Removing it prunes its CompositionDefinition; core-provider then uninstalls the instances and
+  deletes the CRD. 2026-11-05: a `helm upgrade installer` with a values file missing one such entry
+  destroyed two tenants and their PVCs. Nothing in the chart or CI distinguished the two kinds.
+
+  HOW. `lookup` reads the live Installer CR's spec.components; every name that is neither pinned nor
+  listed in retired-components.yaml is appended; if one is absent from the incoming
+  .Values.components the render FAILS, naming it. The CRD is read first to find a SERVED version,
+  because the CR can only be read at a version the CRD serves and the new chart version's CRD may not
+  exist yet at `helm upgrade` time.
+
+  BOOTSTRAP MODE ONLY (bootstrap.coreProvider.enabled=true): that is the release a human runs
+  `helm upgrade` on, and the one whose post-upgrade hook patches the CR. In composition mode
+  .Values IS the CR spec, so the two can never differ and the check could only add a lookup the
+  cdc ServiceAccount may not be allowed to make.
+
+  FAILS OPEN WHERE IT MUST. No CRD, no CR (first install), or an unreadable lookup all yield an
+  empty list, so the guard is a no-op: a chicken-and-egg failure here would wedge every fresh
+  install. `helm template` DISABLES lookup, so this can ONLY be exercised by helm-unittest
+  (chart/tests/appended_entry_guard_test.yaml), never by a plain render.
+
+  THE OPT-OUT is files/allowed-component-removals.yaml (see its header). A malformed file FAILS
+  the render -- checked BEFORE the lookup so it can never be skipped by a missing CR. Not a values
+  key on purpose: that would need a schema widening shipped and rolled first.
+
+  Renders nothing.
+*/ -}}
+{{- if .Values.bootstrap.coreProvider.enabled }}
+{{- /* ---- 1. the allow file: parse and VALIDATE, always ---- */ -}}
+{{- $allowFile := .Files.Get "files/allowed-component-removals.yaml" | fromYaml }}
+{{- if not (kindIs "map" $allowFile) }}{{- fail "installer: files/allowed-component-removals.yaml is malformed (not a YAML mapping). Fix the file; the appended-entry guard refuses to run with an unreadable opt-out list." }}{{- end }}
+{{- if hasKey $allowFile "Error" }}{{- fail (printf "installer: files/allowed-component-removals.yaml is malformed YAML: %s. Fix the file; the appended-entry guard refuses to run with an unreadable opt-out list." (toString $allowFile.Error)) }}{{- end }}
+{{- if not (and (eq (len $allowFile) 1) (hasKey $allowFile "removals")) }}{{- fail "installer: files/allowed-component-removals.yaml is malformed: it must contain exactly one top-level key, `removals` (use `removals: []` for none)." }}{{- end }}
+{{- if not (kindIs "slice" $allowFile.removals) }}{{- fail "installer: files/allowed-component-removals.yaml is malformed: `removals` must be a list (use `removals: []` for none)." }}{{- end }}
+{{- $allowed := dict }}
+{{- range $i, $e := $allowFile.removals }}
+{{- if not (kindIs "map" $e) }}{{- fail (printf "installer: files/allowed-component-removals.yaml is malformed: removals[%d] is not a mapping." $i) }}{{- end }}
+{{- range $k, $_ := $e }}{{- if not (has $k (list "name" "reason" "pr")) }}{{- fail (printf "installer: files/allowed-component-removals.yaml is malformed: removals[%d] has unknown key %q (allowed: name, reason, pr)." $i $k) }}{{- end }}{{- end }}
+{{- range $k := (list "name" "reason" "pr") }}
+{{- $v := index $e $k }}
+{{- if or (not (kindIs "string" $v)) (eq (trim $v) "") }}{{- fail (printf "installer: files/allowed-component-removals.yaml is malformed: removals[%d].%s must be a non-empty string." $i $k) }}{{- end }}
+{{- end }}
+{{- if not (regexMatch "^https://github\\.com/[^/ ]+/[^/ ]+/pull/[0-9]+$" $e.pr) }}{{- fail (printf "installer: files/allowed-component-removals.yaml is malformed: removals[%d].pr must be a pull request URL (https://github.com/<org>/<repo>/pull/<n>), got %q." $i $e.pr) }}{{- end }}
+{{- if hasKey $allowed $e.name }}{{- fail (printf "installer: files/allowed-component-removals.yaml is malformed: %q is listed twice." $e.name) }}{{- end }}
+{{- $_ := set $allowed $e.name true }}
+{{- end }}
+{{- /* ---- 2. the base layer: pinned and retired names ---- */ -}}
+{{- $base := dict }}
+{{- range $c := (((.Files.Get "files/component-pins.min.yaml") | fromYaml).components | default list) }}{{- $_ := set $base (toString $c.name) true }}{{- end }}
+{{- range $n := ((.Files.Get "files/retired-components.yaml" | fromYaml).retired | default list) }}{{- $_ := set $base (toString $n) true }}{{- end }}
+{{- /* ---- 3. the incoming names ---- */ -}}
+{{- $incoming := dict }}
+{{- range $o := (.Values.components | default list) }}{{- if and (kindIs "map" $o) (hasKey $o "name") }}{{- $_ := set $incoming (toString $o.name) true }}{{- end }}{{- end }}
+{{- /* ---- 4. the live CR: CRD -> served versions (storage first) -> CR ---- */ -}}
+{{- $live := list }}
+{{- $crd := lookup "apiextensions.k8s.io/v1" "CustomResourceDefinition" "" "installers.composition.krateo.io" }}
+{{- if and $crd (hasKey $crd "spec") }}
+{{- $order := list }}
+{{- range $v := ($crd.spec.versions | default list) }}{{- if and $v.served $v.storage }}{{- $order = prepend $order $v.name }}{{- else if $v.served }}{{- $order = append $order $v.name }}{{- end }}{{- end }}
+{{- range $vn := $order }}
+{{- if not $live }}
+{{- $cr := lookup (printf "composition.krateo.io/%s" $vn) "Installer" $.Values.namespaces.krateo "installer" }}
+{{- if and $cr (hasKey $cr "spec") }}{{- $live = ($cr.spec.components | default list) }}{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- /* ---- 5. refuse ---- */ -}}
+{{- range $lc := $live }}
+{{- if and (kindIs "map" $lc) (hasKey $lc "name") }}
+{{- $n := toString $lc.name }}
+{{- if and (not (hasKey $base $n)) (not (hasKey $incoming $n)) (not (hasKey $allowed $n)) }}
+{{- fail (printf "installer: REFUSING to drop the APPENDED component entry %q. It is live in the Installer CR's spec.components and has NO base entry (it is not in files/component-pins.yaml), so the incoming .Values.components is the only thing that can carry it. Removing it will PRUNE its CompositionDefinition, and core-provider will then UNINSTALL its instances and DELETE its CRD, destroying their data (2026-11-05: two tenants and their PVCs). Add %q back to your values file. If the removal is deliberate, list it in chart/files/allowed-component-removals.yaml (name, reason, pr) in a reviewed chart release." $n $n) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}

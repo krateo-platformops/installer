@@ -1,0 +1,142 @@
+# templates/appended-entry-guard.yaml -- refuse to drop an APPENDED component entry live on the cluster.
+#
+# WHY helm-unittest AND NOT `helm template`: the guard reads the live Installer CR with `lookup`, and
+# `helm template` DISABLES lookup. A plain render never fires this guard, so it would "pass" with the
+# guard deleted. kubernetesProvider serves the lookups here.
+#
+# THE FIXTURE. selfservice-krateo is the real appended entry measured on the demo cluster: it is NOT in
+# chart/files/component-pins.yaml, and exists only in the live CR. `showback` is a real PINNED name.
+#
+# CASE 4 IS THE DISCRIMINATING CASE: a pinned component absent from values must NOT fire the guard,
+# or every short values file breaks. CASE 1 is the falsifier for the guard itself; CASE 3 is the
+# first-install arm. CASES 5 and 6 (the allow file) need a different chart file per case, so they live
+# in chart/tests/allow-file-variants/ and are run by .github/scripts/check-allowed-component-removals.py.
+suite: appended-entry guard -- never drop a live APPENDED component entry
+templates:
+  - templates/appended-entry-guard.yaml
+tests:
+  - it: "CASE 1: live CR has appended X, values omit X -> FAILS, message names X and the consequence"
+    set:
+      bootstrap.coreProvider.enabled: true
+      components:
+        - name: showback
+    kubernetesProvider:
+      scheme: &scheme
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v0-3-600/Installer":
+          gvr: {group: composition.krateo.io, version: v0-3-600, resource: installers}
+          namespaced: true
+      objects: &live
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: installers.composition.krateo.io}
+          spec:
+            group: composition.krateo.io
+            names: {kind: Installer}
+            versions:
+              - {name: v0-3-600, served: true, storage: true}
+        - apiVersion: composition.krateo.io/v0-3-600
+          kind: Installer
+          metadata: {name: installer, namespace: krateo-system}
+          spec:
+            components:
+              - name: showback
+              - name: selfservice-krateo
+                registerOnly: true
+                tier: catalog
+    asserts:
+      - failedTemplate:
+          errorPattern: 'REFUSING to drop the APPENDED component entry "selfservice-krateo".*NO base entry.*PRUNE its CompositionDefinition.*DELETE its CRD'
+
+  - it: "CASE 2: live CR has appended X, values include X -> renders"
+    set:
+      bootstrap.coreProvider.enabled: true
+      components:
+        - name: showback
+        - name: selfservice-krateo
+          registerOnly: true
+    kubernetesProvider:
+      scheme: *scheme
+      objects: *live
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: "CASE 3: no live CR at all (first install) -> renders, the guard never fires"
+    set:
+      bootstrap.coreProvider.enabled: true
+      components:
+        - name: showback
+    kubernetesProvider:
+      scheme: *scheme
+      objects: []
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: "CASE 3b: CRD present but no CR yet -> renders"
+    set:
+      bootstrap.coreProvider.enabled: true
+    kubernetesProvider:
+      scheme: *scheme
+      objects:
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: installers.composition.krateo.io}
+          spec:
+            group: composition.krateo.io
+            names: {kind: Installer}
+            versions:
+              - {name: v0-3-600, served: true, storage: true}
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: "CASE 4 (discriminating): a PINNED component absent from values -> renders"
+    set:
+      bootstrap.coreProvider.enabled: true
+      components:
+        - name: selfservice-krateo
+    kubernetesProvider:
+      scheme: *scheme
+      objects: *live
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: "CASE 4b: a RETIRED name live in the CR and absent from values -> renders (retirement is not a drop)"
+    set:
+      bootstrap.coreProvider.enabled: true
+    kubernetesProvider:
+      scheme: *scheme
+      objects:
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: installers.composition.krateo.io}
+          spec:
+            group: composition.krateo.io
+            names: {kind: Installer}
+            versions:
+              - {name: v0-3-600, served: true, storage: true}
+        - apiVersion: composition.krateo.io/v0-3-600
+          kind: Installer
+          metadata: {name: installer, namespace: krateo-system}
+          spec:
+            components:
+              - name: krateo-blueprint-agent
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: "CASE 7: composition mode (bootstrap off) -> the guard is not evaluated"
+    set:
+      bootstrap.coreProvider.enabled: false
+      components:
+        - name: showback
+    kubernetesProvider:
+      scheme: *scheme
+      objects: *live
+    asserts:
+      - hasDocuments:
+          count: 0
