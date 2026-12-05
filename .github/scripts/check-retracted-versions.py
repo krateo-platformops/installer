@@ -877,9 +877,84 @@ def self_test():
     ok = _refusal_cases(charts, everything) and ok
     ok = _forward_cases(charts, everything) and ok
     ok = _transport_cases() and ok
+    ok = _fail_closed_control() and ok
 
     print("\nself-test: %s" % ("PASS" if ok else "FAIL"))
     return ok
+
+
+def _fail_closed_control():
+    """Standing two-arm control on the list fetch, driven through the REAL main().
+
+    A. a declared publisher's list is UNREADABLE (HTTPError / non-HTTP exception / invalid YAML)
+       -> main() must return 1.
+    B. the list is PRESENT and empty (`retracted: []`) -> main() must return 0.
+    Both in one run: if A and B ever produce the same exit code, the gate has stopped telling
+    "unreadable" from "nothing retracted".
+
+    Guards a transport swap (e.g. to the Contents API, or `gh api` stdout) that stops RAISING on
+    a 404: its JSON body `{"message": "Not Found"}` parses as a valid mapping with no `retracted`
+    key and reads as "nothing retracted". That is NOT pinned here: today's gate would pass such a
+    body (it relies on _get raising), so asserting it would demand a new guard, which is out of
+    scope. This control makes the raising contract load-bearing; a port that stops raising and
+    returns 0 for the A cases below turns it RED.
+
+    Seam: the module-level `_get` (plus resolve_sha, load_sources and the git readers, stubbed so
+    no network or git is touched). Everything from main()'s fetch try/except through the
+    yaml.safe_load, the entries read and the final verdict is real code. NOT covered: the real
+    urllib.request.urlopen raising on a non-200 (the stub raises in its place), and the Contents
+    API transport itself."""
+    import contextlib
+    import io
+    g = globals()
+    names = ["_get", "resolve_sha", "load_sources", "changed_pins", "changed_deps",
+             "sources_changed", "read_publishers", "chart_refs"]
+    saved = {n: g[n] for n in names}
+    state = {}
+
+    def fake_get(url, token=None, accept=None):
+        r = state["body"]
+        if isinstance(r, BaseException):
+            raise r
+        return r
+
+    g.update(_get=fake_get, resolve_sha=lambda repo, token: "a" * 40,
+             load_sources=lambda: [("example/publisher", {"example-chart"})],
+             changed_pins=lambda: set(), changed_deps=lambda: set(),
+             sources_changed=lambda: False, read_publishers=lambda refs: {},
+             chart_refs=lambda scope: [])
+    herr = urllib.error.HTTPError("u", 404, "Not Found", {}, None)
+    # (label, fetch result, expected exit)
+    cases = [
+        ("A  HTTPError 404", herr, 1),
+        ("A  non-HTTP exception", OSError("connection reset"), 1),
+        ("A  invalid YAML", "retracted: [unclosed\n  - : :\n", 1),
+        ("B  present and empty list", "retracted: []\n", 0),
+    ]
+    ok = True
+    codes = {}
+    try:
+        for label, body, want in cases:
+            state["body"] = body
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                try:
+                    rc = main()
+                except SystemExit as e:
+                    rc = e.code
+            codes[label[0]] = codes.get(label[0], set()) | {rc}
+            good = rc == want
+            print("%s  fail-closed control %-40s exit %s (want %s)"
+                  % ("ok  " if good else "FAIL", label, rc, want))
+            if not good:
+                ok = False
+                print("      " + buf.getvalue().strip().replace("\n", "\n      ")[-600:])
+    finally:
+        g.update(saved)
+    differ = codes.get("A") == {1} and codes.get("B") == {0}
+    print("%s  arms DIFFER in one run: unreadable=%s, present-empty=%s"
+          % ("ok  " if differ else "FAIL", sorted(codes.get("A", [])), sorted(codes.get("B", []))))
+    return ok and differ
 
 
 def _refusal_cases(real_charts, everything):
