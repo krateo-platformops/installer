@@ -293,7 +293,10 @@ CD_CONVERGING_REASONS = ("Creating", "Deleting")
 COMP_CONVERGED_REASONS = ("Available", "AvailablePartialCoverage", "ReconcileGracefullyPaused",
                           "ReconcilePaused", "UpdateWithheldByPolicy")
 COMP_CONVERGING_REASONS = ("Creating", "HelmOperationInProgress", "PendingHelmOperation",
-                           "ChildrenForbidden", "InventoryNotRecorded", "Deleting")
+                           "ChildrenForbidden", "InventoryNotRecorded", "Deleting",
+                           # Present in core-provider 2.13.161 (docs/ready-reasons.md line 43),
+                           # parent verdict `converging`. Mirrors ready-reasons.yaml.
+                           "Degraded")
 # ZeroEvidence / ObserveFailed are owned by never_evaluated() and stuck_converging(), which read
 # the coverage SCALARS rather than the reason -- see the block at the top of never_evaluated().
 COMP_UNEVALUATED_REASONS = ("ZeroEvidence", "ObserveFailed",
