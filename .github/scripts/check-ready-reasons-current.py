@@ -70,6 +70,96 @@ VERDICT_TO_CLASS = {
     "unevaluated (rolls up as healthy)": "unevaluated",
 }
 
+# THE COVERING DETECTOR -- the third field of a divergence report.
+#
+# hack/roll-snapshot.py's COMP_*_REASONS classifier `continue`s past reasons whose class is
+# `converging` or `unevaluated`: it does not report them, because another code path owns them and
+# reads coverage SCALARS or elapsed time, not the reason string. A reason in a skipped class is
+# therefore safe only if one of those detectors really covers it. Reporting just (my class, upstream
+# verdict) cannot show that, which is what made an intended divergence indistinguishable from a
+# mistake.
+#
+#   detector name -> (function in hack/roll-snapshot.py that must exist, classes it covers)
+DETECTORS = {
+    "never_evaluated_by_coverage": ("never_evaluated_by_coverage", {"unevaluated"}),
+    "stuck_converging": ("stuck_converging", {"converging", "unevaluated"}),
+}
+SKIPPED_CLASSES = {"converging", "unevaluated"}
+ROLL_SNAPSHOT = "hack/roll-snapshot.py"
+
+# The covering field is ONE OF THREE states, never a blank:
+COVER_DETECTOR = "detector"        # a registered detector owns it
+COVER_NOT_APPLICABLE = "n/a"       # my class is not skipped; the classifier reports it directly
+COVER_ABSENT = "ABSENT"            # my class IS skipped and nothing was declared to cover it
+
+
+def divergence_report(reason, mine_cls, verdicts, declaration=None):
+    """The three-field report for ONE reason: (my class, upstream verdict, covering detector).
+
+    covering is (state, text). `text` is never empty: n/a and ABSENT both say WHY."""
+    if mine_cls not in SKIPPED_CLASSES:
+        covering = (COVER_NOT_APPLICABLE,
+                    "class %r is not skipped by the roll-snapshot classifier" % mine_cls)
+    else:
+        det = (declaration or {}).get("covered_by")
+        if det in DETECTORS and mine_cls in DETECTORS[det][1]:
+            covering = (COVER_DETECTOR, det)
+        else:
+            covering = (COVER_ABSENT, "class %r is skipped by the classifier and no registered "
+                        "detector covering it is declared (declared: %r)" % (mine_cls, det))
+    return {"reason": reason, "my_class": mine_cls,
+            "upstream_verdict": sorted(verdicts), "covering": covering}
+
+
+def fmt_report(rep):
+    return "my class=%s | upstream parent verdict=%s | covering detector=%s: %s" % (
+        rep["my_class"], rep["upstream_verdict"], rep["covering"][0], rep["covering"][1])
+
+
+def declaration_for(vendored, reason):
+    """The explicit `allowed_divergences` entry for a reason, or None. Data lives in the vendored
+    file (composition.allowed_divergences), never as a reason-name special case here."""
+    hits = [d for d in (vendored.get("allowed_divergences") or []) if d.get("reason") == reason]
+    return hits[0] if hits else None
+
+
+def declaration_problems(vendored, mine, upstream_rows, roll_snapshot_text=None):
+    """Refusals on the declarations THEMSELVES: a declared divergence is only an allowance if it is
+    well-formed, names a detector that exists, and is actually exercised by a live divergence."""
+    bad = []
+    seen = set()
+    for d in vendored.get("allowed_divergences") or []:
+        r = d.get("reason")
+        if r in seen:
+            bad.append("DUPLICATE DIVERGENCE DECLARATION for %r." % r)
+        seen.add(r)
+        for k in ("reason", "my_class", "upstream_verdict", "why"):
+            if not d.get(k):
+                bad.append("DIVERGENCE DECLARATION for %r lacks required field %r." % (r, k))
+        if d.get("my_class") in SKIPPED_CLASSES:
+            det = d.get("covered_by")
+            if det not in DETECTORS or d["my_class"] not in DETECTORS[det][1]:
+                bad.append("DIVERGENCE DECLARATION for %r: class %r is skipped and covered_by=%r is "
+                           "not a registered detector for it (%s)."
+                           % (r, d["my_class"], det, sorted(DETECTORS)))
+            elif roll_snapshot_text is not None and \
+                    ("def %s(" % DETECTORS[det][0]) not in roll_snapshot_text:
+                bad.append("DIVERGENCE DECLARATION for %r names detector %r but %s defines no "
+                           "function %s()." % (r, det, ROLL_SNAPSHOT, DETECTORS[det][0]))
+        elif d.get("covered_by") not in (None, "not-applicable"):
+            bad.append("DIVERGENCE DECLARATION for %r: class %r is not skipped, so covered_by must "
+                       "be absent or 'not-applicable', not %r." % (r, d.get("my_class"),
+                                                                    d.get("covered_by")))
+        # a declaration with no live divergence behind it is dead data that would silently
+        # pre-approve the NEXT disagreement on that reason
+        key = ("Ready", r)
+        if key in upstream_rows:
+            want = {VERDICT_TO_CLASS.get(v) for v in upstream_rows[key]["verdicts"]}
+            if mine.get(r) in want:
+                bad.append("STALE DIVERGENCE DECLARATION for %r: upstream and this file now agree, "
+                           "so the allowance would pre-approve a future disagreement. Remove it." % r)
+    return bad
+
 # PARSE BY HEADER NAME, NOT BY POSITION.
 #
 # This gate read the first four cells positionally. core-provider#523 then inserted an
@@ -222,6 +312,9 @@ def classify(vendored):
     return out
 
 
+ROLL_SNAPSHOT_TEXT = None  # main() loads it; None skips only the does-the-function-exist check
+
+
 def compare(upstream_rows, vendored):
     """Broken-rule sentences; [] when the vendored copy agrees with the table.
 
@@ -252,10 +345,21 @@ def compare(upstream_rows, vendored):
                        % (r, sorted(upstream_rows[("Ready", r)]["verdicts"])))
             continue
         if mine[r] not in want:
-            bad.append("MISCLASSIFIED: Ready reason %r is %r here but upstream's parent verdict %s "
-                       "maps to %s." % (r, mine[r],
-                                        sorted(upstream_rows[("Ready", r)]["verdicts"]),
-                                        sorted(want)))
+            decl = declaration_for(vendored, r)
+            rep = divergence_report(r, mine[r], upstream_rows[("Ready", r)]["verdicts"], decl)
+            # ALLOWED only when an explicit declaration matches my class and upstream's verdict.
+            # Whether the COVERING field is sound is decided in ONE place, declaration_problems()
+            # below, which refuses a skipped class with no registered detector. It is deliberately
+            # not re-checked here: a second copy no test could isolate was removed.
+            allowed = (decl is not None
+                       and decl.get("my_class") == mine[r]
+                       and decl.get("upstream_verdict") in upstream_rows[("Ready", r)]["verdicts"])
+            if not allowed:
+                bad.append("MISCLASSIFIED: Ready reason %r: %s (maps to %s). %s"
+                           % (r, fmt_report(rep), sorted(want),
+                              "No allowed_divergences entry matches." if decl is None else
+                              "An allowed_divergences entry exists but does not match all three "
+                              "fields."))
 
     for (cond, reason) in sorted(k for k in upstream_rows if k[0] != "Ready"):
         if cond in OPEN_ROW_CONDITIONS:
@@ -280,6 +384,7 @@ def compare(upstream_rows, vendored):
             bad.append("MISSING: upstream has %s reason %r and the vendored file does not list it "
                        "under condition_types[%r]." % (cond, reason, cond))
 
+    bad.extend(declaration_problems(vendored, mine, upstream_rows, ROLL_SNAPSHOT_TEXT))
     for r in sorted(set(vendored.get("requires_synced_true") or []) - set(mine)):
         bad.append("requires_synced_true names %r, which is not classified at all." % r)
     return bad
@@ -565,8 +670,121 @@ def _escape_self_test():
     return fails
 
 
-def self_test():
+# --- divergence mechanism. TEST FIXTURES ONLY: GrantNotSettled is NOT vendored here (it waits on
+# core-provider#821's merge); `FixtureReason` is a made-up name.
+_UP_UNEV = {("Ready", "FixtureReason"): {"statuses": {"Unknown"},
+                                          "verdicts": {"unevaluated (rolls up as healthy)"}}}
+
+
+def _vend(cls, decl):
+    v = {"converged": [], "converging": [], "failed": [], "unevaluated": [], "condition_types": {}}
+    v[cls] = ["FixtureReason"]
+    if decl is not None:
+        v["allowed_divergences"] = [decl]
+    return v
+
+
+_D = {"reason": "FixtureReason", "my_class": "failed",
+      "upstream_verdict": "unevaluated (rolls up as healthy)", "why": "fixture"}
+DIVERGENCE_SELF_TESTS = [
+    # (label, vendored, expect_refused)
+    ("divergence, nothing declared: REFUSED", _vend("failed", None), True),
+    ("divergence declared, class not skipped (n/a): ACCEPTED", _vend("failed", _D), False),
+    ("declared but my_class disagrees with the file: REFUSED",
+     _vend("converged", _D), True),
+    ("declared but upstream_verdict does not match: REFUSED",
+     _vend("failed", dict(_D, upstream_verdict="healthy")), True),
+    ("declaration missing `why`: REFUSED", _vend("failed", {k: v for k, v in _D.items() if k != "why"}), True),
+    ("skipped class, NO covering detector: REFUSED",
+     _vend("converging", dict(_D, my_class="converging")), True),
+    ("skipped class, detector NOT REGISTERED: REFUSED",
+     _vend("converging", dict(_D, my_class="converging", covered_by="made_up")), True),
+    ("skipped class, detector registered but not for that class: REFUSED",
+     _vend("converging", dict(_D, my_class="converging", covered_by="never_evaluated_by_coverage")), True),
+    ("skipped class WITH a real covering detector: ACCEPTED",
+     _vend("converging", dict(_D, my_class="converging", covered_by="stuck_converging")), False),
+    ("not-skipped class claiming a detector: REFUSED",
+     _vend("failed", dict(_D, covered_by="stuck_converging")), True),
+    ("STALE declaration (file and upstream agree): REFUSED",
+     _vend("unevaluated", dict(_D, my_class="unevaluated", covered_by="never_evaluated_by_coverage")), True),
+]
+
+
+# One reason under TWO condition types with different verdicts (the real GrantNotSettled shape):
+# Ready carries a verdict, the other condition's verdict cell is a dash and parses to an EMPTY set.
+_UP_TWO = {("Ready", "FixtureReason"): {"statuses": {"Unknown"},
+                                         "verdicts": {"unevaluated (rolls up as healthy)"}},
+           ("ChartRenderable", "FixtureReason"): {"statuses": {"Unknown"}, "verdicts": set()}}
+
+
+def _vend_two(chart_listed, decl):
+    v = _vend("failed", decl)
+    v["condition_types"] = {"ChartRenderable": {"unhealthy": ["FixtureReason"] if chart_listed else []}}
+    return v
+
+
+TWO_CONDITION_SELF_TESTS = [
+    # (label, vendored, expect_refused)
+    ("two conditions, Ready divergence declared, other row listed: ACCEPTED",
+     _vend_two(True, _D), False),
+    ("two conditions, declared, but the OTHER row is unlisted: REFUSED (declaration cannot cover it)",
+     _vend_two(False, _D), True),
+    ("two conditions, Ready divergence NOT declared: REFUSED",
+     _vend_two(True, None), True),
+]
+
+
+def _two_condition_self_test():
     fails = 0
+    for label, vend, want in TWO_CONDITION_SELF_TESTS:
+        bad = compare(_UP_TWO, vend)
+        if bool(bad) != want:
+            print("FAIL  %-62s refused=%s want=%s  %s" % (label, bool(bad), want, bad))
+            fails += 1
+        else:
+            print("ok    %-62s %s" % (label[:62], "refused" if bad else "accepted"))
+    return fails
+
+
+def _divergence_self_test():
+    fails = _two_condition_self_test()
+    # THE GrantNotSettled SHAPE: non-skipped class, covering == n/a, explicit declaration.
+    rep = divergence_report("FixtureReason", "failed", _UP_UNEV[("Ready", "FixtureReason")]["verdicts"], _D)
+    if rep["covering"][0] != COVER_NOT_APPLICABLE or compare(_UP_UNEV, _vend("failed", _D)):
+        print("FAIL  non-skipped class + n/a covering + declaration must be ACCEPTED")
+        fails += 1
+    else:
+        print("ok    %-62s accepted, covering=n/a" % "GrantNotSettled shape (failed, n/a, declared)")
+    if not compare(_UP_UNEV, _vend("failed", None)):
+        print("FAIL  same shape WITHOUT a declaration must be REFUSED")
+        fails += 1
+    else:
+        print("ok    %-62s refused" % "same shape, declaration removed")
+    for label, vend, want in DIVERGENCE_SELF_TESTS:
+        bad = compare(_UP_UNEV, vend)
+        if bool(bad) != want:
+            print("FAIL  %-62s refused=%s want=%s  %s" % (label, bool(bad), want, bad))
+            fails += 1
+        else:
+            print("ok    %-62s %s" % (label, "refused" if bad else "accepted"))
+    # the report must never print a blank third field, and the three states must differ
+    states = set()
+    for cls, det in (("failed", None), ("converging", None), ("converging", "stuck_converging")):
+        rep = divergence_report("X", cls, {"v"}, {"covered_by": det} if det else None)
+        states.add(rep["covering"][0])
+        if not rep["covering"][1].strip():
+            print("FAIL  blank covering text for %s" % cls)
+            fails += 1
+    if states != {COVER_NOT_APPLICABLE, COVER_ABSENT, COVER_DETECTOR}:
+        print("FAIL  n/a, ABSENT and detector are not three distinct states: %s" % states)
+        fails += 1
+    else:
+        print("ok    %-62s distinct" % "n/a / ABSENT / detector report states")
+    return fails
+
+
+def self_test():
+    fails = _divergence_self_test()
     for label, up, vend, want_refused in SELF_TESTS:
         bad = compare(up, vend)
         refused = bool(bad)
@@ -597,7 +815,7 @@ def self_test():
     print()
     fails += _escape_self_test()
 
-    cases = (len(SELF_TESTS) + 1 + len(NAMESPACE_SELF_TESTS) + 1 + len(CELLS_SELF_TESTS)
+    cases = (len(DIVERGENCE_SELF_TESTS) + 3 + len(TWO_CONDITION_SELF_TESTS) + len(SELF_TESTS) + 1 + len(NAMESPACE_SELF_TESTS) + 1 + len(CELLS_SELF_TESTS)
              + len(TABLE_SELF_TESTS))
     print("check-ready-reasons-current: %s" % ("OK -- %d cases" % cases
                                                if not fails else "%d FAILURE(S)" % fails))
@@ -618,6 +836,8 @@ def main(argv):
             print("::error::check-ready-reasons-current: %s" % b)
         return 2
 
+    global ROLL_SNAPSHOT_TEXT
+    ROLL_SNAPSHOT_TEXT = open(ROLL_SNAPSHOT, encoding="utf-8").read()
     total = 0
     worst = 0
     for ns in sorted(UPSTREAM_PATHS):
