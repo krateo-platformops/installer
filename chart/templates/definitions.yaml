@@ -11,6 +11,12 @@
 {{/* LIST all CRDs ONCE and thread the slice into the gating helpers, instead of each inst.crdExists
      re-LISTing all CRDs — see inst.crdExists (D9). */}}
 {{- $allCRDs := (lookup "apiextensions.k8s.io/v1" "CustomResourceDefinition" "" "").items }}
+{{/* Names in the pins BASE (the .min.yaml copy, as inst.componentsPatchList reads it). Used only to
+     decide the keep annotation on a CompositionDefinition below. */}}
+{{- $pinned := dict }}
+{{- range $pc := ((.Files.Get "files/component-pins.min.yaml" | fromYaml).components | default list) }}
+{{- $_ := set $pinned (toString $pc.name) true }}
+{{- end }}
 {{- range $c := $components }}
 {{/* registerOnly (catalog) blueprints are always registered while installDefinitions is on, so the
      blueprint appears in the portal; their Composition emission is suppressed in compositions.yaml. */}}
@@ -160,6 +166,24 @@ kind: CompositionDefinition
 metadata:
   name: {{ $c.name }}
   namespace: {{ $cdNamespace }}
+  {{- if and (not (hasKey $pinned (toString $c.name))) $c.registerOnly }}
+  annotations:
+    # DELIBERATE, SCOPED EXCEPTION to this chart's model ("core-provider removes the definition's own
+    # controller objects when the definition goes"; only Namespaces are kept, above). An APPENDED
+    # registerOnly entry exists ONLY in the live Installer CR (no pin), so a helm upgrade whose values
+    # omit it prunes the CD, and core-provider then uninstalls its instances and deletes the CRD
+    # (demo, 2026-11-05: tenants acme and globex lost with their PVCs). helm skips deleting an object
+    # whose LIVE annotations carry keep, so this protects the data.
+    # PREDICATE: name absent from the pins base AND registerOnly. Both terms are written although the
+    # first is sufficient, so a future change to the append rule cannot silently widen this. NOT keyed
+    # on registerOnly/tier alone: an override on a PINNED component can set both (otel-collector-
+    # daemonset demoted by a child) and holds no user state. NEVER put keep on platform CDs: it would
+    # leave them behind on uninstall and stall teardown ~600s.
+    # A kept CD with no render entry is a data-preserving zombie, not a managed state: it keeps its
+    # controller and CRD but nothing rebuilds it. helm reads keep from the LIVE object, so a render
+    # must stamp this BEFORE the render that drops the entry.
+    helm.sh/resource-policy: keep
+  {{- end }}
   labels:
     # NB: app.kubernetes.io/managed-by is intentionally NOT set — helm forces it to
     # "Helm" on every release resource, so a chart-set value never converges and makes

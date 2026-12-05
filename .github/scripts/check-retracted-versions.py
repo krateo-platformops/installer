@@ -1111,8 +1111,14 @@ def _forward_cases(real_charts, everything):
     #    pin, and chart_refs must resolve EVERY member -- else read_publishers silently reads fewer.
     live = dict(load_sources() or [])
     portal = live.get("krateo-platformops/portal", set())
-    check("9. live: portal declares public-pages AND builder-publish, 19 charts in all: %d"
-          % len(portal), {"public-pages", "builder-publish"} <= portal and len(portal) == 19)
+    # 20 since 2026-12-02: services-page was added when portal retracted it (published once at
+    # 1.8.278, then the chart was removed in portal#663). The count is asserted on purpose -- it is
+    # what catches a chart being dropped from the declaration, which would make that publisher's
+    # retraction of it silently unenforceable. Move it deliberately, with the reason, never to
+    # make a run go green.
+    check("9. live: portal declares public-pages, builder-publish AND services-page, 20 in all: %d"
+          % len(portal),
+          {"public-pages", "builder-publish", "services-page"} <= portal and len(portal) == 20)
     refs = chart_refs(everything)
     check("9. live: chart_refs resolves every scope member: %d of %d" % (len(refs), len(everything)),
           len(refs) == len(everything))
