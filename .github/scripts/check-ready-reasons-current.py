@@ -710,8 +710,44 @@ DIVERGENCE_SELF_TESTS = [
 ]
 
 
-def _divergence_self_test():
+# One reason under TWO condition types with different verdicts (the real GrantNotSettled shape):
+# Ready carries a verdict, the other condition's verdict cell is a dash and parses to an EMPTY set.
+_UP_TWO = {("Ready", "FixtureReason"): {"statuses": {"Unknown"},
+                                         "verdicts": {"unevaluated (rolls up as healthy)"}},
+           ("ChartRenderable", "FixtureReason"): {"statuses": {"Unknown"}, "verdicts": set()}}
+
+
+def _vend_two(chart_listed, decl):
+    v = _vend("failed", decl)
+    v["condition_types"] = {"ChartRenderable": {"unhealthy": ["FixtureReason"] if chart_listed else []}}
+    return v
+
+
+TWO_CONDITION_SELF_TESTS = [
+    # (label, vendored, expect_refused)
+    ("two conditions, Ready divergence declared, other row listed: ACCEPTED",
+     _vend_two(True, _D), False),
+    ("two conditions, declared, but the OTHER row is unlisted: REFUSED (declaration cannot cover it)",
+     _vend_two(False, _D), True),
+    ("two conditions, Ready divergence NOT declared: REFUSED",
+     _vend_two(True, None), True),
+]
+
+
+def _two_condition_self_test():
     fails = 0
+    for label, vend, want in TWO_CONDITION_SELF_TESTS:
+        bad = compare(_UP_TWO, vend)
+        if bool(bad) != want:
+            print("FAIL  %-62s refused=%s want=%s  %s" % (label, bool(bad), want, bad))
+            fails += 1
+        else:
+            print("ok    %-62s %s" % (label[:62], "refused" if bad else "accepted"))
+    return fails
+
+
+def _divergence_self_test():
+    fails = _two_condition_self_test()
     # THE GrantNotSettled SHAPE: non-skipped class, covering == n/a, explicit declaration.
     rep = divergence_report("FixtureReason", "failed", _UP_UNEV[("Ready", "FixtureReason")]["verdicts"], _D)
     if rep["covering"][0] != COVER_NOT_APPLICABLE or compare(_UP_UNEV, _vend("failed", _D)):
@@ -779,7 +815,7 @@ def self_test():
     print()
     fails += _escape_self_test()
 
-    cases = (len(DIVERGENCE_SELF_TESTS) + 3 + len(SELF_TESTS) + 1 + len(NAMESPACE_SELF_TESTS) + 1 + len(CELLS_SELF_TESTS)
+    cases = (len(DIVERGENCE_SELF_TESTS) + 3 + len(TWO_CONDITION_SELF_TESTS) + len(SELF_TESTS) + 1 + len(NAMESPACE_SELF_TESTS) + 1 + len(CELLS_SELF_TESTS)
              + len(TABLE_SELF_TESTS))
     print("check-ready-reasons-current: %s" % ("OK -- %d cases" % cases
                                                if not fails else "%d FAILURE(S)" % fails))
