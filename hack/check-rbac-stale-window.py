@@ -43,6 +43,12 @@ suite. The per-sample control pushes a fabricated and a known-live subject throu
 that classifies the real bindings -- an earlier version tested a separate `in` expression, so a broken
 comparison would not have tripped it.
 
+TOOL STAMP. Every sample, error row and the baseline carry `tool`: a sha256 prefix of THIS SCRIPT'S
+BYTES (not a git SHA: `git rev-parse HEAD` returns the repo's HEAD, not the script's last change, and
+fails in a tarball). `report` prints the set of stamps first and warns loudly -- without refusing, so
+a partly-readable one-shot capture is not destroyed -- if there is more than one, or if none is
+present. Merge tool changes BEFORE a baseline, never between a baseline and its report.
+
 PREDICATE. "Dangling" = a RoleBinding named `*-krateo-rbac`, in ANY namespace, with a subject of kind
 ServiceAccount whose (namespace, name) -- namespace defaulting to the binding's own -- is absent from
 `kubectl get serviceaccounts -A`. "No dangling subject" is evaluated only over those bindings and
@@ -64,7 +70,42 @@ DOES NOT COVER
     Reading the transitions is a HUMAN step; the verdict line is about dangling subjects only.
   * Logs: kubectl logs on 057 retains minutes, so nothing here can be reconstructed afterwards.
 """
-import argparse, datetime, json, os, re, subprocess, sys, time
+import argparse, datetime, hashlib, json, os, re, subprocess, sys, time
+
+def content_id(data):
+    return "sha256:" + hashlib.sha256(data).hexdigest()[:16]
+
+
+# WHAT THIS IDENTIFIES: the exact BYTES of this script file as it ran (not a commit, not the repo's
+# HEAD). Identical bytes give an identical id however the file got there (tarball, detached copy,
+# squash-merge), and any edit changes it. WHAT IT DOES NOT: it says nothing about the repo, the
+# python interpreter, or kubectl. Every sample, error row and the baseline carry it so that a tool
+# change between a baseline and its report is DETECTED by `report`, not remembered.
+TOOL_ID = content_id(open(os.path.abspath(__file__), "rb").read())
+UNSTAMPED = "<unstamped>"
+
+
+def tool_ids(records):
+    """Set of tool ids across records; a record with no `tool` field counts as UNSTAMPED, a value
+    in its own right -- 'absent' must never read as 'matching'."""
+    return sorted({r.get("tool") or UNSTAMPED for r in records})
+
+
+def tool_warning(records):
+    """None if every record carries the SAME real tool id; else a loud multi-line warning."""
+    ids = tool_ids(records)
+    if len(ids) == 1 and ids[0] != UNSTAMPED:
+        return None
+    why = ("NO record carries a tool stamp (captured before stamping existed): cannot show the "
+           "samples came from one tool version" if ids == [UNSTAMPED] else
+           f"records were written by {len(ids)} different tool versions: {ids}")
+    return ("  " + "*" * 76 + "\n"
+            "  *** TOOL VERSION MISMATCH -- READ BEFORE ANY RESULT BELOW ***\n"
+            f"  *** {why}\n"
+            "  *** A change in the instrument between samples can look like a change in the cluster\n"
+            "  *** (see the 94-of-94 'CHANGED' capture delta that was entirely a new field).\n"
+            "  " + "*" * 76)
+
 
 def kubectl(ctx, *args, check=True):
     r = subprocess.run(["kubectl", "--context", ctx, *args], capture_output=True, text=True,
@@ -178,6 +219,7 @@ def _sample(ctx):
     sa = json.loads(kubectl(ctx, "get", "serviceaccounts", "-A", "-o", "json"))["items"]
     rows = subject_rows(rb, sa)
     return {"at": datetime.datetime.now(datetime.timezone.utc).isoformat().replace("+00:00", "Z"),
+            "tool": TOOL_ID,
             "roleBindingsScanned": len(rb),
             "bindings": len({r["binding"] for r in rows}),
             "subjects": len(rows),
@@ -317,6 +359,16 @@ def self_test():
     say(t == [("a/x", "t1", "t2", ["a/old"], ["a/new"])], "a rename old->new is reported with the bracketing sample times")
     say(transitions([{"at": "t0", "subjectsByBinding": {"a/x": ["a/s"]}}, {"at": "t1", "subjectsByBinding": {"a/x": ["a/s"]}}]) == [],
         "no change -> no transition")
+    print("arm 2c: tool-version stamp")
+    say(tool_warning([{"tool": "sha256:aa"}, {"tool": "sha256:aa"}]) is None, "one tool value across records -> no warning")
+    w2 = tool_warning([{"tool": "sha256:aa"}, {"tool": "sha256:bb"}])
+    say(w2 is not None and "MISMATCH" in w2, "two tool values -> warning fires")
+    w3 = tool_warning([{"at": "t0"}, {"at": "t1"}])
+    say(w3 is not None and "NO record carries" in w3, "field absent everywhere -> warning (absent is NOT matching)")
+    say(tool_warning([{"tool": "sha256:aa"}, {"at": "t"}]) is not None, "one stamped + one unstamped -> warning")
+    say(content_id(b"abc") == content_id(b"abc") and content_id(b"abc") != content_id(b"abd"),
+        "content id is stable for equal bytes and changes on a one-byte edit")
+    say(TOOL_ID == content_id(open(os.path.abspath(__file__), "rb").read()), "TOOL_ID is the hash of this very file")
     print("arm 3: mutation testing -- every mutant must FAIL the planted suite")
     src = inspect.getsource(subject_rows)
     say(_run_suite(subject_rows) == [], "unmutated function passes the suite (baseline for the mutants)")
@@ -385,7 +437,8 @@ def watch(ctx, out, seconds, interval):
                 f.write(json.dumps(s) + "\n"); f.flush(); n += 1
             except Exception as e:
                 f.write(json.dumps({"at": datetime.datetime.now(datetime.timezone.utc)
-                                    .isoformat().replace("+00:00", "Z"), "error": str(e)[:200]}) + "\n")
+                                    .isoformat().replace("+00:00", "Z"), "tool": TOOL_ID,
+                                    "error": str(e)[:200]}) + "\n")
                 f.flush()
             time.sleep(interval)
     print(f"  {n} sample(s)")
@@ -408,6 +461,14 @@ def report(out):
             return None
     ok = [r for r in rows if "error" not in r]
     print("STALE-RBAC WINDOW (core-provider#166)")
+    bpath = os.path.join(out, "baseline.json")
+    recs = rows + ([json.load(open(bpath))] if os.path.exists(bpath) else [])
+    w = tool_warning(recs)
+    print(f"  tool: {tool_ids(recs)}   (this report was run by {TOOL_ID})")
+    if w:
+        print(w)
+    else:
+        print("  tool stamp: all samples and the baseline were written by one tool version")
     print()
     print(f"  samples: {len(rows)} ({len(rows)-len(ok)} failed reads)")
     if not ok:
