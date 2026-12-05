@@ -347,12 +347,13 @@ def compare(upstream_rows, vendored):
         if mine[r] not in want:
             decl = declaration_for(vendored, r)
             rep = divergence_report(r, mine[r], upstream_rows[("Ready", r)]["verdicts"], decl)
-            # ALLOWED only when ALL THREE fields line up with an explicit declaration: the declared
-            # class is mine, the declared verdict is upstream's, and the covering field is not ABSENT.
+            # ALLOWED only when an explicit declaration matches my class and upstream's verdict.
+            # Whether the COVERING field is sound is decided in ONE place, declaration_problems()
+            # below, which refuses a skipped class with no registered detector. It is deliberately
+            # not re-checked here: a second copy no test could isolate was removed.
             allowed = (decl is not None
                        and decl.get("my_class") == mine[r]
-                       and decl.get("upstream_verdict") in upstream_rows[("Ready", r)]["verdicts"]
-                       and rep["covering"][0] != COVER_ABSENT)
+                       and decl.get("upstream_verdict") in upstream_rows[("Ready", r)]["verdicts"])
             if not allowed:
                 bad.append("MISCLASSIFIED: Ready reason %r: %s (maps to %s). %s"
                            % (r, fmt_report(rep), sorted(want),
@@ -711,6 +712,18 @@ DIVERGENCE_SELF_TESTS = [
 
 def _divergence_self_test():
     fails = 0
+    # THE GrantNotSettled SHAPE: non-skipped class, covering == n/a, explicit declaration.
+    rep = divergence_report("FixtureReason", "failed", _UP_UNEV[("Ready", "FixtureReason")]["verdicts"], _D)
+    if rep["covering"][0] != COVER_NOT_APPLICABLE or compare(_UP_UNEV, _vend("failed", _D)):
+        print("FAIL  non-skipped class + n/a covering + declaration must be ACCEPTED")
+        fails += 1
+    else:
+        print("ok    %-62s accepted, covering=n/a" % "GrantNotSettled shape (failed, n/a, declared)")
+    if not compare(_UP_UNEV, _vend("failed", None)):
+        print("FAIL  same shape WITHOUT a declaration must be REFUSED")
+        fails += 1
+    else:
+        print("ok    %-62s refused" % "same shape, declaration removed")
     for label, vend, want in DIVERGENCE_SELF_TESTS:
         bad = compare(_UP_UNEV, vend)
         if bool(bad) != want:
@@ -766,7 +779,7 @@ def self_test():
     print()
     fails += _escape_self_test()
 
-    cases = (len(DIVERGENCE_SELF_TESTS) + 1 + len(SELF_TESTS) + 1 + len(NAMESPACE_SELF_TESTS) + 1 + len(CELLS_SELF_TESTS)
+    cases = (len(DIVERGENCE_SELF_TESTS) + 3 + len(SELF_TESTS) + 1 + len(NAMESPACE_SELF_TESTS) + 1 + len(CELLS_SELF_TESTS)
              + len(TABLE_SELF_TESTS))
     print("check-ready-reasons-current: %s" % ("OK -- %d cases" % cases
                                                if not fails else "%d FAILURE(S)" % fails))
