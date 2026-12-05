@@ -676,6 +676,31 @@ def _crd_rows(raw):
     return rows
 
 
+
+def _first_ready_time_declared(crd, api_version):
+    """Does this composition CRD's SERVED schema for `api_version` declare status.firstReadyTime?
+
+    True / False, or None when the schema cannot be read (no such version, or no openAPIV3Schema).
+    None is its own answer and is never folded into False: "the schema was not readable" is a
+    statement about this instrument, "the schema does not declare it" is a statement about the
+    cluster, and collapsing them is the defect this exists to prevent.
+
+    Read from the CRD this capture already holds in memory, so it costs no second cluster read.
+    """
+    ver = (api_version or "").rsplit("/", 1)[-1]
+    for v in (crd.get("spec") or {}).get("versions") or []:
+        if v.get("name") != ver:
+            continue
+        schema = ((v.get("schema") or {}).get("openAPIV3Schema"))
+        if not isinstance(schema, dict):
+            return None
+        props = ((schema.get("properties") or {}).get("status") or {}).get("properties")
+        if not isinstance(props, dict):
+            return None
+        return "firstReadyTime" in props
+    return None
+
+
 def capture(ctx, secrets=()):
     snap = {"context": ctx, "releases": {}, "compositions": {},
             "definitions": {}, "secrets": {}, "rbac": {}, "crds": {},
@@ -792,6 +817,56 @@ def capture(ctx, secrets=()):
                 # object's lifetime and not a stall. installer#1017.
                 "createdAt": o["metadata"].get("creationTimestamp"),
                 "Synced": conds.get("Synced"),
+                # firstReadyTime + firstReadyTimeDeclared, ADDED 2026-12-05, ahead of the upstream
+                # release that writes the field (core-provider#828, not merged when this was
+                # written). Upstream stamps status.firstReadyTime ONCE at the first Ready=True and
+                # never clears it; it is a reserved status field, so a chart's statusDataTemplate
+                # cannot project over it.
+                #
+                # AN ABSENT firstReadyTime HAS THREE CAUSES AND THE VALUE ALONE CANNOT SEPARATE
+                # THEM:
+                #   1. the composition has never been Ready at all;
+                #   2. it was not Ready at the moment of the upstream upgrade and has not become
+                #      Ready since -- upstream backfills only compositions Ready at upgrade time,
+                #      so this means "never Ready SINCE THIS RELEASE", NOT "never Ready";
+                #   3. the cluster runs a core-provider older than the release that introduces the
+                #      field, so nothing writes it and it is absent EVERYWHERE regardless of
+                #      readiness.
+                # Reading any of these as a fact about the composition's history is a reading of
+                # this instrument, not of the world.
+                #
+                # THE DISCRIMINATOR IS firstReadyTimeDeclared: whether this composition's own CRD,
+                # at the SERVED version the object was read at, declares status.firstReadyTime. It
+                # comes from the CRD already in hand above, so it needs no second read. Chosen over
+                # the alternatives because:
+                #   - `readyAt` already captured: a readyAt with no firstReadyTime proves case 2 or
+                #     3 and never 1, but it cannot separate 2 from 3 -- the one pair that matters
+                #     for "did the upgrade land". It also moves on every Ready transition.
+                #   - recording the core-provider version: needs a second read (the Deployment),
+                #     and the image tag is what is deployed, not what the CRD the composition is
+                #     served under actually carries. Declared-in-the-CRD is the property whose
+                #     absence makes writing the field impossible, read from the object's own side.
+                #   (readyAt is still the right companion for case 1: see below.)
+                #
+                # WHAT EACH COMBINATION PROVES
+                #   firstReadyTime set                                  Ready at least once, and the
+                #                                                       writing release is present.
+                #   absent, Declared False                              case 3: the CRD does not
+                #                                                       carry the field. Says
+                #                                                       NOTHING about readiness.
+                #   absent, Declared True, readyAt None                 case 1 or 2, not 3.
+                #   absent, Declared True, readyAt set, Ready True      case 2 if the release is
+                #                                                       newer than readyAt, else a
+                #                                                       defect worth a look.
+                #   absent, Declared None                               schema unreadable: UNKNOWN,
+                #                                                       attribute to nothing.
+                # WHAT AN ABSENT VALUE NEVER PROVES: that the composition was never Ready. Declared
+                # True does not separate case 1 from case 2 either -- only a pre-release snapshot of
+                # the same composition can. Declared is a property of the CRD, which a CRD-only
+                # roll can flip without touching the object, so compare it across a pair.
+                # NOT DIFFED, like syncedAt: the compositions diff uses a fixed field list.
+                "firstReadyTime": st.get("firstReadyTime"),
+                "firstReadyTimeDeclared": _first_ready_time_declared(c, o.get("apiVersion")),
                 # syncedAt + syncedMessage, ADDED 2026-11-18 for a measurement that cannot be taken
                 # without them. core-provider#579 keeps a composition's Ready at its last value for
                 # up to 5 minutes while chart-inspector gives no answer, and signals the grace on
@@ -3029,6 +3104,90 @@ def _self_test():
         bad_dk += 0 if ok else 1
         print("  %-4s diff-keys: %s" % ("ok" if ok else "FAIL", label))
 
+    # frt_unit, 2026-12-05. firstReadyTime + firstReadyTimeDeclared, driven through the REAL
+    # capture() with `_run` replaced, because the helper alone cannot show the field reaches the
+    # row (a key computed and never written passes a helper-only test). The fixture is one
+    # composition and one CRD whose served schema is varied: that variation IS the claim, since
+    # the whole point of firstReadyTimeDeclared is to tell "absent because the CRD cannot carry
+    # it" (cause 3) from "absent because it was never stamped" (causes 1 and 2).
+    def _frt_capture(declared, status, crd_version="v1-0-0", obj_version="v1-0-0"):
+        status_props = {"observedGeneration": {"type": "integer"}}
+        if declared:
+            status_props["firstReadyTime"] = {"type": "string"}
+        crd = {"items": [{"metadata": {"name": "widgets.composition.krateo.io"},
+                          "spec": {"group": "composition.krateo.io",
+                                   "names": {"plural": "widgets"},
+                                   "versions": [{"name": crd_version, "served": True,
+                                                 "schema": {"openAPIV3Schema": {
+                                                     "properties": {"status": {
+                                                         "properties": status_props}}}}}]}}]}
+        objs = {"items": [{"apiVersion": "composition.krateo.io/" + obj_version,
+                           "metadata": {"namespace": "ns", "name": "w", "uid": "u"},
+                           "status": status}]}
+
+        def fake(args):
+            if args[3:5] == ["get", "crd"]:
+                return json.dumps(crd)
+            if len(args) > 4 and args[4].startswith("widgets."):
+                return json.dumps(objs)
+            return ""
+        real = globals()["_run"]
+        globals()["_run"] = fake
+        try:
+            return capture("ctx")["compositions"]["widgets/ns/w"]
+        finally:
+            globals()["_run"] = real
+
+    _FRT = "2026-12-01T10:00:00Z"
+    frt_unit = [
+        ("firstReadyTime is CAPTURED as written when the CRD declares it",
+         lambda: (lambda r: r["firstReadyTime"] == _FRT and r["firstReadyTimeDeclared"] is True)(
+             _frt_capture(True, {"firstReadyTime": _FRT}))),
+        ("cause 3: absent AND the CRD does not declare it -> Declared is False, not None",
+         lambda: (lambda r: r["firstReadyTime"] is None and r["firstReadyTimeDeclared"] is False)(
+             _frt_capture(False, {}))),
+        ("causes 1/2: absent but the CRD DECLARES it -> Declared True, so it is NOT cause 3",
+         lambda: (lambda r: r["firstReadyTime"] is None and r["firstReadyTimeDeclared"] is True)(
+             _frt_capture(True, {}))),
+        ("the two absences are told apart: same value, different Declared",
+         lambda: _frt_capture(True, {})["firstReadyTimeDeclared"]
+                 != _frt_capture(False, {})["firstReadyTimeDeclared"]),
+        ("an unreadable schema (no such served version) is None, NEVER folded into False",
+         lambda: _frt_capture(True, {}, crd_version="v9")["firstReadyTimeDeclared"] is None),
+        ("the CRD is read at the OBJECT's apiVersion, not at whichever version is listed first",
+         lambda: _first_ready_time_declared(
+             {"spec": {"versions": [
+                 {"name": "v1", "schema": {"openAPIV3Schema": {"properties": {"status": {
+                     "properties": {}}}}}},
+                 {"name": "v2", "schema": {"openAPIV3Schema": {"properties": {"status": {
+                     "properties": {"firstReadyTime": {}}}}}}}]}},
+             "composition.krateo.io/v2") is True),
+        ("a served version with NO openAPIV3Schema is None (unreadable), not False",
+         lambda: _first_ready_time_declared(
+             {"spec": {"versions": [{"name": "v1"}]}}, "composition.krateo.io/v1") is None),
+        ("a schema with NO status.properties is None (unreadable), not False",
+         lambda: _first_ready_time_declared(
+             {"spec": {"versions": [{"name": "v1", "schema": {"openAPIV3Schema": {
+                 "properties": {"status": {"type": "object"}}}}}]}},
+             "composition.krateo.io/v1") is None),
+        ("FALSIFIER: the same pair read at v1 is False, so the case above is not vacuous",
+         lambda: _first_ready_time_declared(
+             {"spec": {"versions": [
+                 {"name": "v1", "schema": {"openAPIV3Schema": {"properties": {"status": {
+                     "properties": {}}}}}},
+                 {"name": "v2", "schema": {"openAPIV3Schema": {"properties": {"status": {
+                     "properties": {"firstReadyTime": {}}}}}}}]}},
+             "composition.krateo.io/v1") is False),
+    ]
+    bad_frt = 0
+    for label, fn in frt_unit:
+        try:
+            ok = bool(fn())
+        except Exception as e:
+            ok, label = False, "%s  [raised %s]" % (label, e)
+        bad_frt += 0 if ok else 1
+        print("  %-4s first-ready-time: %s" % ("ok" if ok else "FAIL", label))
+
     # THE PRINTED COUNT AND THE EXIT CODE ARE BUILT FROM THE SAME TUPLE, 2026-11-25, because they
     # had drifted twice. `bad_cf` and `bad_cv` were once both missing from the return: a failing
     # carry-forward or composition-version unit printed FAIL and still exited 0, so CI passed it.
@@ -3037,9 +3196,9 @@ def _self_test():
     # accumulators in one place is what stops a fourth: a tally that disagrees with its own exit
     # code is a gate that reports success while failing, which is worse than no gate.
     _ACCUMULATORS = (bad, bad_unit, bad_ne, bad_cf, bad_cv, bad_cdr, bad_mv, bad_dk, bad_co,
-                     bad_prov, bad_rbac, bad_ver, bad_crd)
+                     bad_prov, bad_rbac, bad_ver, bad_crd, bad_frt)
     print("self-test: %d case(s), %d failure(s)"
-          % (len(cases) + len(cov_unit) + len(ne_unit) + len(cf_unit) + len(cv_unit) + len(cdr_unit) + len(mv_unit) + len(dk_unit) + len(co_unit) + len(prov_unit) + len(rbac_unit) + len(ver_unit) + len(crd_unit),
+          % (len(cases) + len(cov_unit) + len(ne_unit) + len(cf_unit) + len(cv_unit) + len(cdr_unit) + len(mv_unit) + len(dk_unit) + len(co_unit) + len(prov_unit) + len(rbac_unit) + len(ver_unit) + len(crd_unit) + len(frt_unit),
              sum(_ACCUMULATORS)))
     return 1 if any(_ACCUMULATORS) else 0
 
