@@ -35,6 +35,16 @@ composition:
       - InspectorRejected
       - InspectorUnavailable
       - TemplateRefused
+      unevaluated:
+      # core-provider#821 (merged 2026-12-05T11:24Z, 831a72b3), vendored 2026-12-05. Status Unknown,
+      # parent verdict `-` (ChartRenderable is not Ready), writer composition-dynamic-controller,
+      # INDEFINITE until a matching grant is in place. The cdc itself says it "cannot say whether the
+      # chart renders", which is unevaluated by definition: filing it unhealthy would assert what
+      # upstream declines to. NOTHING EMITS IT YET: it is behind COMPOSITION_CONTROLLER_RBAC_GRANT=wait,
+      # which defaults off, and no release contains it (2.13.160 of 2026-12-03 predates the merge), so
+      # this branch is UNEXERCISED and a clean run on any cluster proves nothing about it.
+      # The reason is the contract; the message wording is not stable and must not be matched on.
+      - GrantNotSettled
       note: 'chart-inspector rendered the chart against this cluster.
 
         InspectorUnavailable IS AMBIGUOUS AND DOES NOT MEAN WHAT IT SAYS (core-provider#583, 2026-11-18).
@@ -158,8 +168,15 @@ composition:
   source:
     repo: krateo-platformops/core-provider
     path: docs/ready-reasons.md
-    checked_against: 978c0288712d2e8e66568e54e220878be037e280
+    checked_against: 203763f32f6b1275d2eb236e9282b35e69962ecc
     checked_on: '2026-12-05'
+  # EXPLICIT, DATA-ONLY allowances for a Ready reason whose class here DISAGREES with upstream's
+  # parent verdict (see check-ready-reasons-current.py). An entry needs reason, my_class,
+  # upstream_verdict, why; and when my_class is a class roll-snapshot skips (converging /
+  # unevaluated), covered_by naming a registered detector (never_evaluated_by_coverage |
+  # stuck_converging). An entry with no live divergence behind it is refused as STALE.
+  # No divergence is declared today: every Ready reason is classed as upstream's parent verdict.
+  allowed_divergences: []
   converged:
   - Available
   - AvailablePartialCoverage
@@ -177,6 +194,14 @@ composition:
   - ChildrenForbidden
   - InventoryNotRecorded
   - Deleting
+  # Present in core-provider 2.13.161 (docs/ready-reasons.md line 43). Ready=False, upstream parent
+  # verdict `converging`, writer composition-dynamic-controller, `indefinite`: as long as the chart
+  # projects status.health {ready: false, reason: Degraded}. It is only honoured for a composition
+  # that was Ready before (status.firstReadyTime set); otherwise the composition reads Creating.
+  # Emitted only on a cluster running 2.13.161 or later, and only for a chart that projects it, so
+  # a clean run on an older core-provider proves nothing about this branch. The message is the
+  # chart's and must not be matched on.
+  - Degraded
   failed:
   - Unavailable
   - CreateOutcomeUnknown
@@ -221,6 +246,18 @@ composition:
   unevaluated:
   - ZeroEvidence
   - ObserveFailed
+  # core-provider#821 (merged 2026-12-05T11:24Z, 831a72b3), vendored 2026-12-05, with upstream's own verdict:
+  # status Unknown, parent verdict `unevaluated (rolls up as healthy)`, clearance indefinite
+  # (until core-provider records the grant). NOTHING EMITS IT YET: it is written only under
+  # COMPOSITION_CONTROLLER_RBAC_GRANT=wait, which defaults off, and no release contains #821
+  # (2.13.160 of 2026-12-03 predates the merge), so this branch is UNEXERCISED and a clean run on any
+  # cluster proves nothing about it. Once emitted it appears after the 5-minute keep-Ready grace,
+  # for a composition that WAS Ready: the running release is left as it is, so nothing broke and nothing was
+  # withheld. NOT a failure and deliberately not in roll-snapshot's FAILED_REASONS, which would
+  # report a healthy composition as failed. Nothing times it out, though, so a grant that never
+  # settles stays Unknown for good -- that case is invisible to roll-snapshot (it classifies
+  # this reason, it does not detect it).
+  - GrantNotSettled
   requires_synced_true:
   - ReconcilePaused
   - ReconcileGracefullyPaused
@@ -237,7 +274,7 @@ compositionDefinition:
   source:
     repo: krateo-platformops/core-provider
     path: docs/cd-ready-reasons.md
-    checked_against: 978c0288712d2e8e66568e54e220878be037e280
+    checked_against: 203763f32f6b1275d2eb236e9282b35e69962ecc
     checked_on: '2026-12-05'
     released_in:
       # All four below land in 2.13.120, which is NOT CUT YET. #602 merged AFTER the 2.13.119 tag
@@ -373,6 +410,20 @@ compositionDefinition:
       - NotObserved
       note: core-provider#595. False/AuthnNotInstalled IS A HEALTHY DEFINITION -- it means authn is not
         installed, not that anything failed. Parent verdict `-`, so it never reaches Ready.
+    ChartImagesRecorded:
+      universal: false
+      healthy:
+      - Recorded
+      unhealthy:
+      - TooManyImages
+      unevaluated:
+      - NotRendered
+      note: 'Present in core-provider 2.13.161 (docs/cd-ready-reasons.md lines 99-101, #534). Statuses, which are what the three classes above are derived from: Recorded=True,
+        TooManyImages=False, NotRendered=Unknown. Writer core-provider, parent verdict `-` on all three
+        rows: INFORMATIONAL, it does not touch Ready. Recorded means status.chartImages lists every
+        distinct image the chart renders at its default values. TooManyImages and NotRendered both mean
+        NOTHING is recorded (status.chartImages absent, never a truncated list), so a reader of
+        status.chartImages must treat absence as "unknown", not "no images".'
     ControllerActive:
       universal: true
       healthy:
