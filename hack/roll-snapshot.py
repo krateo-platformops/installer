@@ -125,7 +125,13 @@ FAILED_REASONS = ("Unavailable", "CreateOutcomeUnknown", "HooksMayNotHaveRun",
                   # AHEAD OF 2.13.151. Ready=False, verdict failed. The handler declared its
                   # existence check can NEVER answer: indefinite, re-running the check cannot help,
                   # a human must act. Not CreateOutcomeUnknown, which is retried every resync.
-                  "CreateOutcomeUnanswerable")
+                  "CreateOutcomeUnanswerable",
+                  # core-provider#821, mirrored 2026-12-05. Ready=Unknown, which upstream rolls up
+                  # as healthy; filed failed here ON PURPOSE (see allowed_divergences in
+                  # hack/ready-reasons.yaml). Indefinite, appears only after the 5-minute
+                  # keep-Ready grace, and nothing times it out, so a stuck grant must not read
+                  # as healthy on a roll.
+                  "GrantNotSettled")
 
 # The COMPOSITIONDEFINITION failed set, which is a DIFFERENT namespace from the one above.
 # ready-reasons.yaml carries both and check-roll-snapshot.yaml cross-checks each against its own
