@@ -56,10 +56,15 @@ DOES NOT COVER
   * Whether any gate-out occurred during the watch -- a zero from a roll that withheld no CR
     exercises nothing. It does not observe the gate; correlate with the roll yourself.
   * Whether the binding NAMES the NEW `{resource}-{apiVersion}` ServiceAccount; it only detects a
-    subject that does not exist. A binding naming a live but wrong SA is invisible here.
+    subject that does not exist. A binding naming a live but retired SA is NOT flagged. The expected
+    name is not derivable read-only (pool SAs like cdc-pool-* are unversioned; the served version is
+    what is in flux), so no judgement is made. Instead every sample records the FULL subject names of
+    every binding, `report` lists each name change with its bracketing sample times, and an
+    informational naming heuristic lists bindings whose SA has a higher-versioned live sibling.
+    Reading the transitions is a HUMAN step; the verdict line is about dangling subjects only.
   * Logs: kubectl logs on 057 retains minutes, so nothing here can be reconstructed afterwards.
 """
-import argparse, datetime, json, os, subprocess, sys, time
+import argparse, datetime, json, os, re, subprocess, sys, time
 
 def kubectl(ctx, *args, check=True):
     r = subprocess.run(["kubectl", "--context", ctx, *args], capture_output=True, text=True,
@@ -91,6 +96,36 @@ def subject_rows(bindings, serviceaccounts):
     return rows
 
 
+_VER = re.compile(r"^(?P<prefix>.+)-v(?P<ver>\d+(?:-\d+)*)$")
+
+
+def _vkey(v):
+    return tuple(int(x) for x in v.split("-"))
+
+
+def lagging_candidates(rows, serviceaccounts):
+    """INFORMATIONAL ONLY, never part of a verdict. For each subject named `<prefix>-v<N-N-N>` that
+    EXISTS, list live ServiceAccounts in the same namespace with the same prefix and a HIGHER
+    version. This is a naming heuristic, not the controller's real expected ServiceAccount (that is
+    not derivable read-only: pool ServiceAccounts such as cdc-pool-* carry no version, and the
+    served version is exactly what is in flux mid-window), and a higher sibling can be an unrelated
+    lingering SA. It exists so a human reading the JSONL can see 'binding names A while a newer A'
+    exists', nothing more."""
+    out = []
+    for r in rows:
+        ns, name = r["sa"].split("/", 1)
+        m = _VER.match(name)
+        if not r["exists"] or not m:
+            continue
+        higher = sorted(s["metadata"]["name"] for s in serviceaccounts
+                        if s["metadata"]["namespace"] == ns
+                        and (mm := _VER.match(s["metadata"]["name"]))
+                        and mm["prefix"] == m["prefix"] and _vkey(mm["ver"]) > _vkey(m["ver"]))
+        if higher:
+            out.append({"binding": r["binding"], "sa": r["sa"], "higherSiblings": higher})
+    return out
+
+
 def _control(serviceaccounts):
     """Per-sample control through the REAL function: plant a binding naming a fabricated SA (must be
     flagged) and one naming a SA taken from the live list (must not be)."""
@@ -113,6 +148,30 @@ def _control(serviceaccounts):
             "discriminates": bool(negative_flagged) and positive_flagged is False}
 
 
+def _by_binding(rows):
+    d = {}
+    for r in rows:
+        d.setdefault(r["binding"], []).append(r["sa"])
+    return {k: sorted(v) for k, v in sorted(d.items())}
+
+
+def transitions(samples):
+    """Facts only: every point where a binding's subject set differs between consecutive samples
+    that both carry subjectsByBinding. Returns (binding, t_before, t_after, before, after)."""
+    out = []
+    prev = None
+    for r in samples:
+        cur = r.get("subjectsByBinding")
+        if cur is None:
+            continue
+        if prev is not None:
+            for k in sorted(set(prev[1]) | set(cur)):
+                if prev[1].get(k) != cur.get(k):
+                    out.append((k, prev[0], r["at"], prev[1].get(k), cur.get(k)))
+        prev = (r["at"], cur)
+    return out
+
+
 def _sample(ctx):
     """One observation: every *-krateo-rbac binding's SA subjects, and which of them exist."""
     rb = json.loads(kubectl(ctx, "get", "rolebindings", "-A", "-o", "json"))["items"]
@@ -123,6 +182,12 @@ def _sample(ctx):
             "bindings": len({r["binding"] for r in rows}),
             "subjects": len(rows),
             "dangling": [r for r in rows if not r["exists"]],
+            # FULL subject names of every binding, every sample: dangling-ness is only a consequence
+            # of the old SA being deleted, which may lag (or precede) the re-subjecting. With names
+            # in the file, a transition A -> B is readable afterwards even though the tool never
+            # judges which name is correct.
+            "subjectsByBinding": _by_binding(rows),
+            "laggingCandidates": lagging_candidates(rows, sa),
             "liveServiceAccounts": len(sa),
             "control": _control(sa)}
 
@@ -238,6 +303,20 @@ def self_test():
     say(c["positiveWronglyFlagged"] is False, "live subject is NOT flagged")
     say(c["discriminates"] is True, "control reports discriminates=True")
     say(_control([])["discriminates"] is False, "control with no ServiceAccounts does NOT claim to discriminate")
+    print("arm 2b: subject-name capture, transitions and the informational heuristic")
+    rows = subject_rows([_b("a", "x-krateo-rbac", _s("res-v1-2-3", "a"))], [_sa("a", "res-v1-2-3"), _sa("a", "res-v1-10-0")])
+    lc = lagging_candidates(rows, [_sa("a", "res-v1-2-3"), _sa("a", "res-v1-10-0")])
+    say(len(lc) == 1 and lc[0]["higherSiblings"] == ["res-v1-10-0"], "numeric (not lexical) version ordering: v1-10-0 > v1-2-3")
+    say(lagging_candidates(rows, [_sa("a", "res-v1-2-3"), _sa("b", "res-v9-0-0"), _sa("a", "other-v9-0-0")]) == [],
+        "other namespace / other prefix are not siblings")
+    say(lagging_candidates(subject_rows([_b("a", "x-krateo-rbac", _s("cdc-pool-pages", "a"))], [_sa("a", "cdc-pool-pages")]),
+                           [_sa("a", "cdc-pool-pages")]) == [], "unversioned pool SA is never a candidate")
+    t = transitions([{"at": "t0", "subjectsByBinding": {"a/x": ["a/old"]}},
+                     {"at": "t1", "subjectsByBinding": {"a/x": ["a/old"]}},
+                     {"at": "t2", "subjectsByBinding": {"a/x": ["a/new"]}}])
+    say(t == [("a/x", "t1", "t2", ["a/old"], ["a/new"])], "a rename old->new is reported with the bracketing sample times")
+    say(transitions([{"at": "t0", "subjectsByBinding": {"a/x": ["a/s"]}}, {"at": "t1", "subjectsByBinding": {"a/x": ["a/s"]}}]) == [],
+        "no change -> no transition")
     print("arm 3: mutation testing -- every mutant must FAIL the planted suite")
     src = inspect.getsource(subject_rows)
     say(_run_suite(subject_rows) == [], "unmutated function passes the suite (baseline for the mutants)")
@@ -342,8 +421,26 @@ def report(out):
     print(f"  control: the existence test discriminated on all {len(ok)} samples")
     bad = [r for r in ok if r["dangling"]]
     print(f"  samples with a DANGLING subject: {len(bad)} of {len(ok)}")
+    print("  PREDICATE: 'dangling' = a *-krateo-rbac RoleBinding naming a ServiceAccount that is absent")
+    print("  from `get serviceaccounts -A` AT THAT SAMPLE'S INSTANT. This does NOT test that a binding")
+    print("  names the CORRECT ServiceAccount: a binding still naming a live, retired-but-not-yet-")
+    print("  deleted SA is NOT dangling. A clean result here is consistent with #166 working AND not.")
+    tr = transitions(ok)
+    print(f"  SUBJECT TRANSITIONS observed between consecutive samples: {len(tr)}")
+    for b, t0, t1, before, after in tr[:60]:
+        print(f"    {b}: {before} -> {after}   (between {t0} and {t1})")
+    lag = [r for r in ok if r.get("laggingCandidates")]
+    print(f"  informational: samples where a binding named a SA with a higher-versioned live sibling: "
+          f"{len(lag)} of {len(ok)} (naming heuristic, not a verdict)")
+    seenl = {}
+    for r in lag:
+        for c in r["laggingCandidates"]:
+            seenl.setdefault((c["binding"], c["sa"], tuple(c["higherSiblings"])), []).append(r["at"])
+    for (b, sa, hs), ats in list(seenl.items())[:30]:
+        print(f"    {b} -> {sa} while {list(hs)} exist: {len(ats)} sample(s), {ats[0]} .. {ats[-1]}")
     if not bad:
-        print("  NO DANGLING SUBJECT SEEN IN ANY SAMPLE.")
+        print("  NO DANGLING SUBJECT SEEN AT ANY SAMPLED INSTANT (see the PREDICATE above; this is not a")
+        print("  statement that no stale window existed).")
         print()
         print("  READ THIS AS A BOUND, NOT AS AN ABSENCE. There is a dangling window in the normal")
         print("  path BY CONSTRUCTION, and this detector cannot resolve it. core-provider's")
