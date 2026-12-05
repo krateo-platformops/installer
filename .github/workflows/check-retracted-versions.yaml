@@ -69,7 +69,31 @@ jobs:
             exit 1
           fi
           echo "${{ secrets.PACKAGES_TOKEN }}" | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
+      # Contents API transport. raw.githubusercontent.com cannot read a PRIVATE repo, and its 404 is
+      # the same for "absent" and "private". Same App, same two org secrets, and same one-token-
+      # per-owner shape as check-pin-ci.yaml (an installation token spans exactly one owner).
+      # continue-on-error: a missing installation leaves that owner's token empty, the script then
+      # uses the unauthenticated transport FOR THAT OWNER, says so, and a private repo fails
+      # closed naming the missing token. It never reads as "no retractions".
+      - name: Mint a read-only token for krateo-platformops
+        id: app-token
+        continue-on-error: true
+        uses: actions/create-github-app-token@d72941d797fd3113feb6b93fd0dec494b13a2547 # v1
+        with:
+          app-id: ${{ secrets.PIN_CI_APP_ID }}
+          private-key: ${{ secrets.PIN_CI_APP_KEY }}
+          owner: krateo-platformops
+      - name: Mint a read-only token for krateo-blueprints
+        id: app-token-blueprints
+        continue-on-error: true
+        uses: actions/create-github-app-token@d72941d797fd3113feb6b93fd0dec494b13a2547 # v1
+        with:
+          app-id: ${{ secrets.PIN_CI_APP_ID }}
+          private-key: ${{ secrets.PIN_CI_APP_KEY }}
+          owner: krateo-blueprints
       - name: Assert no pin or Chart.yaml dependency points at a version its PUBLISHER retracted
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RETRACTION_API_TOKEN_KRATEO_PLATFORMOPS: ${{ steps.app-token.outputs.token }}
+          RETRACTION_API_TOKEN_KRATEO_BLUEPRINTS: ${{ steps.app-token-blueprints.outputs.token }}
         run: python3 .github/scripts/check-retracted-versions.py
