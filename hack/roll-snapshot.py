@@ -687,18 +687,30 @@ def _first_ready_time_declared(crd, api_version):
 
     Read from the CRD this capture already holds in memory, so it costs no second cluster read.
 
-    NAMED LIMITATION -- THE ATTRIBUTION IS UNSOUND WHEN `status` PRESERVES UNKNOWN FIELDS. If a
-    composition CRD sets `x-kubernetes-preserve-unknown-fields: true` on `status` (or on an
-    ancestor of it), the API server does not prune an undeclared status field, so the writer CAN
-    store firstReadyTime while `properties` never lists it. This returns False there, and an
-    absence that is really cause 1 or 2 (never Ready / not Ready since the release) is then read as
-    cause 3 (the CRD cannot carry it) -- the single distinction this key exists to make. The
-    opposite error does not occur: True always means the schema names the field. So a False is
-    "not declared", NOT "cannot be written", until it is known that no composition CRD preserves
-    unknown fields in status. Whether the generated CRDs set it was asked of core-provider and was
-    unanswered when this was written; this helper does not look at the flag, deliberately, because
-    a guess about it would be an invented fact in an instrument whose whole purpose is not to
-    invent one.
+    WHAT True/False MEAN, per UPSTREAM'S MEASUREMENT AND INTENT (core-provider's reading of its own
+    code plus a cluster measurement it ran; NOT something this tool or its author verified, and
+    core-provider#828 was not read). Served composition schemas are not preserve-unknown, so the
+    API server PRUNES status.firstReadyTime until the CRD has been regenerated with the field.
+    "Declared" is therefore the PRECONDITION for the value persisting at all, a stronger statement
+    than attribution: Declared False means the field CANNOT PERSIST on this object yet -- a write
+    would be accepted and silently pruned. Upstream also intends the write to be IDEMPOTENT
+    (re-written whenever the field is absent and Ready=True), so a write pruned before the CRD
+    update heals on a later pass: Declared False + absent is a TRANSIENT state expected to
+    resolve itself, not a permanent gap. If it does not resolve after the CRD gains the field and
+    the composition is Ready, that is a finding.
+
+    NAMED LIMITATION -- SOUND ONLY WHILE SERVED SCHEMAS DO NOT PRESERVE UNKNOWN FIELDS. If a served
+    composition CRD set `x-kubernetes-preserve-unknown-fields: true` on `status` (or an ancestor),
+    the field could be stored while `properties` never lists it; this would return False and an
+    absence that is really cause 1 or 2 would read as cause 3. Upstream measured, on one live
+    cluster, 163 of 163 SERVED versions with explicit status.properties and no preserve-unknown, so
+    it holds today -- but that is a property of the generator, not of this code, and it could
+    change; the helper does not look at the flag. The only versions measured WITH preserve-unknown
+    on status and no properties were two `vacuum` versions: the unserved STORAGE version. That is
+    why this matches on the OBJECT's apiVersion and never on `storage: true` or list order -- an
+    object cannot carry an unserved apiVersion, and reading `vacuum` would return False for a
+    CRD that does declare the field. (The same trap, a placeholder storage version with no
+    properties, has caught a different gate in this repo.) A self-test case holds this.
     """
     ver = (api_version or "").rsplit("/", 1)[-1]
     for v in (crd.get("spec") or {}).get("versions") or []:
@@ -865,7 +877,9 @@ def capture(ctx, secrets=()):
                 #   firstReadyTime set                                  Ready at least once, and the
                 #                                                       writing release is present.
                 #   absent, Declared False                              case 3: the CRD does not
-                #                                                       carry the field. Says
+                #                                                       carry the field, so it
+                #                                                       cannot persist yet (see
+                #                                                       the helper). Says
                 #                                                       NOTHING about readiness.
                 #   absent, Declared True, readyAt None                 case 1 or 2, not 3.
                 #   absent, Declared True, readyAt set, Ready True      case 2 if the release is
@@ -3183,6 +3197,15 @@ def _self_test():
             globals()["_run"] = real
 
     _FRT = "2026-12-01T10:00:00Z"
+    # vacuum is FIRST in the list and is the storage version, so a helper that takes versions[0] or
+    # the `storage: true` entry reads the placeholder; the served version is second.
+    _VACUUM_CRD = {"spec": {"versions": [
+        {"name": "vacuum", "served": False, "storage": True,
+         "schema": {"openAPIV3Schema": {"properties": {"status": {
+             "x-kubernetes-preserve-unknown-fields": True}}}}},
+        {"name": "v1-2-0", "served": True, "storage": False,
+         "schema": {"openAPIV3Schema": {"properties": {"status": {
+             "properties": {"firstReadyTime": {"type": "string"}}}}}}}]}}
     frt_unit = [
         ("firstReadyTime is CAPTURED as written when the CRD declares it",
          lambda: (lambda r: r["firstReadyTime"] == _FRT and r["firstReadyTimeDeclared"] is True)(
@@ -3214,6 +3237,10 @@ def _self_test():
              {"spec": {"versions": [{"name": "v1", "schema": {"openAPIV3Schema": {
                  "properties": {"status": {"type": "object"}}}}}]}},
              "composition.krateo.io/v1") is None),
+        ("an unserved STORAGE `vacuum` (preserve-unknown, no properties) is NOT read: Declared True",
+         lambda: _first_ready_time_declared(_VACUUM_CRD, "composition.krateo.io/v1-2-0") is True),
+        ("FALSIFIER: the same CRD read AT the vacuum's own name is None (no properties), not True",
+         lambda: _first_ready_time_declared(_VACUUM_CRD, "composition.krateo.io/vacuum") is None),
         ("FALSIFIER: the same pair read at v1 is False, so the case above is not vacuous",
          lambda: _first_ready_time_declared(
              {"spec": {"versions": [
