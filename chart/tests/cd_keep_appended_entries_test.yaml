@@ -1,0 +1,86 @@
+# helm.sh/resource-policy: keep on the CompositionDefinition of APPENDED catalog entries only.
+# Predicate: name absent from the pins base AND registerOnly. Pinned components must NEVER carry it
+# (platform CDs with keep would be left behind on uninstall and stall teardown), including a pinned
+# component demoted to registerOnly by an override (otel-collector-daemonset shape).
+suite: CompositionDefinition keep annotation is scoped to appended registerOnly entries
+templates:
+  - templates/definitions.yaml
+set:
+  bootstrap.coreProvider.enabled: false
+  installDefinitions: true
+  components:
+    - name: selfservice-demo
+      kind: SelfserviceDemo
+      version: 0.1.0
+      registerOnly: true
+      tier: catalog
+      repo: oci://example.invalid/charts
+    - name: otel-collector-daemonset
+      registerOnly: true
+tests:
+  - it: "CASE 1 -- an appended registerOnly entry's CD carries keep"
+    asserts:
+      - equal:
+          path: metadata.annotations["helm.sh/resource-policy"]
+          value: keep
+        documentSelector:
+          path: metadata.name
+          value: selfservice-demo
+  - it: "CASE 5 -- falsifier: the appended CD document exists and HAS an annotations block"
+    asserts:
+      - exists:
+          path: metadata.annotations
+        documentSelector:
+          path: metadata.name
+          value: selfservice-demo
+      - isKind:
+          of: CompositionDefinition
+        documentSelector:
+          path: metadata.name
+          value: selfservice-demo
+  - it: "CASE 2 -- a pinned component's CD does NOT carry keep (discriminating case)"
+    asserts:
+      - isKind:
+          of: CompositionDefinition
+        documentSelector:
+          path: metadata.name
+          value: snowplow
+      - notExists:
+          path: metadata.annotations["helm.sh/resource-policy"]
+        documentSelector:
+          path: metadata.name
+          value: snowplow
+  - it: "CASE 3 -- a pinned component overridden to registerOnly still does NOT carry keep"
+    asserts:
+      - isKind:
+          of: CompositionDefinition
+        documentSelector:
+          path: metadata.name
+          value: otel-collector-daemonset
+      - notExists:
+          path: metadata.annotations["helm.sh/resource-policy"]
+        documentSelector:
+          path: metadata.name
+          value: otel-collector-daemonset
+  - it: "CASE 4 -- the pre-existing Namespace keep is untouched"
+    set:
+      components:
+        - name: selfservice-demo
+          kind: SelfserviceDemo
+          version: 0.1.0
+          registerOnly: true
+          tier: catalog
+          repo: oci://example.invalid/charts
+          namespace: tenant-catalog
+    asserts:
+      - equal:
+          path: metadata.annotations["helm.sh/resource-policy"]
+          value: keep
+        documentSelector:
+          path: metadata.name
+          value: tenant-catalog
+      - isKind:
+          of: Namespace
+        documentSelector:
+          path: metadata.name
+          value: tenant-catalog

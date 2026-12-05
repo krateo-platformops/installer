@@ -82,6 +82,11 @@ TESTS = os.path.join(ROOT, "chart", "tests")
 STALE = os.path.join(ROOT, ".github", "test-fixture-deliberately-stale.yaml")
 VALUES = os.path.join(ROOT, "chart", "values.yaml")
 GROUP = "composition.krateo.io"
+# The umbrella's OWN CRD. The installer is not a pinned component (no pin carries kind Installer), so
+# it can never be mapped; a fixture that serves it (appended_entry_guard_test.yaml, which models the
+# live Installer CR for `lookup`) would be REFUSED as unmappable. It is counted as foreign, like any
+# CRD that is not a component CRD.
+UMBRELLA_CRD = "installers." + GROUP
 DEFAULT_REPO = "oci://ghcr.io/krateo-platformops/charts"
 PULL_TIMEOUT = 90
 TAG_RE = re.compile(r"^v(\d+)-(\d+)-(\d+)$")
@@ -215,7 +220,7 @@ def check_docs(fname, docs, pins, by_kind, allow, puller=None, cache=None):
         if not isinstance(name, str) or not name:
             refusals.append("%s: a CustomResourceDefinition has no metadata.name" % fname)
             continue
-        if not name.endswith("." + GROUP):
+        if not name.endswith("." + GROUP) or name == UMBRELLA_CRD:
             st["foreign"] += 1
             continue
         kind = ((c.get("spec") or {}).get("names") or {}).get("kind")
@@ -423,6 +428,9 @@ def selftest():
     # foreign-group CRD is counted, not mapped, not refused
     st, f, r, _ = check_docs("g.yaml", [doc(crd("httproutes", "HTTPRoute", "v1", group="gateway.networking.k8s.io"))], pins, by_kind, set())
     expect("foreign", (st["foreign"], f, r), (1, [], []))
+    # the umbrella's own Installer CRD is counted as foreign too, not refused as unmappable
+    st, f, r, _ = check_docs("u.yaml", [doc(crd("installers", "Installer", "v0-3-600"))], pins, by_kind, set())
+    expect("umbrella crd", (st["foreign"], f, r), (1, [], []))
     # 6. WHOLE finding set of one fixture: stale root + stale deps + a second stale root tag
     multi = crd("snowplows", "Snowplow", "v1-12-77")
     multi["spec"]["versions"].append({"name": "v1-12-70", "served": True})

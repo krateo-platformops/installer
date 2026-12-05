@@ -672,6 +672,21 @@
                   "description": "Expected JWT audience (empty = accept the chart default).",
                   "type": "string"
                 },
+                "audiencePolicies": {
+                  "additionalProperties": {
+                    "enum": [
+                      "ReadOnly",
+                      "DryRunOnly"
+                    ],
+                    "type": "string"
+                  },
+                  "description": "Token audience (<service>.<namespace>) -> hop policy. ReadOnly: GET only, no subresource, no watch, no upgrade. DryRunOnly: POST with dryRun=All only. Empty = no limits.",
+                  "propertyNames": {
+                    "maxLength": 253,
+                    "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$"
+                  },
+                  "type": "object"
+                },
                 "clientconfigNamespace": {
                   "type": "string"
                 },
@@ -1048,6 +1063,74 @@
                   "description": "Render the Gateway. false = attach to a Gateway someone else owns.",
                   "type": "boolean"
                 },
+                "extraPlatformListeners": {
+                  "description": "Extra listeners on the platform Gateway with no chart-owned route (a route owned elsewhere attaches by sectionName). Same rendering and agree-or-fail dedupe as platformRoutes listeners; a plaintext one beside TLS listeners is refused by the mixed-TLS guard.",
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "allowedRoutesFrom": {
+                        "description": "allowedRoutes.namespaces.from; unset uses gateway.allowedRoutesFrom.",
+                        "enum": [
+                          "Same",
+                          "All"
+                        ],
+                        "type": "string"
+                      },
+                      "hostname": {
+                        "description": "SNI hostname of the listener.",
+                        "type": "string"
+                      },
+                      "name": {
+                        "description": "Listener name.",
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "port": {
+                        "description": "Listener port.",
+                        "maximum": 65535,
+                        "minimum": 1,
+                        "type": "integer"
+                      },
+                      "protocol": {
+                        "description": "Listener protocol. Defaults to HTTPS when tls is set, else HTTP.",
+                        "enum": [
+                          "HTTP",
+                          "HTTPS"
+                        ],
+                        "type": "string"
+                      },
+                      "tls": {
+                        "additionalProperties": false,
+                        "description": "TLS termination.",
+                        "properties": {
+                          "certificateRef": {
+                            "description": "Name of the kubernetes.io/tls Secret.",
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          "mode": {
+                            "description": "Gateway-API TLS mode. Defaults to Terminate.",
+                            "enum": [
+                              "Terminate",
+                              "Passthrough"
+                            ],
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "certificateRef"
+                        ],
+                        "type": "object"
+                      }
+                    },
+                    "required": [
+                      "name",
+                      "port"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
                 "gatewayClassName": {
                   "description": "GatewayClass the agentgateway controller reconciles.",
                   "minLength": 1,
@@ -1056,6 +1139,62 @@
                 "gcpServiceAccount": {
                   "description": "The GCP service account that both gateway KSAs should impersonate via Workload Identity, as a full email. Setting it adds the iam.gke.io/gcp-service-account annotation to the krateo-agent-gateway and krateo-agent-gateway-platform KSAs plus a parametersRef on the platform Gateway. INERT until the cluster's node pool runs GKE_METADATA, so it is safe to set before the node-pool switch and pointless before the IAM binding exists. Unset, the chart renders byte-identical to the behaviour without it. Declared because this gateway node is a closed object: an undeclared key here is pruned silently with every CI check green.",
                   "type": "string"
+                },
+                "httpsRedirect": {
+                  "additionalProperties": false,
+                  "description": "A redirect-only plaintext listener beside TLS platform listeners, and one backend-less HTTPRoute per host with a RequestRedirect to https. The only plaintext listener allowed beside TLS ones, and only while nothing else attaches to it. Adds one Gateway-level Allow clause (destination port and host). Off by default.",
+                  "properties": {
+                    "enabled": {
+                      "description": "false renders nothing.",
+                      "type": "boolean"
+                    },
+                    "hostnames": {
+                      "description": "Hosts to redirect to https; one HTTPRoute each, named from the first DNS label (labels must differ). Required when enabled.",
+                      "items": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "listener": {
+                      "additionalProperties": false,
+                      "description": "The plaintext listener (no hostname).",
+                      "properties": {
+                        "allowedRoutesFrom": {
+                          "description": "allowedRoutes.namespaces.from of the listener.",
+                          "enum": [
+                            "Same",
+                            "All"
+                          ],
+                          "type": "string"
+                        },
+                        "name": {
+                          "description": "Listener name. Must not be named by any platformRoutes entry or llm.publicRoute.",
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "port": {
+                          "description": "Listener port (80); the Allow clause matches destination.port.",
+                          "maximum": 65535,
+                          "minimum": 1,
+                          "type": "integer"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "statusCode": {
+                      "description": "RequestRedirect status code.",
+                      "enum": [
+                        301,
+                        302,
+                        303,
+                        307,
+                        308
+                      ],
+                      "type": "integer"
+                    }
+                  },
+                  "type": "object"
                 },
                 "internalDataPlane": {
                   "description": "Close the agent data-plane listener (port) to the internet using the standard two-Gateway split: flip THIS (agent) Gateway's controller-provisioned proxy Service to ClusterIP (all its listeners in-cluster only, Service name/DNS unchanged) via an AgentgatewayParameters, and move the platform listeners to a SECOND, real Gateway (platformGatewayName) whose own controller-provisioned Service keeps the controller's default LoadBalancer type. Requires platformRoutes. Off => byte-identical.",
@@ -1171,6 +1310,39 @@
                     "service": {
                       "description": "Strategic-merge overlay on the proxy Service spec.",
                       "type": "object"
+                    }
+                  },
+                  "type": "object"
+                },
+                "platformAddresses": {
+                  "description": "spec.addresses of the Gateway that carries the platform listeners (the second Gateway with internalDataPlane, otherwise the primary one, and only when there are platform listeners). Empty renders no addresses.",
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "type": {
+                        "description": "Gateway API address type, e.g. IPAddress or Hostname.",
+                        "type": "string"
+                      },
+                      "value": {
+                        "description": "The address, e.g. a reserved static IP.",
+                        "minLength": 1,
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "value"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "platformCertManager": {
+                  "additionalProperties": false,
+                  "description": "cert-manager issuance for the platform listeners' TLS. Reaches the platform Gateway's metadata and selects the issuer for the edge certificates; closed on purpose: clusterIssuer is the only key, so this node is not an arbitrary annotation surface. Applies to the Gateway that carries the platform listeners (the second Gateway with internalDataPlane, otherwise the primary one, and only when there are platform listeners). Never set on the agent Gateway.",
+                  "properties": {
+                    "clusterIssuer": {
+                      "description": "When non-empty, renders the one annotation cert-manager.io/cluster-issuer: <value> so cert-manager's gateway-shim creates a Certificate per listener certificateRef. Empty renders no annotations.",
+                      "type": "string"
                     }
                   },
                   "type": "object"
@@ -4162,6 +4334,212 @@
                   ],
                   "type": "string"
                 },
+                "publicRoute": {
+                  "additionalProperties": false,
+                  "description": "A public, API-keyed, per-tenant-metered second route onto the SAME AI backend as the internal LLM route, on the platform Gateway, with its own listener, hostnames and optional credits. Rendered only when llm.enabled and publicRoute.enabled. Local credits are per proxy replica: exact only at one replica (docs/global-budgets.md for more). Per-tenant numbers come from the access log `tenant` attribute, not metrics.",
+                  "properties": {
+                    "auth": {
+                      "additionalProperties": false,
+                      "description": "Caller authentication.",
+                      "properties": {
+                        "apiKey": {
+                          "additionalProperties": false,
+                          "description": "apiKeyAuthentication on this route. Exactly one of secretRef or secretSelector.",
+                          "properties": {
+                            "mode": {
+                              "description": "Validation mode. Strict rejects a request without a valid key.",
+                              "enum": [
+                                "Optional",
+                                "Permissive",
+                                "Strict"
+                              ],
+                              "type": "string"
+                            },
+                            "secretRef": {
+                              "additionalProperties": false,
+                              "description": "One Secret holding the accepted keys.",
+                              "properties": {
+                                "name": {
+                                  "description": "Secret name.",
+                                  "type": "string"
+                                }
+                              },
+                              "type": "object"
+                            },
+                            "secretSelector": {
+                              "additionalProperties": false,
+                              "description": "Every Secret carrying these labels is an accepted key (one per tenant: JSON keyHash plus metadata, flattened into CEL apiKey.*).",
+                              "properties": {
+                                "matchLabels": {
+                                  "additionalProperties": {
+                                    "type": "string"
+                                  },
+                                  "description": "Labels each selected Secret must carry.",
+                                  "type": "object"
+                                }
+                              },
+                              "type": "object"
+                            }
+                          },
+                          "type": "object"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "credits": {
+                      "additionalProperties": false,
+                      "description": "Per-tenant credits as local rate limits. Absent or empty renders no rate-limit policy. Local buckets are per proxy replica: exact only at one replica.",
+                      "properties": {
+                        "default": {
+                          "additionalProperties": false,
+                          "description": "The fallback for any other plan: the final conditional entry without a condition. Same shape as a plan.",
+                          "properties": {
+                            "burst": {
+                              "description": "Allowance above the per-unit rate for a short period.",
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            "requests": {
+                              "description": "HTTP requests per unit.",
+                              "minimum": 1,
+                              "type": "integer"
+                            },
+                            "tokens": {
+                              "description": "LLM tokens per unit (input and output).",
+                              "minimum": 1,
+                              "type": "integer"
+                            },
+                            "unit": {
+                              "description": "Unit of time of the limit.",
+                              "enum": [
+                                "Seconds",
+                                "Minutes",
+                                "Hours"
+                              ],
+                              "type": "string"
+                            }
+                          },
+                          "type": "object"
+                        },
+                        "key": {
+                          "description": "CEL expression selecting the bucket, e.g. apiKey.tenant.",
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "plans": {
+                          "additionalProperties": {
+                            "additionalProperties": false,
+                            "description": "Exactly one of tokens or requests, with the unit and an optional burst. A local bucket per distinct credits.key value, kept PER PROXY REPLICA.",
+                            "properties": {
+                              "burst": {
+                                "description": "Allowance above the per-unit rate for a short period.",
+                                "minimum": 0,
+                                "type": "integer"
+                              },
+                              "requests": {
+                                "description": "HTTP requests per unit.",
+                                "minimum": 1,
+                                "type": "integer"
+                              },
+                              "tokens": {
+                                "description": "LLM tokens per unit (input and output).",
+                                "minimum": 1,
+                                "type": "integer"
+                              },
+                              "unit": {
+                                "description": "Unit of time of the limit.",
+                                "enum": [
+                                  "Seconds",
+                                  "Minutes",
+                                  "Hours"
+                                ],
+                                "type": "string"
+                              }
+                            },
+                            "type": "object"
+                          },
+                          "description": "<planName> => limit; selected by the condition apiKey.plan == \"<planName>\".",
+                          "type": "object"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "enabled": {
+                      "description": "false renders nothing of the public route.",
+                      "type": "boolean"
+                    },
+                    "hostnames": {
+                      "description": "HTTPRoute hostnames; the authorization clause admits only requests for these hosts.",
+                      "items": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "listener": {
+                      "additionalProperties": false,
+                      "description": "The platform Gateway listener this route attaches to; deduped by name with platformRoutes listeners.",
+                      "properties": {
+                        "allowedRoutesFrom": {
+                          "description": "Optional per-listener allowedRoutes.namespaces.from. When unset the listener uses gateway.allowedRoutesFrom. Entries naming one listener must agree.",
+                          "enum": [
+                            "Same",
+                            "All"
+                          ],
+                          "type": "string"
+                        },
+                        "hostname": {
+                          "description": "SNI hostname of the listener.",
+                          "type": "string"
+                        },
+                        "name": {
+                          "description": "Listener name; the route's parentRef sectionName. Required when enabled.",
+                          "type": "string"
+                        },
+                        "port": {
+                          "description": "Listener port.",
+                          "maximum": 65535,
+                          "minimum": 1,
+                          "type": "integer"
+                        },
+                        "protocol": {
+                          "description": "Listener protocol; HTTPS needs tls.certificateRef.",
+                          "enum": [
+                            "HTTP",
+                            "HTTPS"
+                          ],
+                          "type": "string"
+                        },
+                        "tls": {
+                          "additionalProperties": false,
+                          "description": "TLS termination for an HTTPS listener.",
+                          "properties": {
+                            "certificateRef": {
+                              "description": "Name of the kubernetes.io/tls Secret holding the certificate.",
+                              "type": "string"
+                            },
+                            "mode": {
+                              "description": "Gateway-API TLS mode. Defaults to Terminate.",
+                              "enum": [
+                                "Terminate",
+                                "Passthrough"
+                              ],
+                              "type": "string"
+                            }
+                          },
+                          "type": "object"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "pathPrefix": {
+                      "description": "PathPrefix of the route; callers append the rest (e.g. /v1/chat/completions). No rewrite.",
+                      "pattern": "^/.*",
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                },
                 "retry": {
                   "additionalProperties": false,
                   "description": "Gateway-side retry on the model hop (agentgateway-policies llm.retry). attempts 0 = off. Applied to the LLM route and the bench route when on.",
@@ -5603,6 +5981,19 @@
                     "additionalProperties": false,
                     "description": "The gateway listener this route attaches to.",
                     "properties": {
+                      "allowedRoutesFrom": {
+                        "description": "Optional per-listener allowedRoutes.namespaces.from. When unset the listener uses gateway.allowedRoutesFrom. Entries naming one listener must agree.",
+                        "enum": [
+                          "Same",
+                          "All"
+                        ],
+                        "type": "string"
+                      },
+                      "hostname": {
+                        "description": "Optional SNI hostname of the listener. Two entries naming one listener (and llm.publicRoute.listener) must agree on it, or the render fails.",
+                        "minLength": 1,
+                        "type": "string"
+                      },
                       "name": {
                         "type": "string"
                       },
@@ -11247,6 +11638,119 @@
                       "maximum": 1024,
                       "minimum": 1,
                       "type": "integer"
+                    },
+                    "networkPolicy": {
+                      "additionalProperties": false,
+                      "description": "NEW in identity-lifecycle 0.6.1; pinned at 0.6.3. Ingress to the intake pods: only the Gateway data-plane pods named by accessRequest.intake.route.parentRef may reach the intake's http port (metrics/9090 is deliberately not opened). It exists because trustedProxies has to be the whole pod CIDR, so without it any pod could call the Service directly and choose the X-Forwarded-For key it is rate-limited under. THE CHART DEFAULTS enabled TRUE. 0.6.1 keyed the peer on route.enabled and so ABORTED THE RENDER under this installer's own model -- we route the intake BY PATH via inst.platformRoutes (see the pin's expose/svcMatch/gatewayPathsFrom and check-intake-route.py) and never enable the chart's route, whose default is false. 0.6.2 takes the peer from route.parentRef REGARDLESS of route.enabled, so path mode renders on the chart's defaults: measured on the published charts with one values file, 0.6.1 exits 1 and 0.6.2 exits 0, emitting NetworkPolicy identity-lifecycle-intake with the krateo-system / krateo-gateway peer, http port only, and 0 HTTPRoute. TWO WAYS TO STILL ABORT THE RENDER, both expressible from here: setting exactly ONE of route.parentRef.name / .namespace (a new refusal in 0.6.2, silently accepted before), or emptying parentRef while extraFrom is empty. Nothing in this repo sets parentRef at all today.",
+                      "properties": {
+                        "enabled": {
+                          "type": "boolean"
+                        },
+                        "extraFrom": {
+                          "description": "Further NetworkPolicyPeers admitted to the intake's http port, appended to the gateway peer taken from accessRequest.intake.route.parentRef. OPTIONAL since 0.6.2 -- 0.6.1 required it whenever route.enabled was false -- so it is needed only to admit an EXTRA peer (a metrics scraper, say) or when parentRef is deliberately left empty. TIGHTENED, NOT MIRRORED: the chart declares items of bare type object with no properties, an implicitly-open node that check-no-unknowns.py refuses and crdgen would rewrite to x-kubernetes-preserve-unknown-fields, unbounded on the live Installer CRD. It is closed here to the k8s NetworkPolicyPeer shape, exactly as extraEnv items are closed to the EnvVar shape, so an override cannot smuggle an arbitrary document through this node. DECLARING it is not optional even though the VALUE is, and that was measured at 0.6.2 rather than argued: remove this node and check-componentvalues-coverage.py exits 1 (NEW identity-lifecycle accessRequest/intake/networkPolicy/extraFrom); keep it and the gate exits 0. The ratchet refuses a key the chart OFFERS and this schema cannot set, required or not, because the apiserver prunes it while the write reports success -- and values.schema.json is byte-identical from 0.6.1 through 0.6.3, so the key is still offered.",
+                          "items": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "ipBlock": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "cidr": {
+                                    "type": "string"
+                                  },
+                                  "except": {
+                                    "items": {
+                                      "type": "string"
+                                    },
+                                    "type": "array"
+                                  }
+                                },
+                                "type": "object"
+                              },
+                              "namespaceSelector": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "matchExpressions": {
+                                    "items": {
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "key": {
+                                          "type": "string"
+                                        },
+                                        "operator": {
+                                          "enum": [
+                                            "In",
+                                            "NotIn",
+                                            "Exists",
+                                            "DoesNotExist"
+                                          ],
+                                          "type": "string"
+                                        },
+                                        "values": {
+                                          "items": {
+                                            "type": "string"
+                                          },
+                                          "type": "array"
+                                        }
+                                      },
+                                      "type": "object"
+                                    },
+                                    "type": "array"
+                                  },
+                                  "matchLabels": {
+                                    "additionalProperties": {
+                                      "type": "string"
+                                    },
+                                    "type": "object"
+                                  }
+                                },
+                                "type": "object"
+                              },
+                              "podSelector": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "matchExpressions": {
+                                    "items": {
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "key": {
+                                          "type": "string"
+                                        },
+                                        "operator": {
+                                          "enum": [
+                                            "In",
+                                            "NotIn",
+                                            "Exists",
+                                            "DoesNotExist"
+                                          ],
+                                          "type": "string"
+                                        },
+                                        "values": {
+                                          "items": {
+                                            "type": "string"
+                                          },
+                                          "type": "array"
+                                        }
+                                      },
+                                      "type": "object"
+                                    },
+                                    "type": "array"
+                                  },
+                                  "matchLabels": {
+                                    "additionalProperties": {
+                                      "type": "string"
+                                    },
+                                    "type": "object"
+                                  }
+                                },
+                                "type": "object"
+                              }
+                            },
+                            "type": "object"
+                          },
+                          "type": "array"
+                        }
+                      },
+                      "type": "object"
                     },
                     "pageBurst": {
                       "minimum": 1,
@@ -19569,6 +20073,16 @@
         "portal": {
           "additionalProperties": false,
           "properties": {
+            "adminGroupReadAccess": {
+              "description": "Grant the `admins` group a READ-ONLY ClusterRole (get/list/watch on the kinds the portal's RESTActions read: incidents, alerts, compositions and their definitions, users, namespaces, targets, events, ...), WITHOUT cluster-admin. For a platform whose admins sign in through an identity provider and so runs with enableAdminUser off: without it the admin pages' data reads are forbidden (incident and alert counts \"could not be read\", compositions \"0 of 0\", Settings > Users empty). No write verb, no Secrets. The rule list is generated from the rendered charts (scripts/derive-admin-reads.py) and re-derived in CI. enableAdminUser and its cluster-admin binding are unchanged. No schema default on purpose: the installer applies schema defaults, so the ClusterRole ships only where an install turns it on.",
+              "title": "adminGroupReadAccess",
+              "type": "boolean"
+            },
+            "adminGroupWriteAccess": {
+              "description": "Grant the `admins` group the WRITES the portal's admin pages offer (create/update/patch/delete on the kinds its actions use, never get/list, never `*`), WITHOUT cluster-admin: a ClusterRole, plus a Role in krateo-system for ConfigMap and Deployment writes. Independent of adminGroupReadAccess and enableAdminUser. The rules are generated from the rendered charts (scripts/derive-admin-writes.py) and re-derived in CI. Writes whose kind is chosen by data (incident remediation apply-target, resource clear-create-pending, controller configuration CR) are deliberately not granted. No schema default on purpose: the installer applies schema defaults, so the roles ship only where an install turns it on.",
+              "title": "adminGroupWriteAccess",
+              "type": "boolean"
+            },
             "agents": {
               "additionalProperties": false,
               "default": {
@@ -19606,6 +20120,20 @@
             "enableIncidentResponse": {
               "description": "Ships the sre-incident-responder ClusterRoleBinding (portal 1.8.85+, portal#341 fixing portal#340). DELIBERATELY WITHOUT A `default:`. It used to ride on enableDemoSystemNamespace, which granted it on installs that have no incident-provider \u2014 krateo-demo, where the dangling binding made snowplow emit a WARN per RBAC evaluation at ~790/s, 95% of all otel_logs, and filled ClickHouse. So unset must mean not-shipped. SET IT TRUE ON ANY INSTALL THAT HAS incident-provider, IN THE SAME UPGRADE THAT MOVES THE PORTAL PIN: the pin alone revokes the binding, and nothing fails closed or alerts when a binding disappears \u2014 which is how the original defect stayed invisible for six days. krateo-057 is such an install (incident-provider present, enableDemoSystemNamespace true, the binding live as read on 2026-11-03). The component VERSION is deliberately not quoted here: it changes discontinuously, so a version in prose reads as a current fact long after it stops being one. A `default:` here would propagate into the CR and re-create the original bug on every install that lacks the controller.",
               "type": "boolean"
+            },
+            "layout": {
+              "title": "layout",
+              "description": "Where each person's own portal settings live (portal 1.8.258 and later). Its only key, `namespace`, is DIFFERENT from the portal's own namespace: it names the namespace holding the per-person ConfigMaps `dashboard-<h>`, with `h` the first 16 hex characters of the SHA-256 of their username. The dashboard keeps its layout in that ConfigMap's `layout.json` and the language switcher keeps the person's language in its `locale`. The portal chart never creates the namespace, the ConfigMaps or the Roles on them -- something else provisions the person (a Kyverno generate policy), and where nothing does, the language switcher is disabled and says so. This mirrors the portal chart's own `layout` node exactly: an object, closed, one key, no pattern and no maxLength. No schema default (schema-defaults rule): leave it unset to take the chart's value. Declared for `dashboard-page` first, by installer#1263, when portal 1.8.243 added the key to THAT chart; portal 1.8.258 adds it to the portal chart too, and the two must agree -- see `namespace` below.",
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "namespace": {
+                  "title": "layout namespace",
+                  "description": "The namespace that holds the per-person ConfigMaps. NOT the portal's own namespace. MUST MATCH `componentValues.dashboard-page.layout.namespace`: the portal chart's own schema states that requirement in so many words, and both charts read the same ConfigMaps, so setting one without the other splits the dashboard's saved layout from the language switcher. Both charts default it to `krateo-user-layouts`, so the safe move is to set neither or both. First appears in portal 1.8.258. The feature only functions where a per-person ConfigMap exists; on clusters without the tenant Kyverno policy that provisions them, the portal renders as today with the language switcher disabled. The chart declares type string and minLength 1 (no pattern, no maxLength), and this mirrors exactly that. No schema default: crdgen materialises installer-schema defaults into every CR, where they beat the chart's own values.yaml, so a default here would freeze the namespace on every cluster. The default lives in the chart's values.yaml and is documented here in prose only.",
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
             },
             "observability": {
               "additionalProperties": false,

@@ -591,7 +591,59 @@ def unused_waivers(waivers, used_keys):
             if (w["component"], w["sha"], w["check"], w["run"]) not in used_keys]
 
 
+# ---------------------------------------------------------------------------------------------
+# CHECK-RUNS THAT ARE NOT EVIDENCE ABOUT THE CODE  (excluded from the FAILURE set, by exact name)
+#
+# WHY. ci_at() treats any failed check-run as the commit being red -- deliberately, because a
+# component's own CI failing for any reason is not a commit to pin. `release-notes / notes` was in
+# that set only because it is one of the component's release workflows, never because it is a
+# correctness signal: it GENERATES RELEASE NOTES. It builds nothing, tests nothing, scans nothing
+# and publishes no artifact, so its failure says nothing about whether the chart or image is sound.
+#
+# WHAT BROKE. The org's Claude note-generation token is over its usage limit until
+# 2026-12-07T19:00Z, so `release-notes / notes` fails on EVERY release across the org. Measured at
+# each release's tagged commit, 2026-12-02, each with exactly ONE failing check-run:
+#     krateo-agentiko/kagent                 0.1.28 (d1e491c3)  12 check-runs, failure: release-notes / notes
+#     krateo-platformops/identity-lifecycle  0.6.4  (c274446d)  16 check-runs, failure: release-notes / notes
+#     krateo-agentiko/agentgateway-policies  0.4.5  (0ab41d17)  20 check-runs, failure: release-notes / notes
+# and on kagent 0.1.28 every substantive job is green (package-and-push, lint, lint-docs,
+# retracted, security / chart|detect|filesystem|sbom).
+#
+# WHY NOT A WAIVER. A waiver converts only `dispatch-red`; this run's event is `push`, so the verdict
+# is `red`, which is never waivable. And it is PERMANENT rather than temporary: ci_at() judges EVERY
+# check-run at the sha, not the latest per name, so a re-run after the token resets ADDS a check-run
+# and leaves the failed one attached to a commit that a release tag points at forever. Without this,
+# every release tagged during the outage is unpinnable for good.
+#
+# HOW NARROW. Exactly the names below, compared for EQUALITY -- no prefix, no pattern, no workflow
+# class. `release-oci` and `release-tag` are NOT here: they build, publish and tag, and a failure in
+# them is about the artifact. The exclusion removes these check-runs from the `bad` set ONLY; every
+# other failed check-run is still collected and still returns `red` (a commit failing release-notes
+# AND lint is red on lint). The waiver mechanism is untouched.
+#
+# WHAT IT DOES NOT DO. It does not make the commit green. It only stops this one job from vetoing;
+# the pending check, the test-evidence requirement and every later verdict (notested, testskipped,
+# ...) still apply to what is left. A commit with NO check-run at all, or an unreadable one, returns
+# `norun` before this is consulted, so it can never turn blindness into a pass.
+#
+# Every ignored failure is PRINTED in the verdict detail, so the exclusion is never silent.
+# Asserted in check-pin-ci-fixtures.py (_release_notes_fixtures).
+# ---------------------------------------------------------------------------------------------
+NON_CORRECTNESS_CHECKS = frozenset({"release-notes / notes"})
+IGNORED_FAILS = {}
+
+
 def ci_at(slug, sha, chart=None):
+    """_ci_at_core() plus a note naming any NON_CORRECTNESS_CHECKS failure it ignored."""
+    verdict, detail = _ci_at_core(slug, sha, chart)
+    ignored = IGNORED_FAILS.get((slug, sha))
+    if ignored:
+        detail += (f" [IGNORED non-correctness check-run failure(s), see NON_CORRECTNESS_CHECKS: "
+                   f"{ignored}]")
+    return verdict, detail
+
+
+def _ci_at_core(slug, sha, chart=None):
     """(verdict, detail). verdict in {green, red, norun, notested, running}.
 
     Uses the commit's CHECK-RUNS, not a guessed workflow filename. Guessing was the first
@@ -618,7 +670,18 @@ def ci_at(slug, sha, chart=None):
         return "norun", f"NO check-run of any kind for {sha[:8]}"
 
     BAD_CONCLUSIONS = ("failure", "timed_out", "cancelled", "action_required")
-    bad_runs = [r for r in runs if r.get("c") in BAD_CONCLUSIONS]
+    IGNORED_FAILS.pop((slug, sha), None)  # a stale entry from an earlier call must not leak in
+    # Drop ONLY the exact-named non-correctness check-runs; every other failure stays in bad_runs.
+    ignored = sorted({r["n"] for r in runs
+                      if r.get("c") in BAD_CONCLUSIONS and r.get("n") in NON_CORRECTNESS_CHECKS})
+    # "all N passed" must NOT count a run we ignored: one of them FAILED. Reporting 12 passed
+    # when 11 passed and 1 was ignored is exactly the kind of sentence this gate exists to refuse,
+    # and the appended IGNORED note does not make the count true.
+    n_counted = len([r for r in runs if r.get("n") not in NON_CORRECTNESS_CHECKS])
+    if ignored:
+        IGNORED_FAILS[(slug, sha)] = ignored
+    bad_runs = [r for r in runs if r.get("c") in BAD_CONCLUSIONS
+                and r.get("n") not in NON_CORRECTNESS_CHECKS]
     bad = sorted({r["n"] for r in bad_runs})
     pending = sorted({r["n"] for r in runs if r.get("s") != "completed"})
     if bad:
@@ -695,7 +758,7 @@ def ci_at(slug, sha, chart=None):
     tested = sorted({r["n"] for r in runs
                      if TEST_RUN_RE.search(r["n"] or "") and r.get("c") == "success"})
     if tested:
-        return "green", f"all {len(runs)} passed at {sha[:8]}, incl. {tested[:3]}"
+        return "green", f"all {n_counted} passed at {sha[:8]}, incl. {tested[:3]}"
 
     # Distinct verdict, because the remedy is distinct. "nothing tested the code" would send
     # someone to wire a suite that already exists; the fix here is to stop the existing job from
@@ -703,7 +766,7 @@ def ci_at(slug, sha, chart=None):
     inert = sorted({f'{r["n"]}={r.get("c")}' for r in runs
                     if TEST_RUN_RE.search(r["n"] or "") and r.get("c") != "success"})
     if inert:
-        return "testskipped", (f"all {len(runs)} check-runs at {sha[:8]} are non-failing, but the "
+        return "testskipped", (f"all {n_counted} check-runs at {sha[:8]} are non-failing, but the "
                                f"only test-shaped run(s) did not RUN: {inert[:4]}. A skipped or "
                                f"neutral job is not evidence. Make that job unconditional on the "
                                f"ref that gets tagged -- do NOT wire new tests, and do NOT widen "
@@ -722,7 +785,7 @@ def ci_at(slug, sha, chart=None):
     ran = {(r["n"] or "").split(" /")[0].strip() for r in runs}
     invoked = _test_invocations(slug, sha, ran)
     if invoked:
-        return "green", (f"all {len(runs)} passed at {sha[:8]}; no check-run NAME says test, but "
+        return "green", (f"all {n_counted} passed at {sha[:8]}; no check-run NAME says test, but "
                          f"{len(invoked)} green job(s) invoke one: " +
                          ", ".join(f"{j} -> {s}" for j, s in sorted(invoked)) +
                          ". LIMIT: this names the jobs that ran green on the COMMIT; in a monorepo "
@@ -731,7 +794,7 @@ def ci_at(slug, sha, chart=None):
     # Distinguish "unrecognised" from "absent" by looking at the tree, not at names.
     has_tests, examined, sample = _repo_has_test_paths(slug, sha, chart)
     if has_tests is False:
-        return "notests", (f"all {len(runs)} check-runs passed at {sha[:8]}; repo has NO test suite "
+        return "notests", (f"all {n_counted} check-runs passed at {sha[:8]}; repo has NO test suite "
                            f"— {examined} paths examined at that commit, none test-shaped. Nothing "
                            f"to run, so green is honest here (chart-only repo).")
     # A FOURTH CASE, and the message matters as much as the verdict. The tests may have RUN, green,
@@ -763,7 +826,7 @@ def ci_at(slug, sha, chart=None):
             f"NOT widen TEST_RUN_RE for this and do NOT wire new tests — both already exist.")
 
     unreadable = "" if has_tests is True else " (could not read the repo tree to check for a suite)"
-    return "notested", (f"all {len(runs)} check-runs passed at {sha[:8]} but NONE tests code — "
+    return "notested", (f"all {n_counted} check-runs passed at {sha[:8]} but NONE tests code — "
                         f"neither by name nor by what any green job runs "
                         f"(saw: {sorted({r['n'].split(' /')[0] for r in runs})[:6]})"
                         f"{unreadable}. The repo DOES contain test-shaped paths"

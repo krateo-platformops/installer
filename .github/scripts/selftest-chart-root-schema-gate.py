@@ -215,13 +215,17 @@ def main():
         failures.append(f"--self-test returned {rc}")
 
     if failures:
-        print("check-chart-root-schema-gate: FAILED")
+        print("selftest-chart-root-schema-gate: FAILED")
         for f in failures:
             print(f"  {f}")
         return 1
-    print(f"check-chart-root-schema-gate: OK — {len(CASES)} verdict + {len(DEP_CASES)} dependency "
+    print(f"selftest-chart-root-schema-gate: OK — {len(CASES)} verdict + {len(DEP_CASES)} dependency "
           f"cases, both verdicts reached, "
           f"self-test green")
+    print("selftest-chart-root-schema-gate: this is a SELF-TEST of the gate's verdict function "
+          "against fixtures; it does NOT check the repo's pins.")
+    print("selftest-chart-root-schema-gate: the real sweep is: "
+          "python3 -I hack/chart-root-schema-gate.py --all --pins chart/files/component-pins.yaml")
     return 0
 
 

@@ -1,0 +1,37 @@
+# CASE 5b (control): the allow list is keyed by NAME. Listing a different entry must not excuse X;
+# without this a guard that skipped whenever the file had any entry would pass CASE 5.
+suite: "CASE 5b - an allow-list entry for another name does not excuse this one"
+templates:
+  - templates/appended-entry-guard.yaml
+tests:
+  - it: "the allow file lists some-other-entry, values omit selfservice-krateo -> still FAILS"
+    set:
+      bootstrap.coreProvider.enabled: true
+      components:
+        - name: showback
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v0-3-600/Installer":
+          gvr: {group: composition.krateo.io, version: v0-3-600, resource: installers}
+          namespaced: true
+      objects:
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: installers.composition.krateo.io}
+          spec:
+            group: composition.krateo.io
+            names: {kind: Installer}
+            versions:
+              - {name: v0-3-600, served: true, storage: true}
+        - apiVersion: composition.krateo.io/v0-3-600
+          kind: Installer
+          metadata: {name: installer, namespace: krateo-system}
+          spec:
+            components:
+              - name: showback
+              - name: selfservice-krateo
+    asserts:
+      - failedTemplate:
+          errorPattern: 'REFUSING to drop the APPENDED component entry "selfservice-krateo"'

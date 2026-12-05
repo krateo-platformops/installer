@@ -35,6 +35,16 @@ composition:
       - InspectorRejected
       - InspectorUnavailable
       - TemplateRefused
+      unevaluated:
+      # core-provider#821 (merged 2026-12-05T11:24Z, 831a72b3), vendored 2026-12-05. Status Unknown,
+      # parent verdict `-` (ChartRenderable is not Ready), writer composition-dynamic-controller,
+      # INDEFINITE until a matching grant is in place. The cdc itself says it "cannot say whether the
+      # chart renders", which is unevaluated by definition: filing it unhealthy would assert what
+      # upstream declines to. NOTHING EMITS IT YET: it is behind COMPOSITION_CONTROLLER_RBAC_GRANT=wait,
+      # which defaults off, and no release contains it (2.13.160 of 2026-12-03 predates the merge), so
+      # this branch is UNEXERCISED and a clean run on any cluster proves nothing about it.
+      # The reason is the contract; the message wording is not stable and must not be matched on.
+      - GrantNotSettled
       note: 'chart-inspector rendered the chart against this cluster.
 
         InspectorUnavailable IS AMBIGUOUS AND DOES NOT MEAN WHAT IT SAYS (core-provider#583, 2026-11-18).
@@ -86,6 +96,23 @@ composition:
       - ApplyFailed
       - NamespaceTerminating
       - NotEvaluated
+      # core-provider#815 (merged 7b2d719e), vendored 2026-12-05. Three new RBACComplete reasons.
+      # ALL THREE ARE FILED UNHEALTHY, AND NOT UNDER `unevaluated`, DELIBERATELY. In this file
+      # `unevaluated` rolls up as HEALTHY, so filing GrantPending there would let a dependency gate
+      # pass while the RBAC the chart needs does not yet exist -- RBACComplete is precisely the
+      # condition a Ready-only check cannot see (see the note above). GrantPending is status Unknown
+      # and clears on the next pass, so a transient unhealthy is self-resolving; the reverse error
+      # would hand a caller a false healthy. Upstream gives all three parent verdict `-`, because
+      # RBACComplete is not Ready and so has no rollup verdict of its own.
+      #   GrantPending       Unknown, clears next pass, or becomes GrantorUnavailable after 2 min
+      #   GrantRefused       False, INDEFINITE until values/chart change or an admin grants an exception
+      #   GrantorUnavailable Unknown, INDEFINITE until core-provider's granter answers again
+      # NOTHING EMITS THESE YET: they are `Since: Unreleased` upstream and 2.13.160 is the newest
+      # release, which 057 now runs. So their branches are UNEXERCISED and a clean run on any
+      # cluster proves nothing about them.
+      - GrantPending
+      - GrantRefused
+      - GrantorUnavailable
       note: 'every RBAC object derived from the chart was applied. A chart-inspector outage is what puts
         this at risk, and it is the condition a Ready-only check cannot see.
 
@@ -141,8 +168,15 @@ composition:
   source:
     repo: krateo-platformops/core-provider
     path: docs/ready-reasons.md
-    checked_against: b62aa1577cc7b331602378c67941da148d6ceed0
-    checked_on: '2026-11-21'
+    checked_against: 203763f32f6b1275d2eb236e9282b35e69962ecc
+    checked_on: '2026-12-05'
+  # EXPLICIT, DATA-ONLY allowances for a Ready reason whose class here DISAGREES with upstream's
+  # parent verdict (see check-ready-reasons-current.py). An entry needs reason, my_class,
+  # upstream_verdict, why; and when my_class is a class roll-snapshot skips (converging /
+  # unevaluated), covered_by naming a registered detector (never_evaluated_by_coverage |
+  # stuck_converging). An entry with no live divergence behind it is refused as STALE.
+  # No divergence is declared today: every Ready reason is classed as upstream's parent verdict.
+  allowed_divergences: []
   converged:
   - Available
   - AvailablePartialCoverage
@@ -160,6 +194,14 @@ composition:
   - ChildrenForbidden
   - InventoryNotRecorded
   - Deleting
+  # Present in core-provider 2.13.161 (docs/ready-reasons.md line 43). Ready=False, upstream parent
+  # verdict `converging`, writer composition-dynamic-controller, `indefinite`: as long as the chart
+  # projects status.health {ready: false, reason: Degraded}. It is only honoured for a composition
+  # that was Ready before (status.firstReadyTime set); otherwise the composition reads Creating.
+  # Emitted only on a cluster running 2.13.161 or later, and only for a chart that projects it, so
+  # a clean run on an older core-provider proves nothing about this branch. The message is the
+  # chart's and must not be matched on.
+  - Degraded
   failed:
   - Unavailable
   - CreateOutcomeUnknown
@@ -204,6 +246,18 @@ composition:
   unevaluated:
   - ZeroEvidence
   - ObserveFailed
+  # core-provider#821 (merged 2026-12-05T11:24Z, 831a72b3), vendored 2026-12-05, with upstream's own verdict:
+  # status Unknown, parent verdict `unevaluated (rolls up as healthy)`, clearance indefinite
+  # (until core-provider records the grant). NOTHING EMITS IT YET: it is written only under
+  # COMPOSITION_CONTROLLER_RBAC_GRANT=wait, which defaults off, and no release contains #821
+  # (2.13.160 of 2026-12-03 predates the merge), so this branch is UNEXERCISED and a clean run on any
+  # cluster proves nothing about it. Once emitted it appears after the 5-minute keep-Ready grace,
+  # for a composition that WAS Ready: the running release is left as it is, so nothing broke and nothing was
+  # withheld. NOT a failure and deliberately not in roll-snapshot's FAILED_REASONS, which would
+  # report a healthy composition as failed. Nothing times it out, though, so a grant that never
+  # settles stays Unknown for good -- that case is invisible to roll-snapshot (it classifies
+  # this reason, it does not detect it).
+  - GrantNotSettled
   requires_synced_true:
   - ReconcilePaused
   - ReconcileGracefullyPaused
@@ -220,8 +274,8 @@ compositionDefinition:
   source:
     repo: krateo-platformops/core-provider
     path: docs/cd-ready-reasons.md
-    checked_against: 0fb93e1
-    checked_on: '2026-11-28'
+    checked_against: 203763f32f6b1275d2eb236e9282b35e69962ecc
+    checked_on: '2026-12-05'
     released_in:
       # All four below land in 2.13.120, which is NOT CUT YET. #602 merged AFTER the 2.13.119 tag
       # (3f0cfe6), so 2.13.119 does NOT contain them. Until 2.13.120 is released AND rolled, a
@@ -356,6 +410,20 @@ compositionDefinition:
       - NotObserved
       note: core-provider#595. False/AuthnNotInstalled IS A HEALTHY DEFINITION -- it means authn is not
         installed, not that anything failed. Parent verdict `-`, so it never reaches Ready.
+    ChartImagesRecorded:
+      universal: false
+      healthy:
+      - Recorded
+      unhealthy:
+      - TooManyImages
+      unevaluated:
+      - NotRendered
+      note: 'Present in core-provider 2.13.161 (docs/cd-ready-reasons.md lines 99-101, #534). Statuses, which are what the three classes above are derived from: Recorded=True,
+        TooManyImages=False, NotRendered=Unknown. Writer core-provider, parent verdict `-` on all three
+        rows: INFORMATIONAL, it does not touch Ready. Recorded means status.chartImages lists every
+        distinct image the chart renders at its default values. TooManyImages and NotRendered both mean
+        NOTHING is recorded (status.chartImages absent, never a truncated list), so a reader of
+        status.chartImages must treat absence as "unknown", not "no images".'
     ControllerActive:
       universal: true
       healthy:
@@ -425,7 +493,9 @@ compositionDefinition:
       # -- the machine-readable form of SchemaDefaultsDiffer's path list, because prose is not a
       # contract. Status only, omitted when Aligned. Neither this gate nor hack/roll-snapshot.py
       # collects it: the gate reads condition TYPES and REASONS from this table, and the snapshot
-      # keeps ten NAMED per-definition fields. Verified, not assumed.
+      # keeps eleven NAMED per-definition fields (ten until core-provider#785 added
+      # deletionTimestamp, which its TeardownAwaitingDecision exclusion keys on). Verified, not
+      # assumed.
       universal: true
       healthy:
         - Aligned
@@ -500,6 +570,67 @@ compositionDefinition:
   - SchemaDefaultContradiction
   - ValuesSchemaMissing
   - DerivedNameTooLong
+  # core-provider#785, fixing their #779, MERGED 2026-12-02 at 4d5adf07 -- the authoritative
+  # reference for this row. Vendored earlier the same day from their pre-merge head 835e93d, whose
+  # row was verified byte-identical to the merged one, so the wording below describes what landed.
+  #
+  # Ready=False, parent verdict failed, writer core-provider. Observe sets it ONLY on a definition
+  # being deleted (metadata.deletionTimestamp set) whose remote target cannot be reached,
+  # identified, or its credentials read -- the KubernetesTarget or its kubeconfig Secret is gone or
+  # unreadable, or the read of the target's kube-system Namespace failed. The teardown therefore
+  # cannot tell what on the target is safe to delete, DELETES NOTHING, and HOLDS THE FINALIZER with
+  # the cause in the message. Terminal until a human acts: it clears by itself only if the target
+  # becomes reachable, and otherwise only when the definition is annotated
+  # core.krateo.io/abandon-remote-seed with a NON-EMPTY reason, which releases the finalizer and
+  # deletes nothing on the target. An empty value does not count, and if the target is reachable
+  # the annotation has no effect and the ownership-checked teardown runs.
+  #
+  # IT STAYS CLASSIFIED `failed` AND THAT IS DELIBERATE, not an oversight about teardowns.
+  # hack/roll-snapshot.py excludes it from its COMPOSITIONDEFINITIONS FAILED rollup only when the
+  # definition ALSO carries a deletionTimestamp, because only then is it the expected terminal
+  # state of a teardown rather than a roll regression. The reason ALONE, on an object with no
+  # deletionTimestamp, is a genuine failure and must still be reported -- so this classification
+  # must not be softened to make that exclusion simpler.
+  #
+  # ORDERING. THE MECHANISM BELOW IS LIVE; THE INSTANCE IT DESCRIBES IS CLOSED. Read the tenses:
+  # a reader who checks the gate today finds it GREEN, and that agrees with this note rather than
+  # contradicting it.
+  #
+  # The mechanism, which still holds for the NEXT reason vendored here: compare() in
+  # .github/scripts/check-ready-reasons-current.py is BIDIRECTIONAL on Ready reasons -- it reports
+  # MISSING for an upstream reason absent here, and STALE for a reason named here that upstream's
+  # table does not list. So a Ready reason CANNOT be vendored ahead of an upstream merge, while a
+  # non-Ready condition_types entry CAN, because that arm reports MISSING only (which is how #781's
+  # NumberOrStringPolicyChecked above was staged early).
+  #
+  # The instance, MEASURED 2026-12-02 rather than assumed, and now RESOLVED: before #785 merged,
+  # core-provider main carried 63 table rows with ZERO occurrences of this reason while their
+  # 835e93d carried 64, and this entry MADE that gate exit 1 with STALE. That is why the entry
+  # waited for their merge instead of landing first, which was the original plan. After 4d5adf07
+  # the same gate reads 60 CD reasons and 109 total, exit 0 -- re-measured, not inferred.
+  - TeardownAwaitingDecision
+  # core-provider#816 (merged 978c0288), vendored 2026-12-05. Two new Ready rows on CompositionDefinition,
+  # both status False with parent verdict FAILED, writer core-provider -- so both belong in this
+  # `failed` list, and the cdc rollup maps both to failed. Confirmed against the merged table rather
+  # than from the merge message.
+  #   ChartDigestMismatch   the definition names its chart by spec.chart.digest and the manifest the
+  #                         registry returned does not hash to it: the content is not what was asked
+  #                         for. Nothing is generated or applied.
+  #   ChartVersionMismatch  the chart fetched by spec.chart.digest has a Chart.yaml version other
+  #                         than spec.chart.version, so the declared version names a different build
+  #                         than the digest. Nothing is generated or applied.
+  # In both cases a definition that worked before KEEPS WHAT IT HAD -- the failure withholds new
+  # output rather than tearing down existing output.
+  #
+  # NOTHING EMITS EITHER YET. They are `Since: Unreleased`, and the emitter is a separate
+  # core-provider PR that waits on a plumbing release. Vendored NOW, with the rows and ahead of the
+  # emitter, on purpose: this gate's MISSING arm fires the moment upstream lists a Ready reason the
+  # vendored file lacks, and the dangerous ordering is the other one -- a live release emitting a
+  # reason our classifier cannot map would show an operator a failure the rollup cannot classify.
+  # The STALE arm is what forbids vendoring a Ready reason BEFORE upstream lists it; that arm is
+  # satisfied here because both rows are merged upstream as of the commit named in `source`.
+  - ChartDigestMismatch
+  - ChartVersionMismatch
   unevaluated:
   - NotObserved
 
