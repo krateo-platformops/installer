@@ -29,6 +29,18 @@ Candidates are every OTHER Service whose name contains the svcMatch, labelled `p
 starts with it) or `infix`, with type and ports; a port 9090 or a port named *metrics* is
 flagged. The Service the chart would pick if the exact one vanished is marked WINNER.
 
+EXACT WINS. inst.svcname returns the exact Service whenever it exists, so AMBIGUOUS is NOT a live
+fault: it is correct today and one deletion from silently wrong. The marker
+WOULD-BIND-IF-EXACT-GONE names what the chart would bind AFTER that deletion, not what it binds now.
+
+METRICS-SIBLING HAZARD, WHERE IT CAN AND CANNOT BITE. For identity-lifecycle the hazard
+(identity-lifecycle-intake-metrics, 9090, bound to a browser route) is THEORETICAL: its chart
+renders `<name>-intake` (80) and `<name>-intake-metrics` (9090) under ONE guard
+(`.enabled && .intake.enabled`), so -metrics cannot exist without the exact Service and the
+fallback can never fire. ABSENT there means only that the intake is disabled. The METRICS PORT
+flag is real for a component whose exact and sibling Services can diverge (separately guarded or
+hand-created); read it as "could bite if they diverge", not "is biting".
+
 Namespace: a component's own `namespace` pin key if it declares one, else --namespace (default
 krateo-system = values.yaml namespaces.krateo, which is where inst.svcname looks).
 
@@ -55,6 +67,9 @@ import sys
 import yaml
 
 METRICS_PORTS = {9090}
+# Annotation only (never changes a class): results documented as intended in the chart.
+KNOWN_GOOD = {"sse-proxy": "KNOWN-GOOD: resolves via the contains fallback by design (_helpers.tpl "
+                           "~L2209, measured on 057); not a finding"}
 
 
 def classify(svc_match, names):
@@ -105,6 +120,8 @@ def run(args):
         print("WITHHELD: no component with svcMatch found in %s" % args.pins)
         return 2
     print("svcMatch pins found in %s: %d" % (args.pins, len(comps)))
+    print("rule: inst.svcname = EXACT WINS, else first Service whose name CONTAINS the svcMatch.\n"
+          "AMBIGUOUS = correct today, latent; WOULD-BIND-IF-EXACT-GONE is NOT what binds now.")
     cache, rows, bad = {}, [], False
     for c in comps:
         ns = c.get("namespace") or args.namespace
@@ -124,9 +141,11 @@ def run(args):
               (cls, c["svcMatch"], c["name"], c.get("feature", "-"), ns))
         if exact:
             print("    exact:     %s" % fmt_ports(describe(svcs[c["svcMatch"]])))
+        if c["svcMatch"] in KNOWN_GOOD and cls == "PREFIX":
+            print("    note:      %s" % KNOWN_GOOD[c["svcMatch"]])
         for i, n in enumerate(cands):
             kind = "prefix" if n.startswith(c["svcMatch"]) else "infix"
-            win = " WINNER-if-exact-gone" if i == 0 else ""
+            win = " WOULD-BIND-IF-EXACT-GONE" if i == 0 else ""
             print("    candidate: %s (%s)%s %s" % (n, kind, win, fmt_ports(describe(svcs[n]))))
         if cls in ("ABSENT", "PREFIX") or (cls == "AMBIGUOUS" and args.strict):
             bad = True
