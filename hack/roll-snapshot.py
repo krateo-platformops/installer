@@ -293,10 +293,17 @@ CD_CONVERGING_REASONS = ("Creating", "Deleting")
 COMP_CONVERGED_REASONS = ("Available", "AvailablePartialCoverage", "ReconcileGracefullyPaused",
                           "ReconcilePaused", "UpdateWithheldByPolicy")
 COMP_CONVERGING_REASONS = ("Creating", "HelmOperationInProgress", "PendingHelmOperation",
-                           "ChildrenForbidden", "InventoryNotRecorded", "Deleting")
+                           "ChildrenForbidden", "InventoryNotRecorded", "Deleting",
+                           # Present in core-provider 2.13.161 (docs/ready-reasons.md line 43),
+                           # parent verdict `converging`. Mirrors ready-reasons.yaml.
+                           "Degraded")
 # ZeroEvidence / ObserveFailed are owned by never_evaluated() and stuck_converging(), which read
 # the coverage SCALARS rather than the reason -- see the block at the top of never_evaluated().
-COMP_UNEVALUATED_REASONS = ("ZeroEvidence", "ObserveFailed")
+COMP_UNEVALUATED_REASONS = ("ZeroEvidence", "ObserveFailed",
+                            # core-provider#821, mirrored 2026-12-05. Upstream verdict is
+                            # unevaluated, rolls up as healthy. Classified so it is not reported as
+                            # unclassified; it is NOT failed.
+                            "GrantNotSettled")
 
 # MigratedValuesValid, core-provider#614 (PR #622, 2.13.125). A SEPARATE condition type, not a
 # Ready reason -- core-provider confirmed it never touches Ready, so the Ready classification above
