@@ -80,6 +80,71 @@ def _run(args):
 # minutes is what a legitimate convergence is allowed to take, and the default here is 900s --
 # 1.5x that -- so a normal bump never trips it.
 CONVERGING_BUDGET_S = 900
+#
+# CORRECTION (core-provider#829): 900s IS NOT A BUDGET FOR THE UNBOUNDED CASES, AND RAISING IT IS
+# NOT THE FIX. Read this before touching the number.
+#
+# #829 (merged upstream, ships in their next release) makes a composition stop reading Ready while
+# a child workload is mid-rollout or has not observed its new generation: it now defers to the
+# kstatus library instead of judging by replica counts. That EXTENDS the very window this budget
+# measures. Upstream then measured the library and reported the following. THIS IS UPSTREAM'S
+# MEASUREMENT, RELAYED. The author of this comment did NOT read the kstatus source and has not
+# verified any line below; the version and line numbers are THEIR citation (cli-utils v1.2.2,
+# pkg/kstatus/status/core.go within it, read by them from the module cache; neither side of this
+# exchange read it independently). The table describes the library AS IT IS TODAY:
+#
+#   Deployment       BOUNDED by progressDeadlineSeconds (API default 600s). Past it kstatus returns
+#                    Failed (core.go:184-186), the cdc reads the child as FAILED, and the
+#                    composition LEAVES the converging class -- so this detector never needs to
+#                    catch it.
+#   StatefulSet      UNBOUNDED -- its reader has no Failed outcome at all (core.go:83). A
+#                    StatefulSet whose new pod crash-loops stays InProgress for ever, so the
+#                    composition stays Ready=False/Creating for ever.
+#   DaemonSet        UNBOUNDED -- same (core.go:305).
+#   ReplicaSet       UNBOUNDED -- same (core.go:253).
+#   stale observedGeneration   UNBOUNDED for EVERY kind, Krateo children included.
+#
+# So for a crash-looping StatefulSet the correct answer to how long may it converge is never, and
+# NO finite number is right. A larger CONVERGING_BUDGET_S only delays the report of a wedge that
+# will still be there; it does not make the detector correct. Do not 'fix' this by raising it.
+#
+# WHY A SECOND DETECTOR ARM CANNOT BE WRITTEN FROM THE COMPOSITION ALONE: nothing on the
+# composition carries rollout progress. Separating mid-rollout-and-healthy from wedged needs the
+# child workloads themselves -- a StatefulSet's currentRevision vs updateRevision, pods in
+# CrashLoopBackOff, a child whose observedGeneration stays behind across two snapshots. This tool
+# deliberately works at the composition and CompositionDefinition level and has NEVER read
+# workloads, so such an arm is a real scope change, not a tweak.
+#
+# UPSTREAM HAS DECIDED TO NARROW THE HOLE -- DECIDED, NOT BUILT. READ THIS AS A PLAN, NOT AS
+# CURRENT BEHAVIOUR. Upstream's maintainer has decided the cdc will bound non-Deployment rollouts
+# like a Deployment: a StatefulSet, DaemonSet or ReplicaSet child making NO PROGRESS for longer
+# than a deadline (default 600s, overridable on the workload by an annotation mirroring
+# Deployment's own field) will read as failed. The composition then goes Ready=False/Unavailable
+# with a message naming the child and LEAVES the converging class exactly as a stalled Deployment
+# does, so this detector works UNCHANGED for those three kinds. The test is no progress, NOT not
+# finished: a slow but steady rollout never fails. There is no code yet; until it ships and is
+# rolled, those three kinds stay UNBOUNDED exactly as the table says.
+#
+# THE PART THAT IS NOT FIXED: a child with a stale observedGeneration and NO controller acting is
+# explicitly not covered, because no rollout is running for a deadline to measure. That case stays
+# UNBOUNDED, so 900s remains not-a-budget for it and the do-not-raise-it conclusion above survives,
+# for this narrower reason. Upstream will say if the design ends up covering it; until then the
+# hole narrows substantially but does not close.
+#
+# THE SECOND DETECTOR ARM IS DELIBERATELY NOT BUILT: the remaining case is rarer, upstream may yet
+# cover it, and a consumer-side arm built first would be a workaround that outlives its reason.
+#
+# EXPECT A NEW STATUS FIELD: upstream's design will probably need a per-child last-progress record
+# in composition status, so a controller restart or a failed pass cannot reset the clock. If a new
+# status key appears, it was expected; upstream has committed to announcing it beforehand, as for
+# firstReadyTime.
+#
+# CALIBRATION: the only measurement behind 900s is selfservice-status taking 111s on demo on
+# 2026-11-17. That is a SINGLE data point against the OLD definition of Ready and says nothing
+# about the new one.
+#
+# COMPARABILITY: a time-to-Ready measured before #829 is NOT comparable to one measured after.
+# Anyone differencing them sees rolls getting slower and investigates a cluster that did not change.
 CONVERGED = ("True/Available", "True/AvailablePartialCoverage",
              "True/ReconcileGracefullyPaused", "True/ReconcilePaused")
 
@@ -680,6 +745,56 @@ def _crd_rows(raw):
     return rows
 
 
+
+def _first_ready_time_declared(crd, api_version):
+    """Does this composition CRD's SERVED schema for `api_version` declare status.firstReadyTime?
+
+    True / False, or None when the schema cannot be read (no such version, or no openAPIV3Schema).
+    None is its own answer and is never folded into False: "the schema was not readable" is a
+    statement about this instrument, "the schema does not declare it" is a statement about the
+    cluster, and collapsing them is the defect this exists to prevent.
+
+    Read from the CRD this capture already holds in memory, so it costs no second cluster read.
+
+    WHAT True/False MEAN, per UPSTREAM'S MEASUREMENT AND INTENT (core-provider's reading of its own
+    code plus a cluster measurement it ran; NOT something this tool or its author verified, and
+    core-provider#828 was not read). Served composition schemas are not preserve-unknown, so the
+    API server PRUNES status.firstReadyTime until the CRD has been regenerated with the field.
+    "Declared" is therefore the PRECONDITION for the value persisting at all, a stronger statement
+    than attribution: Declared False means the field CANNOT PERSIST on this object yet -- a write
+    would be accepted and silently pruned. Upstream also intends the write to be IDEMPOTENT
+    (re-written whenever the field is absent and Ready=True), so a write pruned before the CRD
+    update heals on a later pass: Declared False + absent is a TRANSIENT state expected to
+    resolve itself, not a permanent gap. If it does not resolve after the CRD gains the field and
+    the composition is Ready, that is a finding.
+
+    NAMED LIMITATION -- SOUND ONLY WHILE SERVED SCHEMAS DO NOT PRESERVE UNKNOWN FIELDS. If a served
+    composition CRD set `x-kubernetes-preserve-unknown-fields: true` on `status` (or an ancestor),
+    the field could be stored while `properties` never lists it; this would return False and an
+    absence that is really cause 1 or 2 would read as cause 3. Upstream measured, on one live
+    cluster, 163 of 163 SERVED versions with explicit status.properties and no preserve-unknown, so
+    it holds today -- but that is a property of the generator, not of this code, and it could
+    change; the helper does not look at the flag. The only versions measured WITH preserve-unknown
+    on status and no properties were two `vacuum` versions: the unserved STORAGE version. That is
+    why this matches on the OBJECT's apiVersion and never on `storage: true` or list order -- an
+    object cannot carry an unserved apiVersion, and reading `vacuum` would return False for a
+    CRD that does declare the field. (The same trap, a placeholder storage version with no
+    properties, has caught a different gate in this repo.) A self-test case holds this.
+    """
+    ver = (api_version or "").rsplit("/", 1)[-1]
+    for v in (crd.get("spec") or {}).get("versions") or []:
+        if v.get("name") != ver:
+            continue
+        schema = ((v.get("schema") or {}).get("openAPIV3Schema"))
+        if not isinstance(schema, dict):
+            return None
+        props = ((schema.get("properties") or {}).get("status") or {}).get("properties")
+        if not isinstance(props, dict):
+            return None
+        return "firstReadyTime" in props
+    return None
+
+
 def capture(ctx, secrets=()):
     snap = {"context": ctx, "releases": {}, "compositions": {},
             "definitions": {}, "secrets": {}, "rbac": {}, "crds": {},
@@ -796,6 +911,67 @@ def capture(ctx, secrets=()):
                 # object's lifetime and not a stall. installer#1017.
                 "createdAt": o["metadata"].get("creationTimestamp"),
                 "Synced": conds.get("Synced"),
+                # firstReadyTime + firstReadyTimeDeclared, ADDED 2026-12-05, ahead of the upstream
+                # release that writes the field (core-provider#828, not merged when this was
+                # written). Upstream stamps status.firstReadyTime ONCE at the first Ready=True and
+                # never clears it; it is a reserved status field, so a chart's statusDataTemplate
+                # cannot project over it.
+                #
+                # AN ABSENT firstReadyTime HAS THREE CAUSES AND THE VALUE ALONE CANNOT SEPARATE
+                # THEM:
+                #   1. NEVER READY. The composition has not reached Ready=True, so nothing has
+                #      ever written it.
+                #   2. READY, THE CRD DECLARES THE FIELD, AND IT HAS NOT BEEN WRITTEN YET. The
+                #      controller writes it whenever it finds it absent on a Ready composition
+                #      (upstream's idempotent write, upstream's wording, not verified here), so
+                #      this state is TRANSIENT AND SELF-RESOLVING on a later pass.
+                #   3. DECLARED FALSE. The CRD does not carry the field, so a write is PRUNED and
+                #      the value cannot persist yet -- a pre-release controller, or a CRD not yet
+                #      regenerated. This says NOTHING about readiness.
+                # Reading any of these as a fact about the composition's history is a reading of
+                # this instrument, not of the world.
+                #
+                # CAUSE 2 NEEDS A LIVENESS ARM OR IT IS A STATE THAT CAN NEVER BE WRONG. If
+                # absent + Ready True + Declared True PERSISTS across several passes, that is a
+                # FINDING (the controller is not writing it, or something is clearing it), not a
+                # waiting state. HOW LONG IS TOO LONG IS DELIBERATELY UNSTATED: nothing here times
+                # it out, and this tool records no reconcile interval to measure "several passes"
+                # against, so any number written here would be invented. The reader must judge it
+                # from two or more snapshots taken further apart than a reconcile, and must not
+                # read a single snapshot's cause-2 row as either healthy or broken.
+                #
+                # THE DISCRIMINATOR IS firstReadyTimeDeclared: whether this composition's own CRD,
+                # at the SERVED version the object was read at, declares status.firstReadyTime. It
+                # comes from the CRD already in hand above, so it needs no second read. Chosen over
+                # the alternatives because:
+                #   - `readyAt` already captured: a readyAt with no firstReadyTime proves case 2 or
+                #     3 and never 1, but it cannot separate 2 from 3 -- the pair that matters for
+                #     "can the field persist yet". It also moves on every Ready transition.
+                #   - recording the core-provider version: needs a second read (the Deployment),
+                #     and the image tag is what is deployed, not what the CRD the composition is
+                #     served under actually carries. Declared-in-the-CRD is the property whose
+                #     absence makes persisting the field impossible, read from the object's own side.
+                #
+                # WHAT EACH COMBINATION PROVES
+                #   firstReadyTime set                                  Ready at least once, and a
+                #                                                       writing controller ran.
+                #   absent, Declared False                              cause 3: cannot persist yet.
+                #                                                       Says nothing about
+                #                                                       readiness.
+                #   absent, Declared True, Ready not True               cause 1 (or Ready dropped
+                #                                                       and the field was never
+                #                                                       written).
+                #   absent, Declared True, Ready True                   cause 2: transient; a
+                #                                                       finding if it persists.
+                #   absent, Declared None                               schema unreadable: UNKNOWN,
+                #                                                       attribute to nothing.
+                # WHAT AN ABSENT VALUE NEVER PROVES: that the composition was never Ready (cause 3
+                # and cause 2 are both compatible with a long-Ready composition).
+                # firstReadyTimeDeclared is a property of the CRD, so a CRD-only roll can flip it
+                # without touching the object.
+                # BOTH KEYS ARE DIFFED (see diff(), including the old-snapshot guard).
+                "firstReadyTime": st.get("firstReadyTime"),
+                "firstReadyTimeDeclared": _first_ready_time_declared(c, o.get("apiVersion")),
                 # syncedAt + syncedMessage, ADDED 2026-11-18 for a measurement that cannot be taken
                 # without them. core-provider#579 keeps a composition's Ready at its last value for
                 # up to 5 minutes while chart-inspector gives no answer, and signals the grace on
@@ -1269,6 +1445,7 @@ def diff(pre, post, expect_delta=None, matching=None):
     out["compositions"]["gone"] = sorted(set(pc) - set(poc))
     out["compositions"]["new"] = sorted(set(poc) - set(pc))
     ch = {}
+    frt_uncompared = 0
     for k in sorted(set(pc) & set(poc)):
         a, b = pc[k], poc[k]
         # syncedAt AND syncedMessage ARE CAPTURED BUT DELIBERATELY NOT DIFFED. Both move on every
@@ -1285,9 +1462,50 @@ def diff(pre, post, expect_delta=None, matching=None):
         d = {f: [a.get(f), b.get(f)]
              for f in ("apiVersion", "compositionVersion", "managed", "Ready", "Synced", "uid")
              if a.get(f) != b.get(f)}
+        # firstReadyTime AND firstReadyTimeDeclared ARE DIFFED, deliberately, 2026-12-05, and the
+        # cost is accepted in advance. Upstream (core-provider#828) writes firstReadyTime ONCE at
+        # the first Ready=True and never clears it, so a value that CHANGES after being set is a
+        # real defect (a second writer, a clear, a re-stamp), and an instrument that cannot see
+        # that is worse than one that is noisy once.
+        #
+        # THE COST: the first pair that spans the upstream release reports unset -> set on the
+        # compositions that were Ready at upgrade (the backfill). Upstream documents that in its
+        # release notes, so it is expected and attributable. Suppressing the comparison to avoid
+        # known one-time noise would be a workaround, and it would also blind the diff to the
+        # defect above.
+        #
+        # THE BACKFILL IS NOT STRICTLY ONE-SHOT (upstream's wording, not verified here): with the
+        # idempotent write, any Ready composition still lacking the field -- e.g. its CRD not yet
+        # regenerated, so the write was pruned -- gets it on a LATER pass. What IS one-shot PER
+        # COMPOSITION is the moment the field FIRST APPEARS. So the fleet-wide wave can arrive
+        # spread across several passes as CRDs are regenerated, and consecutive snapshots may
+        # report the field appearing on DIFFERENT compositions each time. A second wave of
+        # appearances after the first roll is that, not a controller rewriting the field; a
+        # composition whose value CHANGES, or whose appeared value later disappears, is the defect.
+        #
+        # firstReadyTimeDeclared IS DIFFED TOO, and the choice is not symmetrical with the above.
+        # It belongs to the CRD, so a CRD-only roll flips False -> True on every composition at
+        # once with nothing wrong on any object. That is a fleet-wide row, but it is the one
+        # transition that says "the CRD can now carry the writer's field" -- the moment the
+        # absent-value attribution above changes meaning -- so a reader needs it beside the value,
+        # not inferred. True -> False is the unwelcome direction: a CRD DOWNGRADE, after which
+        # writes are pruned again. Unlike the False -> True wave it is a genuine ALARM, not
+        # expected noise, and a fleet-wide row of it is the signal.
+        #
+        # ONLY WHEN BOTH ROWS CAPTURED THE KEY. A snapshot written before this change has no such
+        # key at all; comparing its missing key with a captured None would report a "change" on
+        # every composition that is a fact about the OLD TOOL, not the cluster. Those rows are
+        # counted in compositions.firstReadyTimeUncompared, written even when 0, so a reader can
+        # tell "nothing moved" from "nothing was comparable".
+        _frt_fields = ("firstReadyTime", "firstReadyTimeDeclared")
+        if all(f in a and f in b for f in _frt_fields):
+            d.update({f: [a[f], b[f]] for f in _frt_fields if a[f] != b[f]})
+        else:
+            frt_uncompared += 1   # per COMPOSITION, not per key
         if d:
             ch[k] = d
     out["compositions"]["changed"] = ch
+    out["compositions"]["firstReadyTimeUncompared"] = frt_uncompared
     recreated = {k: v["uid"] for k, v in ch.items() if "uid" in v}
     if recreated:
         out["problems"].append(
@@ -1453,6 +1671,50 @@ def diff(pre, post, expect_delta=None, matching=None):
             "lag whose Ready reason is paused/withheld/NotObserved is NOT reported either, because "
             "those lag legitimately."
             % (len(lag), json.dumps(lag, sort_keys=True)))
+    # observedGeneration == generation AND Ready=False: OBSERVED AND REFUSED. A third state, distinct
+    # from "behind" (og < gen, above) and from healthy (og == gen, Ready=True). The lag arm's
+    # `og >= g: continue` is correct for what it measures -- the controller has acknowledged the
+    # spec -- but it makes this tool SILENT on a controller that acknowledged the spec, concluded it
+    # cannot proceed, and set Ready=False. core-provider 2.13.161 is the release whose refusal
+    # states make this reachable. Not gated on a version: an absent og is skipped (unknown), exactly
+    # as above, so a cluster without the field reports nothing here.
+    #
+    # THE SAME MISFIRE RULE AS THE LAG ARM. Ready=False with og == gen is also the NORMAL state of
+    # every object mid-roll (Creating, HelmOperationInProgress, Deleting ...), and of a paused or
+    # withheld one, so reporting every False would fire on every roll. Reasons owned by another arm
+    # (converging, unevaluated, paused/withheld) are skipped; a FAILED or UNCLASSIFIED reason is
+    # reported -- an unrecognised reason must be loud here as well. Those same objects may ALSO
+    # appear under COMPOSITIONS FAILED / the CD checks; this arm adds the fact that the controller
+    # had already observed the current spec, which is what separates a refusal from a lag.
+    # Only Ready is captured per row (plus Synced / MigratedValuesValid on a definition), so this
+    # reads Ready's status+reason as captured and adds NO capture field.
+    _quiet = (set(COMP_CONVERGING_REASONS) | set(COMP_CONVERGED_REASONS)
+              | set(COMP_UNEVALUATED_REASONS) | set(CD_CONVERGING_REASONS)
+              | {"ReconcilePaused", "ReconcileGracefullyPaused", "UpdateWithheldByPolicy",
+                 "NotObserved"})
+    refused = {}
+    for scope, rows in (("definition", pod), ("composition", post.get("compositions", {}))):
+        for k, v in sorted(rows.items()):
+            g, og = v.get("generation"), v.get("observedGeneration")
+            if g is None or og is None or og != g:
+                continue
+            ready = str(v.get("Ready") or "")
+            status, _, reason = ready.partition("/")
+            if status != "False" or reason in _quiet:
+                continue
+            if (scope == "definition" and reason in CD_EXPECTED_WHILE_DELETING
+                    and v.get("deletionTimestamp")):
+                continue
+            refused["%s %s" % (scope, k)] = {"generation": g, "observedGeneration": og,
+                                             "Ready": ready}
+    if refused:
+        out["problems"].append(
+            "observedGeneration == generation AND Ready=False on %d object(s) -- %s. The controller "
+            "has already observed the current spec and still reports not-Ready: a REFUSAL, not a "
+            "lag. Re-snapshotting will not clear it by waiting for the controller to catch up. "
+            "Converging (Creating/Deleting/HelmOperationInProgress ...), paused/withheld and "
+            "unevaluated reasons are NOT reported here -- other checks own them."
+            % (len(refused), json.dumps(refused, sort_keys=True)))
     # THE ONE THAT PROTECTS THE ROLL VERIFICATION. A CD still reading False/Unavailable after the
     # roll is the state krateoEval maps to FAILED, which the umbrella inherits and
     # check-ready-gate blocks on. Not-yet-settled and genuinely broken look identical in a single
@@ -2009,6 +2271,7 @@ def _self_test():
             if k == "cd_og": p["definitions"]["krateo-system/portal"]["observedGeneration"] = v
             if k == "comp_gen": p["compositions"]["portals/krateo-system/portal"]["generation"] = v
             if k == "comp_og": p["compositions"]["portals/krateo-system/portal"]["observedGeneration"] = v
+            if k == "comp_ready": p["compositions"]["portals/krateo-system/portal"]["Ready"] = v
             if k == "drop_secret": del p["secrets"]["krateo-system/cj"]
             if k == "extra_secret": p["secrets"]["krateo-system/other"] = {
                 "present": True, "dataKeys": ["k"], "resourceVersion": "9", "writes": []}
@@ -2023,7 +2286,6 @@ def _self_test():
             if k == "cd_readyat": p["definitions"]["krateo-system/portal"]["readyAt"] = v
             if k == "cd_chart": p["definitions"]["krateo-system/portal"]["chartVersion"] = v
             if k == "cd_drop": del p["definitions"]["krateo-system/portal"]
-            if k == "comp_ready": p["compositions"]["portals/krateo-system/portal"]["Ready"] = v
             if k == "comp_readyat":
                 p["compositions"]["portals/krateo-system/portal"]["readyAt"] = v
             if k == "comp_createdat":
@@ -2150,6 +2412,37 @@ def _self_test():
          post(cd_gen=7, cd_og=7), None, None, 0),
         ("FALSIFIER: a lag on a COMPOSITION is reported too, so the check is not definition-only",
          post(comp_gen=4, comp_og=3), None, None, 1, "observedGeneration BEHIND generation"),
+        # --- observed-and-refused arm (og == gen AND Ready=False). Positive, negative, and the
+        # category separation. Every negative asserts the ARM'S text absent, not a total count, because
+        # a Ready change also trips unrelated checks.
+        ("REFUSED: og == gen with Ready=False/<failed reason> on a composition IS reported",
+         post(comp_gen=4, comp_og=4, comp_ready="False/Unavailable"), None, None, 1,
+         "observedGeneration == generation AND Ready=False"),
+        ("REFUSED: og == gen with Ready=False on a DEFINITION is reported too",
+         post(cd_gen=7, cd_og=7, cd_ready="False/SchemaDefaultContradiction"), None, None, 1,
+         "observedGeneration == generation AND Ready=False"),
+        ("REFUSED unclassified reason is loud here too",
+         post(comp_gen=4, comp_og=4, comp_ready="False/SomeBrandNewRefusal"), None, None, 1,
+         "observedGeneration == generation AND Ready=False"),
+        ("MUST NOT FIRE: og == gen with Ready=True stays silent",
+         post(comp_gen=4, comp_og=4), None, None, 0, "!AND Ready=False"),
+        ("MUST NOT FIRE: og == gen, Ready=False/Creating (normal mid-roll): the arm stays silent (STUCK CONVERGING owns it, want=1)",
+         post(comp_gen=4, comp_og=4, comp_ready="False/Creating"), None, None, 1, "!AND Ready=False"),
+        ("MUST NOT FIRE: og == gen, Ready=False/ReconcilePaused stays silent",
+         post(comp_gen=4, comp_og=4, comp_ready="False/ReconcilePaused"), None, None, 1,
+         "!AND Ready=False"),
+        ("MUST NOT FIRE: og ABSENT with Ready=False is unknown, not a refusal",
+         post(comp_gen=4, comp_og=None, comp_ready="False/Unavailable"), None, None, 1,
+         "!AND Ready=False"),
+        ("MUST NOT FIRE: og AHEAD of gen with Ready=False is not 'equal' and is not reported here",
+         post(comp_gen=4, comp_og=5, comp_ready="False/Unavailable"), None, None, 1,
+         "!AND Ready=False"),
+        ("CATEGORY: og < gen with Ready=False is the LAG category and NOT the refusal one",
+         post(comp_gen=4, comp_og=3, comp_ready="False/Unavailable"), None, None, 1,
+         "!AND Ready=False"),
+        ("CATEGORY: og < gen with Ready=False is still reported as observedGeneration BEHIND",
+         post(comp_gen=4, comp_og=3, comp_ready="False/Unavailable"), None, None, 1,
+         "observedGeneration BEHIND generation"),
         # --- asymmetric --secret sets. Both directions used to INVENT a problem: an unwatched
         # Secret read as deleted one way and as a key-set change the other. The watched set is
         # the key set, because capture() writes an entry for every --secret including an absent
@@ -3033,6 +3326,151 @@ def _self_test():
         bad_dk += 0 if ok else 1
         print("  %-4s diff-keys: %s" % ("ok" if ok else "FAIL", label))
 
+    # frt_unit, 2026-12-05. firstReadyTime + firstReadyTimeDeclared, driven through the REAL
+    # capture() with `_run` replaced, because the helper alone cannot show the field reaches the
+    # row (a key computed and never written passes a helper-only test). The fixture is one
+    # composition and one CRD whose served schema is varied: that variation IS the claim, since
+    # the whole point of firstReadyTimeDeclared is to tell "absent because the CRD cannot carry
+    # it" (cause 3) from "absent because it was never stamped" (causes 1 and 2).
+    def _frt_capture(declared, status, crd_version="v1-0-0", obj_version="v1-0-0"):
+        status_props = {"observedGeneration": {"type": "integer"}}
+        if declared:
+            status_props["firstReadyTime"] = {"type": "string"}
+        crd = {"items": [{"metadata": {"name": "widgets.composition.krateo.io"},
+                          "spec": {"group": "composition.krateo.io",
+                                   "names": {"plural": "widgets"},
+                                   "versions": [{"name": crd_version, "served": True,
+                                                 "schema": {"openAPIV3Schema": {
+                                                     "properties": {"status": {
+                                                         "properties": status_props}}}}}]}}]}
+        objs = {"items": [{"apiVersion": "composition.krateo.io/" + obj_version,
+                           "metadata": {"namespace": "ns", "name": "w", "uid": "u"},
+                           "status": status}]}
+
+        def fake(args):
+            if args[3:5] == ["get", "crd"]:
+                return json.dumps(crd)
+            if len(args) > 4 and args[4].startswith("widgets."):
+                return json.dumps(objs)
+            return ""
+        real = globals()["_run"]
+        globals()["_run"] = fake
+        try:
+            return capture("ctx")["compositions"]["widgets/ns/w"]
+        finally:
+            globals()["_run"] = real
+
+    _FRT = "2026-12-01T10:00:00Z"
+    # vacuum is FIRST in the list and is the storage version, so a helper that takes versions[0] or
+    # the `storage: true` entry reads the placeholder; the served version is second.
+    _VACUUM_CRD = {"spec": {"versions": [
+        {"name": "vacuum", "served": False, "storage": True,
+         "schema": {"openAPIV3Schema": {"properties": {"status": {
+             "x-kubernetes-preserve-unknown-fields": True}}}}},
+        {"name": "v1-2-0", "served": True, "storage": False,
+         "schema": {"openAPIV3Schema": {"properties": {"status": {
+             "properties": {"firstReadyTime": {"type": "string"}}}}}}}]}}
+    frt_unit = [
+        ("firstReadyTime is CAPTURED as written when the CRD declares it",
+         lambda: (lambda r: r["firstReadyTime"] == _FRT and r["firstReadyTimeDeclared"] is True)(
+             _frt_capture(True, {"firstReadyTime": _FRT}))),
+        ("cause 3: absent AND the CRD does not declare it -> Declared is False, not None",
+         lambda: (lambda r: r["firstReadyTime"] is None and r["firstReadyTimeDeclared"] is False)(
+             _frt_capture(False, {}))),
+        ("causes 1/2: absent but the CRD DECLARES it -> Declared True, so it is NOT cause 3",
+         lambda: (lambda r: r["firstReadyTime"] is None and r["firstReadyTimeDeclared"] is True)(
+             _frt_capture(True, {}))),
+        ("the two absences are told apart: same value, different Declared",
+         lambda: _frt_capture(True, {})["firstReadyTimeDeclared"]
+                 != _frt_capture(False, {})["firstReadyTimeDeclared"]),
+        ("an unreadable schema (no such served version) is None, NEVER folded into False",
+         lambda: _frt_capture(True, {}, crd_version="v9")["firstReadyTimeDeclared"] is None),
+        ("the CRD is read at the OBJECT's apiVersion, not at whichever version is listed first",
+         lambda: _first_ready_time_declared(
+             {"spec": {"versions": [
+                 {"name": "v1", "schema": {"openAPIV3Schema": {"properties": {"status": {
+                     "properties": {}}}}}},
+                 {"name": "v2", "schema": {"openAPIV3Schema": {"properties": {"status": {
+                     "properties": {"firstReadyTime": {}}}}}}}]}},
+             "composition.krateo.io/v2") is True),
+        ("a served version with NO openAPIV3Schema is None (unreadable), not False",
+         lambda: _first_ready_time_declared(
+             {"spec": {"versions": [{"name": "v1"}]}}, "composition.krateo.io/v1") is None),
+        ("a schema with NO status.properties is None (unreadable), not False",
+         lambda: _first_ready_time_declared(
+             {"spec": {"versions": [{"name": "v1", "schema": {"openAPIV3Schema": {
+                 "properties": {"status": {"type": "object"}}}}}]}},
+             "composition.krateo.io/v1") is None),
+        ("an unserved STORAGE `vacuum` (preserve-unknown, no properties) is NOT read: Declared True",
+         lambda: _first_ready_time_declared(_VACUUM_CRD, "composition.krateo.io/v1-2-0") is True),
+        ("FALSIFIER: the same CRD read AT the vacuum's own name is None (no properties), not True",
+         lambda: _first_ready_time_declared(_VACUUM_CRD, "composition.krateo.io/vacuum") is None),
+        ("FALSIFIER: the same pair read at v1 is False, so the case above is not vacuous",
+         lambda: _first_ready_time_declared(
+             {"spec": {"versions": [
+                 {"name": "v1", "schema": {"openAPIV3Schema": {"properties": {"status": {
+                     "properties": {}}}}}},
+                 {"name": "v2", "schema": {"openAPIV3Schema": {"properties": {"status": {
+                     "properties": {"firstReadyTime": {}}}}}}}]}},
+             "composition.krateo.io/v1") is False),
+    ]
+    def _frt_pair(a_extra, b_extra):
+        base = {"Ready": "True/Available", "Synced": "True/", "uid": "u", "apiVersion": "x/v1",
+                "compositionVersion": "v1", "managed": 1}
+        # A row from the CURRENT capture carries BOTH keys; the pre-key case passes {} for one
+        # side explicitly and removes them below.
+        cur = {"firstReadyTime": None, "firstReadyTimeDeclared": True}
+        a_extra, b_extra = dict(cur, **a_extra), dict(cur, **b_extra)
+        if a_extra.pop("_old", False):
+            for k in cur:
+                a_extra.pop(k)
+        pre = {"compositions": {"x/y": dict(base, **a_extra)}, "definitions": {},
+               "releases": {}, "secrets": {}}
+        post = {"compositions": {"x/y": dict(base, **b_extra)}, "definitions": {},
+                "releases": {}, "secrets": {}}
+        return _diff(pre, post)
+
+    def _frt_changed(a_extra, b_extra):
+        return _frt_pair(a_extra, b_extra)["compositions"]["changed"].get("x/y", {})
+
+    frt_unit += [
+        ("diff: firstReadyTime unset -> set IS REPORTED (the backfill, expected and attributable)",
+         lambda: _frt_changed({"firstReadyTime": None}, {"firstReadyTime": _FRT}).get(
+             "firstReadyTime") == [None, _FRT]),
+        ("diff: firstReadyTime set -> DIFFERENT value is REPORTED (it is write-once: a defect)",
+         lambda: "firstReadyTime" in _frt_changed({"firstReadyTime": _FRT},
+                                                  {"firstReadyTime": "2026-12-02T00:00:00Z"})),
+        ("diff: firstReadyTime set -> cleared is REPORTED (it is never cleared: a defect)",
+         lambda: "firstReadyTime" in _frt_changed({"firstReadyTime": _FRT},
+                                                  {"firstReadyTime": None})),
+        ("diff: firstReadyTimeDeclared False -> True IS REPORTED (a CRD-only roll)",
+         lambda: _frt_changed({"firstReadyTimeDeclared": False},
+                              {"firstReadyTimeDeclared": True}).get(
+             "firstReadyTimeDeclared") == [False, True]),
+        ("FALSIFIER: an IDENTICAL set pair reports no firstReadyTime change",
+         lambda: _frt_changed({"firstReadyTime": _FRT, "firstReadyTimeDeclared": True},
+                              {"firstReadyTime": _FRT, "firstReadyTimeDeclared": True}) == {}),
+        ("FALSIFIER: an IDENTICAL unset pair reports nothing either",
+         lambda: _frt_changed({"firstReadyTime": None, "firstReadyTimeDeclared": False},
+                              {"firstReadyTime": None, "firstReadyTimeDeclared": False}) == {}),
+        ("a snapshot from BEFORE the key existed is NOT reported as a change, but is COUNTED",
+         lambda: (lambda r: r["compositions"]["changed"].get("x/y", {}) == {}
+                  and r["compositions"]["firstReadyTimeUncompared"] == 1)(
+             _frt_pair({"_old": True}, {"firstReadyTime": _FRT}))),
+        ("firstReadyTimeUncompared is written EVEN WHEN 0, so absent means a pre-key diff",
+         lambda: _frt_pair({"firstReadyTime": None, "firstReadyTimeDeclared": True},
+                           {"firstReadyTime": None, "firstReadyTimeDeclared": True})
+                 ["compositions"].get("firstReadyTimeUncompared") == 0),
+    ]
+    bad_frt = 0
+    for label, fn in frt_unit:
+        try:
+            ok = bool(fn())
+        except Exception as e:
+            ok, label = False, "%s  [raised %s]" % (label, e)
+        bad_frt += 0 if ok else 1
+        print("  %-4s first-ready-time: %s" % ("ok" if ok else "FAIL", label))
+
     # THE PRINTED COUNT AND THE EXIT CODE ARE BUILT FROM THE SAME TUPLE, 2026-11-25, because they
     # had drifted twice. `bad_cf` and `bad_cv` were once both missing from the return: a failing
     # carry-forward or composition-version unit printed FAIL and still exited 0, so CI passed it.
@@ -3041,9 +3479,9 @@ def _self_test():
     # accumulators in one place is what stops a fourth: a tally that disagrees with its own exit
     # code is a gate that reports success while failing, which is worse than no gate.
     _ACCUMULATORS = (bad, bad_unit, bad_ne, bad_cf, bad_cv, bad_cdr, bad_mv, bad_dk, bad_co,
-                     bad_prov, bad_rbac, bad_ver, bad_crd)
+                     bad_prov, bad_rbac, bad_ver, bad_crd, bad_frt)
     print("self-test: %d case(s), %d failure(s)"
-          % (len(cases) + len(cov_unit) + len(ne_unit) + len(cf_unit) + len(cv_unit) + len(cdr_unit) + len(mv_unit) + len(dk_unit) + len(co_unit) + len(prov_unit) + len(rbac_unit) + len(ver_unit) + len(crd_unit),
+          % (len(cases) + len(cov_unit) + len(ne_unit) + len(cf_unit) + len(cv_unit) + len(cdr_unit) + len(mv_unit) + len(dk_unit) + len(co_unit) + len(prov_unit) + len(rbac_unit) + len(ver_unit) + len(crd_unit) + len(frt_unit),
              sum(_ACCUMULATORS)))
     return 1 if any(_ACCUMULATORS) else 0
 
