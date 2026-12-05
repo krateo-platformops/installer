@@ -80,6 +80,71 @@ def _run(args):
 # minutes is what a legitimate convergence is allowed to take, and the default here is 900s --
 # 1.5x that -- so a normal bump never trips it.
 CONVERGING_BUDGET_S = 900
+#
+# CORRECTION (core-provider#829): 900s IS NOT A BUDGET FOR THE UNBOUNDED CASES, AND RAISING IT IS
+# NOT THE FIX. Read this before touching the number.
+#
+# #829 (merged upstream, ships in their next release) makes a composition stop reading Ready while
+# a child workload is mid-rollout or has not observed its new generation: it now defers to the
+# kstatus library instead of judging by replica counts. That EXTENDS the very window this budget
+# measures. Upstream then measured the library and reported the following. THIS IS UPSTREAM'S
+# MEASUREMENT, RELAYED. The author of this comment did NOT read the kstatus source and has not
+# verified any line below; the version and line numbers are THEIR citation (cli-utils v1.2.2,
+# pkg/kstatus/status/core.go within it, read by them from the module cache; neither side of this
+# exchange read it independently). The table describes the library AS IT IS TODAY:
+#
+#   Deployment       BOUNDED by progressDeadlineSeconds (API default 600s). Past it kstatus returns
+#                    Failed (core.go:184-186), the cdc reads the child as FAILED, and the
+#                    composition LEAVES the converging class -- so this detector never needs to
+#                    catch it.
+#   StatefulSet      UNBOUNDED -- its reader has no Failed outcome at all (core.go:83). A
+#                    StatefulSet whose new pod crash-loops stays InProgress for ever, so the
+#                    composition stays Ready=False/Creating for ever.
+#   DaemonSet        UNBOUNDED -- same (core.go:305).
+#   ReplicaSet       UNBOUNDED -- same (core.go:253).
+#   stale observedGeneration   UNBOUNDED for EVERY kind, Krateo children included.
+#
+# So for a crash-looping StatefulSet the correct answer to how long may it converge is never, and
+# NO finite number is right. A larger CONVERGING_BUDGET_S only delays the report of a wedge that
+# will still be there; it does not make the detector correct. Do not 'fix' this by raising it.
+#
+# WHY A SECOND DETECTOR ARM CANNOT BE WRITTEN FROM THE COMPOSITION ALONE: nothing on the
+# composition carries rollout progress. Separating mid-rollout-and-healthy from wedged needs the
+# child workloads themselves -- a StatefulSet's currentRevision vs updateRevision, pods in
+# CrashLoopBackOff, a child whose observedGeneration stays behind across two snapshots. This tool
+# deliberately works at the composition and CompositionDefinition level and has NEVER read
+# workloads, so such an arm is a real scope change, not a tweak.
+#
+# UPSTREAM HAS DECIDED TO NARROW THE HOLE -- DECIDED, NOT BUILT. READ THIS AS A PLAN, NOT AS
+# CURRENT BEHAVIOUR. Upstream's maintainer has decided the cdc will bound non-Deployment rollouts
+# like a Deployment: a StatefulSet, DaemonSet or ReplicaSet child making NO PROGRESS for longer
+# than a deadline (default 600s, overridable on the workload by an annotation mirroring
+# Deployment's own field) will read as failed. The composition then goes Ready=False/Unavailable
+# with a message naming the child and LEAVES the converging class exactly as a stalled Deployment
+# does, so this detector works UNCHANGED for those three kinds. The test is no progress, NOT not
+# finished: a slow but steady rollout never fails. There is no code yet; until it ships and is
+# rolled, those three kinds stay UNBOUNDED exactly as the table says.
+#
+# THE PART THAT IS NOT FIXED: a child with a stale observedGeneration and NO controller acting is
+# explicitly not covered, because no rollout is running for a deadline to measure. That case stays
+# UNBOUNDED, so 900s remains not-a-budget for it and the do-not-raise-it conclusion above survives,
+# for this narrower reason. Upstream will say if the design ends up covering it; until then the
+# hole narrows substantially but does not close.
+#
+# THE SECOND DETECTOR ARM IS DELIBERATELY NOT BUILT: the remaining case is rarer, upstream may yet
+# cover it, and a consumer-side arm built first would be a workaround that outlives its reason.
+#
+# EXPECT A NEW STATUS FIELD: upstream's design will probably need a per-child last-progress record
+# in composition status, so a controller restart or a failed pass cannot reset the clock. If a new
+# status key appears, it was expected; upstream has committed to announcing it beforehand, as for
+# firstReadyTime.
+#
+# CALIBRATION: the only measurement behind 900s is selfservice-status taking 111s on demo on
+# 2026-11-17. That is a SINGLE data point against the OLD definition of Ready and says nothing
+# about the new one.
+#
+# COMPARABILITY: a time-to-Ready measured before #829 is NOT comparable to one measured after.
+# Anyone differencing them sees rolls getting slower and investigates a cluster that did not change.
 CONVERGED = ("True/Available", "True/AvailablePartialCoverage",
              "True/ReconcileGracefullyPaused", "True/ReconcilePaused")
 
