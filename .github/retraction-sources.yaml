@@ -328,16 +328,70 @@ sources:
       - identity-lifecycle
       - identity-lifecycle-crds
 
-  # EXCLUDED BY DECISION, NOT PENDING: two publishers whose retraction lists EXIST but CANNOT BE
-  # READ BY THIS GATE. Decision taken 2026-12-01 (Diego): leave them excluded and document them per
-  # publisher. No cross-repo token, no visibility change. Private by decision; list published but
-  # unreadable with GITHUB_TOKEN. Do NOT add a `sources:` row for either of them: a declared source
-  # whose list 404s FAILS CLOSED, as designed, and blocks every pull request in this repository.
+  # EXCLUDED, NOT DECLARED (history of a decision, then what changed): publishers whose retraction
+  # lists EXIST but were UNREADABLE by this gate.
+  #
+  # THE 2026-12-01 DECISION (Diego), kept as written because the reasoning is still the reason
+  # nothing below is declared: "leave them excluded and document them per publisher. No cross-repo
+  # token, no visibility change. Private by decision; list published but unreadable with
+  # GITHUB_TOKEN. Do NOT add a `sources:` row for either of them: a declared source whose list 404s
+  # FAILS CLOSED, as designed, and blocks every pull request in this repository. The way out of
+  # this block is a visibility change by the publisher, not an edit here."
+  #
+  # SUPERSEDED ON 2026-12-05 by Diego's authorization to use the PIN_CI_APP_ID / PIN_CI_APP_KEY
+  # App secrets for this gate. WHAT SPECIFICALLY CHANGED: the gate no longer fetches the list over
+  # raw.githubusercontent.com with the repo-scoped GITHUB_TOKEN when an App token is present. It
+  # reads GET /repos/<owner>/<repo>/contents/retracted-versions.yaml with an installation token
+  # minted per owner (RETRACTION_API_TOKEN_<OWNER>, krateo-platformops and krateo-blueprints in
+  # check-retracted-versions.yaml). That token IS the cross-repo token the 2026-12-01 decision
+  # ruled out; the decision is superseded, not violated, and its "visibility change" exit is no
+  # longer the only one. krateo-agentiko has NO token minted in that workflow yet.
+  #
+  # NOTHING IS DECLARED BY THIS CHANGE. The transport arrived first, deliberately. The rows below
+  # stay absent until they are added in a later, separate step, one repo at a time, verified.
+  #
+  # FAIL-CLOSED IS UNCHANGED AND STILL BY DESIGN. A declared publisher whose list cannot be read
+  # still blocks EVERY pull request in this repository. The transport changed; the consequence of
+  # a bad declaration did not. The gate now says why (404 authenticated = file missing; 404
+  # unauthenticated = absent OR private, token likely missing; 401/403 = auth failure), but it
+  # still refuses in all of them.
+  #
+  # THE NEW EXIT CONDITION, replacing "a visibility change by the publisher": a `sources:` row PLUS
+  # an installation token that covers that row's OWNER. A token covers exactly one owner, so adding
+  # a krateo-agentiko row needs a `Mint a read-only token for krateo-agentiko` step and its
+  # RETRACTION_API_TOKEN_KRATEO_AGENTIKO env line (copy the existing two in
+  # check-retracted-versions.yaml), AND the App must be installed on that org. A DECLARATION
+  # WITHOUT THE MATCHING PER-OWNER TOKEN FAILS CLOSED: the step is continue-on-error, so the gate
+  # falls back to the unauthenticated raw URL for that owner, gets a 404 on the private repo, and
+  # blocks every PR. That is the foot-gun this change introduces; declare the row and the token
+  # together, never one without the other.
+  #
+  # COVERAGE IS BY CHART NAME, not by annotation: a chart named in a declared row's `charts:` is
+  # checked whether or not the published artifact carries org.opencontainers.image.source (that
+  # annotation feeds only the separate publisher-forward audit). A row therefore also covers
+  # versions published before the annotation existed.
+  #
+  # MEASURED 2026-12-05 (private=true by `gh api repos/<repo> --jq .private`; raw by curl with no
+  # credentials; contents read with `Accept: application/vnd.github.raw`):
+  #
+  #   krateo-agentiko/agentgateway-policies  private=true  raw 404  contents OK: 1358 bytes,
+  #                                          blob sha b0869c27, `retracted: []`
+  #   krateo-agentiko/kagent                 private=true  raw 404  contents OK: 3669 bytes, blob
+  #                                          sha 7110410f, entries 0.1.25 and 0.1.26, charts [kagent]
+  #   krateo-agentiko/authn-agent            private=true  raw 404  contents OK: 1299 bytes, blob
+  #                                          sha b1856fb3, `retracted: []`
+  #
+  # CAVEAT ON THAT MEASUREMENT: the contents reads above used a PERSONAL credential, because the
+  # App token is minted only inside CI and was not handled here. They prove the file exists and
+  # that raw returns 404 for it; they do NOT prove the App installation can read krateo-agentiko.
+  # Only a CI run with an agentiko token minted proves that.
   #
   # THAT DECISION COVERED THREE, and krateo-platformops/identity-lifecycle was the third. It is no
-  # longer excluded: it went public later the same day and is declared as a source above. The way
-  # out of this block is a visibility change by the publisher, not an edit here -- the two below
-  # are unchanged, and the kagent cost stated at the end of this block still stands.
+  # longer excluded: it went public later the same day (2026-12-01) and is declared as a source
+  # above. Left in for the record of how a publisher leaves this block.
+  #
+  # HISTORICAL, ACCURATE FOR THE PERIOD IT DESCRIBES: the cause paragraph below describes the raw
+  # transport only. Its "no contents-API path for the list body" is no longer true.
   #
   # THE CAUSE, ONCE: check-retracted-versions.yaml passes GITHUB_TOKEN: secrets.GITHUB_TOKEN, which
   # is scoped to THIS repository and cannot read another repository's private contents. The script
@@ -362,7 +416,8 @@ sources:
   #   krateo-agentiko/authn-agent            raw 404, list EXISTS, 1299 bytes, `retracted: []`.
   #                                          Chart it may speak for: authn-agent.
   #
-  # THE COST, STATED PLAINLY: kagent has a REAL retraction that this gate cannot see. The installer
+  # THE COST, STATED PLAINLY (still accurate: kagent is still undeclared, so this gate still
+  # cannot see its retraction): kagent has a REAL retraction that this gate cannot see. The installer
   # pinned kagent 0.1.27 on 2026-12-01 (#1289) on the publisher's word alone, because CI had no way
   # to confirm the retraction. The other one is an empty list today, so nothing is hidden yet, but a
   # future entry would be invisible in exactly the same way.
@@ -370,5 +425,6 @@ sources:
   # These two are part of the pins the gate prints as NOT CHECKED. The exclusion is recorded HERE
   # because the gate's own output cannot explain why a given pin is unchecked: it says only that no
   # declared publisher covers the chart. The kagent and authn-agent pins are unchecked for THIS
-  # reason, not because nobody was asked. The identity-lifecycle and identity-lifecycle-crd pins are
+  # reason, not because nobody was asked. (The kagent entries' `use` is 0.1.27 as of 2026-12-05;
+  # the 2026-12-01 measurement above recorded 0.1.24 -- the list was edited after the pin.) The identity-lifecycle and identity-lifecycle-crd pins are
   # no longer among them -- see the identity-lifecycle row above.
