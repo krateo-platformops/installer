@@ -67,6 +67,11 @@ CHART = Path("chart/Chart.yaml")
 SOURCES = Path(".github/retraction-sources.yaml")
 RAW = "https://raw.githubusercontent.com/%s/%s/retracted-versions.yaml"
 API_REF = "https://api.github.com/repos/%s/commits/main"
+# Authenticated transport. raw.githubusercontent.com cannot read a PRIVATE repo, and its 404 is
+# the same whether the file is absent or the repo is private. The Contents API with an App token
+# reads private repos, and a 404 there means the file really is missing.
+CONTENTS = "https://api.github.com/repos/%s/contents/retracted-versions.yaml?ref=%s"
+TOKEN_ENV = "RETRACTION_API_TOKEN"
 DEFAULT_REPO = "oci://ghcr.io/krateo-platformops/charts"
 SOURCE_KEY = "org.opencontainers.image.source"
 
@@ -80,15 +85,70 @@ SOURCE_KEY = "org.opencontainers.image.source"
 # pin being clean, and the second is what a tolerated 404 would silently report.
 
 
-def _get(url, token=None, accept=None):
+def _get(url, token=None, accept=None, headers=None):
     req = urllib.request.Request(url)
     req.add_header("User-Agent", "krateo-installer-ci")
     if accept:
         req.add_header("Accept", accept)
+    for k, v in (headers or {}).items():
+        req.add_header(k, v)
     if token:
         req.add_header("Authorization", "Bearer %s" % token)
     with urllib.request.urlopen(req, timeout=30) as r:
         return r.read().decode("utf-8")
+
+
+def api_token_for(repo, environ=None):
+    """The App token for this repo's OWNER, or None. An installation token spans exactly one
+    owner, so RETRACTION_API_TOKEN_<OWNER> (upper-cased, '-' -> '_') wins over the shared
+    RETRACTION_API_TOKEN. Only ever read from the environment; never printed."""
+    env = os.environ if environ is None else environ
+    owner = repo.split("/")[0].upper().replace("-", "_")
+    return env.get("%s_%s" % (TOKEN_ENV, owner)) or env.get(TOKEN_ENV) or None
+
+
+def classify_http(code, authed):
+    """(kind, text) for a non-200 answer. Never collapses the cases:
+      missing  -- 404 while authenticated: the file genuinely does not exist
+      unknown  -- 404 while UNauthenticated: absent, OR private and unreadable by this transport
+      auth     -- 401/403: a credential problem, which says nothing about whether a list exists
+      error    -- anything else
+    All four fail closed."""
+    if code == 404 and authed:
+        return "missing", ("HTTP 404 via the authenticated Contents API: the file DOES NOT EXIST "
+                           "in this repo (or the token's installation cannot see the repo)")
+    if code == 404:
+        return "unknown", ("HTTP 404 via UNauthenticated raw.githubusercontent.com: UNKNOWN whether "
+                           "the file is absent or the repo is PRIVATE and unreadable without a "
+                           "token. Most likely cause: %s is not set for this run" % TOKEN_ENV)
+    if code in (401, 403):
+        return "auth", ("HTTP %s is an AUTHENTICATION/AUTHORIZATION failure (%s) -- NOT an absent "
+                        "file and NOT an empty list; the list was never read"
+                        % (code, "token rejected or lacks access" if authed
+                           else "rate limit or access denied, no token"))
+    return "error", "HTTP %s" % code
+
+
+def fetch_list(repo, ref, api_token, token=None, get=None):
+    """Returns (transport, body, kind, text). kind is 'ok' with a body, else a classify_http kind
+    or 'net'. `get` is injectable for the self-test."""
+    get = get or _get
+    if api_token:
+        transport, url = "GitHub Contents API (authenticated)", CONTENTS % (repo, ref)
+    else:
+        transport, url = "raw.githubusercontent.com (UNauthenticated)", RAW % (repo, ref)
+    try:
+        if api_token:
+            body = get(url, api_token, "application/vnd.github.raw",
+                       {"X-GitHub-Api-Version": "2022-11-28"})
+        else:
+            body = get(url, token)
+        return transport, body, "ok", ""
+    except urllib.error.HTTPError as e:
+        kind, text = classify_http(e.code, bool(api_token))
+        return transport, None, kind, text
+    except Exception as e:
+        return transport, None, "net", "%s" % e
 
 
 def resolve_sha(repo, token):
@@ -562,21 +622,19 @@ def main() -> int:
 
     index, n_entries, shape_errors = {}, 0, []
     for repo, allowed in sources:
-        sha = resolve_sha(repo, token)
-        print("  %s -> %s" % (repo, RAW % (repo, sha or "main")))
+        api_token = api_token_for(repo)
+        sha = resolve_sha(repo, api_token or token)
+        ref = sha or "main"
+        transport, body, kind, text = fetch_list(repo, ref, api_token, token)
+        print("  %s" % repo)
+        print("    transport: %s" % transport)
         print("    ref: %s" % (("main @ %s" % sha[:7]) if sha
                                else "main (UNRESOLVED -- provenance not checkable)"))
-        try:
-            body = _get(RAW % (repo, sha or "main"), token)
-        except urllib.error.HTTPError as e:
-            print("::error::%s's retraction list is unreadable (HTTP %s) -- FAILING CLOSED. A "
-                  "list that silently reads as empty reports a safety it never checked. If this "
-                  "repo has not published one yet, remove it from %s rather than tolerating the "
-                  "404." % (repo, e.code, SOURCES))
-            return 1
-        except Exception as e:
-            print("::error::%s's retraction list is unreadable (%s) -- FAILING CLOSED."
-                  % (repo, e))
+        if kind != "ok":
+            print("::error::%s's retraction list is unreadable [%s] via %s -- %s -- FAILING CLOSED. "
+                  "A list that silently reads as empty reports a safety it never checked. Only if "
+                  "the repo has genuinely not published one, remove it from %s rather than "
+                  "tolerating the failure." % (repo, kind, transport, text, SOURCES))
             return 1
         try:
             doc = yaml.safe_load(body) or {}
@@ -818,6 +876,7 @@ def self_test():
     #     Synthetic data shaped like oasgen's real list (1.0.1 retracted, use: 1.0.0).
     ok = _refusal_cases(charts, everything) and ok
     ok = _forward_cases(charts, everything) and ok
+    ok = _transport_cases() and ok
     ok = _fail_closed_control() and ok
 
     print("\nself-test: %s" % ("PASS" if ok else "FAIL"))
@@ -1216,6 +1275,140 @@ def _forward_cases(real_charts, everything):
 
     good = res["fail"] == 0
     print("check-retracted-versions forward arm: %s -- %d case(s), %d falsifier(s), %d failure(s)"
+          % ("OK" if good else "FAIL", res["cases"], res["fals"], res["fail"]))
+    return good
+
+
+def _transport_cases():
+    """The fetch transport and its outcome classes. Offline: `get` is injected and main() is run
+    with fetch_list/resolve_sha/load_sources stubbed. No credential is read or needed -- the
+    'token' below is a literal dummy string, never a real value."""
+    import contextlib
+    import io
+    res = {"cases": 0, "fals": 0, "fail": 0}
+
+    def check(label, cond, falsifier=False):
+        res["cases"] += 1
+        res["fals"] += 1 if falsifier else 0
+        if not cond:
+            res["fail"] += 1
+        print("%s  %s%s" % ("ok  " if cond else "FAIL", "[falsifier] " if falsifier else "", label))
+
+    def http(code):
+        return urllib.error.HTTPError("http://x", code, "m", {}, None)
+
+    def raising(code):
+        def g(url, token=None, accept=None, headers=None):
+            raise http(code)
+        return g
+
+    # 1. classify_http keeps the four outcomes apart.
+    k404a, t404a = classify_http(404, True)
+    k404u, t404u = classify_http(404, False)
+    k401, t401 = classify_http(401, True)
+    k403, t403 = classify_http(403, False)
+    check("T1. 404 AUTHENTICATED = 'missing', says the file does not exist: %s" % k404a,
+          k404a == "missing" and "DOES NOT EXIST" in t404a, falsifier=True)
+    check("T2. 404 UNAUTHENTICATED = 'unknown', names the missing token and the private-repo case: %s"
+          % k404u, k404u == "unknown" and TOKEN_ENV in t404u and "PRIVATE" in t404u
+          and "DOES NOT EXIST" not in t404u, falsifier=True)
+    check("T3. 401 and 403 = 'auth', never read as absence or an empty list: %s/%s" % (k401, k403),
+          k401 == k403 == "auth" and "NOT an absent file" in t401 and "NOT an absent file" in t403
+          and "DOES NOT EXIST" not in t401 + t403, falsifier=True)
+    check("T4. the 404-authed, 404-unauthed and auth texts are pairwise distinct",
+          len({t404a, t404u, t401}) == 3, falsifier=True)
+
+    # 2. fetch_list: transport, URL and headers per mode, and the kind it reports.
+    seen = []
+
+    def rec(url, token=None, accept=None, headers=None):
+        seen.append((url, token, accept, headers))
+        return "retracted: []\n"
+    tr, body, kind, _ = fetch_list("o/r", "abc", "DUMMY", None, get=rec)
+    url, tok, acc, hdr = seen[-1]
+    check("T5. with a token: Contents API URL, Bearer-capable token, raw Accept, API version, "
+          "transport line names it",
+          kind == "ok" and url == "https://api.github.com/repos/o/r/contents/retracted-versions.yaml?ref=abc"
+          and tok == "DUMMY" and acc == "application/vnd.github.raw"
+          and hdr == {"X-GitHub-Api-Version": "2022-11-28"} and "Contents API (authenticated)" in tr
+          and body == "retracted: []\n")
+    tr, _, kind, _ = fetch_list("o/r", "abc", None, None, get=rec)
+    check("T6. without a token: the existing raw URL, and the transport line says UNauthenticated",
+          seen[-1][0] == RAW % ("o/r", "abc") and "UNauthenticated" in tr and kind == "ok")
+    req = []
+    orig = urllib.request.urlopen
+
+    class _R:
+        def __enter__(s): return s
+        def __exit__(s, *a): return False
+        def read(s): return b"x"
+
+    def fake(r, timeout=0):
+        req.append(r)
+        return _R()
+    urllib.request.urlopen = fake
+    try:
+        _get("https://api.github.com/x", "DUMMY", "application/vnd.github.raw",
+             {"X-GitHub-Api-Version": "2022-11-28"})
+    finally:
+        urllib.request.urlopen = orig
+    h = {k.lower(): v for k, v in req[0].header_items()}
+    check("T7. _get puts Authorization: Bearer, Accept, API version and a GENERIC User-Agent on the wire",
+          h.get("authorization") == "Bearer DUMMY" and h.get("accept") == "application/vnd.github.raw"
+          and h.get("x-github-api-version") == "2022-11-28" and h.get("user-agent") == "krateo-installer-ci")
+    for code, authed, want in ((404, True, "missing"), (404, False, "unknown"),
+                               (401, True, "auth"), (403, True, "auth"), (403, False, "auth")):
+        _, b, k, _ = fetch_list("o/r", "main", "DUMMY" if authed else None, None, get=raising(code))
+        check("T8. fetch_list: HTTP %d %s -> %r with NO body" % (code, "authed" if authed else "unauthed", k),
+              k == want and b is None, falsifier=True)
+
+    def boom(url, token=None, accept=None, headers=None):
+        raise urllib.error.URLError("dns")
+    _, b, k, _ = fetch_list("o/r", "main", "DUMMY", None, get=boom)
+    check("T8b. fetch_list: a network error is 'net' with NO body, never an empty list: %r" % k,
+          k == "net" and b is None, falsifier=True)
+
+    # 3. owner-scoped token lookup.
+    env = {"RETRACTION_API_TOKEN": "A", "RETRACTION_API_TOKEN_KRATEO_BLUEPRINTS": "B"}
+    check("T9. api_token_for: owner-specific beats shared; shared is the fallback; none -> None",
+          api_token_for("krateo-blueprints/x", env) == "B" and api_token_for("krateo-platformops/x", env) == "A"
+          and api_token_for("krateo-platformops/x", {}) is None)
+
+    # 4. main() end to end: every non-ok outcome returns 1 and prints its own distinct reason.
+    g = globals()
+    saved = {n: g[n] for n in ("fetch_list", "resolve_sha", "load_sources")}
+    outs = {}
+    try:
+        g["resolve_sha"] = lambda repo, token: None
+        g["load_sources"] = lambda: [("o/r", {"c"})]
+        for kind in ("missing", "unknown", "auth", "error", "net"):
+            g["fetch_list"] = lambda repo, ref, a, t=None, _k=kind: (
+                "T", None, _k, classify_http({"missing": 404, "unknown": 404, "auth": 403}.get(_k, 500),
+                                              _k == "missing")[1])
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = main()
+            outs[kind] = (rc, buf.getvalue())
+        g["fetch_list"] = lambda repo, ref, a, t=None: ("T", "retracted: [\n", "ok", "")
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc_bad = main()
+    finally:
+        g.update(saved)
+    check("T10. main() FAILS CLOSED (rc 1) on every unreadable kind: %s"
+          % {k: v[0] for k, v in outs.items()},
+          all(v[0] == 1 for v in outs.values()) and len(outs) == 5, falsifier=True)
+    check("T11. main() prints the kind and the transport on the error line",
+          all(("[%s]" % k) in v[1] and "via T" in v[1] and "FAILING CLOSED" in v[1] for k, v in outs.items()))
+    check("T12. main() messages differ between 404-authed, 404-unauthed and 403",
+          len({outs[k][1] for k in ("missing", "unknown", "auth")}) == 3
+          and "DOES NOT EXIST" in outs["missing"][1] and TOKEN_ENV in outs["unknown"][1]
+          and "AUTHENTICATION" in outs["auth"][1], falsifier=True)
+    check("T13. a body that fetched but is invalid YAML still fails closed (unchanged)", rc_bad == 1,
+          falsifier=True)
+
+    good = res["fail"] == 0
+    print("check-retracted-versions transport arm: %s -- %d case(s), %d falsifier(s), %d failure(s)"
           % ("OK" if good else "FAIL", res["cases"], res["fals"], res["fail"]))
     return good
 
