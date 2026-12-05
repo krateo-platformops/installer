@@ -27,10 +27,37 @@ is gone. So: arm this BEFORE the roll.
   python3 hack/check-rbac-stale-window.py --context <ctx> baseline --out <dir>
   python3 hack/check-rbac-stale-window.py --context <ctx> watch --out <dir> --seconds 900 --interval 5
   python3 hack/check-rbac-stale-window.py --out <dir> report
+  python3 hack/check-rbac-stale-window.py --self-test        # NO cluster access; exit != 0 on failure
 
 CADENCE. Gate duration sets it: ~90s when the dependency is a bare CRD chart, ~8 minutes when it
-sits behind another composition's rollup. 5s sampling covers both; the cost is one list of
-RoleBindings plus one of ServiceAccounts per poll.
+sits behind another composition's rollup. The default interval is 10s (a 90s window yields several
+samples); the cost is one list of RoleBindings plus one of ServiceAccounts per poll, so the real
+cadence is 10s PLUS the two list calls -- every sample records its own wall-clock time and `report`
+uses those, never the nominal interval. No window length is hard-coded anywhere.
+
+THE COMPARISON IS A PURE FUNCTION, subject_rows(bindings, serviceaccounts), and --self-test proves it
+can fire: a planted binding whose ServiceAccount is absent MUST be reported, a planted binding whose
+ServiceAccount exists MUST NOT be, and each of several deliberately broken copies of the function
+(mutants: namespace ignored, empty SA list treated as satisfied, any SA accepted, ...) MUST fail that
+suite. The per-sample control pushes a fabricated and a known-live subject through the SAME function
+that classifies the real bindings -- an earlier version tested a separate `in` expression, so a broken
+comparison would not have tripped it.
+
+PREDICATE. "Dangling" = a RoleBinding named `*-krateo-rbac`, in ANY namespace, with a subject of kind
+ServiceAccount whose (namespace, name) -- namespace defaulting to the binding's own -- is absent from
+`kubectl get serviceaccounts -A`. "No dangling subject" is evaluated only over those bindings and
+those ServiceAccounts, at the instants sampled.
+
+DOES NOT COVER
+  * Windows shorter than the sampling gap. retireController deletes the SA and re-subjects in two
+    sequential calls, so a sub-second window is missed essentially always; a zero is a BOUND.
+  * ClusterRoleBindings, and RoleBindings not named `*-krateo-rbac`.
+  * Subjects of kind User/Group, and ServiceAccount subjects it cannot resolve to the right namespace.
+  * Whether any gate-out occurred during the watch -- a zero from a roll that withheld no CR
+    exercises nothing. It does not observe the gate; correlate with the roll yourself.
+  * Whether the binding NAMES the NEW `{resource}-{apiVersion}` ServiceAccount; it only detects a
+    subject that does not exist. A binding naming a live but wrong SA is invisible here.
+  * Logs: kubectl logs on 057 retains minutes, so nothing here can be reconstructed afterwards.
 """
 import argparse, datetime, json, os, subprocess, sys, time
 
@@ -43,13 +70,15 @@ def kubectl(ctx, *args, check=True):
     return r.stdout
 
 
-def _sample(ctx):
-    """One observation: every *-krateo-rbac binding's SA subjects, and which of them exist."""
-    rb = json.loads(kubectl(ctx, "get", "rolebindings", "-A", "-o", "json"))["items"]
-    sa = json.loads(kubectl(ctx, "get", "serviceaccounts", "-A", "-o", "json"))["items"]
-    live = {(s["metadata"]["namespace"], s["metadata"]["name"]) for s in sa}
+def subject_rows(bindings, serviceaccounts):
+    """THE COMPARISON, pure (no I/O) so --self-test can plant inputs and mutate it.
+
+    bindings / serviceaccounts are lists of Kubernetes items (dicts). Returns one row per
+    ServiceAccount subject of every `*-krateo-rbac` RoleBinding, with `exists` saying whether that
+    exact (namespace, name) is among the ServiceAccounts given."""
+    live = {(s["metadata"]["namespace"], s["metadata"]["name"]) for s in serviceaccounts}
     rows = []
-    for b in rb:
+    for b in bindings:
         if not b["metadata"]["name"].endswith("-krateo-rbac"):
             continue
         ns = b["metadata"]["namespace"]
@@ -59,26 +88,179 @@ def _sample(ctx):
             key = (sub.get("namespace") or ns, sub.get("name"))
             rows.append({"binding": f"{ns}/{b['metadata']['name']}",
                          "sa": f"{key[0]}/{key[1]}", "exists": key in live})
-    # THE CONTROL, and it has to run the REAL comparison or it is worth nothing. A detector whose
-    # only output has ever been zero has not been shown to work. So: push a fabricated subject and a
-    # known-present subject through the SAME membership test against the SAME live set, and record
-    # both outcomes. A control that returns a hardcoded True is the vacuous-reassurance failure this
-    # whole script exists to avoid -- the first draft of this function did exactly that.
-    bogus = ("krateo-system", "definitely-not-a-real-sa-%d" % int(time.time()))
-    negative_flagged = bogus not in live          # must be True
-    positive = next(iter(live)) if live else None
-    positive_flagged = (positive not in live) if positive else None   # must be False
-    control = {"negativeSubject": "/".join(bogus),
-               "negativeCorrectlyFlagged": negative_flagged,
-               "positiveSubject": "/".join(positive) if positive else None,
-               "positiveWronglyFlagged": positive_flagged,
-               "discriminates": bool(negative_flagged) and positive_flagged is False}
+    return rows
+
+
+def _control(serviceaccounts):
+    """Per-sample control through the REAL function: plant a binding naming a fabricated SA (must be
+    flagged) and one naming a SA taken from the live list (must not be)."""
+    bogus_ns, bogus_name = "krateo-system", "definitely-not-a-real-sa-%d" % int(time.time())
+    probe = {"metadata": {"namespace": "ctl", "name": "ctl-krateo-rbac"},
+             "subjects": [{"kind": "ServiceAccount", "namespace": bogus_ns, "name": bogus_name}]}
+    neg = subject_rows([probe], serviceaccounts)
+    pos = None
+    if serviceaccounts:
+        m = serviceaccounts[0]["metadata"]
+        pos = subject_rows([{"metadata": {"namespace": "ctl", "name": "ctl-krateo-rbac"},
+                             "subjects": [{"kind": "ServiceAccount", "namespace": m["namespace"],
+                                           "name": m["name"]}]}], serviceaccounts)
+    negative_flagged = len(neg) == 1 and neg[0]["exists"] is False
+    positive_flagged = (len(pos) == 1 and pos[0]["exists"] is False) if pos is not None else None
+    return {"negativeSubject": f"{bogus_ns}/{bogus_name}",
+            "negativeCorrectlyFlagged": negative_flagged,
+            "positiveSubject": pos[0]["sa"] if pos else None,
+            "positiveWronglyFlagged": positive_flagged,
+            "discriminates": bool(negative_flagged) and positive_flagged is False}
+
+
+def _sample(ctx):
+    """One observation: every *-krateo-rbac binding's SA subjects, and which of them exist."""
+    rb = json.loads(kubectl(ctx, "get", "rolebindings", "-A", "-o", "json"))["items"]
+    sa = json.loads(kubectl(ctx, "get", "serviceaccounts", "-A", "-o", "json"))["items"]
+    rows = subject_rows(rb, sa)
     return {"at": datetime.datetime.now(datetime.timezone.utc).isoformat().replace("+00:00", "Z"),
+            "roleBindingsScanned": len(rb),
             "bindings": len({r["binding"] for r in rows}),
             "subjects": len(rows),
             "dangling": [r for r in rows if not r["exists"]],
-            "liveServiceAccounts": len(live),
-            "control": control}
+            "liveServiceAccounts": len(sa),
+            "control": _control(sa)}
+
+
+# ---------------------------------------------------------------------------------- self-test
+def _b(ns, name, *subs):
+    return {"metadata": {"namespace": ns, "name": name}, "subjects": list(subs)}
+
+
+def _sa(ns, name):
+    return {"metadata": {"namespace": ns, "name": name}}
+
+
+def _s(name, ns=None, kind="ServiceAccount"):
+    d = {"kind": kind, "name": name}
+    if ns is not None:
+        d["namespace"] = ns
+    return d
+
+
+def _planted_cases():
+    """(label, bindings, serviceaccounts, expected list of (binding, sa, exists)). Every case is
+    in-process input to the comparison; nothing is created anywhere."""
+    return [
+        ("PLANTED-MISSING: SA absent everywhere",
+         [_b("a", "x-krateo-rbac", _s("old-v1", "a"))], [_sa("a", "other")],
+         [("a/x-krateo-rbac", "a/old-v1", False)]),
+        ("PLANTED-MISSING: SA absent, EMPTY SA list",
+         [_b("a", "x-krateo-rbac", _s("old-v1", "a"))], [],
+         [("a/x-krateo-rbac", "a/old-v1", False)]),
+        ("PLANTED-MISSING: same name exists in a DIFFERENT namespace only",
+         [_b("a", "x-krateo-rbac", _s("sa1", "a"))], [_sa("b", "sa1")],
+         [("a/x-krateo-rbac", "a/sa1", False)]),
+        ("PLANTED-MISSING: subject namespace omitted -> binding ns, SA lives elsewhere",
+         [_b("a", "x-krateo-rbac", _s("sa1"))], [_sa("b", "sa1")],
+         [("a/x-krateo-rbac", "a/sa1", False)]),
+        ("PLANTED-MISSING: other SAs exist, named one does not (one of two subjects)",
+         [_b("a", "x-krateo-rbac", _s("new", "a"), _s("old", "a"))], [_sa("a", "new"), _sa("a", "z")],
+         [("a/x-krateo-rbac", "a/new", True), ("a/x-krateo-rbac", "a/old", False)]),
+        ("PLANTED-PRESENT: SA exists",
+         [_b("a", "x-krateo-rbac", _s("sa1", "a"))], [_sa("a", "sa1")],
+         [("a/x-krateo-rbac", "a/sa1", True)]),
+        ("PLANTED-PRESENT: namespace omitted resolves to binding ns",
+         [_b("a", "x-krateo-rbac", _s("sa1"))], [_sa("a", "sa1")],
+         [("a/x-krateo-rbac", "a/sa1", True)]),
+        ("PLANTED-PRESENT: subject namespace differs from binding ns, SA is there",
+         [_b("a", "x-krateo-rbac", _s("sa1", "b"))], [_sa("b", "sa1")],
+         [("a/x-krateo-rbac", "b/sa1", True)]),
+        ("IGNORED: binding name not *-krateo-rbac",
+         [_b("a", "plain", _s("gone", "a"))], [], []),
+        ("IGNORED: non-ServiceAccount subject kinds",
+         [_b("a", "x-krateo-rbac", _s("u", None, "User"), _s("g", None, "Group"))], [], []),
+    ]
+
+
+def _run_suite(fn):
+    """Run every planted case through `fn`; return a list of failure strings (empty = suite passed)."""
+    bad = []
+    for label, bs, sas, want in _planted_cases():
+        got = [(r["binding"], r["sa"], r["exists"]) for r in fn(bs, sas)]
+        if got != want:
+            bad.append(f"{label}: got {got}, want {want}")
+    return bad
+
+
+# Each mutant: (name, old source text, replacement). The text MUST occur in subject_rows, or the
+# mutation did not happen and the harness fails -- a mutant that changed nothing proves nothing.
+_MUTANTS = [
+    ("namespace ignored (match on name only)",
+     '"exists": key in live}', '"exists": ("*", key[1]) in live}'),
+    ("empty SA list treated as satisfied",
+     '"exists": key in live}', '"exists": (key in live) or not live}'),
+    ("any SA accepted (not the named one)",
+     '"exists": key in live}', '"exists": bool(live)}'),
+    ("everything reported as existing",
+     '"exists": key in live}', '"exists": True}'),
+    ("everything reported as dangling",
+     '"exists": key in live}', '"exists": False}'),
+    ("subject namespace default dropped (uses empty string)",
+     'key = (sub.get("namespace") or ns, sub.get("name"))',
+     'key = (sub.get("namespace") or "", sub.get("name"))'),
+    ("subject namespace always overridden by binding ns",
+     'key = (sub.get("namespace") or ns, sub.get("name"))',
+     'key = (ns, sub.get("name"))'),
+    ("non-ServiceAccount subjects no longer skipped",
+     'if sub.get("kind") != "ServiceAccount":\n                continue',
+     'if False:\n                continue'),
+    ("binding-name filter dropped",
+     'if not b["metadata"]["name"].endswith("-krateo-rbac"):\n            continue',
+     'if False:\n            continue'),
+]
+
+
+def self_test():
+    import inspect
+    fails = 0
+
+    def say(ok, msg):
+        nonlocal fails
+        print(("  PASS  " if ok else "  FAIL  ") + msg)
+        if not ok:
+            fails += 1
+
+    print("SELF-TEST (no cluster access)")
+    print("arm 1: the real comparison against planted inputs")
+    for label, bs, sas, want in _planted_cases():
+        got = [(r["binding"], r["sa"], r["exists"]) for r in subject_rows(bs, sas)]
+        say(got == want, f"{label}")
+    print("arm 2: the per-sample control runs through the same function")
+    sas = [_sa("ns1", "real-sa")]
+    c = _control(sas)
+    say(c["negativeCorrectlyFlagged"] is True, "fabricated subject is flagged")
+    say(c["positiveWronglyFlagged"] is False, "live subject is NOT flagged")
+    say(c["discriminates"] is True, "control reports discriminates=True")
+    say(_control([])["discriminates"] is False, "control with no ServiceAccounts does NOT claim to discriminate")
+    print("arm 3: mutation testing -- every mutant must FAIL the planted suite")
+    src = inspect.getsource(subject_rows)
+    say(_run_suite(subject_rows) == [], "unmutated function passes the suite (baseline for the mutants)")
+    for name, old, new in _MUTANTS:
+        if src.count(old) < 1:
+            say(False, f"mutant [{name}]: target text not found in subject_rows -- mutation did not apply")
+            continue
+        ns = {}
+        exec(src.replace(old, new), ns)
+        failures = _run_suite(ns["subject_rows"])
+        say(len(failures) > 0, f"mutant [{name}] CAUGHT by {len(failures)} planted case(s)" if failures
+            else f"mutant [{name}] SURVIVED")
+    # the control must also notice a broken comparison, not just the suite
+    ns = {}
+    exec(src.replace('"exists": key in live}', '"exists": True}'), ns)
+    saved = globals()["subject_rows"]
+    globals()["subject_rows"] = ns["subject_rows"]
+    try:
+        say(_control(sas)["discriminates"] is False, "control FAILS to discriminate when the comparison is broken")
+    finally:
+        globals()["subject_rows"] = saved
+    print(f"{'SELF-TEST FAILED: %d check(s)' % fails if fails else 'SELF-TEST PASSED'}")
+    return 1 if fails else 0
 
 
 def baseline(ctx, out):
@@ -88,6 +270,9 @@ def baseline(ctx, out):
         print("::error::the existence test does not discriminate: a fabricated ServiceAccount was "
               "not flagged, or a live one was. A zero from this detector would be meaningless.")
         sys.exit(1)
+    if s["liveServiceAccounts"] == 0:
+        print("::error::0 ServiceAccounts read -- a failed read, not a cluster with none.")
+        sys.exit(1)
     if s["bindings"] == 0:
         print("::error::0 *-krateo-rbac RoleBindings found. That is not a clean baseline, it is a "
               "failed read -- a cluster running compositions always has some.")
@@ -95,7 +280,9 @@ def baseline(ctx, out):
     with open(os.path.join(out, "baseline.json"), "w") as f:
         json.dump(s, f, indent=2)
     print(f"  baseline: {s['bindings']} *-krateo-rbac bindings, {s['subjects']} SA subjects, "
-          f"{len(s['dangling'])} DANGLING, against {s['liveServiceAccounts']} live ServiceAccounts")
+          f"{len(s['dangling'])} DANGLING, against {s['liveServiceAccounts']} live ServiceAccounts "
+          f"(corpus: {s['roleBindingsScanned']} RoleBindings scanned, all namespaces; "
+          f"the October measurement saw 64 bindings, so compare counts, not just verdicts)")
     for d in s["dangling"][:10]:
         print(f"    dangling: {d['binding']} -> {d['sa']}")
     return 0
@@ -211,12 +398,17 @@ def report(out):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("phase", choices=["baseline", "watch", "report"])
+    ap.add_argument("phase", nargs="?", choices=["baseline", "watch", "report"])
+    ap.add_argument("--self-test", action="store_true", help="no cluster access; exit 1 on failure")
     ap.add_argument("--context")
-    ap.add_argument("--out", required=True)
+    ap.add_argument("--out")
     ap.add_argument("--seconds", type=int, default=900)
-    ap.add_argument("--interval", type=int, default=5)
+    ap.add_argument("--interval", type=int, default=10)
     a = ap.parse_args()
+    if a.self_test:
+        sys.exit(self_test())
+    if not a.phase or not a.out:
+        print("::error::phase and --out are required (or use --self-test)"); sys.exit(2)
     if a.phase in ("baseline", "watch") and not a.context:
         print("::error::--context is required for that phase"); sys.exit(2)
     if a.phase == "baseline": sys.exit(baseline(a.context, a.out))
