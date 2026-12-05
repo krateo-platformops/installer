@@ -686,6 +686,19 @@ def _first_ready_time_declared(crd, api_version):
     cluster, and collapsing them is the defect this exists to prevent.
 
     Read from the CRD this capture already holds in memory, so it costs no second cluster read.
+
+    NAMED LIMITATION -- THE ATTRIBUTION IS UNSOUND WHEN `status` PRESERVES UNKNOWN FIELDS. If a
+    composition CRD sets `x-kubernetes-preserve-unknown-fields: true` on `status` (or on an
+    ancestor of it), the API server does not prune an undeclared status field, so the writer CAN
+    store firstReadyTime while `properties` never lists it. This returns False there, and an
+    absence that is really cause 1 or 2 (never Ready / not Ready since the release) is then read as
+    cause 3 (the CRD cannot carry it) -- the single distinction this key exists to make. The
+    opposite error does not occur: True always means the schema names the field. So a False is
+    "not declared", NOT "cannot be written", until it is known that no composition CRD preserves
+    unknown fields in status. Whether the generated CRDs set it was asked of core-provider and was
+    unanswered when this was written; this helper does not look at the flag, deliberately, because
+    a guess about it would be an invented fact in an instrument whose whole purpose is not to
+    invent one.
     """
     ver = (api_version or "").rsplit("/", 1)[-1]
     for v in (crd.get("spec") or {}).get("versions") or []:
@@ -1340,6 +1353,7 @@ def diff(pre, post, expect_delta=None, matching=None):
     out["compositions"]["gone"] = sorted(set(pc) - set(poc))
     out["compositions"]["new"] = sorted(set(poc) - set(pc))
     ch = {}
+    frt_uncompared = 0
     for k in sorted(set(pc) & set(poc)):
         a, b = pc[k], poc[k]
         # syncedAt AND syncedMessage ARE CAPTURED BUT DELIBERATELY NOT DIFFED. Both move on every
@@ -1356,9 +1370,39 @@ def diff(pre, post, expect_delta=None, matching=None):
         d = {f: [a.get(f), b.get(f)]
              for f in ("apiVersion", "compositionVersion", "managed", "Ready", "Synced", "uid")
              if a.get(f) != b.get(f)}
+        # firstReadyTime AND firstReadyTimeDeclared ARE DIFFED, deliberately, 2026-12-05, and the
+        # cost is accepted in advance. Upstream (core-provider#828) writes firstReadyTime ONCE at
+        # the first Ready=True and never clears it, so a value that CHANGES after being set is a
+        # real defect (a second writer, a clear, a re-stamp), and an instrument that cannot see
+        # that is worse than one that is noisy once.
+        #
+        # THE COST: the first pair that spans the upstream release reports unset -> set on EVERY
+        # composition that was Ready at upgrade (the backfill). Upstream documents that in its
+        # release notes, so it is expected and attributable. Suppressing the comparison to avoid
+        # known one-time noise would be a workaround, and it would also blind the diff to the
+        # defect above.
+        #
+        # firstReadyTimeDeclared IS DIFFED TOO, and the choice is not symmetrical with the above.
+        # It belongs to the CRD, so a CRD-only roll flips False -> True on every composition at
+        # once with nothing wrong on any object. That is a fleet-wide row, but it is the one
+        # transition that says "the CRD can now carry the writer's field" -- the moment the
+        # absent-value attribution above changes meaning -- so a reader needs it beside the value,
+        # not inferred. True -> False is the unwelcome direction (a CRD downgrade) and must show.
+        #
+        # ONLY WHEN BOTH ROWS CAPTURED THE KEY. A snapshot written before this change has no such
+        # key at all; comparing its missing key with a captured None would report a "change" on
+        # every composition that is a fact about the OLD TOOL, not the cluster. Those rows are
+        # counted in compositions.firstReadyTimeUncompared, written even when 0, so a reader can
+        # tell "nothing moved" from "nothing was comparable".
+        _frt_fields = ("firstReadyTime", "firstReadyTimeDeclared")
+        if all(f in a and f in b for f in _frt_fields):
+            d.update({f: [a[f], b[f]] for f in _frt_fields if a[f] != b[f]})
+        else:
+            frt_uncompared += 1   # per COMPOSITION, not per key
         if d:
             ch[k] = d
     out["compositions"]["changed"] = ch
+    out["compositions"]["firstReadyTimeUncompared"] = frt_uncompared
     recreated = {k: v["uid"] for k, v in ch.items() if "uid" in v}
     if recreated:
         out["problems"].append(
@@ -3178,6 +3222,54 @@ def _self_test():
                  {"name": "v2", "schema": {"openAPIV3Schema": {"properties": {"status": {
                      "properties": {"firstReadyTime": {}}}}}}}]}},
              "composition.krateo.io/v1") is False),
+    ]
+    def _frt_pair(a_extra, b_extra):
+        base = {"Ready": "True/Available", "Synced": "True/", "uid": "u", "apiVersion": "x/v1",
+                "compositionVersion": "v1", "managed": 1}
+        # A row from the CURRENT capture carries BOTH keys; the pre-key case passes {} for one
+        # side explicitly and removes them below.
+        cur = {"firstReadyTime": None, "firstReadyTimeDeclared": True}
+        a_extra, b_extra = dict(cur, **a_extra), dict(cur, **b_extra)
+        if a_extra.pop("_old", False):
+            for k in cur:
+                a_extra.pop(k)
+        pre = {"compositions": {"x/y": dict(base, **a_extra)}, "definitions": {},
+               "releases": {}, "secrets": {}}
+        post = {"compositions": {"x/y": dict(base, **b_extra)}, "definitions": {},
+                "releases": {}, "secrets": {}}
+        return _diff(pre, post)
+
+    def _frt_changed(a_extra, b_extra):
+        return _frt_pair(a_extra, b_extra)["compositions"]["changed"].get("x/y", {})
+
+    frt_unit += [
+        ("diff: firstReadyTime unset -> set IS REPORTED (the backfill, expected and attributable)",
+         lambda: _frt_changed({"firstReadyTime": None}, {"firstReadyTime": _FRT}).get(
+             "firstReadyTime") == [None, _FRT]),
+        ("diff: firstReadyTime set -> DIFFERENT value is REPORTED (it is write-once: a defect)",
+         lambda: "firstReadyTime" in _frt_changed({"firstReadyTime": _FRT},
+                                                  {"firstReadyTime": "2026-12-02T00:00:00Z"})),
+        ("diff: firstReadyTime set -> cleared is REPORTED (it is never cleared: a defect)",
+         lambda: "firstReadyTime" in _frt_changed({"firstReadyTime": _FRT},
+                                                  {"firstReadyTime": None})),
+        ("diff: firstReadyTimeDeclared False -> True IS REPORTED (a CRD-only roll)",
+         lambda: _frt_changed({"firstReadyTimeDeclared": False},
+                              {"firstReadyTimeDeclared": True}).get(
+             "firstReadyTimeDeclared") == [False, True]),
+        ("FALSIFIER: an IDENTICAL set pair reports no firstReadyTime change",
+         lambda: _frt_changed({"firstReadyTime": _FRT, "firstReadyTimeDeclared": True},
+                              {"firstReadyTime": _FRT, "firstReadyTimeDeclared": True}) == {}),
+        ("FALSIFIER: an IDENTICAL unset pair reports nothing either",
+         lambda: _frt_changed({"firstReadyTime": None, "firstReadyTimeDeclared": False},
+                              {"firstReadyTime": None, "firstReadyTimeDeclared": False}) == {}),
+        ("a snapshot from BEFORE the key existed is NOT reported as a change, but is COUNTED",
+         lambda: (lambda r: r["compositions"]["changed"].get("x/y", {}) == {}
+                  and r["compositions"]["firstReadyTimeUncompared"] == 1)(
+             _frt_pair({"_old": True}, {"firstReadyTime": _FRT}))),
+        ("firstReadyTimeUncompared is written EVEN WHEN 0, so absent means a pre-key diff",
+         lambda: _frt_pair({"firstReadyTime": None, "firstReadyTimeDeclared": True},
+                           {"firstReadyTime": None, "firstReadyTimeDeclared": True})
+                 ["compositions"].get("firstReadyTimeUncompared") == 0),
     ]
     bad_frt = 0
     for label, fn in frt_unit:
