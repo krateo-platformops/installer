@@ -1,0 +1,230 @@
+# A FEATURE FLAG MUST BE SYMMETRIC: turning it OFF has to UNDO what turning it ON wrote.
+#
+# THE DEFECT. compositions.yaml forcePaths a leaf onto a component's spec when a feature is on, and
+# on the off side said "Off => never written". Never-written is NOT removed: the component CRs are
+# applied as a 3-way JSON merge patch, and a key that the render merely OMITS is deleted only if the
+# previous release manifest carried it, so a leaf written while the feature was on can outlive the
+# feature indefinitely. Measured on krateo-057: the IncidentAgent still carried
+# repoSearch.graph.enabled=true with features.repoGraph false and the server side correctly absent,
+# and nothing expressible in values could clear it.
+#
+# THE FIX UNDER TEST. inst.forceOrClear: on -> the leaf is forced (as before); off -> the leaf is an
+# EXPLICIT null, which RFC 7386 treats as "delete" unconditionally.
+#
+# WHAT EACH CASE ASSERTS, AND WHY `exists` PRECEDES `equal: null`. A null still EXISTS in the render, so
+# `exists` + `equal null` together mean "the key is PRESENT and null". `equal null` alone cannot tell a
+# written null from an absent key, which is exactly the distinction this whole suite is about.
+#
+# EVERY FEATURE-GUARDED forcePath IS HERE, in BOTH arms:
+#   features.repoGraph    graphToggle on repo-mcp-server and incident-agent
+#   features.ingress      agentgateway-controller controlPlane.{gatewayApiCrds,controller};
+#                         agentgateway-policies gatewayClass.create
+#   features.internalTls  cert-manager-issuers internalCA.namespace
+#   features.externalDns  agentgateway-policies gateway.platformHostname
+#   features.agentGateway + coreAgents   kagent perUserRbac / kagentapp.kagent-tools
+#                                        (kagent_per_user_rbac_derivation_test.yaml, CASE 1 and 3)
+# trust-manager / internal-ca-bundle / external-dns carry a forcePath too but are withdrawn WITH their
+# own feature; .github/scripts/check-feature-symmetry.py enumerates that exemption from the pins.
+# The external-dns passthrough was also MOVED out of `if features.agentGateway` (the last case): it is
+# gated on externalDns alone, and nesting it meant its values reached the component only when the
+# gateway was on too.
+#
+# FIXTURE: every component is served at its pinned tag and ALREADY EXISTS as a Composition, so the
+# deps gate takes its `$exists` escape (inst.emitDecision) and nothing here depends on the kagent /
+# model-configs chain being Ready. check-test-fixture-served-tags requires each tag to follow its pin.
+suite: feature flags are symmetric - off clears what on wrote
+templates:
+  - templates/compositions.yaml
+tests:
+  - it: "repoGraph ON: both consumers carry graph.enabled=true"
+    set: &repo_on
+      features.coreAgents: true
+      features.repoGraph: true
+      bootstrap.coreProvider.enabled: false
+    kubernetesProvider: &fixture
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v0-1-9/RepoMcpServer":
+          gvr: {group: composition.krateo.io, version: v0-1-9, resource: repomcpservers}
+          namespaced: true
+        "composition.krateo.io/v0-3-14/IncidentAgent":
+          gvr: {group: composition.krateo.io, version: v0-3-14, resource: incidentagents}
+          namespaced: true
+        "composition.krateo.io/v0-3-3/AgentgatewayController":
+          gvr: {group: composition.krateo.io, version: v0-3-3, resource: agentgatewaycontrollers}
+          namespaced: true
+        "composition.krateo.io/v0-4-0/AgentgatewayPolicies":
+          gvr: {group: composition.krateo.io, version: v0-4-0, resource: agentgatewaypolicieses}
+          namespaced: true
+        "composition.krateo.io/v0-18-0/CertManagerIssuers":
+          gvr: {group: composition.krateo.io, version: v0-18-0, resource: certmanagerissuerses}
+          namespaced: true
+        "composition.krateo.io/v0-10-0/ExternalDNS":
+          gvr: {group: composition.krateo.io, version: v0-10-0, resource: externaldnses}
+          namespaced: true
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: repomcpservers.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: RepoMcpServer}, versions: [{name: v0-1-9, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: incidentagents.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: IncidentAgent}, versions: [{name: v0-3-14, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: agentgatewaycontrollers.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: AgentgatewayController}, versions: [{name: v0-3-3, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: agentgatewaypolicieses.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: AgentgatewayPolicies}, versions: [{name: v0-4-0, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: certmanagerissuerses.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: CertManagerIssuers}, versions: [{name: v0-18-0, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: externaldnses.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: ExternalDNS}, versions: [{name: v0-10-0, served: true}]}}
+        # the API groups the pins REQUIRE (inst.requiresApiGroups): one served CRD per group
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: gateways.agentgateway.dev}, spec: {group: agentgateway.dev, names: {kind: Gateway}, versions: [{name: v1, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: serviceaccounts.serviceaccount.authn.krateo.io}, spec: {group: serviceaccount.authn.krateo.io, names: {kind: ServiceAccount}, versions: [{name: v1, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: alerts.observability.krateo.io}, spec: {group: observability.krateo.io, names: {kind: Alert}, versions: [{name: v1, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: issuers.cert-manager.io}, spec: {group: cert-manager.io, names: {kind: Issuer}, versions: [{name: v1, served: true}]}}
+        # the instances, so the component is emitted by the $exists escape
+        - {apiVersion: composition.krateo.io/v0-1-9, kind: RepoMcpServer, metadata: {name: repo-mcp-server, namespace: krateo-system}}
+        - {apiVersion: composition.krateo.io/v0-3-14, kind: IncidentAgent, metadata: {name: incident-agent, namespace: krateo-system}}
+        - {apiVersion: composition.krateo.io/v0-3-3, kind: AgentgatewayController, metadata: {name: agentgateway-controller, namespace: krateo-system}}
+        - {apiVersion: composition.krateo.io/v0-4-0, kind: AgentgatewayPolicies, metadata: {name: agentgateway-policies, namespace: krateo-system}}
+        - {apiVersion: composition.krateo.io/v0-18-0, kind: CertManagerIssuers, metadata: {name: cert-manager-issuers, namespace: krateo-system}}
+        - {apiVersion: composition.krateo.io/v0-10-0, kind: ExternalDNS, metadata: {name: external-dns, namespace: krateo-system}}
+    asserts:
+      - notFailedTemplate: {}
+      - equal: {path: spec.repoSearch.graph.enabled, value: true}
+        documentSelector: {path: kind, value: IncidentAgent}
+      - equal: {path: spec.graph.enabled, value: true}
+        documentSelector: {path: kind, value: RepoMcpServer}
+
+  - it: "repoGraph OFF: both consumers carry an EXPLICIT null, not an absent key (the 057 stranded key)"
+    set:
+      features.coreAgents: true
+      features.repoGraph: false
+      bootstrap.coreProvider.enabled: false
+    kubernetesProvider: *fixture
+    asserts:
+      - notFailedTemplate: {}
+      - exists: {path: spec.repoSearch.graph.enabled}
+        documentSelector: {path: kind, value: IncidentAgent}
+      - equal: {path: spec.repoSearch.graph.enabled, value: null}
+        documentSelector: {path: kind, value: IncidentAgent}
+      - exists: {path: spec.graph.enabled}
+        documentSelector: {path: kind, value: RepoMcpServer}
+      - equal: {path: spec.graph.enabled, value: null}
+        documentSelector: {path: kind, value: RepoMcpServer}
+
+  - it: "repoGraph OFF: a componentValues override of the same leaf still WINS over the null"
+    # The null undoes what the INSTALLER wrote; it must not veto an operator who set the leaf on
+    # purpose. sprig `merge` fills a nil destination from the source, so the override survives.
+    set:
+      features.coreAgents: true
+      features.repoGraph: false
+      componentValues.incident-agent.repoSearch.graph.enabled: true
+      bootstrap.coreProvider.enabled: false
+    kubernetesProvider: *fixture
+    asserts:
+      - notFailedTemplate: {}
+      - equal: {path: spec.repoSearch.graph.enabled, value: true}
+        documentSelector: {path: kind, value: IncidentAgent}
+
+  - it: "ingress ON: the controller and GatewayClass stand down (forced false)"
+    set:
+      features.coreAgents: true
+      features.agentGateway: true
+      features.ingress: true
+      bootstrap.coreProvider.enabled: false
+    kubernetesProvider: *fixture
+    asserts:
+      - notFailedTemplate: {}
+      - equal: {path: spec.controlPlane.gatewayApiCrds, value: false}
+        documentSelector: {path: kind, value: AgentgatewayController}
+      - equal: {path: spec.controlPlane.controller, value: false}
+        documentSelector: {path: kind, value: AgentgatewayController}
+      - equal: {path: spec.gatewayClass.create, value: false}
+        documentSelector: {path: kind, value: AgentgatewayPolicies}
+
+  - it: "ingress OFF: the stand-down is CLEARED with explicit nulls, so the chart defaults apply again"
+    set:
+      features.coreAgents: true
+      features.agentGateway: true
+      features.ingress: false
+      bootstrap.coreProvider.enabled: false
+    kubernetesProvider: *fixture
+    asserts:
+      - notFailedTemplate: {}
+      - exists: {path: spec.controlPlane.gatewayApiCrds}
+        documentSelector: {path: kind, value: AgentgatewayController}
+      - equal: {path: spec.controlPlane.gatewayApiCrds, value: null}
+        documentSelector: {path: kind, value: AgentgatewayController}
+      - exists: {path: spec.controlPlane.controller}
+        documentSelector: {path: kind, value: AgentgatewayController}
+      - equal: {path: spec.controlPlane.controller, value: null}
+        documentSelector: {path: kind, value: AgentgatewayController}
+      - exists: {path: spec.gatewayClass.create}
+        documentSelector: {path: kind, value: AgentgatewayPolicies}
+      - equal: {path: spec.gatewayClass.create, value: null}
+        documentSelector: {path: kind, value: AgentgatewayPolicies}
+
+  - it: "internalTls ON: cert-manager-issuers carries the CA namespace"
+    set:
+      features.ingress: true
+      features.internalTls: true
+      internalTls.certManagerNamespace: cert-manager
+      componentValues.internal-ca-bundle.target.namespaces: [krateo-system]
+      bootstrap.coreProvider.enabled: false
+    kubernetesProvider: *fixture
+    asserts:
+      - notFailedTemplate: {}
+      - equal: {path: spec.internalCA.namespace, value: cert-manager}
+        documentSelector: {path: kind, value: CertManagerIssuers}
+
+  - it: "internalTls OFF (ingress keeps the component alive): internalCA.namespace is an explicit null"
+    set:
+      features.ingress: true
+      features.internalTls: false
+      bootstrap.coreProvider.enabled: false
+    kubernetesProvider: *fixture
+    asserts:
+      - notFailedTemplate: {}
+      # the sibling `acme` / `internalCA` fill-defaults still hold, so the component renders
+      - exists: {path: spec.internalCA.namespace}
+        documentSelector: {path: kind, value: CertManagerIssuers}
+      - equal: {path: spec.internalCA.namespace, value: null}
+        documentSelector: {path: kind, value: CertManagerIssuers}
+
+  - it: "externalDns ON in the two-gateway split: the platform gateway carries the portal hostname"
+    set:
+      features.coreAgents: true
+      features.agentGateway: true
+      features.externalDns: true
+      exposure.internalDataPlane: true
+      exposure.tls.host: portal.example.test
+      bootstrap.coreProvider.enabled: false
+    kubernetesProvider: *fixture
+    asserts:
+      - notFailedTemplate: {}
+      - equal: {path: spec.gateway.platformHostname, value: portal.example.test}
+        documentSelector: {path: kind, value: AgentgatewayPolicies}
+
+  - it: "externalDns OFF: gateway.platformHostname is an explicit null even with the same exposure"
+    set:
+      features.coreAgents: true
+      features.agentGateway: true
+      features.externalDns: false
+      exposure.internalDataPlane: true
+      exposure.tls.host: portal.example.test
+      bootstrap.coreProvider.enabled: false
+    kubernetesProvider: *fixture
+    asserts:
+      - notFailedTemplate: {}
+      - exists: {path: spec.gateway.platformHostname}
+        documentSelector: {path: kind, value: AgentgatewayPolicies}
+      - equal: {path: spec.gateway.platformHostname, value: null}
+        documentSelector: {path: kind, value: AgentgatewayPolicies}
+
+  - it: "externalDns ON with the gateway OFF: the external-dns values still reach the component"
+    # The passthrough used to sit INSIDE `if features.agentGateway`, so externalDns's values were
+    # forced only when the gateway was ALSO on. It is gated on its own feature now.
+    set:
+      features.externalDns: true
+      features.agentGateway: false
+      externalDns.txtOwnerId: owner-sym-test
+      bootstrap.coreProvider.enabled: false
+    kubernetesProvider: *fixture
+    asserts:
+      - notFailedTemplate: {}
+      - equal: {path: spec.external-dns.txtOwnerId, value: owner-sym-test}
+        documentSelector: {path: kind, value: ExternalDNS}
