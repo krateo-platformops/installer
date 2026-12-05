@@ -850,48 +850,57 @@ def capture(ctx, secrets=()):
                 #
                 # AN ABSENT firstReadyTime HAS THREE CAUSES AND THE VALUE ALONE CANNOT SEPARATE
                 # THEM:
-                #   1. the composition has never been Ready at all;
-                #   2. it was not Ready at the moment of the upstream upgrade and has not become
-                #      Ready since -- upstream backfills only compositions Ready at upgrade time,
-                #      so this means "never Ready SINCE THIS RELEASE", NOT "never Ready";
-                #   3. the cluster runs a core-provider older than the release that introduces the
-                #      field, so nothing writes it and it is absent EVERYWHERE regardless of
-                #      readiness.
+                #   1. NEVER READY. The composition has not reached Ready=True, so nothing has
+                #      ever written it.
+                #   2. READY, THE CRD DECLARES THE FIELD, AND IT HAS NOT BEEN WRITTEN YET. The
+                #      controller writes it whenever it finds it absent on a Ready composition
+                #      (upstream's idempotent write, upstream's wording, not verified here), so
+                #      this state is TRANSIENT AND SELF-RESOLVING on a later pass.
+                #   3. DECLARED FALSE. The CRD does not carry the field, so a write is PRUNED and
+                #      the value cannot persist yet -- a pre-release controller, or a CRD not yet
+                #      regenerated. This says NOTHING about readiness.
                 # Reading any of these as a fact about the composition's history is a reading of
                 # this instrument, not of the world.
+                #
+                # CAUSE 2 NEEDS A LIVENESS ARM OR IT IS A STATE THAT CAN NEVER BE WRONG. If
+                # absent + Ready True + Declared True PERSISTS across several passes, that is a
+                # FINDING (the controller is not writing it, or something is clearing it), not a
+                # waiting state. HOW LONG IS TOO LONG IS DELIBERATELY UNSTATED: nothing here times
+                # it out, and this tool records no reconcile interval to measure "several passes"
+                # against, so any number written here would be invented. The reader must judge it
+                # from two or more snapshots taken further apart than a reconcile, and must not
+                # read a single snapshot's cause-2 row as either healthy or broken.
                 #
                 # THE DISCRIMINATOR IS firstReadyTimeDeclared: whether this composition's own CRD,
                 # at the SERVED version the object was read at, declares status.firstReadyTime. It
                 # comes from the CRD already in hand above, so it needs no second read. Chosen over
                 # the alternatives because:
                 #   - `readyAt` already captured: a readyAt with no firstReadyTime proves case 2 or
-                #     3 and never 1, but it cannot separate 2 from 3 -- the one pair that matters
-                #     for "did the upgrade land". It also moves on every Ready transition.
+                #     3 and never 1, but it cannot separate 2 from 3 -- the pair that matters for
+                #     "can the field persist yet". It also moves on every Ready transition.
                 #   - recording the core-provider version: needs a second read (the Deployment),
                 #     and the image tag is what is deployed, not what the CRD the composition is
                 #     served under actually carries. Declared-in-the-CRD is the property whose
-                #     absence makes writing the field impossible, read from the object's own side.
-                #   (readyAt is still the right companion for case 1: see below.)
+                #     absence makes persisting the field impossible, read from the object's own side.
                 #
                 # WHAT EACH COMBINATION PROVES
-                #   firstReadyTime set                                  Ready at least once, and the
-                #                                                       writing release is present.
-                #   absent, Declared False                              case 3: the CRD does not
-                #                                                       carry the field, so it
-                #                                                       cannot persist yet (see
-                #                                                       the helper). Says
-                #                                                       NOTHING about readiness.
-                #   absent, Declared True, readyAt None                 case 1 or 2, not 3.
-                #   absent, Declared True, readyAt set, Ready True      case 2 if the release is
-                #                                                       newer than readyAt, else a
-                #                                                       defect worth a look.
+                #   firstReadyTime set                                  Ready at least once, and a
+                #                                                       writing controller ran.
+                #   absent, Declared False                              cause 3: cannot persist yet.
+                #                                                       Says nothing about
+                #                                                       readiness.
+                #   absent, Declared True, Ready not True               cause 1 (or Ready dropped
+                #                                                       and the field was never
+                #                                                       written).
+                #   absent, Declared True, Ready True                   cause 2: transient; a
+                #                                                       finding if it persists.
                 #   absent, Declared None                               schema unreadable: UNKNOWN,
                 #                                                       attribute to nothing.
-                # WHAT AN ABSENT VALUE NEVER PROVES: that the composition was never Ready. Declared
-                # True does not separate case 1 from case 2 either -- only a pre-release snapshot of
-                # the same composition can. Declared is a property of the CRD, which a CRD-only
-                # roll can flip without touching the object, so compare it across a pair.
-                # NOT DIFFED, like syncedAt: the compositions diff uses a fixed field list.
+                # WHAT AN ABSENT VALUE NEVER PROVES: that the composition was never Ready (cause 3
+                # and cause 2 are both compatible with a long-Ready composition).
+                # firstReadyTimeDeclared is a property of the CRD, so a CRD-only roll can flip it
+                # without touching the object.
+                # BOTH KEYS ARE DIFFED (see diff(), including the old-snapshot guard).
                 "firstReadyTime": st.get("firstReadyTime"),
                 "firstReadyTimeDeclared": _first_ready_time_declared(c, o.get("apiVersion")),
                 # syncedAt + syncedMessage, ADDED 2026-11-18 for a measurement that cannot be taken
@@ -1410,7 +1419,9 @@ def diff(pre, post, expect_delta=None, matching=None):
         # once with nothing wrong on any object. That is a fleet-wide row, but it is the one
         # transition that says "the CRD can now carry the writer's field" -- the moment the
         # absent-value attribution above changes meaning -- so a reader needs it beside the value,
-        # not inferred. True -> False is the unwelcome direction (a CRD downgrade) and must show.
+        # not inferred. True -> False is the unwelcome direction: a CRD DOWNGRADE, after which
+        # writes are pruned again. Unlike the False -> True wave it is a genuine ALARM, not
+        # expected noise, and a fleet-wide row of it is the signal.
         #
         # ONLY WHEN BOTH ROWS CAPTURED THE KEY. A snapshot written before this change has no such
         # key at all; comparing its missing key with a captured None would report a "change" on
