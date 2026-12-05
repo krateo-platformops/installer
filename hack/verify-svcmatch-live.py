@@ -37,7 +37,11 @@ METRICS-SIBLING HAZARD, WHERE IT CAN AND CANNOT BITE. For identity-lifecycle the
 (identity-lifecycle-intake-metrics, 9090, bound to a browser route) is THEORETICAL: its chart
 renders `<name>-intake` (80) and `<name>-intake-metrics` (9090) under ONE guard
 (`.enabled && .intake.enabled`), so -metrics cannot exist without the exact Service and the
-fallback can never fire. ABSENT there means only that the intake is disabled. The METRICS PORT
+fallback can never fire.
+PROVENANCE: this chart fact is RELAYED, not measured in this repo -- a per-document parse of the
+pulled identity-lifecycle charts 0.6.3 and 0.6.4 (templates/intake.yaml; 0.6.3 -> 0.6.4 changed
+Chart.yaml and values.yaml only), relayed 2026-12-05. The relayer had earlier misread this same
+file via a truncated grep, so re-verify before relying on it. ABSENT there means only that the intake is disabled. The METRICS PORT
 flag is real for a component whose exact and sibling Services can diverge (separately guarded or
 hand-created); read it as "could bite if they diverge", not "is biting".
 
