@@ -1667,6 +1667,50 @@ def diff(pre, post, expect_delta=None, matching=None):
             "lag whose Ready reason is paused/withheld/NotObserved is NOT reported either, because "
             "those lag legitimately."
             % (len(lag), json.dumps(lag, sort_keys=True)))
+    # observedGeneration == generation AND Ready=False: OBSERVED AND REFUSED. A third state, distinct
+    # from "behind" (og < gen, above) and from healthy (og == gen, Ready=True). The lag arm's
+    # `og >= g: continue` is correct for what it measures -- the controller has acknowledged the
+    # spec -- but it makes this tool SILENT on a controller that acknowledged the spec, concluded it
+    # cannot proceed, and set Ready=False. core-provider 2.13.161 is the release whose refusal
+    # states make this reachable. Not gated on a version: an absent og is skipped (unknown), exactly
+    # as above, so a cluster without the field reports nothing here.
+    #
+    # THE SAME MISFIRE RULE AS THE LAG ARM. Ready=False with og == gen is also the NORMAL state of
+    # every object mid-roll (Creating, HelmOperationInProgress, Deleting ...), and of a paused or
+    # withheld one, so reporting every False would fire on every roll. Reasons owned by another arm
+    # (converging, unevaluated, paused/withheld) are skipped; a FAILED or UNCLASSIFIED reason is
+    # reported -- an unrecognised reason must be loud here as well. Those same objects may ALSO
+    # appear under COMPOSITIONS FAILED / the CD checks; this arm adds the fact that the controller
+    # had already observed the current spec, which is what separates a refusal from a lag.
+    # Only Ready is captured per row (plus Synced / MigratedValuesValid on a definition), so this
+    # reads Ready's status+reason as captured and adds NO capture field.
+    _quiet = (set(COMP_CONVERGING_REASONS) | set(COMP_CONVERGED_REASONS)
+              | set(COMP_UNEVALUATED_REASONS) | set(CD_CONVERGING_REASONS)
+              | {"ReconcilePaused", "ReconcileGracefullyPaused", "UpdateWithheldByPolicy",
+                 "NotObserved"})
+    refused = {}
+    for scope, rows in (("definition", pod), ("composition", post.get("compositions", {}))):
+        for k, v in sorted(rows.items()):
+            g, og = v.get("generation"), v.get("observedGeneration")
+            if g is None or og is None or og != g:
+                continue
+            ready = str(v.get("Ready") or "")
+            status, _, reason = ready.partition("/")
+            if status != "False" or reason in _quiet:
+                continue
+            if (scope == "definition" and reason in CD_EXPECTED_WHILE_DELETING
+                    and v.get("deletionTimestamp")):
+                continue
+            refused["%s %s" % (scope, k)] = {"generation": g, "observedGeneration": og,
+                                             "Ready": ready}
+    if refused:
+        out["problems"].append(
+            "observedGeneration == generation AND Ready=False on %d object(s) -- %s. The controller "
+            "has already observed the current spec and still reports not-Ready: a REFUSAL, not a "
+            "lag. Re-snapshotting will not clear it by waiting for the controller to catch up. "
+            "Converging (Creating/Deleting/HelmOperationInProgress ...), paused/withheld and "
+            "unevaluated reasons are NOT reported here -- other checks own them."
+            % (len(refused), json.dumps(refused, sort_keys=True)))
     # THE ONE THAT PROTECTS THE ROLL VERIFICATION. A CD still reading False/Unavailable after the
     # roll is the state krateoEval maps to FAILED, which the umbrella inherits and
     # check-ready-gate blocks on. Not-yet-settled and genuinely broken look identical in a single
@@ -2223,6 +2267,7 @@ def _self_test():
             if k == "cd_og": p["definitions"]["krateo-system/portal"]["observedGeneration"] = v
             if k == "comp_gen": p["compositions"]["portals/krateo-system/portal"]["generation"] = v
             if k == "comp_og": p["compositions"]["portals/krateo-system/portal"]["observedGeneration"] = v
+            if k == "comp_ready": p["compositions"]["portals/krateo-system/portal"]["Ready"] = v
             if k == "drop_secret": del p["secrets"]["krateo-system/cj"]
             if k == "extra_secret": p["secrets"]["krateo-system/other"] = {
                 "present": True, "dataKeys": ["k"], "resourceVersion": "9", "writes": []}
@@ -2237,7 +2282,6 @@ def _self_test():
             if k == "cd_readyat": p["definitions"]["krateo-system/portal"]["readyAt"] = v
             if k == "cd_chart": p["definitions"]["krateo-system/portal"]["chartVersion"] = v
             if k == "cd_drop": del p["definitions"]["krateo-system/portal"]
-            if k == "comp_ready": p["compositions"]["portals/krateo-system/portal"]["Ready"] = v
             if k == "comp_readyat":
                 p["compositions"]["portals/krateo-system/portal"]["readyAt"] = v
             if k == "comp_createdat":
@@ -2364,6 +2408,37 @@ def _self_test():
          post(cd_gen=7, cd_og=7), None, None, 0),
         ("FALSIFIER: a lag on a COMPOSITION is reported too, so the check is not definition-only",
          post(comp_gen=4, comp_og=3), None, None, 1, "observedGeneration BEHIND generation"),
+        # --- observed-and-refused arm (og == gen AND Ready=False). Positive, negative, and the
+        # category separation. Every negative asserts the ARM'S text absent, not a total count, because
+        # a Ready change also trips unrelated checks.
+        ("REFUSED: og == gen with Ready=False/<failed reason> on a composition IS reported",
+         post(comp_gen=4, comp_og=4, comp_ready="False/Unavailable"), None, None, 1,
+         "observedGeneration == generation AND Ready=False"),
+        ("REFUSED: og == gen with Ready=False on a DEFINITION is reported too",
+         post(cd_gen=7, cd_og=7, cd_ready="False/SchemaDefaultContradiction"), None, None, 1,
+         "observedGeneration == generation AND Ready=False"),
+        ("REFUSED unclassified reason is loud here too",
+         post(comp_gen=4, comp_og=4, comp_ready="False/SomeBrandNewRefusal"), None, None, 1,
+         "observedGeneration == generation AND Ready=False"),
+        ("MUST NOT FIRE: og == gen with Ready=True stays silent",
+         post(comp_gen=4, comp_og=4), None, None, 0, "!AND Ready=False"),
+        ("MUST NOT FIRE: og == gen, Ready=False/Creating (normal mid-roll): the arm stays silent (STUCK CONVERGING owns it, want=1)",
+         post(comp_gen=4, comp_og=4, comp_ready="False/Creating"), None, None, 1, "!AND Ready=False"),
+        ("MUST NOT FIRE: og == gen, Ready=False/ReconcilePaused stays silent",
+         post(comp_gen=4, comp_og=4, comp_ready="False/ReconcilePaused"), None, None, 1,
+         "!AND Ready=False"),
+        ("MUST NOT FIRE: og ABSENT with Ready=False is unknown, not a refusal",
+         post(comp_gen=4, comp_og=None, comp_ready="False/Unavailable"), None, None, 1,
+         "!AND Ready=False"),
+        ("MUST NOT FIRE: og AHEAD of gen with Ready=False is not 'equal' and is not reported here",
+         post(comp_gen=4, comp_og=5, comp_ready="False/Unavailable"), None, None, 1,
+         "!AND Ready=False"),
+        ("CATEGORY: og < gen with Ready=False is the LAG category and NOT the refusal one",
+         post(comp_gen=4, comp_og=3, comp_ready="False/Unavailable"), None, None, 1,
+         "!AND Ready=False"),
+        ("CATEGORY: og < gen with Ready=False is still reported as observedGeneration BEHIND",
+         post(comp_gen=4, comp_og=3, comp_ready="False/Unavailable"), None, None, 1,
+         "observedGeneration BEHIND generation"),
         # --- asymmetric --secret sets. Both directions used to INVENT a problem: an unwatched
         # Secret read as deleted one way and as a key-set change the other. The watched set is
         # the key set, because capture() writes an entry for every --secret including an absent
