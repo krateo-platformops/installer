@@ -86,6 +86,23 @@ composition:
       - ApplyFailed
       - NamespaceTerminating
       - NotEvaluated
+      # core-provider#815 (merged 7b2d719e), vendored 2026-12-05. Three new RBACComplete reasons.
+      # ALL THREE ARE FILED UNHEALTHY, AND NOT UNDER `unevaluated`, DELIBERATELY. In this file
+      # `unevaluated` rolls up as HEALTHY, so filing GrantPending there would let a dependency gate
+      # pass while the RBAC the chart needs does not yet exist -- RBACComplete is precisely the
+      # condition a Ready-only check cannot see (see the note above). GrantPending is status Unknown
+      # and clears on the next pass, so a transient unhealthy is self-resolving; the reverse error
+      # would hand a caller a false healthy. Upstream gives all three parent verdict `-`, because
+      # RBACComplete is not Ready and so has no rollup verdict of its own.
+      #   GrantPending       Unknown, clears next pass, or becomes GrantorUnavailable after 2 min
+      #   GrantRefused       False, INDEFINITE until values/chart change or an admin grants an exception
+      #   GrantorUnavailable Unknown, INDEFINITE until core-provider's granter answers again
+      # NOTHING EMITS THESE YET: they are `Since: Unreleased` upstream and 2.13.160 is the newest
+      # release, which 057 now runs. So their branches are UNEXERCISED and a clean run on any
+      # cluster proves nothing about them.
+      - GrantPending
+      - GrantRefused
+      - GrantorUnavailable
       note: 'every RBAC object derived from the chart was applied. A chart-inspector outage is what puts
         this at risk, and it is the condition a Ready-only check cannot see.
 
@@ -141,8 +158,8 @@ composition:
   source:
     repo: krateo-platformops/core-provider
     path: docs/ready-reasons.md
-    checked_against: b62aa1577cc7b331602378c67941da148d6ceed0
-    checked_on: '2026-11-21'
+    checked_against: 978c0288712d2e8e66568e54e220878be037e280
+    checked_on: '2026-12-05'
   converged:
   - Available
   - AvailablePartialCoverage
@@ -220,8 +237,8 @@ compositionDefinition:
   source:
     repo: krateo-platformops/core-provider
     path: docs/cd-ready-reasons.md
-    checked_against: 0fb93e1
-    checked_on: '2026-11-28'
+    checked_against: 978c0288712d2e8e66568e54e220878be037e280
+    checked_on: '2026-12-05'
     released_in:
       # All four below land in 2.13.120, which is NOT CUT YET. #602 merged AFTER the 2.13.119 tag
       # (3f0cfe6), so 2.13.119 does NOT contain them. Until 2.13.120 is released AND rolled, a
@@ -541,6 +558,28 @@ compositionDefinition:
   # waited for their merge instead of landing first, which was the original plan. After 4d5adf07
   # the same gate reads 60 CD reasons and 109 total, exit 0 -- re-measured, not inferred.
   - TeardownAwaitingDecision
+  # core-provider#816 (merged 978c0288), vendored 2026-12-05. Two new Ready rows on CompositionDefinition,
+  # both status False with parent verdict FAILED, writer core-provider -- so both belong in this
+  # `failed` list, and the cdc rollup maps both to failed. Confirmed against the merged table rather
+  # than from the merge message.
+  #   ChartDigestMismatch   the definition names its chart by spec.chart.digest and the manifest the
+  #                         registry returned does not hash to it: the content is not what was asked
+  #                         for. Nothing is generated or applied.
+  #   ChartVersionMismatch  the chart fetched by spec.chart.digest has a Chart.yaml version other
+  #                         than spec.chart.version, so the declared version names a different build
+  #                         than the digest. Nothing is generated or applied.
+  # In both cases a definition that worked before KEEPS WHAT IT HAD -- the failure withholds new
+  # output rather than tearing down existing output.
+  #
+  # NOTHING EMITS EITHER YET. They are `Since: Unreleased`, and the emitter is a separate
+  # core-provider PR that waits on a plumbing release. Vendored NOW, with the rows and ahead of the
+  # emitter, on purpose: this gate's MISSING arm fires the moment upstream lists a Ready reason the
+  # vendored file lacks, and the dangerous ordering is the other one -- a live release emitting a
+  # reason our classifier cannot map would show an operator a failure the rollup cannot classify.
+  # The STALE arm is what forbids vendoring a Ready reason BEFORE upstream lists it; that arm is
+  # satisfied here because both rows are merged upstream as of the commit named in `source`.
+  - ChartDigestMismatch
+  - ChartVersionMismatch
   unevaluated:
   - NotObserved
 

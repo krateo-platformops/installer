@@ -171,7 +171,21 @@ CD_FAILED_REASONS = ("Unavailable", "RemoteChartUnreachable", "SchemaDefaultCont
                      # tuple -- and the classification point below excludes it ONLY when the
                      # definition also carries a deletionTimestamp. The reason ALONE is a genuine
                      # failure and stays loud; see CD_EXPECTED_WHILE_DELETING just below.
-                     "TeardownAwaitingDecision")
+                     "TeardownAwaitingDecision",
+                     # core-provider#816 (978c0288), 2026-12-05. Two Ready rows on CompositionDefinition,
+                     # both parent verdict FAILED. Added here IN LOCKSTEP with
+                     # ready-reasons.yaml compositionDefinition.failed -- check-roll-snapshot asserts
+                     # this tuple EQUALS that list, and it caught the one-sided edit that added them
+                     # to the yaml alone.
+                     #
+                     # BEHAVIOURALLY INERT TODAY, which is why it is safe to change a shared baseline
+                     # tool: NOTHING EMITS EITHER REASON. Both are `Since: Unreleased` upstream, and
+                     # the emitter is a separate core-provider PR (#817, still a draft) waiting on a
+                     # plumbing release. 057 runs 2.13.160, the newest release, and cannot produce
+                     # them. So no live CD's classification can change -- this only widens what the
+                     # tool will RECOGNISE once the emitter ships, which is the direction that keeps
+                     # a future failure from landing in the `unclassified` bucket.
+                     "ChartDigestMismatch", "ChartVersionMismatch")
 
 # REASONS WHOSE `failed` VERDICT IS EXPECTED WHILE THE DEFINITION IS BEING DELETED, AND ONLY THEN.
 # Every reason here is ALSO in CD_FAILED_REASONS above: this set does not reclassify anything, it
