@@ -125,13 +125,7 @@ FAILED_REASONS = ("Unavailable", "CreateOutcomeUnknown", "HooksMayNotHaveRun",
                   # AHEAD OF 2.13.151. Ready=False, verdict failed. The handler declared its
                   # existence check can NEVER answer: indefinite, re-running the check cannot help,
                   # a human must act. Not CreateOutcomeUnknown, which is retried every resync.
-                  "CreateOutcomeUnanswerable",
-                  # core-provider#821, mirrored 2026-12-05. Ready=Unknown, which upstream rolls up
-                  # as healthy; filed failed here ON PURPOSE (see allowed_divergences in
-                  # hack/ready-reasons.yaml). Indefinite, appears only after the 5-minute
-                  # keep-Ready grace, and nothing times it out, so a stuck grant must not read
-                  # as healthy on a roll.
-                  "GrantNotSettled")
+                  "CreateOutcomeUnanswerable")
 
 # The COMPOSITIONDEFINITION failed set, which is a DIFFERENT namespace from the one above.
 # ready-reasons.yaml carries both and check-roll-snapshot.yaml cross-checks each against its own
@@ -237,7 +231,11 @@ COMP_CONVERGING_REASONS = ("Creating", "HelmOperationInProgress", "PendingHelmOp
                            "ChildrenForbidden", "InventoryNotRecorded", "Deleting")
 # ZeroEvidence / ObserveFailed are owned by never_evaluated() and stuck_converging(), which read
 # the coverage SCALARS rather than the reason -- see the block at the top of never_evaluated().
-COMP_UNEVALUATED_REASONS = ("ZeroEvidence", "ObserveFailed")
+COMP_UNEVALUATED_REASONS = ("ZeroEvidence", "ObserveFailed",
+                            # core-provider#821, mirrored 2026-12-05. Upstream verdict is
+                            # unevaluated, rolls up as healthy. Classified so it is not reported as
+                            # unclassified; it is NOT failed.
+                            "GrantNotSettled")
 
 # MigratedValuesValid, core-provider#614 (PR #622, 2.13.125). A SEPARATE condition type, not a
 # Ready reason -- core-provider confirmed it never touches Ready, so the Ready classification above
