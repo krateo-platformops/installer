@@ -49,7 +49,94 @@ DEFS = "chart/templates/definitions.yaml"
 #   kubectl get crd compositiondefinitions.core.krateo.io -o json
 # Kept as a constant because this gate must run offline, in a PR, with no cluster. If
 # core-provider adds a spec field, this list is what needs updating -- and the failure is loud.
-CRD_SPEC_FIELDS = {"apiRef", "chart", "controller", "deploy", "statusDataTemplate", "upgradePolicy"}
+# RULE 1 USED TO BE TOP-LEVEL ONLY, AND THAT WAS THE WHOLE BLIND SPOT. It did
+#   emitted |= set(cd["spec"].keys())
+# with no recursion, so every spec.chart.*, spec.controller.*, spec.apiRef.* and
+# statusDataTemplate[] sub-field was UNGUARDED. The apiserver prunes an undeclared sub-field
+# exactly as silently as a top-level one, so the gate's own message -- "the value silently never
+# reaches core-provider" -- was true of a surface it did not inspect.
+#
+# The tree below is GENERATED from the live CRD, never typed:
+#   kubectl get crd compositiondefinitions.core.krateo.io -o json   (krateo-057, served v1alpha1)
+# Recorded 2026-12-05 with core-provider 2.13.160 live. Kept as a constant because this gate must
+# run offline in a PR with no cluster.
+#
+# `[]` in a key means "the items of that array". Absent from the tree and absent from
+# CRD_SPEC_OPEN means the CRD declares a SCALAR there, so a map emitted at that path is itself a
+# defect.
+CRD_SPEC_TREE = {
+    "": {"apiRef", "chart", "controller", "deploy", "statusDataTemplate", "upgradePolicy"},
+    "apiRef": {"delegation", "extras", "name", "namespace"},
+    "apiRef.delegation": {"allowed", "maxDepth"},
+    "chart": {"credentials", "insecureSkipVerifyTLS", "repo", "url", "version"},
+    "chart.credentials": {"passwordRef", "pullSecretRef", "username"},
+    "chart.credentials.passwordRef": {"key", "name", "namespace"},
+    "chart.credentials.pullSecretRef": {"name", "namespace"},
+    "controller": {"pool", "resources", "resyncInterval", "scaleToZero", "scaleToZeroHoldDown",
+                   "workers"},
+    "controller.resources": {"claims", "limits", "requests"},
+    "controller.resources.claims[]": {"name", "request"},
+    "deploy": {"targetRef"},
+    "deploy.targetRef": {"name"},
+    "statusDataTemplate[]": {"expression", "forPath", "preserveUnknownFields", "schema", "type"},
+}
+
+# NODES THAT LEGITIMATELY ACCEPT UNKNOWN KEYS, so descending into them would produce false
+# positives. Each is either x-kubernetes-preserve-unknown-fields or carries additionalProperties:
+#   apiRef.extras                   preserve-unknown by design
+#   controller.resources.limits     additionalProperties -- arbitrary resource names
+#   controller.resources.requests   additionalProperties -- arbitrary resource names
+#   statusDataTemplate[].schema     preserve-unknown -- a user-supplied schema fragment
+# Walking STOPS at these. Deriving them from the CRD rather than hard-coding a hunch is what keeps
+# the gate from flagging the resources map, which is the chart's single most-written sub-tree.
+CRD_SPEC_OPEN = {
+    "apiRef.extras",
+    "controller.resources.limits",
+    "controller.resources.requests",
+    "statusDataTemplate[].schema",
+}
+
+# Kept so RULE 1's message and behaviour are unchanged; it is now DERIVED, not a second copy that
+# could drift from the tree.
+CRD_SPEC_FIELDS = CRD_SPEC_TREE[""]
+
+
+def emitted_spec_tree(cds):
+    """{declared-path: set of child keys the chart emits there} over every CD, arrays included.
+
+    Pure, so the falsifier below drives it without a cluster and without a render.
+    """
+    out = {}
+
+    def walk(node, key):
+        if key in CRD_SPEC_OPEN:
+            return
+        if isinstance(node, dict):
+            out.setdefault(key, set()).update(node.keys())
+            for k, v in node.items():
+                walk(v, (key + "." if key else "") + k)
+        elif isinstance(node, list):
+            for item in node:
+                walk(item, key + "[]")
+
+    for cd in cds:
+        walk((cd.get("spec") or {}), "")
+    return out
+
+
+def undeclared_subfields(cds):
+    """[(path, sorted offending keys, why)] -- empty when every emitted sub-field is declared."""
+    bad = []
+    for path, children in sorted(emitted_spec_tree(cds).items()):
+        declared = CRD_SPEC_TREE.get(path)
+        if declared is None:
+            bad.append((path, sorted(children),
+                        "the CRD declares no object at this path (a scalar, or nothing at all)"))
+            continue
+        extra = children - declared
+        if extra:
+            bad.append((path, sorted(extra), "not declared under this path"))
+    return bad
 REQUIRED = {("requests", "cpu"), ("requests", "memory"), ("limits", "memory")}
 FORBIDDEN = {("limits", "cpu")}
 
@@ -150,7 +237,7 @@ def die(msg):
     sys.exit(1)
 
 
-def render_cds(pins_text=None, defs_text=None):
+def render_cds(pins_text=None, defs_text=None, extra_sets=()):
     """Render the chart and return every CompositionDefinition it emits, as dicts.
 
     Writes into a COPY so a mutant can be rendered without touching the tree.
@@ -170,7 +257,8 @@ def render_cds(pins_text=None, defs_text=None):
     r = subprocess.run(
         ["helm", "template", "t", dst, "--kube-version", "1.36.0",
          "--set", "features.coreAgents=true", "--set", "features.specialistAgents=true",
-         "--set", "features.portal=true", "--set", "features.agentGateway=true"],
+         "--set", "features.portal=true", "--set", "features.agentGateway=true",
+         *[a for s in extra_sets for a in ("--set", s)]],
         capture_output=True, text=True)
     if r.returncode != 0:
         return None, r.stderr.strip()[:400]
@@ -217,9 +305,50 @@ def main():
             "on an empty set, which reads exactly like a clean result.")
     print(f"  ok   control: the render produced {len(cds)} CompositionDefinition(s)")
 
+    # ---- RULE 1 / 1b CORPUS: the default render does NOT reach every spec field ----
+    #
+    # MEASURED, not assumed: the default render emits only spec.chart and spec.controller across its
+    # CDs, so apiRef.* and statusDataTemplate[] -- the deepest declared sub-trees -- were never
+    # WALKED, and were covered only by the self-check below. The single component carrying them is
+    # `internal-ca-bundle` (apiRef krateo-internal-ca-status, one statusDataTemplate entry), gated
+    # behind features.internalTls, which the default render leaves off.
+    #
+    # So render a SECOND corpus with that feature on and union it, FOR RULES 1 AND 1b ONLY. The
+    # other rules keep the original corpus, because their pass conditions are stated over it and
+    # widening it silently would change what they assert. If the second render ever fails that is a
+    # finding, not a reason to skip: a feature that cannot render deserves a loud failure.
+    # THREE CORPORA, UNIONED BY KEY SET -- NOT DEDUPLICATED BY NAME. The same CD name renders with
+    # DIFFERENT spec content under different values: `chart.credentials` appears only when
+    # registryAuth is on, on CDs that already exist in the default render. Keeping the first
+    # occurrence per name would therefore DISCARD exactly the sub-tree this corpus was added to
+    # reach. Concatenating is correct because RULES 1 and 1b consume only unions of key sets, so a
+    # duplicate name costs nothing.
+    corpora = [("default", cds)]
+    for label, sets in (
+        # internal-ca-bundle is the only component carrying apiRef and statusDataTemplate, and it is
+        # gated behind this feature.
+        ("features.internalTls", ("features.internalTls=true",)),
+        # chart.credentials.passwordRef is depth 3, the deepest declared sub-tree, and is emitted
+        # only when registryAuth is configured (inst.chartExtras). The values below are PLACEHOLDERS
+        # and contain no credential material: a Secret NAME, a key NAME and a fake username -- the
+        # same references every real deployment carries. No password is involved at render time.
+        ("registryAuth", ("registryAuth.enabled=true", "registryAuth.username=probe-user",
+                          "registryAuth.passwordRef.name=probe-secret-name",
+                          "registryAuth.passwordRef.key=probe-key")),
+    ):
+        extra, err = render_cds(extra_sets=sets)
+        if err:
+            die(f"the {label} render failed, so RULE 1b cannot reach the sub-tree it exists to "
+                f"cover: {err}")
+        corpora.append((label, extra))
+    cds_wide = [cd for _, group in corpora for cd in group]
+    print("  ok   RULE 1/1b corpus: " + ", ".join(
+        f"{label} {len(group)}" for label, group in corpora)
+        + f" = {len(cds_wide)} CD render(s)")
+
     # ---- RULE 1: every spec field emitted is one the CRD declares ----
     emitted = set()
-    for cd in cds:
+    for cd in cds_wide:
         emitted |= set((cd.get("spec") or {}).keys())
     undeclared = emitted - CRD_SPEC_FIELDS
     if undeclared:
@@ -229,6 +358,48 @@ def main():
             f"  CRD declares: {sorted(CRD_SPEC_FIELDS)}\n"
             f"  If core-provider has ADDED a field, update CRD_SPEC_FIELDS in this gate.")
     print(f"  ok   every emitted spec field is declared by the CRD: {sorted(emitted)}")
+
+    # ---- RULE 1b: and so is every SUB-field, at every depth, arrays included ----
+    #
+    # FALSIFIER FIRST. A gate that reports "no undeclared sub-fields" is indistinguishable from a
+    # gate that cannot see sub-fields at all -- which is exactly what RULE 1 was. So prove the
+    # walker fires before trusting it to stay quiet. spec.chart.digest is the specific field
+    # core-provider is adding (their #817); the live CRD does NOT declare it today, so a chart that
+    # emitted it would have the value pruned in silence.
+    probe = [{"metadata": {"name": "_falsifier"},
+              "spec": {"chart": {"url": "oci://x/y", "version": "1.0.0", "digest": "sha256:dead"},
+                       "controller": {"resources": {"limits": {"memory": "1Gi"},
+                                                    "requests": {"cpu": "1"}}},
+                       "apiRef": {"extras": {"anything": {"nested": True}}},
+                       "statusDataTemplate": [{"expression": "x", "forPath": "y", "typo": 1}]}}]
+    fired = undeclared_subfields(probe)
+    paths = {p for p, _, _ in fired}
+    if "chart" not in paths:
+        die("RULE 1b SELF-CHECK FAILED: the walker did not flag spec.chart.digest, which the live "
+            "CRD does not declare. A quiet result from this rule would be meaningless.")
+    if "statusDataTemplate[]" not in paths:
+        die("RULE 1b SELF-CHECK FAILED: the walker did not descend into statusDataTemplate array "
+            "items, so a mis-keyed status template entry would be pruned unseen.")
+    if any(p.startswith("controller.resources.limits")
+           or p.startswith("controller.resources.requests")
+           or p.startswith("apiRef.extras") for p in paths):
+        die("RULE 1b SELF-CHECK FAILED: the walker descended into a node that legitimately accepts "
+            f"unknown keys, so it would report false positives. Fired on: {sorted(paths)}")
+    print(f"  ok   RULE 1b self-check: the sub-field walker fires on a planted spec.chart.digest "
+          f"and a planted statusDataTemplate[] typo, and stays out of the {len(CRD_SPEC_OPEN)} "
+          f"open nodes")
+
+    subbad = undeclared_subfields(cds_wide)
+    if subbad:
+        lines = "\n".join(f"    spec.{p or '<root>'}: {keys}  -- {why}" for p, keys, why in subbad)
+        die("the chart emits CD spec SUB-field(s) the CRD does not declare:\n"
+            f"{lines}\n"
+            "  The apiserver PRUNES an undeclared sub-field exactly as silently as a top-level "
+            "one, and the write still reports success.\n"
+            "  If core-provider has ADDED a field, regenerate CRD_SPEC_TREE from the live CRD.")
+    depth = max((p.count(".") + p.count("[]") + 1) for p in emitted_spec_tree(cds_wide)) if cds_wide else 0
+    print(f"  ok   every emitted spec SUB-field is declared, to depth {depth} "
+          f"({len(emitted_spec_tree(cds_wide))} object path(s) walked)")
 
     # ---- RULE 2: the path is spec.controller.resources, by name ----
     with_res = {cd["metadata"]["name"]: cd for cd in cds
