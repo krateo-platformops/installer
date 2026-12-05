@@ -89,8 +89,9 @@ CONVERGING_BUDGET_S = 900
 # kstatus library instead of judging by replica counts. That EXTENDS the very window this budget
 # measures. Upstream then measured the library and reported the following. THIS IS UPSTREAM'S
 # MEASUREMENT, RELAYED. The author of this comment did NOT read the kstatus source and has not
-# verified any line below; the version and line numbers are THEIR citation (kstatus v1.2.2,
-# pkg/kstatus/status/core.go):
+# verified any line below; the version and line numbers are THEIR citation (cli-utils v1.2.2,
+# pkg/kstatus/status/core.go within it, read by them from the module cache; neither side of this
+# exchange read it independently). The table describes the library AS IT IS TODAY:
 #
 #   Deployment       BOUNDED by progressDeadlineSeconds (API default 600s). Past it kstatus returns
 #                    Failed (core.go:184-186), the cdc reads the child as FAILED, and the
@@ -114,11 +115,29 @@ CONVERGING_BUDGET_S = 900
 # deliberately works at the composition and CompositionDefinition level and has NEVER read
 # workloads, so such an arm is a real scope change, not a tweak.
 #
-# THE WORK IS DELIBERATELY NOT DONE YET. Upstream is asking their maintainer whether the cdc should
-# itself bound a stalled non-Deployment rollout, as was decided for InstallFailing. If it does, the
-# composition leaves the converging class exactly as a Deployment does, this detector works
-# UNCHANGED, and every consumer benefits. Building a consumer-side arm first would be a workaround
-# that outlives its reason.
+# UPSTREAM HAS DECIDED TO NARROW THE HOLE -- DECIDED, NOT BUILT. READ THIS AS A PLAN, NOT AS
+# CURRENT BEHAVIOUR. Upstream's maintainer has decided the cdc will bound non-Deployment rollouts
+# like a Deployment: a StatefulSet, DaemonSet or ReplicaSet child making NO PROGRESS for longer
+# than a deadline (default 600s, overridable on the workload by an annotation mirroring
+# Deployment's own field) will read as failed. The composition then goes Ready=False/Unavailable
+# with a message naming the child and LEAVES the converging class exactly as a stalled Deployment
+# does, so this detector works UNCHANGED for those three kinds. The test is no progress, NOT not
+# finished: a slow but steady rollout never fails. There is no code yet; until it ships and is
+# rolled, those three kinds stay UNBOUNDED exactly as the table says.
+#
+# THE PART THAT IS NOT FIXED: a child with a stale observedGeneration and NO controller acting is
+# explicitly not covered, because no rollout is running for a deadline to measure. That case stays
+# UNBOUNDED, so 900s remains not-a-budget for it and the do-not-raise-it conclusion above survives,
+# for this narrower reason. Upstream will say if the design ends up covering it; until then the
+# hole narrows substantially but does not close.
+#
+# THE SECOND DETECTOR ARM IS DELIBERATELY NOT BUILT: the remaining case is rarer, upstream may yet
+# cover it, and a consumer-side arm built first would be a workaround that outlives its reason.
+#
+# EXPECT A NEW STATUS FIELD: upstream's design will probably need a per-child last-progress record
+# in composition status, so a controller restart or a failed pass cannot reset the clock. If a new
+# status key appears, it was expected; upstream has committed to announcing it beforehand, as for
+# firstReadyTime.
 #
 # CALIBRATION: the only measurement behind 900s is selfservice-status taking 111s on demo on
 # 2026-11-17. That is a SINGLE data point against the OLD definition of Ready and says nothing
