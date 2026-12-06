@@ -108,7 +108,7 @@ tests:
       - exists: {path: spec.kagentapp.kagent-tools.enabled}
         documentSelector: {path: kind, value: Kagent}
 
-  - it: "CASE 3 FALSIFIER: agentGateway OFF -> NEITHER half written, byte-identical to today"
+  - it: "CASE 3 FALSIFIER: agentGateway OFF -> NEITHER half is SET, and BOTH are cleared with an explicit null"
     set:
       features.coreAgents: true
       features.agentGateway: false
@@ -119,10 +119,19 @@ tests:
     asserts:
       - notFailedTemplate: {}
       # With no gateway there is no caller token, so closing the tools route would take the
-      # agents' Kubernetes tools away. That is a SEPARATE decision, deliberately not taken here.
-      - notExists: {path: spec.perUserRbac.enabled}
+      # agents' Kubernetes tools away. That is a SEPARATE decision, deliberately not taken here:
+      # nothing is SET. But "never written" is not "removed" -- the CR is maintained by a merge
+      # patch, where an omitted key is PRESERVED -- so a pair written while the gateway was on
+      # would outlive it. The OFF arm therefore writes an EXPLICIT null for both halves.
+      # `exists` first: a null still EXISTS in the render, which is what makes `equal null` below
+      # mean "the key is present and null" rather than "the key is absent".
+      - exists: {path: spec.perUserRbac.enabled}
         documentSelector: {path: kind, value: Kagent}
-      - notExists: {path: spec.kagentapp.kagent-tools.enabled}
+      - equal: {path: spec.perUserRbac.enabled, value: null}
+        documentSelector: {path: kind, value: Kagent}
+      - exists: {path: spec.kagentapp.kagent-tools.enabled}
+        documentSelector: {path: kind, value: Kagent}
+      - equal: {path: spec.kagentapp.kagent-tools.enabled, value: null}
         documentSelector: {path: kind, value: Kagent}
 
   - it: "CASE 5 FALSIFIER: agentGateway ON but coreAgents OFF writes NEITHER half"
