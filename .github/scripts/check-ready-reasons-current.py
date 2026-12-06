@@ -808,6 +808,20 @@ def _divergence_self_test():
             fails += 1
         else:
             print("ok    %-62s %s" % (label, "refused" if bad else "accepted"))
+    # ChildrenForbidden shape AFTER its release: upstream says failed, this file says failed, and the
+    # entry still records upstream=converging. Must be refused as STALE (self-retiring), and the same
+    # entry against the PRE-release table (upstream converging) must be accepted.
+    _up_failed = {("Ready", "FixtureReason"): {"statuses": {"Unknown"}, "verdicts": {"failed"}}}
+    _up_conv = {("Ready", "FixtureReason"): {"statuses": {"Unknown"}, "verdicts": {"converging"}}}
+    _cf = _vend("failed", dict(_D, upstream_verdict="converging"))
+    for label, up, want in (("released-table says failed, entry records converging: REFUSED as STALE", _up_failed, True),
+                            ("pre-release table says converging, same entry: ACCEPTED", _up_conv, False)):
+        bad = compare(up, _cf)
+        if bool(bad) != want:
+            print("FAIL  %-62s refused=%s want=%s  %s" % (label, bool(bad), want, bad))
+            fails += 1
+        else:
+            print("ok    %-62s %s" % (label, "refused" if bad else "accepted"))
     # the report must never print a blank third field, and the three states must differ
     states = set()
     for cls, det in (("failed", None), ("converging", None), ("converging", "stuck_converging")):
@@ -856,7 +870,7 @@ def self_test():
     print()
     fails += _escape_self_test()
 
-    cases = (len(DIVERGENCE_SELF_TESTS) + 3 + len(TWO_CONDITION_SELF_TESTS) + len(SELF_TESTS) + 1 + len(NAMESPACE_SELF_TESTS) + 1 + len(CELLS_SELF_TESTS)
+    cases = (len(DIVERGENCE_SELF_TESTS) + 5 + len(TWO_CONDITION_SELF_TESTS) + len(SELF_TESTS) + 1 + len(NAMESPACE_SELF_TESTS) + 1 + len(CELLS_SELF_TESTS)
              + len(TABLE_SELF_TESTS))
     for label, tags, want in [
         ("newest stable tag is the highest SEMVER, not the lexical max",
