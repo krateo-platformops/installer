@@ -1,0 +1,40 @@
+name: check-gateway-mode-invariants
+# With componentValues.core-provider-agent.schemaCatalog.gateway.enabled: true, three values must
+# agree across core-provider-agent and agentgateway-policies: the catalog name (mcpServer == the
+# external entry's name), the EFFECTIVE namespace (explicit key || release namespace, on both sides)
+# and the port (an ExternalName Service has no port mapping). A mismatch is a SILENT misdelivery to
+# the wrong route, not an error. Tracked as #1431; see the script's docstring for how a release
+# namespace is resolved.
+#
+# No key is set in chart/values.yaml today, so on the real tree the gate asserts nothing. The
+# self-test runs FIRST and is what proves each arm fails when violated (and the gate-off case does
+# not): a gate that only passed today would pass with its logic removed.
+on:
+  pull_request:
+    # NO `branches:` filter: it would skip the gate on a STACKED pull request.
+    paths:
+      - 'chart/values.yaml'
+      - 'chart/values-agent-only.yaml'
+      - 'chart/files/component-pins.min.yaml'
+      - 'clusters/**'
+      - 'examples/**'
+      - '.github/scripts/check-gateway-mode-invariants.py'
+      - '.github/workflows/check-gateway-mode-invariants.yaml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  # Named, not `check`, so `gh pr checks` shows which gate this is.
+  gateway-mode-invariants:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+      - name: Install PyYAML
+        run: pip install --quiet pyyaml
+      - name: Self-test the gate (each arm violated must fail; gate off must pass)
+        run: python3 .github/scripts/check-gateway-mode-invariants.py --self-test
+      - name: Refuse gateway-mode invariants that disagree
+        run: python3 .github/scripts/check-gateway-mode-invariants.py
