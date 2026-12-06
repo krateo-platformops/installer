@@ -918,10 +918,43 @@
               "type": "array"
             },
             "extraMcpServers": {
-              "description": "Additive: appended to the agentgateway-policies chart's mcpServers (extraMcpServers knob, chart>=0.1.17). In-cluster MCP servers to front. Each entry renders an AgentgatewayBackend + route (required once the kagent controller proxies agent egress) and its per-tool rules. External MCP servers are not proxied and must not be listed.",
+              "description": "Additive: appended to the agentgateway-policies chart's mcpServers (extraMcpServers knob, chart>=0.1.17). In-cluster MCP servers to front. Each entry renders an AgentgatewayBackend + route (required once the kagent controller proxies agent egress) and its per-tool rules. An EXTERNAL MCP server (one outside the cluster) is listed with external.host and is reached over TLS through the gateway.",
               "items": {
                 "additionalProperties": false,
                 "properties": {
+                  "external": {
+                    "additionalProperties": false,
+                    "description": "Marks an EXTERNAL MCP server: one outside the cluster, reached over TLS through this gateway so it gets the same access log, tool rules and resiliency as an in-cluster one. `name` is then an in-cluster alias (a Service this chart renders), `port` and `path` are the UPSTREAM port and MCP path, and the RemoteMCPServer must use http://<name>.<namespace>:<gateway.port><path>. No NetworkPolicy is rendered for it.",
+                    "properties": {
+                      "anonymousDiscovery": {
+                        "description": "Opt in to tokenless tool discovery for this external server, for a PUBLIC catalogue only. The kagent controller discovers tools with no token and dials the RemoteMCPServer URL, so without this the gateway answers it 403 and the RemoteMCPServer is never Accepted. On: a tokenless request is admitted only on this entry's front route (Host <name>.<namespace>), and only for the MCP methods initialize, notifications/initialized and tools/list. tools/call and every other method stay token-only, and the header-matched agent route is unchanged. Every request is still access-logged. Absent or false: off.",
+                        "type": "boolean"
+                      },
+                      "host": {
+                        "description": "DNS name of the external server, without scheme, port or path. TLS to it is always on and its certificate is always verified; the SNI is taken from this host.",
+                        "maxLength": 253,
+                        "minLength": 1,
+                        "pattern": "^[A-Za-z0-9]([-A-Za-z0-9]{0,61}[A-Za-z0-9])?(\\.[A-Za-z0-9]([-A-Za-z0-9]{0,61}[A-Za-z0-9])?)*$",
+                        "type": "string"
+                      },
+                      "tls": {
+                        "additionalProperties": false,
+                        "description": "Trust for the external server's certificate. Omitted: the gateway's system CA bundle.",
+                        "properties": {
+                          "caConfigMap": {
+                            "description": "Name of a ConfigMap, in the release namespace, whose ca.crt key holds the PEM CA bundle that signs the server's certificate. For a private CA; a public server needs none.",
+                            "minLength": 1,
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      }
+                    },
+                    "required": [
+                      "host"
+                    ],
+                    "type": "object"
+                  },
                   "name": {
                     "description": "Service name, which is also the x-kagent-host value (<service>.<namespace>).",
                     "minLength": 1,
@@ -944,6 +977,26 @@
                       "SSE"
                     ],
                     "type": "string"
+                  },
+                  "rateLimit": {
+                    "additionalProperties": false,
+                    "description": "Opt-in per-user rate limit for this server, counting every HTTP request to it (tools/call, tools/list, initialize, notifications, DELETE). One bucket per JWT subject, per proxy replica. Absent: no limit. Over the limit the request is refused with x-ratelimit headers (on v1.8.1 as HTTP 200 with an isError tool result or a JSON-RPC error -32003, not a 429).",
+                    "properties": {
+                      "burst": {
+                        "description": "Extra requests allowed above requestsPerMinute within a short period. 0 or absent: none.",
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "requestsPerMinute": {
+                        "description": "Requests per minute each user may send to this server.",
+                        "minimum": 1,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "requestsPerMinute"
+                    ],
+                    "type": "object"
                   },
                   "sessionRouting": {
                     "description": "MCP session routing for this server. Default: mcpSessionRouting, or the gateway's own default (Stateful) for an SSE server.",
@@ -4948,10 +5001,43 @@
               }
             },
             "mcpServers": {
-              "description": "In-cluster MCP servers to front. Each entry renders an AgentgatewayBackend + route (required once the kagent controller proxies agent egress) and its per-tool rules. External MCP servers are not proxied and must not be listed.",
+              "description": "In-cluster MCP servers to front. Each entry renders an AgentgatewayBackend + route (required once the kagent controller proxies agent egress) and its per-tool rules. An EXTERNAL MCP server (one outside the cluster) is listed with external.host and is reached over TLS through the gateway.",
               "items": {
                 "additionalProperties": false,
                 "properties": {
+                  "external": {
+                    "additionalProperties": false,
+                    "description": "Marks an EXTERNAL MCP server: one outside the cluster, reached over TLS through this gateway so it gets the same access log, tool rules and resiliency as an in-cluster one. `name` is then an in-cluster alias (a Service this chart renders), `port` and `path` are the UPSTREAM port and MCP path, and the RemoteMCPServer must use http://<name>.<namespace>:<gateway.port><path>. No NetworkPolicy is rendered for it.",
+                    "properties": {
+                      "anonymousDiscovery": {
+                        "description": "Opt in to tokenless tool discovery for this external server, for a PUBLIC catalogue only. The kagent controller discovers tools with no token and dials the RemoteMCPServer URL, so without this the gateway answers it 403 and the RemoteMCPServer is never Accepted. On: a tokenless request is admitted only on this entry's front route (Host <name>.<namespace>), and only for the MCP methods initialize, notifications/initialized and tools/list. tools/call and every other method stay token-only, and the header-matched agent route is unchanged. Every request is still access-logged. Absent or false: off.",
+                        "type": "boolean"
+                      },
+                      "host": {
+                        "description": "DNS name of the external server, without scheme, port or path. TLS to it is always on and its certificate is always verified; the SNI is taken from this host.",
+                        "maxLength": 253,
+                        "minLength": 1,
+                        "pattern": "^[A-Za-z0-9]([-A-Za-z0-9]{0,61}[A-Za-z0-9])?(\\.[A-Za-z0-9]([-A-Za-z0-9]{0,61}[A-Za-z0-9])?)*$",
+                        "type": "string"
+                      },
+                      "tls": {
+                        "additionalProperties": false,
+                        "description": "Trust for the external server's certificate. Omitted: the gateway's system CA bundle.",
+                        "properties": {
+                          "caConfigMap": {
+                            "description": "Name of a ConfigMap, in the release namespace, whose ca.crt key holds the PEM CA bundle that signs the server's certificate. For a private CA; a public server needs none.",
+                            "minLength": 1,
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      }
+                    },
+                    "required": [
+                      "host"
+                    ],
+                    "type": "object"
+                  },
                   "name": {
                     "description": "Service name, which is also the x-kagent-host value (<service>.<namespace>).",
                     "minLength": 1,
@@ -4974,6 +5060,26 @@
                       "SSE"
                     ],
                     "type": "string"
+                  },
+                  "rateLimit": {
+                    "additionalProperties": false,
+                    "description": "Opt-in per-user rate limit for this server, counting every HTTP request to it (tools/call, tools/list, initialize, notifications, DELETE). One bucket per JWT subject, per proxy replica. Absent: no limit. Over the limit the request is refused with x-ratelimit headers (on v1.8.1 as HTTP 200 with an isError tool result or a JSON-RPC error -32003, not a 429).",
+                    "properties": {
+                      "burst": {
+                        "description": "Extra requests allowed above requestsPerMinute within a short period. 0 or absent: none.",
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "requestsPerMinute": {
+                        "description": "Requests per minute each user may send to this server.",
+                        "minimum": 1,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "requestsPerMinute"
+                    ],
+                    "type": "object"
                   },
                   "sessionRouting": {
                     "description": "MCP session routing for this server. Default: mcpSessionRouting, or the gateway's own default (Stateful) for an SSE server.",
