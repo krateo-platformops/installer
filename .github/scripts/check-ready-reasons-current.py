@@ -85,6 +85,10 @@ VERDICT_TO_CLASS = {
 DETECTORS = {
     "never_evaluated_by_coverage": ("never_evaluated_by_coverage", {"unevaluated"}),
     "stuck_converging": ("stuck_converging", {"converging", "unevaluated"}),
+    # The DEFINITION-scope counterpart: stuck_converging reads COMPOSITIONS and cannot see a
+    # compositionDefinition. NOTE the tuple carries no object scope, so nothing here stops the
+    # wrong one being cited for the wrong namespace -- that is a known gap, tracked separately.
+    "cd_stuck_converging": ("cd_stuck_converging", {"converging"}),
 }
 SKIPPED_CLASSES = {"converging", "unevaluated"}
 ROLL_SNAPSHOT = "hack/roll-snapshot.py"
@@ -744,6 +748,10 @@ DIVERGENCE_SELF_TESTS = [
      _vend("converging", dict(_D, my_class="converging", covered_by="never_evaluated_by_coverage")), True),
     ("skipped class WITH a real covering detector: ACCEPTED",
      _vend("converging", dict(_D, my_class="converging", covered_by="stuck_converging")), False),
+    ("skipped class WITH the definition-scope detector cd_stuck_converging: ACCEPTED",
+     _vend("converging", dict(_D, my_class="converging", covered_by="cd_stuck_converging")), False),
+    ("cd_stuck_converging is not registered for the unevaluated class: REFUSED",
+     _vend("unevaluated", dict(_D, my_class="unevaluated", covered_by="cd_stuck_converging")), True),
     ("not-skipped class claiming a detector: REFUSED",
      _vend("failed", dict(_D, covered_by="stuck_converging")), True),
     ("STALE declaration (file and upstream agree): REFUSED",
@@ -808,6 +816,22 @@ def _divergence_self_test():
             fails += 1
         else:
             print("ok    %-62s %s" % (label, "refused" if bad else "accepted"))
+    # THE REGISTRATION IS LOAD-BEARING: a registered detector whose function is absent from
+    # roll-snapshot.py must be REFUSED (renamed or deleted function). Asserted on the refusal text.
+    _dec = dict(_D, my_class="converging", covered_by="cd_stuck_converging")
+    _v = _vend("converging", _dec)
+    for label, text, want in (
+            ("cd_stuck_converging function PRESENT in roll-snapshot: no refusal",
+             "def cd_stuck_converging(row):\n", False),
+            ("cd_stuck_converging function RENAMED/ABSENT: REFUSED naming the function",
+             "def cd_stuck_convergingX(row):\n def stuck_converging(snap):\n", True)):
+        probs = [b for b in declaration_problems(_v, {"FixtureReason": "converging"}, {}, text)
+                 if "defines no function" in b]
+        if bool(probs) != want:
+            print("FAIL  %-62s refused=%s want=%s %s" % (label, bool(probs), want, probs))
+            fails += 1
+        else:
+            print("ok    %-62s %s" % (label, "refused" if probs else "accepted"))
     # ChildrenForbidden shape AFTER its release: upstream says failed, this file says failed, and the
     # entry still records upstream=converging. Must be refused as STALE (self-retiring), and the same
     # entry against the PRE-release table (upstream converging) must be accepted.
