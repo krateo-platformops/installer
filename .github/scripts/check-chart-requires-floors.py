@@ -279,6 +279,63 @@ def ambiguous_text(chart, chart_ver, base, comp):
             % (chart, chart_ver, base, comp, comp, comp))
 
 
+# ---------------------------------------------------------------------------------------------
+# BOUNDED FLOOR CORRECTIONS. A published chart can DECLARE the wrong floor, and a published chart
+# cannot be edited. This table corrects a declared floor for an exact, closed range of chart
+# versions, and nothing outside it.
+#
+# github-provider-kog 0.17.0 .. 0.21.0 declare `krateo.io/requires-oasgen-provider: '>= 0.76.0,
+# != 0.77.0'` but REALLY require oasgen-provider >= 1.5.0. Measured by the chart's owner with strict
+# server-side admission of the chart's 32 RestDefinitions:
+#
+#     oasgen-provider 0.98.0 -> 30/32      1.4.0 -> 30/32      1.5.0 -> 32/32
+#
+# kog-collaborator and kog-userrepository are refused on `unknown field
+# verbsDescription[2].identifierComparison`, a field that arrived in chart 0.17.0. BELOW THE REAL
+# FLOOR THE CEL RULE IS SILENTLY DROPPED AND `caseFold` IS LOST: a non-strict install does not error.
+#
+#   - 0.21.1 declares `>= 1.5.0` correctly, so the range deliberately EXCLUDES it.
+#   - 0.16.2 predates the field and is correct as declared, so the range starts at 0.17.0.
+#   - THE UPPER BOUND IS LOAD-BEARING. An open-ended `>= 0.17.0` would MASK a future version whose
+#     real floor is higher than 1.5.0 -- the same mistake in the opposite direction. Bounded, the
+#     entry retires itself by construction when those five versions stop being pullable.
+#   - The owner chose a known-issue note on the old tags rather than a retraction. THIS IS A FLOOR
+#     CORRECTION AND MUST NOT BE ADDED TO ANY RETRACTED-VERSIONS LIST: a retraction refuses the pin
+#     outright, while the real constraint is conditional on the oasgen-provider version.
+#
+# The correction is ADDED to the chart's own annotation (comma-joined, so a stricter declared floor
+# still binds), never substituted for it, and an unparseable annotation still fails closed.
+# (chart, dependency) -> (lowest corrected version, highest corrected version, added term, reason)
+FLOOR_CORRECTIONS = {
+    ("github-provider-kog", "oasgen-provider"): (
+        "0.17.0", "0.21.0", ">= 1.5.0",
+        "the chart's RestDefinitions use verbsDescription[].identifierComparison, which oasgen-"
+        "provider < 1.5.0 does not declare; strict admission refuses 2 of 32 and a non-strict "
+        "install silently drops the CEL rule and caseFold. The chart's own annotation understates "
+        "the floor (corrected by this gate, range 0.17.0-0.21.0 only)"),
+}
+
+
+def correct_floors(name, version, floors, reasons):
+    """(floors, reasons) with any FLOOR_CORRECTIONS entry for chart `name` at `version` applied.
+
+    Inputs are not mutated. Both range ends are inclusive. A version that cannot be parsed is left
+    uncorrected here; satisfies() is where an unparseable constraint is refused."""
+    floors, reasons = dict(floors), dict(reasons)
+    for (chart, dep), (lo, hi, term, why) in FLOOR_CORRECTIONS.items():
+        if chart != name:
+            continue
+        try:
+            inside = cmp_version(version, lo) >= 0 and cmp_version(version, hi) <= 0
+        except ValueError:
+            continue
+        if not inside:
+            continue
+        floors[dep] = "%s, %s" % (floors[dep], term) if floors.get(dep) else term
+        reasons.setdefault(dep, why)
+    return floors, reasons
+
+
 def chart_ref(pin):
     repo = (pin.get("repo") or DEFAULT_REPO).rstrip("/")
     return "%s/%s" % (repo, pin.get("chart") or pin["name"])
@@ -405,6 +462,7 @@ def evaluate(pins, scope, fetch=chart_annotations):
             continue
         n_read += 1
         floors, reasons, ambiguous, found = split_requires(annots, known=set(pins))
+        floors, reasons = correct_floors(name, pin["version"], floors, reasons)
         for base, comp in ambiguous:
             failures.append(ambiguous_text(name, pin["version"], base, comp))
         for dep in sorted(floors):
@@ -478,6 +536,7 @@ def evaluate_delta(pins, changed, fetch=chart_annotations):
             continue
         n_read += 1
         floors, reasons, ambiguous, _n = split_requires(annots, known=set(pins))
+        floors, reasons = correct_floors(name, pin["version"], floors, reasons)
         for base, comp in ambiguous:
             # Only when it touches a changed component. The delta must not redden on an ambiguity in
             # a chart this PR did not move -- that is --all's job, as with the unpinned-peer case.
@@ -681,6 +740,38 @@ def self_test_delta():
         ok = got == want_fail and not missing
         print("  %s %-62s %s%s" % ("ok  " if ok else "FAIL", label[:62], "refused" if got else "accepted",
                                    "" if not missing else "  MISSING %s" % missing))
+        failures += 0 if ok else 1
+    return failures
+
+
+# FLOOR_CORRECTIONS: (label, ghkog version, oasgen version, want_fail). The annotation is the wrong
+# one the five charts really carry. Fired at BOTH ends of the bound and just outside each.
+KOG_WRONG = {"krateo.io/requires-oasgen-provider": ">= 0.76.0, != 0.77.0"}
+KOG_RIGHT = {"krateo.io/requires-oasgen-provider": ">= 1.5.0"}
+CORRECTION_TESTS = [
+    ("0.18.0 on oasgen 0.98.0 (in range, wrong annotation) -> REFUSED", "0.18.0", "0.98.0", KOG_WRONG, True),
+    ("0.17.0 on oasgen 1.4.0 (lower bound, inclusive) -> REFUSED", "0.17.0", "1.4.0", KOG_WRONG, True),
+    ("0.21.0 on oasgen 1.4.0 (upper bound, inclusive) -> REFUSED", "0.21.0", "1.4.0", KOG_WRONG, True),
+    ("0.21.0 on oasgen 1.5.0 (exactly the real floor) -> accepted", "0.21.0", "1.5.0", KOG_WRONG, False),
+    ("0.16.2 on oasgen 0.98.0 (below range, correct as declared) -> accepted", "0.16.2", "0.98.0", KOG_WRONG, False),
+    ("0.21.1 on oasgen 0.98.0 (just above range, stale annotation) -> accepted", "0.21.1", "0.98.0", KOG_WRONG, False),
+    ("0.21.1 on oasgen 0.98.0 (its real annotation >= 1.5.0) -> REFUSED by its OWN floor", "0.21.1", "0.98.0", KOG_RIGHT, True),
+    ("a hypothetical 0.21.2 with the OLD annotation is NOT corrected -> accepted", "0.21.2", "0.98.0", KOG_WRONG, False),
+]
+
+
+def self_test_corrections():
+    failures = 0
+    for label, kv, ov, annots, want_fail in CORRECTION_TESTS:
+        pins = PH(github_provider_kog=kv, oasgen_provider=ov)
+        amap = {"github-provider-kog": annots, "oasgen-provider": {}}
+        fetch = lambda pin, _m=amap: (_m[pin["name"]], None)
+        _l, fails = evaluate(pins, {"github-provider-kog"}, fetch=fetch)
+        _l2, dfails = evaluate_delta(pins, {"oasgen-provider"}, fetch=fetch)
+        ok = bool(fails) == want_fail and bool(dfails) == want_fail
+        if want_fail and annots is KOG_WRONG:
+            ok = ok and ">= 1.5.0" in "\n".join(fails)
+        print("  %s %-72s %s" % ("ok  " if ok else "FAIL", label[:72], "refused" if fails else "accepted"))
         failures += 0 if ok else 1
     return failures
 
@@ -1003,6 +1094,11 @@ def self_test():
         print("::error::check-chart-requires-floors --self-test: %d delta case(s) failed" % df)
         return 1
 
+    cf = self_test_corrections()
+    if cf:
+        print("::error::check-chart-requires-floors --self-test: %d correction case(s) failed" % cf)
+        return 1
+
     rf = self_test_reasons()
     if rf:
         print("::error::check-chart-requires-floors --self-test: %d reason case(s) failed" % rf)
@@ -1014,8 +1110,10 @@ def self_test():
         return 1
 
     print("check-chart-requires-floors: OK -- %d constraint case(s) + %d universe case(s) + "
-          "%d delta case(s) + %d reason case(s) + %d path case(s) + 1 falsifier + 1 control"
-          % (len(SELF_TESTS), UNIVERSE_CASES, len(DELTA_TESTS), len(REASON_TESTS), pc))
+          "%d delta case(s) + %d correction case(s) + %d reason case(s) + %d path case(s) + 1 falsifier "
+          "+ 1 control"
+          % (len(SELF_TESTS), UNIVERSE_CASES, len(DELTA_TESTS), len(CORRECTION_TESTS),
+             len(REASON_TESTS), pc))
     return 0
 
 
