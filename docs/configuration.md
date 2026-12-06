@@ -770,7 +770,7 @@ componentValues:
 
 The RBAC defaults, with no rules set, authenticate every caller and gate nothing.
 
-Eight things worth knowing before turning it on:
+Nine things worth knowing before turning it on:
 
 - **The gateway's Service is not this chart's to flip.** The agentgateway controller creates the
   proxy Service from the `Gateway`, so `agentgateway-policies` is named directly in the exposure
@@ -807,9 +807,19 @@ Eight things worth knowing before turning it on:
   while every request is being refused, which reads as "rate limiting is off". Enforcement is per
   `jwt.sub`: one user being refused does not refuse another, and a route with no limit is never
   refused.
-  **Measured on v1.8.1 only, not yet on v1.7.0:** the JSON-RPC error `-32003` that a method other
-  than `tools/call` gets, and `reason=RateLimit` in the access log row (the filter to use on v1.8.1).
-  Until they are measured on v1.7.0, do not rely on either there.
+  A method other than `tools/call` (`tools/list`, `ping`) past the limit gets HTTP 200,
+  `application/json`, JSON-RPC error `-32003` with the message "rate limit exceeded", **no**
+  `isError`, and the same `x-ratelimit-*` headers. Every refused row in the access log carries
+  `reason=RateLimit` and no served row does (7 of 7 and 0 of 5). All of this is measured on **both**
+  v1.7.0 (controller 0.3.3) and v1.8.1 (controller 0.5.1), 10/10 checks each, with the proxy version
+  asserted from the pod image (the agentgateway-policies regression script, agp PR #183).
+- **The chart removes agentgateway's three standard log attributes, and what that does depends on the
+  proxy.** `frontend.accessLog.attributes.remove: [agentgateway.user, agentgateway.group,
+  agentgateway.session]` is the chart's default (they carry email, group and session id). Measured
+  on both versions: none of the three appears in any access-log row (225 and 231 rows scanned). The
+  cause differs. **On v1.7.0 they are absent because the proxy never emits them, so the `remove` is
+  inert. On v1.8.1 the proxy emits them and the `remove` is what keeps them out.** So a controller
+  bump from 0.3.3 to a v1.8.x one is the point at which that `remove` starts doing work, not a no-op.
   A suggested starting point is `requestsPerMinute: 300`, `burst: 100`. That is a
   **measurement, not a default**: roughly 3x the busiest minute observed for one user on one
   cluster. It is not a capacity figure, and nothing in the schema sets it. The installer does not
