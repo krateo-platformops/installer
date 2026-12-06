@@ -288,6 +288,22 @@ composition:
   # REMOVE this entry.
   - UpdateWithheldByPolicy
 compositionDefinition:
+  # Deliberate reader-before-writer, core-provider#849: NotObserved (Ready) is converging here while
+  # the released table (2.13.161) still says unevaluated. WAITS FOR 2.13.162. Self-retiring: refused
+  # as STALE once the released table agrees.
+  allowed_divergences:
+  - reason: NotObserved
+    my_class: converging
+    upstream_verdict: unevaluated (rolls up as healthy)
+    waits_for_release: 2.13.162
+    covered_by: stuck_converging
+    why: deliberate reader-before-writer, krateo-platformops/core-provider#849. Connect or Observe
+      returned an error not marked ReadyAssessed, carried on Synced; converging at every status.
+      COVERING CAVEAT, stated plainly rather than hidden -- the gate demands a registered detector for
+      a converging row and stuck_converging is the only one for that class, but it reads COMPOSITIONS.
+      The definition path in roll-snapshot.py (CD_CONVERGING_REASONS = Creating, Deleting) does NOT
+      contain NotObserved on purpose, so a definition at Ready NotObserved is reported UNCLASSIFIED,
+      which is loud. That is the safe direction and is unchanged by this entry.
   source:
     repo: krateo-platformops/core-provider
     path: docs/cd-ready-reasons.md
@@ -575,6 +591,12 @@ compositionDefinition:
   converging:
   - Creating
   - Deleting
+  # core-provider#849, RECLASSIFIED here from unevaluated on 2026-12-06, AHEAD of the released table
+  # (reader-before-writer; see allowed_divergences). The row is released (provider-runtime, 2.13.82):
+  # Connect or Observe returned an error not marked ReadyAssessed, carried on Synced. Status-uniform
+  # for the classifier. DIFFERENT FROM the NotObserved entries under condition_types
+  # (ControllerActive, AuthnMappingApplied), which are unevaluated on THEIR condition and unchanged.
+  - NotObserved
   failed:
   # core-provider#602, vendored 2026-11-21, NOT YET RELEASED -- see released_in below.
   # provider-runtime v1.21.0 writes this on a CD, which is a DIFFERENT writer from the
@@ -648,8 +670,7 @@ compositionDefinition:
   # satisfied here because both rows are merged upstream as of the commit named in `source`.
   - ChartDigestMismatch
   - ChartVersionMismatch
-  unevaluated:
-  - NotObserved
+  unevaluated: []
 
 # REASONS WRITTEN BY CONTROLLERS OTHER THAN core-provider / the cdc / provider-runtime.
 #
