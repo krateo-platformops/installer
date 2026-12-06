@@ -45,10 +45,11 @@ classify_ready() {
       # Unknown is ONLY acceptable for the one reason that means "zero children were evaluated".
       # Bare Unknown must NOT be accepted: a genuinely converging child also reports Unknown, and
       # that one has to be waited for rather than waved through.
-      # ChildrenForbidden (core-provider#318) joins it: a 403 reading a child is a STEADY state,
-      # unlike NotObserved which is the transient kind and stays refused.
+      # ChildrenForbidden (core-provider#318) is NOT accepted: a 403 reading a child is a defect in
+      # the RBAC core-provider generates, not a transient (decided 2026-12-06,
+      # krateo-platformops/core-provider#851). It classifies `fail`. It used to print
+      # `childrenforbidden`, which verify-roll.sh has no arm for, so it was silently dropped.
       if [ "$rsn" = "ZeroEvidence" ]; then printf 'zeroevidence';
-      elif [ "$rsn" = "ChildrenForbidden" ]; then printf 'childrenforbidden';
       else printf 'fail'; fi ;;
     *) printf 'fail' ;;
   esac

@@ -210,6 +210,11 @@ def _ready_is_settled(ready):
 # a time-bounded wait on it never succeeds. Both ship in core-provider 2.13.120, NOT CUT YET,
 # so these two branches are UNEXERCISED and a clean run proves nothing about them.
 FAILED_REASONS = ("Unavailable", "CreateOutcomeUnknown", "HooksMayNotHaveRun",
+                  # core-provider#318 reason, RECLASSIFIED 2026-12-06 from converging
+                  # (krateo-platformops/core-provider#851): the cdc's SA was refused a child read,
+                  # a defect in the generated RBAC. Propagation lag is GrantNotSettled, so no later
+                  # pass clears it. Ready=Unknown, so the classifier is status-blind on purpose.
+                  "ChildrenForbidden",
                   "CreateWithheldByPolicy", "RecoveryWithheldByPolicy",
                   # core-provider#636, mirrored 2026-11-24. The 3rd consecutive failed attempt of a
                   # FIRST install; kept while a retry is in flight. core-provider asked for this
@@ -328,7 +333,7 @@ CD_CONVERGING_REASONS = ("Creating", "Deleting")
 COMP_CONVERGED_REASONS = ("Available", "AvailablePartialCoverage", "ReconcileGracefullyPaused",
                           "ReconcilePaused", "UpdateWithheldByPolicy")
 COMP_CONVERGING_REASONS = ("Creating", "HelmOperationInProgress", "PendingHelmOperation",
-                           "ChildrenForbidden", "InventoryNotRecorded", "Deleting",
+                           "InventoryNotRecorded", "Deleting",
                            # Present in core-provider 2.13.161 (docs/ready-reasons.md line 43),
                            # parent verdict `converging`. Mirrors ready-reasons.yaml.
                            "Degraded")
@@ -3348,6 +3353,9 @@ def _self_test():
          lambda: _co("False/ReasonThatWillNeverBeShipped") == (True, False)),
         ("InstallFailing is now FAILED, not unclassified (core-provider#636, classified 11-24)",
          lambda: _co("False/InstallFailing") == (False, True)),
+        ("Unknown/ChildrenForbidden is FAILED, not converging (krateo-platformops/core-provider#851, "
+         "decided 2026-12-06): a defect in the generated RBAC that no later pass clears",
+         lambda: _co("Unknown/ChildrenForbidden") == (False, True)),
         ("CreateOutcomeUnresolved is FAILED, not unclassified (core-provider 2.13.148)",
          lambda: _co("False/CreateOutcomeUnresolved") == (False, True)),
         ("DeletionWaitsOnCreateOutcome is FAILED, not unclassified (core-provider 2.13.148)",

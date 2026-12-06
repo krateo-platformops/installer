@@ -646,8 +646,10 @@ component renders none of that group's kinds.
      DELIBERATELY NOT CHANGED. Refusing ZeroEvidence today would gate real dependants -- the 8
      below -- on a condition no operator can clear, which is the same trap pointed the other way.
      The fix is a SECOND reason word so a consumer can tell (1) from (2), by exactly the argument
-     that separated ChildrenForbidden from NotObserved. core-provider is taking that to Diego;
-     when the word exists, meaning (1) must NOT pass and this arm keeps meaning (2) only.
+     that separated ChildrenForbidden from NotObserved. DECIDED 2026-12-06 for ChildrenForbidden
+     itself (krateo-platformops/core-provider#851: a defect, not a transient, so it is refused);
+     the second ZeroEvidence word is still open, and when it exists meaning (1) must NOT pass and
+     this arm keeps meaning (2) only.
 
      KEYED ON `reason`, NEVER ON MESSAGE TEXT. The caveat message is prose and will be
      reworded; a gate reading prose breaks silently when it is.
@@ -691,18 +693,16 @@ component renders none of that group's kinds.
 {{- $s := .status | toString -}}
 {{- if eq $s "True" -}}{{- $r = "true" -}}
 {{- else if and (eq $s "Unknown") (eq (.reason | toString) "ZeroEvidence") -}}{{- $r = "true" -}}
-{{/* ChildrenForbidden (core-provider#318): the cdc's SA got a 403 reading a managed child, so it
-     was PREVENTED from observing rather than having observed unhealth. Accepted for the same
-     reason as ZeroEvidence and NOT for the reason NotObserved is refused: a 403 from the
-     authorization layer is a STEADY STATE -- nothing becomes forbidden later the way something
-     becomes observed later. It persists until an operator changes a Role, so blocking a
-     dependant on it would block forever. NotObserved stays refused precisely because it is the
-     transient kind: an attempt failed and the next may succeed.
-     WITHOUT this arm the cost is NOT a fleet-wide outage -- compositions.yaml:124 renders on
-     `depsReady OR compositionExists`, so every existing install is unaffected. The cost falls
-     entirely on a FRESH install, where a dependant would never be emitted on any pass because
-     the condition never clears on its own. That is why this is allowlisted rather than tolerated. */}}
-{{- else if and (eq $s "Unknown") (eq (.reason | toString) "ChildrenForbidden") -}}{{- $r = "true" -}}
+{{/* ChildrenForbidden (core-provider#318) is deliberately NOT accepted here. It means the cdc's
+     ServiceAccount was refused a child read: a DEFECT in the RBAC core-provider generates, not a
+     transient. Decided 2026-12-06 by the project owner, krateo-platformops/core-provider#851.
+     Propagation lag has its OWN reason (GrantNotSettled), so no later pass ever clears a
+     ChildrenForbidden and a gate should stop on it rather than pass it. It was accepted here until
+     then, on the argument that a 403 is a steady state; that argument held, but the conclusion
+     (let the dependant through) did not -- a steady defect is a reason to stop.
+     Blast radius when removed: 0 of 90 and 0 of 59 CompositionDefinitions on the two clusters
+     measured, 0 compositions in composition.krateo.io, 0 events -- nothing read it, so stricter
+     wedges nothing today. ZeroEvidence above is unchanged. */}}
 {{- end -}}
 {{- end -}}
 {{- end -}}

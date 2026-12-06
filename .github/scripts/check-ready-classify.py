@@ -39,6 +39,7 @@ CASES = [
     ("False",      "Pending",       "fail",         "SYNONYM: rejected upstream, must fail here too"),
     ("False",      "",              "fail",         "no reason means what ready=false always meant"),
     ("Unknown",    "ZeroEvidence",  "zeroevidence", "health could not be assessed at all (#165)"),
+    ("Unknown",    "ChildrenForbidden", "fail",    "a defect in the generated RBAC, not a transient (krateo-platformops/core-provider#851); was silently dropped by verify-roll.sh"),
     ("Unknown",    "Creating",      "fail",         "a converging child reports Unknown too and MUST block"),
     ("Unknown",    "",              "fail",         "bare Unknown must never be waved through"),
     ("Weird",      "x",             "fail",         "an unrecognised status is the case nobody planned for"),

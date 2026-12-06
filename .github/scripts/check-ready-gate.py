@@ -149,9 +149,10 @@ CASES = [
     ("no conditions",                     [],                                                                     ""),
     # A non-Ready condition carrying the magic reason must not satisfy the gate.
     ("Synced=Unknown/ZeroEvidence only",  [{"type": "Synced", "status": "Unknown", "reason": "ZeroEvidence"}],     ""),
-    # core-provider#318: a 403 reading a managed child. Accepted for the SAME reason as
-    # ZeroEvidence -- a 403 from the authorization layer is a steady state, not a stage.
-    ("Unknown/ChildrenForbidden + Synced=True",[{"type": "Ready", "status": "Unknown", "reason": "ChildrenForbidden"}, SYNCED_OK], "true"),
+    # core-provider#318: a 403 reading a managed child. FLIPPED from "true" to "" on 2026-12-06
+    # (krateo-platformops/core-provider#851): the cdc's SA was refused a child read, which is a
+    # defect in the generated RBAC, not a stage that passes. Propagation lag is GrantNotSettled.
+    ("Unknown/ChildrenForbidden must BLOCK",[{"type": "Ready", "status": "Unknown", "reason": "ChildrenForbidden"}, SYNCED_OK], ""),
     # and the contrast that makes the allowlist meaningful rather than permissive:
     ("Unknown/NotObserved must BLOCK",    [{"type": "Ready", "status": "Unknown", "reason": "NotObserved"}],       ""),
     ("Unknown/Forbidden must BLOCK",      [{"type": "Ready", "status": "Unknown", "reason": "Forbidden"}],         ""),
