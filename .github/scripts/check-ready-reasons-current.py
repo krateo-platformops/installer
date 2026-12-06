@@ -24,11 +24,13 @@ IT FAILS RATHER THAN SKIPS when it cannot fetch. A guard that skips when its sou
 reports success for a thing it did not do, which is how a check that never ran looks exactly like one
 that passed.
 
-    python3 .github/scripts/check-ready-reasons-current.py              -> check against upstream
+    python3 .github/scripts/check-ready-reasons-current.py              -> check against upstream's
+                                                                          newest STABLE release tag
     python3 .github/scripts/check-ready-reasons-current.py --self-test  -> offline falsifiers
 """
 import base64
 import json
+import os
 import re
 import subprocess
 import sys
@@ -83,6 +85,10 @@ VERDICT_TO_CLASS = {
 DETECTORS = {
     "never_evaluated_by_coverage": ("never_evaluated_by_coverage", {"unevaluated"}),
     "stuck_converging": ("stuck_converging", {"converging", "unevaluated"}),
+    # The DEFINITION-scope counterpart: stuck_converging reads COMPOSITIONS and cannot see a
+    # compositionDefinition. NOTE the tuple carries no object scope, so nothing here stops the
+    # wrong one being cited for the wrong namespace -- that is a known gap, tracked separately.
+    "cd_stuck_converging": ("cd_stuck_converging", {"converging"}),
 }
 SKIPPED_CLASSES = {"converging", "unevaluated"}
 ROLL_SNAPSHOT = "hack/roll-snapshot.py"
@@ -409,12 +415,51 @@ def namespace_problems(doc_namespaces, known_namespaces):
     return out
 
 
-def fetch_upstream(path):
-    r = subprocess.run(["gh", "api", "repos/%s/contents/%s" % (UPSTREAM_REPO, path),
+# The upstream ref is a RELEASED tag, never a branch. core-provider's main carries rows for reasons
+# no released core-provider emits yet, and this repo never vendors an unreleased Ready reason -- so
+# comparing against main demanded what the repo's own rule forbids, and the gate was red by
+# construction (krateo-platformops/installer#1416). The tables are stamped release-ready in the
+# release-prep commit the tag points at, so a tag's docs/ready-reasons.* are exact for that release.
+# READY_REASONS_UPSTREAM_REF overrides the derived tag (used to prove an unresolvable ref FAILS); it
+# is not a fallback: an override that does not resolve is an error, never a switch to main.
+STABLE_TAG = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)$")  # anchored: -rc/-beta/+build never match
+
+
+def newest_stable_tag(tags):
+    """Highest semver among STABLE_TAG matches, or None. Pre-releases are excluded, not ranked."""
+    best = None
+    for t in tags:
+        m = STABLE_TAG.match(t)
+        if m:
+            key = tuple(int(x) for x in m.groups())
+            if best is None or key > best[0]:
+                best = (key, t)
+    return best[1] if best else None
+
+
+def resolve_upstream_ref():
+    """(ref, error). Never returns a branch name."""
+    forced = os.environ.get("READY_REASONS_UPSTREAM_REF", "").strip()
+    if forced:
+        return forced, None
+    r = subprocess.run(["gh", "api", "--paginate",
+                        "repos/%s/git/matching-refs/tags/" % UPSTREAM_REPO,
+                        "--jq", ".[].ref"], capture_output=True, text=True, timeout=180)
+    if r.returncode:
+        return None, "could not list %s tags -- %s" % (UPSTREAM_REPO, (r.stderr or r.stdout).strip()[:200])
+    tags = [x[len("refs/tags/"):] for x in r.stdout.split() if x.startswith("refs/tags/")]
+    tag = newest_stable_tag(tags)
+    if not tag:
+        return None, "no stable semver tag among %d tag(s) of %s" % (len(tags), UPSTREAM_REPO)
+    return tag, None
+
+
+def fetch_upstream(path, ref):
+    r = subprocess.run(["gh", "api", "repos/%s/contents/%s?ref=refs/tags/%s" % (UPSTREAM_REPO, path, ref),
                         "--jq", ".content"], capture_output=True, text=True, timeout=180)
     if r.returncode or not r.stdout.strip():
-        return None, "could not fetch %s:%s -- %s" % (
-            UPSTREAM_REPO, path, (r.stderr or r.stdout).strip()[:200])
+        return None, "could not fetch %s:%s @ %s -- %s" % (
+            UPSTREAM_REPO, path, ref, (r.stderr or r.stdout).strip()[:200])
     try:
         return base64.b64decode(r.stdout.strip()).decode("utf-8"), None
     except Exception as e:  # noqa: BLE001
@@ -703,6 +748,10 @@ DIVERGENCE_SELF_TESTS = [
      _vend("converging", dict(_D, my_class="converging", covered_by="never_evaluated_by_coverage")), True),
     ("skipped class WITH a real covering detector: ACCEPTED",
      _vend("converging", dict(_D, my_class="converging", covered_by="stuck_converging")), False),
+    ("skipped class WITH the definition-scope detector cd_stuck_converging: ACCEPTED",
+     _vend("converging", dict(_D, my_class="converging", covered_by="cd_stuck_converging")), False),
+    ("cd_stuck_converging is not registered for the unevaluated class: REFUSED",
+     _vend("unevaluated", dict(_D, my_class="unevaluated", covered_by="cd_stuck_converging")), True),
     ("not-skipped class claiming a detector: REFUSED",
      _vend("failed", dict(_D, covered_by="stuck_converging")), True),
     ("STALE declaration (file and upstream agree): REFUSED",
@@ -767,6 +816,36 @@ def _divergence_self_test():
             fails += 1
         else:
             print("ok    %-62s %s" % (label, "refused" if bad else "accepted"))
+    # THE REGISTRATION IS LOAD-BEARING: a registered detector whose function is absent from
+    # roll-snapshot.py must be REFUSED (renamed or deleted function). Asserted on the refusal text.
+    _dec = dict(_D, my_class="converging", covered_by="cd_stuck_converging")
+    _v = _vend("converging", _dec)
+    for label, text, want in (
+            ("cd_stuck_converging function PRESENT in roll-snapshot: no refusal",
+             "def cd_stuck_converging(row):\n", False),
+            ("cd_stuck_converging function RENAMED/ABSENT: REFUSED naming the function",
+             "def cd_stuck_convergingX(row):\n def stuck_converging(snap):\n", True)):
+        probs = [b for b in declaration_problems(_v, {"FixtureReason": "converging"}, {}, text)
+                 if "defines no function" in b]
+        if bool(probs) != want:
+            print("FAIL  %-62s refused=%s want=%s %s" % (label, bool(probs), want, probs))
+            fails += 1
+        else:
+            print("ok    %-62s %s" % (label, "refused" if probs else "accepted"))
+    # ChildrenForbidden shape AFTER its release: upstream says failed, this file says failed, and the
+    # entry still records upstream=converging. Must be refused as STALE (self-retiring), and the same
+    # entry against the PRE-release table (upstream converging) must be accepted.
+    _up_failed = {("Ready", "FixtureReason"): {"statuses": {"Unknown"}, "verdicts": {"failed"}}}
+    _up_conv = {("Ready", "FixtureReason"): {"statuses": {"Unknown"}, "verdicts": {"converging"}}}
+    _cf = _vend("failed", dict(_D, upstream_verdict="converging"))
+    for label, up, want in (("released-table says failed, entry records converging: REFUSED as STALE", _up_failed, True),
+                            ("pre-release table says converging, same entry: ACCEPTED", _up_conv, False)):
+        bad = compare(up, _cf)
+        if bool(bad) != want:
+            print("FAIL  %-62s refused=%s want=%s  %s" % (label, bool(bad), want, bad))
+            fails += 1
+        else:
+            print("ok    %-62s %s" % (label, "refused" if bad else "accepted"))
     # the report must never print a blank third field, and the three states must differ
     states = set()
     for cls, det in (("failed", None), ("converging", None), ("converging", "stuck_converging")):
@@ -815,8 +894,23 @@ def self_test():
     print()
     fails += _escape_self_test()
 
-    cases = (len(DIVERGENCE_SELF_TESTS) + 3 + len(TWO_CONDITION_SELF_TESTS) + len(SELF_TESTS) + 1 + len(NAMESPACE_SELF_TESTS) + 1 + len(CELLS_SELF_TESTS)
+    cases = (len(DIVERGENCE_SELF_TESTS) + 5 + len(TWO_CONDITION_SELF_TESTS) + len(SELF_TESTS) + 1 + len(NAMESPACE_SELF_TESTS) + 1 + len(CELLS_SELF_TESTS)
              + len(TABLE_SELF_TESTS))
+    for label, tags, want in [
+        ("newest stable tag is the highest SEMVER, not the lexical max",
+         ["2.13.9", "2.13.161", "2.13.160", "2.9.200"], "2.13.161"),
+        ("a pre-release above the newest stable is EXCLUDED",
+         ["2.13.161", "2.13.162-rc.1", "2.14.0-beta"], "2.13.161"),
+        ("non-semver tags are ignored", ["latest", "nightly", "2.13.1"], "2.13.1"),
+        ("no stable tag at all resolves to None (the gate then fails)", ["1.0.0-rc1", "x"], None),
+    ]:
+        got = newest_stable_tag(tags)
+        cases += 1
+        if got != want:
+            print("FAIL  %-62s got %r want %r" % (label, got, want))
+            fails += 1
+        else:
+            print("ok    %-62s %s" % (label, got))
     print("check-ready-reasons-current: %s" % ("OK -- %d cases" % cases
                                                if not fails else "%d FAILURE(S)" % fails))
     return 1 if fails else 0
@@ -838,12 +932,18 @@ def main(argv):
 
     global ROLL_SNAPSHOT_TEXT
     ROLL_SNAPSHOT_TEXT = open(ROLL_SNAPSHOT, encoding="utf-8").read()
+    ref, rerr = resolve_upstream_ref()
+    if rerr:
+        # FAIL, never fall back to main or skip: either reads as a comparison that was made.
+        print("::error::check-ready-reasons-current: %s" % rerr)
+        return 2
+    print("  comparing against %s @ refs/tags/%s%s" % (UPSTREAM_REPO, ref, " (READY_REASONS_UPSTREAM_REF override)" if os.environ.get("READY_REASONS_UPSTREAM_REF", "").strip() else " (newest stable release)"))
     total = 0
     worst = 0
     for ns in sorted(UPSTREAM_PATHS):
         path = UPSTREAM_PATHS[ns]
         vendored = doc[ns]
-        text, err = fetch_upstream(path)
+        text, err = fetch_upstream(path, ref)
         if err:
             # FAIL, never skip: an unreachable source reads exactly like a clean comparison.
             print("::error::check-ready-reasons-current: [%s] %s" % (ns, err))
@@ -854,8 +954,8 @@ def main(argv):
                   "table's format changed, and a gate that compares against an empty set would "
                   "pass everything." % (ns, UPSTREAM_REPO, path))
             return 2
-        print("  [%s] upstream %s:%s -> %d distinct reason(s)"
-              % (ns, UPSTREAM_REPO, path, len(rows)))
+        print("  [%s] upstream %s:%s @ %s -> %d distinct reason(s)"
+              % (ns, UPSTREAM_REPO, path, ref, len(rows)))
         bad = compare(rows, vendored)
         for b in bad:
             print("::error::check-ready-reasons-current: [%s] %s" % (ns, b))
@@ -867,9 +967,9 @@ def main(argv):
         total += len(rows)
     if worst:
         return 1
-    print("check-ready-reasons-current: OK -- %d namespace(s), %d reason(s) total, each compared "
+    print("check-ready-reasons-current: OK -- %d namespace(s), %d reason(s) total @ %s, each compared "
           "against its OWN generated table (the 'unevaluated' differences are mapped explicitly)"
-          % (len(UPSTREAM_PATHS), total))
+          % (len(UPSTREAM_PATHS), total, ref))
     return 0
 
 

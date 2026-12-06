@@ -581,6 +581,30 @@ componentValues:
       # proxy, which the rail still uses whenever AUTOPILOT_API_BASE_URL could not be computed.
       ui:
         enabled: false
+    # ADDITIVE: appended to the chart's default in-cluster mcpServers list. NOT `mcpServers`, which
+    # would REPLACE that list wholesale -- an in-cluster server missing from it 404s and its agents
+    # lose every tool.
+    #
+    # flux-schema-mcp-server is an EXTERNAL server, fronted so its calls get the gateway's access
+    # log, tool rules and resiliency instead of leaving the cluster directly from each agent.
+    #   name        an in-cluster ALIAS: a Service the chart renders, and the x-kagent-host value.
+    #   port, path  the UPSTREAM's (schemas.fluxoperator.dev:443/mcp), NOT the gateway's. The
+    #               RemoteMCPServer URL a consumer uses is http://<name>.<ns>:<gateway.port><path>,
+    #               i.e. the GATEWAY's port with this path; this 443 never appears in it.
+    #               Mixing the two up has already confused two sessions.
+    #   anonymousDiscovery  the upstream is a PUBLIC catalogue and kagent lists its tools without a
+    #               token; without this the gateway answers that 403 and the RemoteMCPServer is never
+    #               Accepted. Only initialize, notifications/initialized and tools/list are admitted
+    #               tokenless, on this entry's front route; tools/call stays token-only.
+    # No rateLimit is set: see docs/configuration.md (agentgateway-policies) for the opt-in and for
+    # how a refusal looks (HTTP 200, not 429).
+    extraMcpServers:
+    - name: flux-schema-mcp-server
+      port: 443
+      path: /mcp
+      external:
+        host: schemas.fluxoperator.dev
+        anonymousDiscovery: true
   # Pin the kagent composition's resource names to a fixed "kagent" prefix (instead of the
   # core-provider-generated release name like kagent-<hash>). The kagent tool server is named
   # "{{ kagent.fullname }}-tool-server"; the autopilot/installer-agent/k8s-agent/helm-agent all
@@ -718,6 +742,8 @@ componentValues:
         model: gemini-4-hydrogen
       flashLow:
         model: gemini-4-hydrogen
+    allowSlotAliasing:
+      - "flash,flashLow,pro"
 
   # pro-tier candidate: the heavy/reasoning agent of the fleet — it reads the installer's own values
   # surface and schema and reasons about a multi-component DAG.

@@ -1,0 +1,118 @@
+# agentgateway-policies extraMcpServers: the installer's default entry for the EXTERNAL
+# flux-schema-mcp-server reaches the composition spec, and does so ADDITIVELY.
+#
+# WHY THIS IS NOT A `helm template` CHECK: compositions.yaml is lookup-gated and renders ZERO
+# composition objects under `helm template` (see mcp_entry_oauth_derivation_test.yaml). The fixture
+# below is that suite's, so the component is emitted rather than withheld; without it every assertion
+# here would pass on an empty render. The `equal` on metadata.name is the control that says so.
+#
+# WHAT IT PINS. extraMcpServers (not mcpServers) carries the entry: mcpServers would REPLACE the chart's
+# default in-cluster list, and an in-cluster server missing from it 404s and its agents lose every tool.
+# `port` and `path` are the UPSTREAM's (443, /mcp), not the gateway's.
+suite: agentgateway-policies extraMcpServers - the external flux-schema-mcp-server, additively
+templates:
+  - templates/compositions.yaml
+tests:
+  - it: "default values -> spec.extraMcpServers carries the one external entry, mcpServers is NOT set"
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.agentGateway: true
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v0-7-0/AgentgatewayPolicies":
+          gvr: {group: composition.krateo.io, version: v0-7-0, resource: agentgatewaypolicieses}
+          namespaced: true
+        "composition.krateo.io/v0-3-3/AgentgatewayController":
+          gvr: {group: composition.krateo.io, version: v0-3-3, resource: agentgatewaycontrollers}
+          namespaced: true
+      objects:
+        # agentgateway-policies served tag follows the pin: v0-7-0 (0.7.0; was v0-4-8 at 0.4.8).
+        # This CRD embeds NO schema (no spec.versions[].schema), so the tag is the whole fixture and a
+        # re-tag is sufficient. UNLIKE the kagent re-tag, the chart schemas DIFFER across the whole move:
+        # 0.4.0 -> 0.4.7 adds 48 values keys and removes none (helm show values, both pulled from
+        # oci://ghcr.io/krateo-agentiko/charts), so nothing here is a byte-identity claim for that span.
+        # 0.4.7 -> 0.4.8 is a zero-leaf schema change (0 added, 0 removed), so the 48 are all in 0.4.0 -> 0.4.7.
+        # The component's OWN CRD, served at the pinned version. Without it inst.crdExists is false
+        # and the component is withheld -- every assertion below would then pass vacuously on an
+        # empty render, which is why CASE 2 asserts positive values rather than only notFailedTemplate.
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: agentgatewaypolicieses.composition.krateo.io}
+          spec:
+            group: composition.krateo.io
+            names: {kind: AgentgatewayPolicies}
+            versions:
+              - {name: v0-7-0, served: true}
+        # deps: [agentgateway-controller] -- inst.depsReady needs its CRD *and* a Ready object.
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: agentgatewaycontrollers.composition.krateo.io}
+          spec:
+            group: composition.krateo.io
+            names: {kind: AgentgatewayController}
+            versions:
+              - {name: v0-3-3, served: true}
+        - apiVersion: composition.krateo.io/v0-3-3
+          kind: AgentgatewayController
+          metadata: {name: agentgateway-controller, namespace: krateo-system}
+          status:
+            conditions:
+              - {type: Ready, status: "True"}
+              - {type: Synced, status: "True"}
+        # requiresApiGroups on the agentgateway-policies pin: agentgateway.dev,
+        # serviceaccount.authn.krateo.io, observability.krateo.io. These are hard-ANDed, so without
+        # all three the component is BLOCKED from rendering and this suite would measure nothing.
+        # The CRD names are the live ones on krateo-057.
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: agentgatewaybackends.agentgateway.dev}
+          spec:
+            group: agentgateway.dev
+            names: {kind: AgentgatewayBackend}
+            versions:
+              - {name: v1alpha1, served: true}
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: serviceaccounts.serviceaccount.authn.krateo.io}
+          spec:
+            group: serviceaccount.authn.krateo.io
+            names: {kind: ServiceAccount}
+            versions:
+              - {name: v1alpha1, served: true}
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: alerts.observability.krateo.io}
+          spec:
+            group: observability.krateo.io
+            names: {kind: Alert}
+            versions:
+              - {name: v1alpha1, served: true}
+    asserts:
+      - notFailedTemplate: {}
+      # CONTROL: the composition is emitted at all.
+      - equal:
+          path: metadata.name
+          value: agentgateway-policies
+        documentSelector: &agp
+          path: metadata.name
+          value: agentgateway-policies
+      - equal:
+          path: spec.extraMcpServers
+          value:
+            - name: flux-schema-mcp-server
+              port: 443
+              path: /mcp
+              external:
+                host: schemas.fluxoperator.dev
+                anonymousDiscovery: true
+        documentSelector: *agp
+      # ADDITIVE: the chart's default mcpServers list must not be replaced.
+      - notExists:
+          path: spec.mcpServers
+        documentSelector: *agp
+      # No rate limit is set by the installer.
+      - notExists:
+          path: spec.extraMcpServers[0].rateLimit
+        documentSelector: *agp

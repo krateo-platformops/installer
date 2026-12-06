@@ -333,6 +333,28 @@
           "title": "Access Review",
           "type": "object"
         },
+        "access-requests-page": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "The access-requests-page chart (1.8.284). Every key here is an OVERRIDE of the chart's own values.yaml and carries NO `default:` -- crdgen would materialise a schema default into every Installer CR, where it would beat the chart's values.yaml. Leave a key UNSET to take the chart's value. The chart's own schema is open at root and on agentClients and declares exactly these two keys.",
+          "properties": {
+            "namespace": {
+              "type": "string",
+              "description": "The namespace this chart installs its page objects into; it must already exist (identity-lifecycle's accessRequest.namespace). Leave unset to take the chart's value."
+            },
+            "agentClients": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "Agent-client request surface of the page.",
+              "properties": {
+                "enabled": {
+                  "type": "boolean",
+                  "description": "Turns the agent-client request surface on. Leave unset to take the chart's value."
+                }
+              }
+            }
+          }
+        },
         "agentgateway": {
           "additionalProperties": false,
           "description": "Spec for the agentgateway edge component (feature: ingress), deep-merged into its Composition. Mirrors oci://ghcr.io/krateo-blueprints/charts/agentgateway; renders the platform GatewayClass + Gateway over the bundled upstream controller. gateway.name defaults to krateo-gateway and MUST equal exposure.gatewayRef.name and cert-manager-issuers' acme.gatewayRef.name; leave unset to accept the aligned defaults.",
@@ -896,10 +918,43 @@
               "type": "array"
             },
             "extraMcpServers": {
-              "description": "Additive: appended to the agentgateway-policies chart's mcpServers (extraMcpServers knob, chart>=0.1.17). In-cluster MCP servers to front. Each entry renders an AgentgatewayBackend + route (required once the kagent controller proxies agent egress) and its per-tool rules. External MCP servers are not proxied and must not be listed.",
+              "description": "Additive: appended to the agentgateway-policies chart's mcpServers (extraMcpServers knob, chart>=0.1.17). In-cluster MCP servers to front. Each entry renders an AgentgatewayBackend + route (required once the kagent controller proxies agent egress) and its per-tool rules. An EXTERNAL MCP server (one outside the cluster) is listed with external.host and is reached over TLS through the gateway.",
               "items": {
                 "additionalProperties": false,
                 "properties": {
+                  "external": {
+                    "additionalProperties": false,
+                    "description": "Marks an EXTERNAL MCP server: one outside the cluster, reached over TLS through this gateway so it gets the same access log, tool rules and resiliency as an in-cluster one. `name` is then an in-cluster alias (a Service this chart renders), `port` and `path` are the UPSTREAM port and MCP path, and the RemoteMCPServer must use http://<name>.<namespace>:<gateway.port><path>. No NetworkPolicy is rendered for it.",
+                    "properties": {
+                      "anonymousDiscovery": {
+                        "description": "Opt in to tokenless tool discovery for this external server, for a PUBLIC catalogue only. The kagent controller discovers tools with no token and dials the RemoteMCPServer URL, so without this the gateway answers it 403 and the RemoteMCPServer is never Accepted. On: a tokenless request is admitted only on this entry's front route (Host <name>.<namespace>), and only for the MCP methods initialize, notifications/initialized and tools/list. tools/call and every other method stay token-only, and the header-matched agent route is unchanged. Every request is still access-logged. Absent or false: off.",
+                        "type": "boolean"
+                      },
+                      "host": {
+                        "description": "DNS name of the external server, without scheme, port or path. TLS to it is always on and its certificate is always verified; the SNI is taken from this host.",
+                        "maxLength": 253,
+                        "minLength": 1,
+                        "pattern": "^[A-Za-z0-9]([-A-Za-z0-9]{0,61}[A-Za-z0-9])?(\\.[A-Za-z0-9]([-A-Za-z0-9]{0,61}[A-Za-z0-9])?)*$",
+                        "type": "string"
+                      },
+                      "tls": {
+                        "additionalProperties": false,
+                        "description": "Trust for the external server's certificate. Omitted: the gateway's system CA bundle.",
+                        "properties": {
+                          "caConfigMap": {
+                            "description": "Name of a ConfigMap, in the release namespace, whose ca.crt key holds the PEM CA bundle that signs the server's certificate. For a private CA; a public server needs none.",
+                            "minLength": 1,
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      }
+                    },
+                    "required": [
+                      "host"
+                    ],
+                    "type": "object"
+                  },
                   "name": {
                     "description": "Service name, which is also the x-kagent-host value (<service>.<namespace>).",
                     "minLength": 1,
@@ -922,6 +977,26 @@
                       "SSE"
                     ],
                     "type": "string"
+                  },
+                  "rateLimit": {
+                    "additionalProperties": false,
+                    "description": "Opt-in per-user rate limit for this server, counting every HTTP request to it (tools/call, tools/list, initialize, notifications, DELETE). One bucket per JWT subject, per proxy replica. Absent: no limit. Over the limit the request is refused with x-ratelimit headers (on v1.8.1 as HTTP 200 with an isError tool result or a JSON-RPC error -32003, not a 429).",
+                    "properties": {
+                      "burst": {
+                        "description": "Extra requests allowed above requestsPerMinute within a short period. 0 or absent: none.",
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "requestsPerMinute": {
+                        "description": "Requests per minute each user may send to this server.",
+                        "minimum": 1,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "requestsPerMinute"
+                    ],
+                    "type": "object"
                   },
                   "sessionRouting": {
                     "description": "MCP session routing for this server. Default: mcpSessionRouting, or the gateway's own default (Stateful) for an SSE server.",
@@ -4075,6 +4150,152 @@
                   "description": "Render the AI backend, the LLM route and its authorization clause. false = an LLM route already exists on this Gateway (someone else's AgentgatewayBackend): point `guardrails.targetRefs` at it instead.",
                   "type": "boolean"
                 },
+                "extraRoutes": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "custom": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "auth": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "secretRef": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "key": {
+                                    "minLength": 1,
+                                    "type": "string"
+                                  },
+                                  "name": {
+                                    "minLength": 1,
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "name",
+                                  "key"
+                                ],
+                                "type": "object"
+                              }
+                            },
+                            "type": "object"
+                          },
+                          "backendRef": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "kind": {
+                                "enum": [
+                                  "Service",
+                                  "InferencePool"
+                                ],
+                                "type": "string"
+                              },
+                              "name": {
+                                "type": "string"
+                              },
+                              "port": {
+                                "maximum": 65535,
+                                "minimum": 1,
+                                "type": "integer"
+                              }
+                            },
+                            "type": "object"
+                          },
+                          "formats": {
+                            "items": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "path": {
+                                  "type": "string"
+                                },
+                                "type": {
+                                  "enum": [
+                                    "Completions",
+                                    "Messages",
+                                    "Responses",
+                                    "Embeddings",
+                                    "AnthropicTokenCount",
+                                    "Realtime",
+                                    "Rerank"
+                                  ],
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "type"
+                              ],
+                              "type": "object"
+                            },
+                            "minItems": 1,
+                            "type": "array"
+                          },
+                          "host": {
+                            "type": "string"
+                          },
+                          "model": {
+                            "type": "string"
+                          },
+                          "port": {
+                            "maximum": 65535,
+                            "minimum": 1,
+                            "type": "integer"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "name": {
+                        "pattern": "^[a-z0-9]([-a-z0-9]{0,28}[a-z0-9])?$",
+                        "type": "string"
+                      },
+                      "provider": {
+                        "enum": [
+                          "custom"
+                        ],
+                        "type": "string"
+                      },
+                      "routePrefix": {
+                        "minLength": 1,
+                        "pattern": "^/.*",
+                        "type": "string"
+                      },
+                      "subjects": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "groups": {
+                            "items": {
+                              "minLength": 1,
+                              "type": "string"
+                            },
+                            "type": "array"
+                          },
+                          "users": {
+                            "items": {
+                              "minLength": 1,
+                              "type": "string"
+                            },
+                            "type": "array"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "timeout": {
+                        "maxLength": 32,
+                        "pattern": "^([0-9]{1,5}(h|m|s|ms)){1,4}$",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "name",
+                      "routePrefix",
+                      "provider",
+                      "timeout",
+                      "custom"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
                 "gemini": {
                   "additionalProperties": false,
                   "description": "Gemini API key path. The secret is the same one the agents use today (autopilot: geminiApiKey.secretName/secretKey) \u2014 the gateway simply becomes the thing that holds it.",
@@ -4926,10 +5147,43 @@
               }
             },
             "mcpServers": {
-              "description": "In-cluster MCP servers to front. Each entry renders an AgentgatewayBackend + route (required once the kagent controller proxies agent egress) and its per-tool rules. External MCP servers are not proxied and must not be listed.",
+              "description": "In-cluster MCP servers to front. Each entry renders an AgentgatewayBackend + route (required once the kagent controller proxies agent egress) and its per-tool rules. An EXTERNAL MCP server (one outside the cluster) is listed with external.host and is reached over TLS through the gateway.",
               "items": {
                 "additionalProperties": false,
                 "properties": {
+                  "external": {
+                    "additionalProperties": false,
+                    "description": "Marks an EXTERNAL MCP server: one outside the cluster, reached over TLS through this gateway so it gets the same access log, tool rules and resiliency as an in-cluster one. `name` is then an in-cluster alias (a Service this chart renders), `port` and `path` are the UPSTREAM port and MCP path, and the RemoteMCPServer must use http://<name>.<namespace>:<gateway.port><path>. No NetworkPolicy is rendered for it.",
+                    "properties": {
+                      "anonymousDiscovery": {
+                        "description": "Opt in to tokenless tool discovery for this external server, for a PUBLIC catalogue only. The kagent controller discovers tools with no token and dials the RemoteMCPServer URL, so without this the gateway answers it 403 and the RemoteMCPServer is never Accepted. On: a tokenless request is admitted only on this entry's front route (Host <name>.<namespace>), and only for the MCP methods initialize, notifications/initialized and tools/list. tools/call and every other method stay token-only, and the header-matched agent route is unchanged. Every request is still access-logged. Absent or false: off.",
+                        "type": "boolean"
+                      },
+                      "host": {
+                        "description": "DNS name of the external server, without scheme, port or path. TLS to it is always on and its certificate is always verified; the SNI is taken from this host.",
+                        "maxLength": 253,
+                        "minLength": 1,
+                        "pattern": "^[A-Za-z0-9]([-A-Za-z0-9]{0,61}[A-Za-z0-9])?(\\.[A-Za-z0-9]([-A-Za-z0-9]{0,61}[A-Za-z0-9])?)*$",
+                        "type": "string"
+                      },
+                      "tls": {
+                        "additionalProperties": false,
+                        "description": "Trust for the external server's certificate. Omitted: the gateway's system CA bundle.",
+                        "properties": {
+                          "caConfigMap": {
+                            "description": "Name of a ConfigMap, in the release namespace, whose ca.crt key holds the PEM CA bundle that signs the server's certificate. For a private CA; a public server needs none.",
+                            "minLength": 1,
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      }
+                    },
+                    "required": [
+                      "host"
+                    ],
+                    "type": "object"
+                  },
                   "name": {
                     "description": "Service name, which is also the x-kagent-host value (<service>.<namespace>).",
                     "minLength": 1,
@@ -4952,6 +5206,26 @@
                       "SSE"
                     ],
                     "type": "string"
+                  },
+                  "rateLimit": {
+                    "additionalProperties": false,
+                    "description": "Opt-in per-user rate limit for this server, counting every HTTP request to it (tools/call, tools/list, initialize, notifications, DELETE). One bucket per JWT subject, per proxy replica. Absent: no limit. Over the limit the request is refused with x-ratelimit headers (on v1.8.1 as HTTP 200 with an isError tool result or a JSON-RPC error -32003, not a 429).",
+                    "properties": {
+                      "burst": {
+                        "description": "Extra requests allowed above requestsPerMinute within a short period. 0 or absent: none.",
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "requestsPerMinute": {
+                        "description": "Requests per minute each user may send to this server.",
+                        "minimum": 1,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "requestsPerMinute"
+                    ],
+                    "type": "object"
                   },
                   "sessionRouting": {
                     "description": "MCP session routing for this server. Default: mcpSessionRouting, or the gateway's own default (Stateful) for an SSE server.",
@@ -10195,6 +10469,21 @@
                 "enabled": {
                   "type": "boolean"
                 },
+                "gateway": {
+                  "additionalProperties": false,
+                  "description": "Route the catalog through the agent gateway (http://<mcpServer>.<namespace>:<port>/mcp) instead of dialling url directly.",
+                  "properties": {
+                    "enabled": {
+                      "type": "boolean"
+                    },
+                    "port": {
+                      "maximum": 65535,
+                      "minimum": 1,
+                      "type": "integer"
+                    }
+                  },
+                  "type": "object"
+                },
                 "mcpServer": {
                   "type": "string"
                 },
@@ -11942,6 +12231,48 @@
                       "type": "object"
                     },
                     "tenantId": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                }
+              },
+              "type": "object"
+            },
+            "agentClientRequests": {
+              "additionalProperties": false,
+              "description": "Mirrors identity-lifecycle 0.7.2's own values.schema.json agentClientRequests, all seven leaves declared. Declares no required list and carries no fallback values, so nothing materializes into the Installer CR over the chart's own values.yaml. The installer should not SET kog.crdVerified, but the key is declared so it is not pruned.",
+              "properties": {
+                "cleanupAfter": {
+                  "pattern": "^([0-9]+(ns|us|ms|s|m|h))+$",
+                  "type": "string"
+                },
+                "enabled": {
+                  "type": "boolean"
+                },
+                "interval": {
+                  "pattern": "^([0-9]+(ns|us|ms|s|m|h))+$",
+                  "type": "string"
+                },
+                "kog": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "configurationRef": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "name": {
+                          "type": "string"
+                        },
+                        "namespace": {
+                          "type": "string"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "crdVerified": {
+                      "type": "boolean"
+                    },
+                    "realm": {
                       "type": "string"
                     }
                   },
@@ -13997,6 +14328,23 @@
                   "title": "Client",
                   "type": "object"
                 },
+                "clientenablement": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "enabled": {
+                      "description": "Emit the KeycloakClientEnablement RestDefinition.",
+                      "title": "Enabled",
+                      "type": "boolean"
+                    },
+                    "kind": {
+                      "description": "Kubernetes kind for the generated CRD (chart default KeycloakClientEnablement). DECLARED BUT NEVER TO BE SET: identity-lifecycle's chart lookup and its controller both look for keycloakclientenablements.keycloak.ogen.krateo.io (kind KeycloakClientEnablement, serving v1), so overriding kind makes identity-lifecycle refuse to render with agentClientRequests on, by design. It is declared so it is expressible; setting it is not supported.",
+                      "title": "Kind",
+                      "type": "string"
+                    }
+                  },
+                  "title": "Client enablement",
+                  "type": "object"
+                },
                 "clientoptionalclientscope": {
                   "type": "object",
                   "title": "Client optional client scope",
@@ -14984,6 +15332,19 @@
               "additionalProperties": false,
               "description": "identity-lifecycle's own client for access requests: confidential, service account only, secret generated once into a Secret it mounts, and its service account holding EXACTLY `roles` of `roleClientId`. Needs keycloak-config-kog >= 0.8.0 for the role-mapping RestDefinition. Chart defaults it OFF.",
               "properties": {
+                "agentClientRequests": {
+                  "additionalProperties": false,
+                  "description": "identity-lifecycle's agentClientRequests feature (identity-lifecycle >= 0.7.2): enables a client an agent registered itself disabled, through a KeycloakClientEnablement CR that needs a KeycloakClientEnablementConfiguration. Needs keycloak-config-kog >= 0.17.0. Chart value is false.",
+                  "properties": {
+                    "enabled": {
+                      "description": "Render the KeycloakClientEnablementConfiguration. Requires identityLifecycle.enabled. Also requires the KeycloakClientEnablementConfiguration kind to be served, which needs keycloak-config-kog >= 0.17.0; the render fails loudly without it. Chart value is false.",
+                      "title": "Enabled",
+                      "type": "boolean"
+                    }
+                  },
+                  "title": "Agent client requests",
+                  "type": "object"
+                },
                 "clientId": {
                   "description": "identity-lifecycle's accessRequest.keycloak.clientId. Chart default identity-lifecycle.",
                   "title": "Client ID",
@@ -16660,6 +17021,47 @@
               "title": "Default alerts",
               "type": "object"
             },
+            "defaultMetrics": {
+              "description": "Metric resources the default metric alerts refer to by name. An override replaces the chart's whole list. A metric alert in defaultAlerts.alerts names one of these by metricRef; an alert whose Metric is missing is refused as Invalid. Rendered only when defaultAlerts.enabled.",
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "collectedBy": {
+                    "type": "string"
+                  },
+                  "description": {
+                    "type": "string"
+                  },
+                  "metricName": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "name": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "type": {
+                    "enum": [
+                      "gauge",
+                      "sum",
+                      "histogram"
+                    ],
+                    "type": "string"
+                  },
+                  "unit": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name",
+                  "metricName",
+                  "type"
+                ],
+                "type": "object"
+              },
+              "title": "Default metrics",
+              "type": "array"
+            },
             "global": {
               "additionalProperties": false,
               "description": "Context keys the composition-dynamic-controller injects when this chart installs as a component (plumbing InjectGlobalValues), plus the helm-standard imageRegistry override.",
@@ -16712,6 +17114,19 @@
                 "krateoNamespace": {
                   "type": "string"
                 },
+                "otelDedup": {
+                  "additionalProperties": false,
+                  "description": "Deduplication of a retried insert: MergeTree setting non_replicated_deduplication_window on the seven collector-written tables. Added in krateo-observability 0.1.87. window 0 skips it.",
+                  "properties": {
+                    "window": {
+                      "description": "Insert blocks each table remembers: writers x (horizon / minimum flush interval) x 2. Unset here on purpose: the chart's own value governs.",
+                      "maximum": 10000000,
+                      "minimum": 0,
+                      "type": "integer"
+                    }
+                  },
+                  "type": "object"
+                },
                 "storageClassName": {
                   "type": "string"
                 }
@@ -16750,6 +17165,25 @@
                 },
                 "username": {
                   "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            "sandboxVerdict": {
+              "additionalProperties": false,
+              "description": "The sandbox verdict's login Secret (clickhouse-sandbox-endpoint). Added in krateo-observability 0.1.88.",
+              "properties": {
+                "endpointSecret": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "namespace": {
+                      "description": "Namespace of Secret clickhouse-sandbox-endpoint. Empty: the release namespace. Set: the Secret is rendered only there; the namespace must already exist (the chart does not create it).",
+                      "maxLength": 63,
+                      "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?)?$",
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
                 }
               },
               "type": "object"
@@ -17573,6 +18007,73 @@
                       "string",
                       "null"
                     ]
+                  },
+                  "route": {
+                    "additionalProperties": false,
+                    "description": "Per-slot override of the ModelConfig's LLM route, mirrored from model-configs' own schema (94140c6, /properties/models/additionalProperties/properties/route). Declared SHAPE-FIRST so the apiserver stops pruning it; there is deliberately NO `default` anywhere under it (a default here is materialised by crdgen into every Installer CR, where it beats the chart's own values.yaml).",
+                    "properties": {
+                      "auth": {
+                        "additionalProperties": false,
+                        "description": "EXACTLY ONE of: apiKeyPassthrough=true with neither apiKeySecret nor apiKeySecretKey, OR apiKeySecret AND apiKeySecretKey with apiKeyPassthrough unset or false. Enforced at CR admission by the x-kubernetes-validations rule below, NOT by oneOf/not: crdgen degrades a oneOf of divergent shapes to preserve-unknown (the node would stop being closed AND the XOR would vanish, measured plumbing v1.121.0, StructureLoosened), and drops a scalar `not`. helm's own values validation ignores x-kubernetes-validations, so a `helm template` of the installer chart does not enforce this XOR; the Installer CRD does.",
+                        "properties": {
+                          "apiKeyPassthrough": {
+                            "type": "boolean"
+                          },
+                          "apiKeySecret": {
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          "apiKeySecretKey": {
+                            "minLength": 1,
+                            "type": "string"
+                          }
+                        },
+                        "type": "object",
+                        "x-kubernetes-validations": [
+                          {
+                            "message": "route.auth must be exactly one of: apiKeyPassthrough=true with no apiKeySecret/apiKeySecretKey, or apiKeySecret and apiKeySecretKey together",
+                            "rule": "has(self.apiKeyPassthrough) && self.apiKeyPassthrough ? !has(self.apiKeySecret) && !has(self.apiKeySecretKey) : has(self.apiKeySecret) && has(self.apiKeySecretKey)"
+                          }
+                        ]
+                      },
+                      "openAI": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "baseUrl": {
+                            "minLength": 1,
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "baseUrl"
+                        ],
+                        "type": "object"
+                      },
+                      "override": {
+                        "description": "Must be literally true (const true upstream; enum [true] is its structural equivalent, which crdgen keeps).",
+                        "enum": [
+                          true
+                        ],
+                        "type": "boolean"
+                      },
+                      "provider": {
+                        "enum": [
+                          "OpenAI"
+                        ],
+                        "type": "string"
+                      },
+                      "timeout": {
+                        "description": "Seconds.",
+                        "minimum": 1,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "auth",
+                      "openAI",
+                      "override"
+                    ],
+                    "type": "object"
                   }
                 },
                 "type": "object"
@@ -18808,6 +19309,96 @@
               "title": "Global values (injected by the Krateo composition engine)",
               "type": "object"
             },
+            "hostAgent": {
+              "additionalProperties": false,
+              "description": "The node-level agent (the opentelemetry-collector subchart). False only where tenantShipper renders instead. Declared with NO defaults: the chart's values.yaml owns them.",
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                }
+              },
+              "type": "object"
+            },
+            "localService": {
+              "additionalProperties": false,
+              "description": "Node-local OTLP Service (<release>-local): ClusterIP with internalTrafficPolicy: Local, for senders that can only be given a Service name. Declared with NO defaults.",
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                }
+              },
+              "type": "object"
+            },
+            "namespaceOverride": {
+              "description": "Namespace of every namespaced object the chart renders. Empty: the release namespace. Declared with NO defaults.",
+              "pattern": "^([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)?$",
+              "type": "string"
+            },
+            "tenantShipper": {
+              "additionalProperties": false,
+              "description": "The per-child log shipper (three objects named <name>-log-shipper). Declared with NO defaults: the chart's values.yaml owns them. Leaves taken from otel-collector-daemonset 0.1.48 values.schema.json.",
+              "properties": {
+                "childName": {
+                  "pattern": "^([a-z0-9]([-a-z0-9]{0,38}[a-z0-9])?)?$",
+                  "type": "string"
+                },
+                "enabled": {
+                  "type": "boolean"
+                },
+                "endpoint": {
+                  "pattern": "^([a-z0-9]([-a-z0-9.]*[a-z0-9])?:[0-9]{1,5})?$",
+                  "type": "string"
+                },
+                "name": {
+                  "maxLength": 48,
+                  "pattern": "^([a-z0-9]([-a-z0-9]{0,46}[a-z0-9])?)?$",
+                  "type": "string"
+                },
+                "resources": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "limits": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "cpu": {
+                          "type": "string",
+                          "pattern": "^[0-9]+(\\.[0-9]+)?(m|k|Ki|M|Mi|G|Gi|T|Ti)?$"
+                        },
+                        "memory": {
+                          "type": "string",
+                          "pattern": "^[0-9]+(\\.[0-9]+)?(m|k|Ki|M|Mi|G|Gi|T|Ti)?$"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "requests": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "cpu": {
+                          "type": "string",
+                          "pattern": "^[0-9]+(\\.[0-9]+)?(m|k|Ki|M|Mi|G|Gi|T|Ti)?$"
+                        },
+                        "memory": {
+                          "type": "string",
+                          "pattern": "^[0-9]+(\\.[0-9]+)?(m|k|Ki|M|Mi|G|Gi|T|Ti)?$"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  },
+                  "type": "object"
+                },
+                "secretName": {
+                  "pattern": "^([a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?)?$",
+                  "type": "string"
+                },
+                "tenantNamespace": {
+                  "pattern": "^([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)?$",
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
             "opentelemetry-collector": {
               "additionalProperties": false,
               "description": "Values forwarded to the upstream opentelemetry-collector subchart.",
@@ -18860,6 +19451,29 @@
                 "config": {
                   "additionalProperties": false,
                   "properties": {
+                    "krateoGateway": {
+                      "additionalProperties": false,
+                      "description": "Optional metrics forwarding to the host's otel-collector-gateway; this chart's own key, read by templates/_collector-config.tpl. Empty endpoint is off. All four leaves of the chart's values.schema.json (otel-collector-daemonset 0.1.48) are declared.",
+                      "properties": {
+                        "endpoint": {
+                          "description": "host:port of the gateway's OTLP/gRPC port, e.g. krateo-otel-gateway.krateo-system.svc:4317. Empty disables forwarding.",
+                          "type": "string"
+                        },
+                        "forwardOnly": {
+                          "description": "The per-run sandbox collector: no ClickHouse exporter, one metrics pipeline into otlp/gateway, no logs or traces pipeline. Needs endpoint (the render fails without it).",
+                          "type": "boolean"
+                        },
+                        "insecure": {
+                          "description": "Plaintext gRPC.",
+                          "type": "boolean"
+                        },
+                        "runId": {
+                          "description": "krateo.sandbox.run_id to upsert on forwarded metrics. Needs endpoint.",
+                          "type": "string"
+                        }
+                      },
+                      "type": "object"
+                    },
                     "exporters": {
                       "additionalProperties": false,
                       "patternProperties": {
@@ -18920,6 +19534,77 @@
                               "type": "string"
                             },
                             "username": {
+                              "type": "string"
+                            }
+                          },
+                          "type": "object"
+                        },
+                        "loadbalancing": {
+                          "additionalProperties": false,
+                          "description": "The loadbalancing exporter that hands each trace to its tail-sampler replica. Declared with NO defaults: the chart's values.yaml owns them. Every leaf the chart's values.yaml sets is declared (the chart's own schema leaves this node open).",
+                          "properties": {
+                            "protocol": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "otlp": {
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "retry_on_failure": {
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "enabled": {
+                                          "type": "boolean"
+                                        },
+                                        "initial_interval": {
+                                          "type": "string"
+                                        },
+                                        "max_elapsed_time": {
+                                          "type": "string"
+                                        },
+                                        "max_interval": {
+                                          "type": "string"
+                                        }
+                                      },
+                                      "type": "object"
+                                    },
+                                    "timeout": {
+                                      "type": "string"
+                                    },
+                                    "tls": {
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "insecure": {
+                                          "type": "boolean"
+                                        }
+                                      },
+                                      "type": "object"
+                                    }
+                                  },
+                                  "type": "object"
+                                }
+                              },
+                              "type": "object"
+                            },
+                            "resolver": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "dns": {
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "hostname": {
+                                      "type": "string"
+                                    },
+                                    "port": {
+                                      "description": "A STRING, not an integer: the dns resolver's `port` is typed string and an integer fails collector config decoding at startup on every node (\"'port' expected type 'string'\"), per the chart's own values.yaml. Quote it.",
+                                      "type": "string"
+                                    }
+                                  },
+                                  "type": "object"
+                                }
+                              },
+                              "type": "object"
+                            },
+                            "routing_key": {
                               "type": "string"
                             }
                           },
@@ -19249,6 +19934,27 @@
                   },
                   "type": "object"
                 },
+                "livenessProbe": {
+                  "type": "object",
+                  "description": "The liveness probe of the agent container, forwarded to the upstream opentelemetry-collector subchart. OPEN by the chart's own schema (additionalProperties: true, typed timing leaves): httpGet/tcpSocket/exec and any other probe field pass through. Declared with NO defaults: the chart's values.yaml owns them.",
+                  "properties": {
+                    "initialDelaySeconds": {
+                      "type": "integer"
+                    },
+                    "periodSeconds": {
+                      "type": "integer"
+                    },
+                    "timeoutSeconds": {
+                      "type": "integer"
+                    },
+                    "failureThreshold": {
+                      "type": "integer"
+                    },
+                    "terminationGracePeriodSeconds": {
+                      "type": "integer"
+                    }
+                  }
+                },
                 "mode": {
                   "enum": [
                     "deployment",
@@ -19321,6 +20027,27 @@
                 "priorityClassName": {
                   "type": "string",
                   "description": "The pods' PriorityClass; the chart defaults it to priorityClass.name. Empty in child mode."
+                },
+                "readinessProbe": {
+                  "type": "object",
+                  "description": "The readiness probe of the agent container, forwarded to the upstream opentelemetry-collector subchart. OPEN by the chart's own schema (additionalProperties: true, typed timing leaves): httpGet/tcpSocket/exec and any other probe field pass through. Declared with NO defaults: the chart's values.yaml owns them.",
+                  "properties": {
+                    "initialDelaySeconds": {
+                      "type": "integer"
+                    },
+                    "periodSeconds": {
+                      "type": "integer"
+                    },
+                    "timeoutSeconds": {
+                      "type": "integer"
+                    },
+                    "successThreshold": {
+                      "type": "integer"
+                    },
+                    "failureThreshold": {
+                      "type": "integer"
+                    }
+                  }
                 },
                 "resources": {
                   "description": "Resources is the resource requirements for the server container.\nApplied as a whole: operator defaults are used only when all resource fields are empty.",
@@ -20107,6 +20834,11 @@
               "title": "adminGroupWriteAccess",
               "type": "boolean"
             },
+            "adminWriteBlueprintRecords": {
+              "description": "With adminGroupWriteAccess, ALSO render the Role and RoleBinding that let `admins` create and patch the blueprint onboarding records (ConfigMaps in `onboarding.recordsNamespace`, written by /blueprints/onboard). That namespace belongs to acmp's blueprint-rollout chart, which creates it: a Role in a namespace that does not exist yet fails the install, so this is OFF until that chart is installed (the installer turns it on with it). Ignored while adminGroupWriteAccess is false. The rules are generated like the others (scripts/derive-admin-writes.py). No schema default: the default lives in values.yaml.",
+              "title": "adminWriteBlueprintRecords",
+              "type": "boolean"
+            },
             "agents": {
               "additionalProperties": false,
               "default": {
@@ -20174,6 +20906,20 @@
                 }
               },
               "title": "observability",
+              "type": "object"
+            },
+            "onboarding": {
+              "additionalProperties": false,
+              "description": "Where the blueprint onboarding records live: the ConfigMaps `blueprint-record-<name>` (one per onboarded blueprint) in this namespace, written by the onboarding wizard and guarded by acmp. /blueprints reads the names there, as the caller, to tell an onboarded blueprint from one installed outside the wizard (\"Not onboarded\"); a caller who may not read it simply sees no stage. No schema default: the default lives in values.yaml.",
+              "properties": {
+                "recordsNamespace": {
+                  "description": "The namespace of the blueprint-record-<name> ConfigMaps.",
+                  "minLength": 1,
+                  "title": "recordsNamespace",
+                  "type": "string"
+                }
+              },
+              "title": "onboarding",
               "type": "object"
             },
             "readerGroups": {
@@ -23119,7 +23865,7 @@
             "type": "boolean"
           },
           "graphToggle": {
-            "description": "Dotted path in this component's chart values to the boolean that turns on the repo-mcp-server domain-graph/OKF layer for it (server: graph.enabled; consumers: mcpServers.repoSearch.graph.enabled / repoSearch.graph.enabled). features.repoGraph forcePaths `true` here, in lockstep across every component that declares it. Off => never written.",
+            "description": "Dotted path in this component's chart values to the boolean that turns on the repo-mcp-server domain-graph/OKF layer for it (server: graph.enabled; consumers: mcpServers.repoSearch.graph.enabled / repoSearch.graph.enabled). features.repoGraph forcePaths `true` here, in lockstep across every component that declares it. Off => an explicit null (a merge patch preserves an omitted key, so \"never written\" would strand the value).",
             "type": "string"
           },
           "internalPorts": {

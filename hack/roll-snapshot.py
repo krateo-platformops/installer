@@ -148,6 +148,41 @@ CONVERGING_BUDGET_S = 900
 CONVERGED = ("True/Available", "True/AvailablePartialCoverage",
              "True/ReconcileGracefullyPaused", "True/ReconcilePaused")
 
+# DELIBERATE Ready verdicts: a non-True Status/Reason pair that means "nothing is meant to move",
+# so a long age is not a stall. Hard-coded from conditions.DeliberateReadyReasons() at plumbing
+# v1.132.0 (this tool must stay dependency-free; generating it from the API is a follow-up).
+#
+# A PAUSED composition reads EITHER status and the two mean different things (core-provider#836,
+# `pausedReady` in observedgeneration.go):
+#   True/ReconcilePaused      paused, NO spec change pending (the last verdict still describes it)
+#   Unknown/ReconcilePaused   paused WITH a spec change pending; observedGeneration is stamped in
+#                             the same write. The old verdict no longer describes the spec and the
+#                             pause is the intended reason nothing moves.
+# The same holds for ReconcileGracefullyPaused. Matching only the True forms reported every paused
+# composition with a pending edit as STUCK CONVERGING after the budget.
+#
+# plumbing's table lists NON-True statuses only ("Status True is not in this table: it is Current
+# already"), so the True/... forms are NOT listed here: stuck_converging() skips any Ready whose
+# STATUS is True, which also covers True/UpdateWithheldByPolicy.
+#
+# NotObserved is deliberately NOT here. It is converging, not deliberate, and a persistent one is
+# the "handler never sets Ready" bug this detector exists to catch.
+DELIBERATE_READY = ("Unknown/ReconcileGracefullyPaused", "Unknown/ReconcilePaused",
+                    "False/TerminalByDesign", "Unknown/ZeroEvidence")
+# ZeroEvidence is deliberate, but it is OWNED by never_evaluated_by_coverage() and the never list
+# in stuck_converging(), which still has to see it to report it. Skipping it here would silence
+# that list, so it is excluded from the early skip and flows through the existing routing.
+_DELIBERATE_OWNED_ELSEWHERE = ("Unknown/ZeroEvidence",)
+
+
+def _ready_is_settled(ready):
+    """True when a composition's Ready verdict means 'do not wait on this, do not report it'."""
+    if ready is None or ready in CONVERGED:
+        return True
+    if str(ready).split("/", 1)[0] == "True":
+        return True
+    return ready in DELIBERATE_READY and ready not in _DELIBERATE_OWNED_ELSEWHERE
+
 # The reasons that mean a COMPOSITION has FAILED, as opposed to not having converged yet.
 #
 # hack/ready-reasons.yaml IS THE SOURCE OF TRUTH for this classification, and
@@ -175,6 +210,11 @@ CONVERGED = ("True/Available", "True/AvailablePartialCoverage",
 # a time-bounded wait on it never succeeds. Both ship in core-provider 2.13.120, NOT CUT YET,
 # so these two branches are UNEXERCISED and a clean run proves nothing about them.
 FAILED_REASONS = ("Unavailable", "CreateOutcomeUnknown", "HooksMayNotHaveRun",
+                  # core-provider#318 reason, RECLASSIFIED 2026-12-06 from converging
+                  # (krateo-platformops/core-provider#851): the cdc's SA was refused a child read,
+                  # a defect in the generated RBAC. Propagation lag is GrantNotSettled, so no later
+                  # pass clears it. Ready=Unknown, so the classifier is status-blind on purpose.
+                  "ChildrenForbidden",
                   "CreateWithheldByPolicy", "RecoveryWithheldByPolicy",
                   # core-provider#636, mirrored 2026-11-24. The 3rd consecutive failed attempt of a
                   # FIRST install; kept while a retry is in flight. core-provider asked for this
@@ -276,7 +316,10 @@ CD_FAILED_REASONS = ("Unavailable", "RemoteChartUnreachable", "SchemaDefaultCont
 CD_EXPECTED_WHILE_DELETING = ("TeardownAwaitingDecision",)
 
 # compositionDefinition.converging, mirrored for the same dependency-free reason.
-CD_CONVERGING_REASONS = ("Creating", "Deleting")
+# NotObserved is here because upstream reclassified it from unevaluated to converging for a
+# CompositionDefinition (a CD that has not been observed yet is settling, not failed); the
+# composition namespace is a DIFFERENT table and keeps it out of COMP_*.
+CD_CONVERGING_REASONS = ("Creating", "Deleting", "NotObserved")
 
 # THE COMPOSITION Ready CLASSIFICATION, all four buckets, mirrored from hack/ready-reasons.yaml
 # which is the source of truth. Duplicated as literals because this tool must stay dependency-free
@@ -293,7 +336,7 @@ CD_CONVERGING_REASONS = ("Creating", "Deleting")
 COMP_CONVERGED_REASONS = ("Available", "AvailablePartialCoverage", "ReconcileGracefullyPaused",
                           "ReconcilePaused", "UpdateWithheldByPolicy")
 COMP_CONVERGING_REASONS = ("Creating", "HelmOperationInProgress", "PendingHelmOperation",
-                           "ChildrenForbidden", "InventoryNotRecorded", "Deleting",
+                           "InventoryNotRecorded", "Deleting",
                            # Present in core-provider 2.13.161 (docs/ready-reasons.md line 43),
                            # parent verdict `converging`. Mirrors ready-reasons.yaml.
                            "Degraded")
@@ -492,6 +535,22 @@ def never_evaluated_by_coverage(c):
     return evaluated == 0 and unread == 0
 
 
+def cd_stuck_converging(row, budget_s=CONVERGING_BUDGET_S, now=None):
+    """The DEFINITION-scope counterpart to stuck_converging(): for ONE compositionDefinition row
+    whose Ready reason is in CD_CONVERGING_REASONS, return "<Ready> for <age>s" once it has been
+    in that state longer than budget_s, else None. stuck_converging() reads COMPOSITIONS and cannot
+    see definitions; this is the detector for a definition at a converging reason.
+
+    No readyAt means None (NEITHER late nor on time): a gap in the capture must not become a
+    finding about the cluster. Same rule as stuck_converging(). The caller has already checked the
+    reason is converging; this does not re-classify.
+    """
+    age = _age_seconds(row.get("readyAt"), now)
+    if age is not None and age > budget_s:
+        return "%s for %.0fs" % (row.get("Ready"), age)
+    return None
+
+
 def stuck_converging(snap, budget_s=CONVERGING_BUDGET_S, now=None, prior=None):
     """Not-converged compositions, split into (stalled, never_evaluated).
 
@@ -523,7 +582,7 @@ def stuck_converging(snap, budget_s=CONVERGING_BUDGET_S, now=None, prior=None):
     stalled, never = [], []
     for key, c in sorted((snap.get("compositions") or {}).items()):
         ready = c.get("Ready")
-        if ready in CONVERGED or ready is None:
+        if _ready_is_settled(ready):
             continue
         at = c.get("readyAt")
         t = _parse(at)
@@ -1759,11 +1818,9 @@ def diff(pre, post, expect_delta=None, matching=None):
                 continue
             cd_failed[k] = v.get("Ready")
         elif reason in CD_CONVERGING_REASONS:
-            age = _age_seconds(v.get("readyAt"))
-            # No readyAt means NEITHER list: a gap in the capture must not become a finding
-            # about the cluster. Same rule as stuck_converging().
-            if age is not None and age > CONVERGING_BUDGET_S:
-                cd_conv_late[k] = "%s for %.0fs" % (v.get("Ready"), age)
+            late = cd_stuck_converging(v)
+            if late is not None:
+                cd_conv_late[k] = late
         else:
             cd_other[k] = v.get("Ready")
     # COUNTED APART AND QUIET, and WRITTEN ALWAYS -- including empty, which is the denominator rule
@@ -2476,6 +2533,27 @@ def _self_test():
          post(comp_ready="True/AvailablePartialCoverage"), None, None, 0),
         ("FALSIFIER: ReconcilePaused is CONVERGED too -- healthy-but-paused is not failed",
          post(comp_ready="True/ReconcilePaused"), None, None, 0),
+        # --- paused-with-a-pending-edit (core-provider#836). Unknown/<paused> is deliberate.
+        ("MUST NOT FIRE: Unknown/ReconcilePaused past the budget -- paused WITH a spec change pending",
+         post(comp_ready="Unknown/ReconcilePaused", comp_readyat=_ago(7200)), None, None, 0),
+        ("MUST NOT FIRE: Unknown/ReconcileGracefullyPaused past the budget",
+         post(comp_ready="Unknown/ReconcileGracefullyPaused", comp_readyat=_ago(7200)), None, None, 0),
+        # want=1: TerminalByDesign has no shipped writer, so the SEPARATE unclassified-reason
+        # bucket (COMP_*_REASONS, gated against hack/ready-reasons.yaml) still names it. That is
+        # outside this change; the sixth field asserts STUCK CONVERGING specifically is silent.
+        ("MUST NOT FIRE: False/TerminalByDesign past the budget -- STUCK CONVERGING stays silent",
+         post(comp_ready="False/TerminalByDesign", comp_readyat=_ago(7200)), None, None, 1,
+         "!STUCK CONVERGING"),
+        ("MUST NOT FIRE: Unknown/ZeroEvidence past the budget (owned by never_evaluated, not a problem)",
+         post(comp_ready="Unknown/ZeroEvidence", comp_readyat=_ago(7200),
+              comp_createdat=_ago(7206),
+              cov={"managedChildrenCount": 1, "healthEvaluatedChildren": 0, "unreadableChildrenCount": 0}), None, None, 0),
+        ("MUST STILL FIRE: False/Unavailable past the budget",
+         post(comp_ready="False/Unavailable", comp_readyat=_ago(7200)), None, None, 1),
+        ("MUST STILL FIRE: Unknown/NotObserved past the budget -- a persistent one is a real bug",
+         post(comp_ready="Unknown/NotObserved", comp_readyat=_ago(7200)), None, None, 1),
+        ("MUST STILL FIRE: an unrecognised reason, False/SomeBrandNewThing, past the budget",
+         post(comp_ready="False/SomeBrandNewThing", comp_readyat=_ago(7200)), None, None, 1),
         ("a composition converging for 2h IS a problem -- the demo OOM case",
          post(comp_ready="False/Creating", comp_readyat=_ago(7200)), None, None, 1),
         # THE FIXTURE CARRIED FULL COVERAGE while describing a never-evaluated composition, so
@@ -2645,8 +2723,10 @@ def _self_test():
     # in CD_FAILED_REASONS produces "COMPOSITIONDEFINITIONS FAILED"; an unknown one produces the
     # unclassified bucket instead. The last case is the falsifier -- an invented reason MUST NOT be
     # classified as failed, or the check would pass for any string at all.
-    def _cd_snap(reason, deleting=None):
-        row = {"Ready": "False/%s" % reason, "readyAt": "2026-11-22T10:00:00Z"}
+    def _cd_snap(reason, deleting=None, ready_at="2026-11-22T10:00:00Z"):
+        row = {"Ready": "False/%s" % reason, "readyAt": ready_at}
+        if ready_at is None:
+            del row["readyAt"]  # ABSENT, as a capture without the field would be
         # ABSENT, not None, when the definition is not being deleted: that is what a real capture
         # of a live definition carries, so the fixture must not hand the classifier a key the
         # cluster would not.
@@ -2661,12 +2741,16 @@ def _self_test():
     # requires the row to NAME the definition in definitions.failedExpectedWhileDeleting AND the
     # problem list to be empty, and `failed` is tested FIRST so a definition reported both ways
     # can never read as excluded.
-    def _cd_problem_kind(reason, deleting=None):
-        d = _diff(_cd_snap(reason, deleting), _cd_snap(reason, deleting))
+    def _cd_problem_kind(reason, deleting=None, ready_at="2026-11-22T10:00:00Z"):
+        d = _diff(_cd_snap(reason, deleting, ready_at), _cd_snap(reason, deleting, ready_at))
         probs = " ".join(d.get("problems", []))
         excl = (d.get("definitions") or {}).get("failedExpectedWhileDeleting") or {}
         if "COMPOSITIONDEFINITIONS FAILED" in probs:
             return "failed"
+        if "COMPOSITIONDEFINITIONS CONVERGING PAST" in probs:
+            return "converging-late"
+        if not probs and "krateo-system/x" not in excl:
+            return "quiet"
         if "krateo-system/x" in excl and not probs:
             return "teardown-excluded"
         if "COMPOSITIONDEFINITIONS" in probs and "classif" in probs.lower():
@@ -2694,11 +2778,28 @@ def _self_test():
          "          while deleting stays FAILED, so the exclusion is keyed on the reason too and\n"
          "          not on deletion alone",
          ("Unavailable", "2026-12-02T09:00:00Z"), "failed"),
+        # core-provider#849. NotObserved is converging for a DEFINITION (CD_CONVERGING_REASONS), so
+        # it is bounded by CONVERGING_BUDGET_S via cd_stuck_converging(), not reported at once.
+        ("core-provider#849: a definition at NotObserved PAST the budget is reported as\n"
+         "          CONVERGING PAST (it was UNCLASSIFIED before NotObserved joined\n"
+         "          CD_CONVERGING_REASONS)",
+         ("NotObserved", None, "2026-11-22T10:00:00Z"), "converging-late"),
+        ("THE OTHER DIRECTION: a definition at NotObserved INSIDE the budget is QUIET",
+         ("NotObserved", None, "NOW"), "quiet"),
+        ("FALSIFIER: a definition at NotObserved with NO readyAt is in neither list (a gap in\n"
+         "          the capture is not a finding)",
+         ("NotObserved", None, None), "quiet"),
+        ("CONTROL: Creating past the budget is still CONVERGING PAST",
+         ("Creating", None, "2026-11-22T10:00:00Z"), "converging-late"),
     ]
     bad_cdr = 0
     for label, reason, want in cdr_unit:
-        reason, deleting = reason if isinstance(reason, tuple) else (reason, None)
-        got = _cd_problem_kind(reason, deleting)
+        reason, deleting, *_ra = reason if isinstance(reason, tuple) else (reason, None)
+        _ra = _ra[0] if _ra else "2026-11-22T10:00:00Z"
+        if _ra == "NOW":
+            import datetime as _dtn
+            _ra = _dtn.datetime.now(_dtn.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        got = _cd_problem_kind(reason, deleting, _ra)
         ok = got == want
         bad_cdr += 0 if ok else 1
         print("  %-4s cd-reason: %s" % ("ok" if ok else "FAIL", label))
@@ -3292,6 +3393,9 @@ def _self_test():
          lambda: _co("False/ReasonThatWillNeverBeShipped") == (True, False)),
         ("InstallFailing is now FAILED, not unclassified (core-provider#636, classified 11-24)",
          lambda: _co("False/InstallFailing") == (False, True)),
+        ("Unknown/ChildrenForbidden is FAILED, not converging (krateo-platformops/core-provider#851, "
+         "decided 2026-12-06): a defect in the generated RBAC that no later pass clears",
+         lambda: _co("Unknown/ChildrenForbidden") == (False, True)),
         ("CreateOutcomeUnresolved is FAILED, not unclassified (core-provider 2.13.148)",
          lambda: _co("False/CreateOutcomeUnresolved") == (False, True)),
         ("DeletionWaitsOnCreateOutcome is FAILED, not unclassified (core-provider 2.13.148)",
@@ -3474,6 +3578,48 @@ def _self_test():
         bad_frt += 0 if ok else 1
         print("  %-4s first-ready-time: %s" % ("ok" if ok else "FAIL", label))
 
+    # TWO KEYING CONVENTIONS FOR READY REASONS, AND ONLY ONE IS STATUS-AWARE.
+    #   STATUS-BLIND (the reason only; `ready.split("/", 1)[-1]`): FAILED_REASONS and the three
+    #     COMP_*_REASONS tuples.
+    #   STATUS-AWARE (full "Status/Reason" pairs): CONVERGED and DELIBERATE_READY.
+    # That asymmetry let a real false-positive in: stuck_converging() is status-aware and its set
+    # lacked the Unknown paused pairs, while the classifier is status-blind and so could not lack
+    # them (fixed in #1415). Nothing stopped the same divergence recurring the next time a reason
+    # was added to one side only. This check is that guard: every pair the status-aware sets treat
+    # as "do not report" must have its reason in exactly one non-failed COMP_* tuple and NOT in
+    # FAILED_REASONS, or be named in _XKEY_EXEMPT with the reason it is exempt. A one-sided
+    # addition fails loudly, naming the pair. The exemption list is deliberately explicit; do not
+    # loosen the assertion, add a named exemption with a comment.
+    _XKEY_EXEMPT = {
+        # In DELIBERATE_READY but in no COMP_* tuple: no shipped writer yet, and the COMP_* tuples
+        # are cross-checked against hack/ready-reasons.yaml, so adding it needs a vendored row.
+        "False/TerminalByDesign": "no shipped writer; COMP_* mirrors ready-reasons.yaml",
+    }
+    _xkey_tuples = (("COMP_CONVERGED_REASONS", COMP_CONVERGED_REASONS),
+                    ("COMP_CONVERGING_REASONS", COMP_CONVERGING_REASONS),
+                    ("COMP_UNEVALUATED_REASONS", COMP_UNEVALUATED_REASONS))
+
+    def _xkey_pair_ok(pair):
+        reason = pair.split("/", 1)[-1]
+        if pair in _XKEY_EXEMPT:
+            # An exemption must still be true: stale if the reason has since been classified.
+            return (reason not in FAILED_REASONS
+                    and not any(reason in t for _, t in _xkey_tuples))
+        homes = [n for n, t in _xkey_tuples if reason in t]
+        return len(homes) == 1 and reason not in FAILED_REASONS
+
+    xkey_unit = [("status-aware pair %s is classified consistently by the status-blind tuples" % p,
+                  (lambda p=p: _xkey_pair_ok(p)))
+                 for p in tuple(CONVERGED) + tuple(DELIBERATE_READY)]
+    bad_xkey = 0
+    for label, fn in xkey_unit:
+        try:
+            ok = bool(fn())
+        except Exception as e:
+            ok, label = False, "%s  [raised %s]" % (label, e)
+        bad_xkey += 0 if ok else 1
+        print("  %-4s xkey: %s" % ("ok" if ok else "FAIL", label))
+
     # THE PRINTED COUNT AND THE EXIT CODE ARE BUILT FROM THE SAME TUPLE, 2026-11-25, because they
     # had drifted twice. `bad_cf` and `bad_cv` were once both missing from the return: a failing
     # carry-forward or composition-version unit printed FAIL and still exited 0, so CI passed it.
@@ -3482,9 +3628,9 @@ def _self_test():
     # accumulators in one place is what stops a fourth: a tally that disagrees with its own exit
     # code is a gate that reports success while failing, which is worse than no gate.
     _ACCUMULATORS = (bad, bad_unit, bad_ne, bad_cf, bad_cv, bad_cdr, bad_mv, bad_dk, bad_co,
-                     bad_prov, bad_rbac, bad_ver, bad_crd, bad_frt)
+                     bad_prov, bad_rbac, bad_ver, bad_crd, bad_frt, bad_xkey)
     print("self-test: %d case(s), %d failure(s)"
-          % (len(cases) + len(cov_unit) + len(ne_unit) + len(cf_unit) + len(cv_unit) + len(cdr_unit) + len(mv_unit) + len(dk_unit) + len(co_unit) + len(prov_unit) + len(rbac_unit) + len(ver_unit) + len(crd_unit) + len(frt_unit),
+          % (len(cases) + len(cov_unit) + len(ne_unit) + len(cf_unit) + len(cv_unit) + len(cdr_unit) + len(mv_unit) + len(dk_unit) + len(co_unit) + len(prov_unit) + len(rbac_unit) + len(ver_unit) + len(crd_unit) + len(frt_unit) + len(xkey_unit),
              sum(_ACCUMULATORS)))
     return 1 if any(_ACCUMULATORS) else 0
 
