@@ -38,3 +38,27 @@ jobs:
         run: python3 .github/scripts/check-gateway-mode-invariants.py --self-test
       - name: Refuse gateway-mode invariants that disagree
         run: python3 .github/scripts/check-gateway-mode-invariants.py
+      # CHART_DEFAULTS vendors two other charts' values; this pulls each pinned chart and asserts the
+      # recorded default still holds, so a chart that moves fails here with the path, the recorded
+      # value and the chart's actual value. Same login and positive control as
+      # check-componentvalues-coverage: the charts are in a private org, and a failed pull is a
+      # REFUSAL (exit 2), never a skip.
+      - name: Install helm
+        uses: azure/setup-helm@b9e51907a09c216f16ebe8536097933489208112 # v4
+        with:
+          version: v3.19.0
+      - name: Log in to ghcr.io
+        run: |
+          if [ -z "${{ secrets.PACKAGES_TOKEN }}" ]; then
+            echo "::error::PACKAGES_TOKEN is not set or not visible to this repository. The guard on"
+            echo "::error::CHART_DEFAULTS pulls private charts; without it the defaults go unverified."
+            exit 1
+          fi
+          echo "${{ secrets.PACKAGES_TOKEN }}" | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
+      - name: A chart in the private org is actually readable
+        run: |
+          set -e
+          helm show chart oci://ghcr.io/krateo-agentiko/charts/kagent --version 0.1.24 >/dev/null
+          echo "positive control OK: a krateo-agentiko chart is readable"
+      - name: Recorded chart defaults still match the pinned charts
+        run: python3 .github/scripts/check-gateway-mode-invariants.py --chart-defaults

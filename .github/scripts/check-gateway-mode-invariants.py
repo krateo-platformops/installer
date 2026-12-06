@@ -50,6 +50,18 @@ the MERGED result is judged. A leaf that no layer sets resolves to the owning ch
 recorded in CHART_DEFAULTS below with where it was read; those live outside this repo, so a chart
 that changes one must change it here.
 
+GUARDING THE DEFAULTS. CHART_DEFAULTS is a vendored copy of two other charts' values, and a stale
+default is worse than none: the gate would compare against a number nobody uses and report agreement
+or disagreement that means nothing. So `--chart-defaults` pulls each pinned chart (`helm pull
+--untar`, the way check-componentvalues-coverage.py does) and asserts its own values.yaml still carries
+the recorded value at the recorded path; a mismatch fails with the path, the recorded value and the
+chart's actual value. A recorded key the pinned chart does NOT carry is unverifiable: that is printed
+as a warning, and is a failure only when some file turns gateway mode on (then the chart ignores a
+setting the gate relies on). Today that is true of core-provider-agent 0.62.4, which predates
+schemaCatalog.gateway; the guard fails the day a pin bump brings the key in with another value.
+It needs registry access (a private org), so it is its own invocation: the invariants check itself
+stays offline.
+
 LIVENESS. None of these keys is set in chart/values.yaml, so on the real tree this gate asserts
 nothing and says so ("N with gateway mode on"). Its real work is proven by --self-test, which runs
 fixtures through run() end to end: each arm violated alone must FAIL naming that arm, the all-satisfied
@@ -61,13 +73,18 @@ source carrying componentValues, or an unresolvable release namespace is exit 2,
 
     python3 .github/scripts/check-gateway-mode-invariants.py              check this repo
     python3 .github/scripts/check-gateway-mode-invariants.py --root DIR   check another tree
+    python3 .github/scripts/check-gateway-mode-invariants.py --chart-defaults   guard CHART_DEFAULTS
+                                                                  against the pinned charts (needs helm
+                                                                  and read access to the registries)
     python3 .github/scripts/check-gateway-mode-invariants.py --self-test  fixtures; it must detect
 """
 import copy
 import glob
 import io
 import os
+import pathlib
 import shutil
+import subprocess
 import sys
 import tempfile
 from contextlib import redirect_stdout, redirect_stderr
@@ -85,14 +102,19 @@ SOURCES = [
 CPA = "core-provider-agent"
 AGP = "agentgateway-policies"
 
-# Chart defaults for a leaf no layer sets. Read from the charts, not from this repo:
-#   cpa helm/core-provider-agent/values.yaml  schemaCatalog.mcpServer, schemaCatalog.gateway.port
+# Chart defaults for a leaf no layer sets. Read from the charts, not from this repo, and GUARDED by
+# `--chart-defaults`, which re-reads each pinned chart's values.yaml at `path`:
+#   cpa helm/core-provider-agent/values.yaml   schemaCatalog.mcpServer, schemaCatalog.gateway.port
 #   agp helm/agentgateway-policies/values.yaml gateway.port
-CHART_DEFAULTS = {
-    "cpa.mcpServer": "flux-schema-mcp-server",
-    "cpa.port": 8080,
-    "agp.port": 8080,
-}
+CHART_DEFAULTS = [
+    ("cpa.mcpServer", CPA, ("schemaCatalog", "mcpServer"), "flux-schema-mcp-server"),
+    ("cpa.port", CPA, ("schemaCatalog", "gateway", "port"), 8080),
+    ("agp.port", AGP, ("gateway", "port"), 8080),
+]
+
+
+def default_of(key, table=None):
+    return next(v for k, _, _, v in (CHART_DEFAULTS if table is None else table) if k == key)
 
 
 class Refusal(Exception):
@@ -203,13 +225,13 @@ def resolve(merged, pins):
 
     return {
         "external": ext,
-        "cpa_name": pick(sc.get("mcpServer"), CHART_DEFAULTS["cpa.mcpServer"]),
+        "cpa_name": pick(sc.get("mcpServer"), default_of("cpa.mcpServer")),
         "cpa_ns": str(cpa_ns_key) if cpa_ns_key else cpa_rel,
         "cpa_ns_src": "componentValues namespace" if cpa_ns_key else f"release namespace, {cpa_how}",
         "agp_ns": str(agp_ns_key) if agp_ns_key else agp_rel,
         "agp_ns_src": "kagent.agentNamespace" if agp_ns_key else f"release namespace, {agp_how}",
-        "cpa_port": pick((sc.get("gateway") or {}).get("port"), CHART_DEFAULTS["cpa.port"]),
-        "agp_port": pick((agp.get("gateway") or {}).get("port"), CHART_DEFAULTS["agp.port"]),
+        "cpa_port": pick((sc.get("gateway") or {}).get("port"), default_of("cpa.port")),
+        "agp_port": pick((agp.get("gateway") or {}).get("port"), default_of("agp.port")),
     }
 
 
@@ -271,6 +293,94 @@ def run(root, arms=None):
     print(f"\nREFUSED: {len(findings)} violation(s) (#1431). Every one is a SILENT misdelivery: the "
           f"route exists and resolves, and serves the wrong thing.")
     return 1
+
+
+def helm_pull_values(pin):
+    """The pinned chart's published values.yaml, from the repo THE PIN NAMES (its `repo` key is the
+    registry authority). Any failure to pull is a Refusal: an unreadable chart verifies nothing."""
+    repo, chart, ver = pin.get("repo"), pin.get("chart") or pin["name"], str(pin.get("version") or "")
+    if not repo or not ver:
+        raise Refusal(f"pin {pin.get('name')!r} has no repo/version to pull")
+    with tempfile.TemporaryDirectory() as td:
+        try:
+            r = subprocess.run(["helm", "pull", f"{repo}/{chart}", "--version", ver, "--untar",
+                                "--untardir", td], capture_output=True, text=True, timeout=180)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            raise Refusal(f"helm pull {chart} {ver}: {e}")
+        if r.returncode != 0:
+            tail = ((r.stderr or r.stdout).strip().splitlines() or ["no output"])[-1]
+            raise Refusal(f"cannot pull {chart} {ver} from {repo}: {tail}")
+        dirs = [d for d in pathlib.Path(td).iterdir() if d.is_dir()]
+        if len(dirs) != 1 or not (dirs[0] / "values.yaml").is_file():
+            raise Refusal(f"helm pull {chart} {ver} did not yield one chart with a values.yaml")
+        try:
+            return yaml.safe_load((dirs[0] / "values.yaml").read_text(encoding="utf-8")) or {}
+        except yaml.YAMLError as e:
+            raise Refusal(f"{chart} {ver} values.yaml unparseable: {e}")
+
+
+def gateway_on_count(root):
+    base_docs = load_docs(os.path.join(root, BASE_VALUES))
+    base = base_docs[0] if base_docs else {}
+    n = 0
+    for pat in SOURCES:
+        for f in sorted(glob.glob(os.path.join(root, pat), recursive=True)):
+            for doc in load_docs(f):
+                if isinstance(doc.get("componentValues"), dict) and gateway_on(deep_merge(base, doc)):
+                    n += 1
+    return n
+
+
+def guard_defaults(root, fetch=helm_pull_values, table=None):
+    """Assert each recorded chart default still holds in the pinned chart. -> exit code."""
+    table = CHART_DEFAULTS if table is None else table
+    pins = load_pins(root)
+    bad, absent = [], []
+    for key, comp, path, recorded in table:
+        if comp not in pins:
+            raise Refusal(f"CHART_DEFAULTS names {comp!r}, which is not pinned in {PINS}")
+        pin = pins[comp]
+        actual = get(fetch(pin), *path)
+        where = f"{comp} {pin.get('version')} values.yaml {'.'.join(path)}"
+        if actual is None:
+            absent.append(where)
+        elif str(actual) != str(recorded):
+            bad.append((key, where, recorded, actual))
+    print(f"{len(table)} recorded chart default(s) checked against the pinned charts: "
+          f"{len(table) - len(bad) - len(absent)} match, {len(bad)} drifted, {len(absent)} not carried")
+    for key, where, recorded, actual in bad:
+        print(f"::error::CHART_DEFAULTS[{key}] is stale: {where} is {actual!r}, the gate recorded "
+              f"{recorded!r}. The gate would compare an unset leaf against a number the chart no "
+              f"longer uses. Update CHART_DEFAULTS, and re-read what the change does to arms 1-3.")
+    for where in absent:
+        print(f"::warning::{where} is not in the pinned chart: the recorded default cannot be verified.")
+    on = gateway_on_count(root) if absent else 0
+    if absent and on:
+        print(f"::error::{on} file(s) turn gateway mode on, but the pinned chart does not carry "
+              f"{len(absent)} key(s) the gate relies on (above): the chart ignores that setting.")
+    if bad or (absent and on):
+        return 1
+    print("ok: every recorded default that the pinned charts carry still matches")
+    return 0
+
+
+def guard_captured(root, fetch, table=None):
+    buf = io.StringIO()
+    with redirect_stdout(buf), redirect_stderr(buf):
+        try:
+            rc = guard_defaults(root, fetch, table)
+        except Refusal as e:
+            print(f"::error::check-gateway-mode-invariants: {e}")
+            rc = 2
+    return rc, buf.getvalue()
+
+
+def main_guard(root):
+    try:
+        return guard_defaults(root)
+    except Refusal as e:
+        print(f"::error::check-gateway-mode-invariants: REFUSED (fail closed): {e}", file=sys.stderr)
+        return 2
 
 
 def run_captured(root, arms=None):
@@ -427,6 +537,54 @@ def self_test():
               f"the other arms still fail theirs {others}",
               rc_full == 1 and rc_own == 0 and all(r == 1 for r in others))
 
+    # THE GUARD ON CHART_DEFAULTS. A fake `fetch` stands in for helm pull: it returns what a chart
+    # carrying exactly the recorded defaults would have.
+    def chart_with(table):
+        def fetch(pin):
+            out = {}
+            for _, comp, path, val in table:
+                if comp == pin["name"]:
+                    node = out
+                    for k in path[:-1]:
+                        node = node.setdefault(k, {})
+                    node[path[-1]] = val
+            return out
+        return fetch
+
+    d0 = tree(cv(enabled=False))
+    rc, out = guard_captured(d0, chart_with(CHART_DEFAULTS))
+    check(f"G1 charts carry exactly the recorded defaults -> exit {rc} (want 0)",
+          rc == 0 and "3 match, 0 drifted, 0 not carried" in out)
+    corrupt = [(k, c, p, (9999 if isinstance(v, int) else "corrupted")) if k == "agp.port" else (k, c, p, v)
+               for k, c, p, v in CHART_DEFAULTS]
+    rc, out = guard_captured(d0, chart_with(CHART_DEFAULTS), corrupt)
+    msg = next((ln for ln in out.splitlines() if "is stale" in ln), out.strip())
+    check(f"G2 a CORRUPTED recorded default (agp.port=9999) is refused -> exit {rc} (want 1), "
+          f"message names path, recorded and actual",
+          rc == 1 and "agentgateway-policies" in msg and "gateway.port" in msg and "9999" in msg
+          and "8080" in msg)
+    print(f"      failure message: {msg}")
+    moved = [(k, c, p, 8081 if k == "cpa.port" else v) for k, c, p, v in CHART_DEFAULTS]
+    rc, out = guard_captured(d0, chart_with(moved))
+    check(f"G3 the CHART moves (cpa gateway.port 8080 -> 8081) -> exit {rc} (want 1)",
+          rc == 1 and "CHART_DEFAULTS[cpa.port] is stale" in out)
+    cpa_less = [r for r in CHART_DEFAULTS if r[1] != CPA]
+    rc, out = guard_captured(d0, chart_with(cpa_less))
+    check(f"G4 pinned cpa lacks the keys, gateway mode off everywhere -> exit {rc} (want 0), warned",
+          rc == 0 and out.count("::warning::") == 2)
+    rc, out = guard_captured(tree(cv()), chart_with(cpa_less))
+    check(f"G5 pinned cpa lacks the keys while a file turns gateway mode on -> exit {rc} (want 1)",
+          rc == 1 and "chart ignores that setting" in out)
+    def dead(pin):
+        raise Refusal("cannot pull")
+    rc, _ = guard_captured(d0, dead)
+    check(f"G6 a chart that cannot be pulled fails closed -> exit {rc} (want 2)", rc == 2)
+    rc, _ = guard_captured(d0, chart_with(CHART_DEFAULTS), CHART_DEFAULTS + [("x", "no-such", ("a",), 1)])
+    check(f"G7 CHART_DEFAULTS naming an unpinned component refuses -> exit {rc} (want 2)", rc == 2)
+    # the real pins really contain what the table needs, and its keys feed resolve()
+    check("every CHART_DEFAULTS component is pinned in the real pins",
+          all(c in real_pins for _, c, _, _ in CHART_DEFAULTS))
+
     rc, out = run_captured(real)
     check(f"real tree -> exit {rc} (want 0)", rc == 0)
     print(out.strip().splitlines()[0] if out.strip() else "(no output)")
@@ -439,6 +597,8 @@ def main():
     root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
     if "--root" in sys.argv:
         root = os.path.abspath(sys.argv[sys.argv.index("--root") + 1])
+    if "--chart-defaults" in sys.argv:
+        return main_guard(root)
     return main_run(root)
 
 
