@@ -799,17 +799,17 @@ Eight things worth knowing before turning it on:
 - **A per-server rate limit is opt-in, and a refusal is NOT an HTTP 429.** Set
   `rateLimit: {requestsPerMinute: N, burst: M}` on any `mcpServers` / `extraMcpServers` item (it is
   off when absent). One bucket per JWT subject, per proxy replica, counting every HTTP request to
-  that server, not only `tools/call`. **As measured on agentgateway v1.8.1**, a refused MCP request
-  is returned as **HTTP 200** with `x-ratelimit-*` headers: a `tools/call` gets a result with
-  `isError: true` and the text "rate limit exceeded", every other method gets JSON-RPC error
-  `-32003`. **There is no 429 on v1.8.1.** Searching logs or dashboards for 429 finds nothing while
-  every request is being refused, which reads as "rate limiting is off". The access log row carries
-  `reason=RateLimit`; filter on that.
-  **That measurement is not yet in force here.** The pinned `agentgateway-controller` is 0.3.3,
-  appVersion **v1.7.0** (controller, proxy and CRDs together), and the refusal shape on v1.7.0 has
-  not been measured by this project: test it before relying on any of the above. Moving to the
-  measured behaviour means pinning `agentgateway-controller` 0.7.0 (appVersion v1.8.1), which is a
-  proxy and CRD change across nine cluster-scoped CRDs, decided separately from the policies pin.
+  that server, not only `tools/call`. **Verified on both agentgateway v1.7.0 (the pinned controller,
+  0.3.3) and v1.8.1:** a refused `tools/call` is returned as **HTTP 200** with plain JSON (not SSE) and
+  a result with `isError: true` and the text "rate limit exceeded (retry after Ns; limit L,
+  remaining 0)", plus the `x-ratelimit-limit`, `x-ratelimit-remaining` and `x-ratelimit-reset`
+  headers. **There is no 429, on either version.** Searching logs or dashboards for 429 finds nothing
+  while every request is being refused, which reads as "rate limiting is off". Enforcement is per
+  `jwt.sub`: one user being refused does not refuse another, and a route with no limit is never
+  refused.
+  **Measured on v1.8.1 only, not yet on v1.7.0:** the JSON-RPC error `-32003` that a method other
+  than `tools/call` gets, and `reason=RateLimit` in the access log row (the filter to use on v1.8.1).
+  Until they are measured on v1.7.0, do not rely on either there.
   A suggested starting point is `requestsPerMinute: 300`, `burst: 100`. That is a
   **measurement, not a default**: roughly 3x the busiest minute observed for one user on one
   cluster. It is not a capacity figure, and nothing in the schema sets it. The installer does not
