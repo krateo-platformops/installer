@@ -3530,6 +3530,48 @@ def _self_test():
         bad_frt += 0 if ok else 1
         print("  %-4s first-ready-time: %s" % ("ok" if ok else "FAIL", label))
 
+    # TWO KEYING CONVENTIONS FOR READY REASONS, AND ONLY ONE IS STATUS-AWARE.
+    #   STATUS-BLIND (the reason only; `ready.split("/", 1)[-1]`): FAILED_REASONS and the three
+    #     COMP_*_REASONS tuples.
+    #   STATUS-AWARE (full "Status/Reason" pairs): CONVERGED and DELIBERATE_READY.
+    # That asymmetry let a real false-positive in: stuck_converging() is status-aware and its set
+    # lacked the Unknown paused pairs, while the classifier is status-blind and so could not lack
+    # them (fixed in #1415). Nothing stopped the same divergence recurring the next time a reason
+    # was added to one side only. This check is that guard: every pair the status-aware sets treat
+    # as "do not report" must have its reason in exactly one non-failed COMP_* tuple and NOT in
+    # FAILED_REASONS, or be named in _XKEY_EXEMPT with the reason it is exempt. A one-sided
+    # addition fails loudly, naming the pair. The exemption list is deliberately explicit; do not
+    # loosen the assertion, add a named exemption with a comment.
+    _XKEY_EXEMPT = {
+        # In DELIBERATE_READY but in no COMP_* tuple: no shipped writer yet, and the COMP_* tuples
+        # are cross-checked against hack/ready-reasons.yaml, so adding it needs a vendored row.
+        "False/TerminalByDesign": "no shipped writer; COMP_* mirrors ready-reasons.yaml",
+    }
+    _xkey_tuples = (("COMP_CONVERGED_REASONS", COMP_CONVERGED_REASONS),
+                    ("COMP_CONVERGING_REASONS", COMP_CONVERGING_REASONS),
+                    ("COMP_UNEVALUATED_REASONS", COMP_UNEVALUATED_REASONS))
+
+    def _xkey_pair_ok(pair):
+        reason = pair.split("/", 1)[-1]
+        if pair in _XKEY_EXEMPT:
+            # An exemption must still be true: stale if the reason has since been classified.
+            return (reason not in FAILED_REASONS
+                    and not any(reason in t for _, t in _xkey_tuples))
+        homes = [n for n, t in _xkey_tuples if reason in t]
+        return len(homes) == 1 and reason not in FAILED_REASONS
+
+    xkey_unit = [("status-aware pair %s is classified consistently by the status-blind tuples" % p,
+                  (lambda p=p: _xkey_pair_ok(p)))
+                 for p in tuple(CONVERGED) + tuple(DELIBERATE_READY)]
+    bad_xkey = 0
+    for label, fn in xkey_unit:
+        try:
+            ok = bool(fn())
+        except Exception as e:
+            ok, label = False, "%s  [raised %s]" % (label, e)
+        bad_xkey += 0 if ok else 1
+        print("  %-4s xkey: %s" % ("ok" if ok else "FAIL", label))
+
     # THE PRINTED COUNT AND THE EXIT CODE ARE BUILT FROM THE SAME TUPLE, 2026-11-25, because they
     # had drifted twice. `bad_cf` and `bad_cv` were once both missing from the return: a failing
     # carry-forward or composition-version unit printed FAIL and still exited 0, so CI passed it.
@@ -3538,9 +3580,9 @@ def _self_test():
     # accumulators in one place is what stops a fourth: a tally that disagrees with its own exit
     # code is a gate that reports success while failing, which is worse than no gate.
     _ACCUMULATORS = (bad, bad_unit, bad_ne, bad_cf, bad_cv, bad_cdr, bad_mv, bad_dk, bad_co,
-                     bad_prov, bad_rbac, bad_ver, bad_crd, bad_frt)
+                     bad_prov, bad_rbac, bad_ver, bad_crd, bad_frt, bad_xkey)
     print("self-test: %d case(s), %d failure(s)"
-          % (len(cases) + len(cov_unit) + len(ne_unit) + len(cf_unit) + len(cv_unit) + len(cdr_unit) + len(mv_unit) + len(dk_unit) + len(co_unit) + len(prov_unit) + len(rbac_unit) + len(ver_unit) + len(crd_unit) + len(frt_unit),
+          % (len(cases) + len(cov_unit) + len(ne_unit) + len(cf_unit) + len(cv_unit) + len(cdr_unit) + len(mv_unit) + len(dk_unit) + len(co_unit) + len(prov_unit) + len(rbac_unit) + len(ver_unit) + len(crd_unit) + len(frt_unit) + len(xkey_unit),
              sum(_ACCUMULATORS)))
     return 1 if any(_ACCUMULATORS) else 0
 
