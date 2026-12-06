@@ -316,7 +316,10 @@ CD_FAILED_REASONS = ("Unavailable", "RemoteChartUnreachable", "SchemaDefaultCont
 CD_EXPECTED_WHILE_DELETING = ("TeardownAwaitingDecision",)
 
 # compositionDefinition.converging, mirrored for the same dependency-free reason.
-CD_CONVERGING_REASONS = ("Creating", "Deleting")
+# NotObserved is here because upstream reclassified it from unevaluated to converging for a
+# CompositionDefinition (a CD that has not been observed yet is settling, not failed); the
+# composition namespace is a DIFFERENT table and keeps it out of COMP_*.
+CD_CONVERGING_REASONS = ("Creating", "Deleting", "NotObserved")
 
 # THE COMPOSITION Ready CLASSIFICATION, all four buckets, mirrored from hack/ready-reasons.yaml
 # which is the source of truth. Duplicated as literals because this tool must stay dependency-free
