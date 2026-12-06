@@ -85,6 +85,10 @@ VERDICT_TO_CLASS = {
 DETECTORS = {
     "never_evaluated_by_coverage": ("never_evaluated_by_coverage", {"unevaluated"}),
     "stuck_converging": ("stuck_converging", {"converging", "unevaluated"}),
+    # The DEFINITION-scope counterpart: stuck_converging reads COMPOSITIONS and cannot see a
+    # compositionDefinition. NOTE the tuple carries no object scope, so nothing here stops the
+    # wrong one being cited for the wrong namespace -- that is a known gap, tracked separately.
+    "cd_stuck_converging": ("cd_stuck_converging", {"converging"}),
 }
 SKIPPED_CLASSES = {"converging", "unevaluated"}
 ROLL_SNAPSHOT = "hack/roll-snapshot.py"
@@ -744,6 +748,10 @@ DIVERGENCE_SELF_TESTS = [
      _vend("converging", dict(_D, my_class="converging", covered_by="never_evaluated_by_coverage")), True),
     ("skipped class WITH a real covering detector: ACCEPTED",
      _vend("converging", dict(_D, my_class="converging", covered_by="stuck_converging")), False),
+    ("skipped class WITH the definition-scope detector cd_stuck_converging: ACCEPTED",
+     _vend("converging", dict(_D, my_class="converging", covered_by="cd_stuck_converging")), False),
+    ("cd_stuck_converging is not registered for the unevaluated class: REFUSED",
+     _vend("unevaluated", dict(_D, my_class="unevaluated", covered_by="cd_stuck_converging")), True),
     ("not-skipped class claiming a detector: REFUSED",
      _vend("failed", dict(_D, covered_by="stuck_converging")), True),
     ("STALE declaration (file and upstream agree): REFUSED",
@@ -808,6 +816,36 @@ def _divergence_self_test():
             fails += 1
         else:
             print("ok    %-62s %s" % (label, "refused" if bad else "accepted"))
+    # THE REGISTRATION IS LOAD-BEARING: a registered detector whose function is absent from
+    # roll-snapshot.py must be REFUSED (renamed or deleted function). Asserted on the refusal text.
+    _dec = dict(_D, my_class="converging", covered_by="cd_stuck_converging")
+    _v = _vend("converging", _dec)
+    for label, text, want in (
+            ("cd_stuck_converging function PRESENT in roll-snapshot: no refusal",
+             "def cd_stuck_converging(row):\n", False),
+            ("cd_stuck_converging function RENAMED/ABSENT: REFUSED naming the function",
+             "def cd_stuck_convergingX(row):\n def stuck_converging(snap):\n", True)):
+        probs = [b for b in declaration_problems(_v, {"FixtureReason": "converging"}, {}, text)
+                 if "defines no function" in b]
+        if bool(probs) != want:
+            print("FAIL  %-62s refused=%s want=%s %s" % (label, bool(probs), want, probs))
+            fails += 1
+        else:
+            print("ok    %-62s %s" % (label, "refused" if probs else "accepted"))
+    # ChildrenForbidden shape AFTER its release: upstream says failed, this file says failed, and the
+    # entry still records upstream=converging. Must be refused as STALE (self-retiring), and the same
+    # entry against the PRE-release table (upstream converging) must be accepted.
+    _up_failed = {("Ready", "FixtureReason"): {"statuses": {"Unknown"}, "verdicts": {"failed"}}}
+    _up_conv = {("Ready", "FixtureReason"): {"statuses": {"Unknown"}, "verdicts": {"converging"}}}
+    _cf = _vend("failed", dict(_D, upstream_verdict="converging"))
+    for label, up, want in (("released-table says failed, entry records converging: REFUSED as STALE", _up_failed, True),
+                            ("pre-release table says converging, same entry: ACCEPTED", _up_conv, False)):
+        bad = compare(up, _cf)
+        if bool(bad) != want:
+            print("FAIL  %-62s refused=%s want=%s  %s" % (label, bool(bad), want, bad))
+            fails += 1
+        else:
+            print("ok    %-62s %s" % (label, "refused" if bad else "accepted"))
     # the report must never print a blank third field, and the three states must differ
     states = set()
     for cls, det in (("failed", None), ("converging", None), ("converging", "stuck_converging")):
@@ -856,7 +894,7 @@ def self_test():
     print()
     fails += _escape_self_test()
 
-    cases = (len(DIVERGENCE_SELF_TESTS) + 3 + len(TWO_CONDITION_SELF_TESTS) + len(SELF_TESTS) + 1 + len(NAMESPACE_SELF_TESTS) + 1 + len(CELLS_SELF_TESTS)
+    cases = (len(DIVERGENCE_SELF_TESTS) + 5 + len(TWO_CONDITION_SELF_TESTS) + len(SELF_TESTS) + 1 + len(NAMESPACE_SELF_TESTS) + 1 + len(CELLS_SELF_TESTS)
              + len(TABLE_SELF_TESTS))
     for label, tags, want in [
         ("newest stable tag is the highest SEMVER, not the lexical max",

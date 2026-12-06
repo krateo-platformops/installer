@@ -210,6 +210,11 @@ def _ready_is_settled(ready):
 # a time-bounded wait on it never succeeds. Both ship in core-provider 2.13.120, NOT CUT YET,
 # so these two branches are UNEXERCISED and a clean run proves nothing about them.
 FAILED_REASONS = ("Unavailable", "CreateOutcomeUnknown", "HooksMayNotHaveRun",
+                  # core-provider#318 reason, RECLASSIFIED 2026-12-06 from converging
+                  # (krateo-platformops/core-provider#851): the cdc's SA was refused a child read,
+                  # a defect in the generated RBAC. Propagation lag is GrantNotSettled, so no later
+                  # pass clears it. Ready=Unknown, so the classifier is status-blind on purpose.
+                  "ChildrenForbidden",
                   "CreateWithheldByPolicy", "RecoveryWithheldByPolicy",
                   # core-provider#636, mirrored 2026-11-24. The 3rd consecutive failed attempt of a
                   # FIRST install; kept while a retry is in flight. core-provider asked for this
@@ -311,7 +316,10 @@ CD_FAILED_REASONS = ("Unavailable", "RemoteChartUnreachable", "SchemaDefaultCont
 CD_EXPECTED_WHILE_DELETING = ("TeardownAwaitingDecision",)
 
 # compositionDefinition.converging, mirrored for the same dependency-free reason.
-CD_CONVERGING_REASONS = ("Creating", "Deleting")
+# NotObserved is here because upstream reclassified it from unevaluated to converging for a
+# CompositionDefinition (a CD that has not been observed yet is settling, not failed); the
+# composition namespace is a DIFFERENT table and keeps it out of COMP_*.
+CD_CONVERGING_REASONS = ("Creating", "Deleting", "NotObserved")
 
 # THE COMPOSITION Ready CLASSIFICATION, all four buckets, mirrored from hack/ready-reasons.yaml
 # which is the source of truth. Duplicated as literals because this tool must stay dependency-free
@@ -328,7 +336,7 @@ CD_CONVERGING_REASONS = ("Creating", "Deleting")
 COMP_CONVERGED_REASONS = ("Available", "AvailablePartialCoverage", "ReconcileGracefullyPaused",
                           "ReconcilePaused", "UpdateWithheldByPolicy")
 COMP_CONVERGING_REASONS = ("Creating", "HelmOperationInProgress", "PendingHelmOperation",
-                           "ChildrenForbidden", "InventoryNotRecorded", "Deleting",
+                           "InventoryNotRecorded", "Deleting",
                            # Present in core-provider 2.13.161 (docs/ready-reasons.md line 43),
                            # parent verdict `converging`. Mirrors ready-reasons.yaml.
                            "Degraded")
@@ -525,6 +533,22 @@ def never_evaluated_by_coverage(c):
     if total <= 0:
         return None
     return evaluated == 0 and unread == 0
+
+
+def cd_stuck_converging(row, budget_s=CONVERGING_BUDGET_S, now=None):
+    """The DEFINITION-scope counterpart to stuck_converging(): for ONE compositionDefinition row
+    whose Ready reason is in CD_CONVERGING_REASONS, return "<Ready> for <age>s" once it has been
+    in that state longer than budget_s, else None. stuck_converging() reads COMPOSITIONS and cannot
+    see definitions; this is the detector for a definition at a converging reason.
+
+    No readyAt means None (NEITHER late nor on time): a gap in the capture must not become a
+    finding about the cluster. Same rule as stuck_converging(). The caller has already checked the
+    reason is converging; this does not re-classify.
+    """
+    age = _age_seconds(row.get("readyAt"), now)
+    if age is not None and age > budget_s:
+        return "%s for %.0fs" % (row.get("Ready"), age)
+    return None
 
 
 def stuck_converging(snap, budget_s=CONVERGING_BUDGET_S, now=None, prior=None):
@@ -1794,11 +1818,9 @@ def diff(pre, post, expect_delta=None, matching=None):
                 continue
             cd_failed[k] = v.get("Ready")
         elif reason in CD_CONVERGING_REASONS:
-            age = _age_seconds(v.get("readyAt"))
-            # No readyAt means NEITHER list: a gap in the capture must not become a finding
-            # about the cluster. Same rule as stuck_converging().
-            if age is not None and age > CONVERGING_BUDGET_S:
-                cd_conv_late[k] = "%s for %.0fs" % (v.get("Ready"), age)
+            late = cd_stuck_converging(v)
+            if late is not None:
+                cd_conv_late[k] = late
         else:
             cd_other[k] = v.get("Ready")
     # COUNTED APART AND QUIET, and WRITTEN ALWAYS -- including empty, which is the denominator rule
@@ -2701,8 +2723,10 @@ def _self_test():
     # in CD_FAILED_REASONS produces "COMPOSITIONDEFINITIONS FAILED"; an unknown one produces the
     # unclassified bucket instead. The last case is the falsifier -- an invented reason MUST NOT be
     # classified as failed, or the check would pass for any string at all.
-    def _cd_snap(reason, deleting=None):
-        row = {"Ready": "False/%s" % reason, "readyAt": "2026-11-22T10:00:00Z"}
+    def _cd_snap(reason, deleting=None, ready_at="2026-11-22T10:00:00Z"):
+        row = {"Ready": "False/%s" % reason, "readyAt": ready_at}
+        if ready_at is None:
+            del row["readyAt"]  # ABSENT, as a capture without the field would be
         # ABSENT, not None, when the definition is not being deleted: that is what a real capture
         # of a live definition carries, so the fixture must not hand the classifier a key the
         # cluster would not.
@@ -2717,12 +2741,16 @@ def _self_test():
     # requires the row to NAME the definition in definitions.failedExpectedWhileDeleting AND the
     # problem list to be empty, and `failed` is tested FIRST so a definition reported both ways
     # can never read as excluded.
-    def _cd_problem_kind(reason, deleting=None):
-        d = _diff(_cd_snap(reason, deleting), _cd_snap(reason, deleting))
+    def _cd_problem_kind(reason, deleting=None, ready_at="2026-11-22T10:00:00Z"):
+        d = _diff(_cd_snap(reason, deleting, ready_at), _cd_snap(reason, deleting, ready_at))
         probs = " ".join(d.get("problems", []))
         excl = (d.get("definitions") or {}).get("failedExpectedWhileDeleting") or {}
         if "COMPOSITIONDEFINITIONS FAILED" in probs:
             return "failed"
+        if "COMPOSITIONDEFINITIONS CONVERGING PAST" in probs:
+            return "converging-late"
+        if not probs and "krateo-system/x" not in excl:
+            return "quiet"
         if "krateo-system/x" in excl and not probs:
             return "teardown-excluded"
         if "COMPOSITIONDEFINITIONS" in probs and "classif" in probs.lower():
@@ -2750,11 +2778,28 @@ def _self_test():
          "          while deleting stays FAILED, so the exclusion is keyed on the reason too and\n"
          "          not on deletion alone",
          ("Unavailable", "2026-12-02T09:00:00Z"), "failed"),
+        # core-provider#849. NotObserved is converging for a DEFINITION (CD_CONVERGING_REASONS), so
+        # it is bounded by CONVERGING_BUDGET_S via cd_stuck_converging(), not reported at once.
+        ("core-provider#849: a definition at NotObserved PAST the budget is reported as\n"
+         "          CONVERGING PAST (it was UNCLASSIFIED before NotObserved joined\n"
+         "          CD_CONVERGING_REASONS)",
+         ("NotObserved", None, "2026-11-22T10:00:00Z"), "converging-late"),
+        ("THE OTHER DIRECTION: a definition at NotObserved INSIDE the budget is QUIET",
+         ("NotObserved", None, "NOW"), "quiet"),
+        ("FALSIFIER: a definition at NotObserved with NO readyAt is in neither list (a gap in\n"
+         "          the capture is not a finding)",
+         ("NotObserved", None, None), "quiet"),
+        ("CONTROL: Creating past the budget is still CONVERGING PAST",
+         ("Creating", None, "2026-11-22T10:00:00Z"), "converging-late"),
     ]
     bad_cdr = 0
     for label, reason, want in cdr_unit:
-        reason, deleting = reason if isinstance(reason, tuple) else (reason, None)
-        got = _cd_problem_kind(reason, deleting)
+        reason, deleting, *_ra = reason if isinstance(reason, tuple) else (reason, None)
+        _ra = _ra[0] if _ra else "2026-11-22T10:00:00Z"
+        if _ra == "NOW":
+            import datetime as _dtn
+            _ra = _dtn.datetime.now(_dtn.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        got = _cd_problem_kind(reason, deleting, _ra)
         ok = got == want
         bad_cdr += 0 if ok else 1
         print("  %-4s cd-reason: %s" % ("ok" if ok else "FAIL", label))
@@ -3348,6 +3393,9 @@ def _self_test():
          lambda: _co("False/ReasonThatWillNeverBeShipped") == (True, False)),
         ("InstallFailing is now FAILED, not unclassified (core-provider#636, classified 11-24)",
          lambda: _co("False/InstallFailing") == (False, True)),
+        ("Unknown/ChildrenForbidden is FAILED, not converging (krateo-platformops/core-provider#851, "
+         "decided 2026-12-06): a defect in the generated RBAC that no later pass clears",
+         lambda: _co("Unknown/ChildrenForbidden") == (False, True)),
         ("CreateOutcomeUnresolved is FAILED, not unclassified (core-provider 2.13.148)",
          lambda: _co("False/CreateOutcomeUnresolved") == (False, True)),
         ("DeletionWaitsOnCreateOutcome is FAILED, not unclassified (core-provider 2.13.148)",
