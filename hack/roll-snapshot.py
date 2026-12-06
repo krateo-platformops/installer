@@ -209,7 +209,9 @@ def _ready_is_settled(ready):
 # nothing retries it on its own -- a roll that leaves a composition here has not landed, and
 # a time-bounded wait on it never succeeds. Both ship in core-provider 2.13.120, NOT CUT YET,
 # so these two branches are UNEXERCISED and a clean run proves nothing about them.
-FAILED_REASONS = ("Unavailable", "CreateOutcomeUnknown", "HooksMayNotHaveRun",
+# CreateOutcomeUnknown is NOT here: core-provider 2.13.162 reclassified it converging (see
+# COMP_CONVERGING_REASONS). It escalates to CreateOutcomeUnresolved, below, after 15 minutes.
+FAILED_REASONS = ("Unavailable", "HooksMayNotHaveRun",
                   # core-provider#318 reason, RECLASSIFIED 2026-12-06 from converging
                   # (krateo-platformops/core-provider#851): the cdc's SA was refused a child read,
                   # a defect in the generated RBAC. Propagation lag is GrantNotSettled, so no later
@@ -223,7 +225,7 @@ FAILED_REASONS = ("Unavailable", "CreateOutcomeUnknown", "HooksMayNotHaveRun",
                   "InstallFailing",
                   # core-provider 2.13.148 (unstructured-runtime v1.38.2), mirrored 2026-11-30.
                   # Both Ready=False, verdict failed. CreateOutcomeUnknown escalates to
-                  # CreateOutcomeUnresolved after 15 minutes; its own verdict is unchanged.
+                  # CreateOutcomeUnresolved after 15 minutes (it was failed itself until 2.13.161).
                   # DeletionWaitsOnCreateOutcome: deleted while unresolved, finalizer NOT released.
                   "CreateOutcomeUnresolved", "DeletionWaitsOnCreateOutcome",
                   # core-provider#737 (unstructured-runtime v1.40.0), mirrored 2026-11-30, STAGED
@@ -290,7 +292,13 @@ CD_FAILED_REASONS = ("Unavailable", "RemoteChartUnreachable", "SchemaDefaultCont
                      # them. So no live CD's classification can change -- this only widens what the
                      # tool will RECOGNISE once the emitter ships, which is the direction that keeps
                      # a future failure from landing in the `unclassified` bucket.
-                     "ChartDigestMismatch", "ChartVersionMismatch")
+                     "ChartDigestMismatch", "ChartVersionMismatch",
+                     # core-provider 2.13.162, mirrored 2026-12-06. Five Ready=False rows split out
+                     # of Unavailable, parent verdict failed. Before 2.13.162 these states arrived
+                     # as Unavailable (already failed), so this widens what the tool NAMES and
+                     # changes no definition's failed/not-failed status.
+                     "ChartUnreadable", "ScaledToZeroUndeclared", "ControllerRolloutFailed",
+                     "ControllerNotRunning", "ServedVersionRefused")
 
 # REASONS WHOSE `failed` VERDICT IS EXPECTED WHILE THE DEFINITION IS BEING DELETED, AND ONLY THEN.
 # Every reason here is ALSO in CD_FAILED_REASONS above: this set does not reclassify anything, it
@@ -339,7 +347,12 @@ COMP_CONVERGING_REASONS = ("Creating", "HelmOperationInProgress", "PendingHelmOp
                            "InventoryNotRecorded", "Deleting",
                            # Present in core-provider 2.13.161 (docs/ready-reasons.md line 43),
                            # parent verdict `converging`. Mirrors ready-reasons.yaml.
-                           "Degraded")
+                           "Degraded",
+                           # core-provider 2.13.162, mirrored 2026-12-06. RECLASSIFIED from failed
+                           # (CreateOutcomeUnknown): retried every resync, escalates to
+                           # CreateOutcomeUnresolved (failed) after 15 minutes. ChildrenNotObserved
+                           # and NotObserved are new, Ready=Unknown, parent verdict converging.
+                           "CreateOutcomeUnknown", "ChildrenNotObserved", "NotObserved")
 # ZeroEvidence / ObserveFailed are owned by never_evaluated() and stuck_converging(), which read
 # the coverage SCALARS rather than the reason -- see the block at the top of never_evaluated().
 COMP_UNEVALUATED_REASONS = ("ZeroEvidence", "ObserveFailed",
@@ -2526,8 +2539,23 @@ def _self_test():
         # inherits, so it must be REPORTED rather than passed over.
         ("a composition left at False/Unavailable IS a problem -- the post-#498 crash-loop signal",
          post(comp_ready="False/Unavailable"), None, None, 1),
-        ("a composition at False/CreateOutcomeUnknown IS a problem too",
-         post(comp_ready="False/CreateOutcomeUnknown"), None, None, 1),
+        # core-provider 2.13.162 reclassified CreateOutcomeUnknown failed -> converging. It used to
+        # be reported AT ONCE ("COMPOSITIONS FAILED"); now it is the converging budget's to report.
+        ("a composition at False/CreateOutcomeUnknown is CONVERGING (2.13.162): the default fixture's "
+         "old readyAt is reported as STUCK CONVERGING, and NOT as COMPOSITIONS FAILED (which is what "
+         "it was while the reason was in FAILED_REASONS)",
+         post(comp_ready="False/CreateOutcomeUnknown"), None, None, 1, "STUCK CONVERGING"),
+        ("a composition at False/CreateOutcomeUnknown is NOT in COMPOSITIONS FAILED (2.13.162)",
+         post(comp_ready="False/CreateOutcomeUnknown"), None, None, 1, "!COMPOSITIONS FAILED"),
+        ("a composition at False/CreateOutcomeUnknown INSIDE the budget is QUIET",
+         post(comp_ready="False/CreateOutcomeUnknown", comp_readyat=_ago(60)), None, None, 0),
+        ("MUST STILL FIRE: False/CreateOutcomeUnknown PAST the budget (stuck_converging owns it now)",
+         post(comp_ready="False/CreateOutcomeUnknown", comp_readyat=_ago(7200)), None, None, 1),
+        ("COVERAGE HOLE, ASSERTED SO IT CANNOT BE FORGOTTEN: False/CreateOutcomeUnknown with an "
+         "UNPARSEABLE readyAt is reported NOWHERE (_age_seconds is None); it was loud before 2.13.162",
+         post(comp_ready="False/CreateOutcomeUnknown", comp_readyat="not-a-timestamp"), None, None, 0),
+        ("False/CreateOutcomeUnresolved (the 15-minute escalation) is FAILED and loud at once",
+         post(comp_ready="False/CreateOutcomeUnresolved"), None, None, 1),
         ("FALSIFIER: AvailablePartialCoverage is CONVERGED, not failed -- 15 of 86 on 057 read "
          "this, and firing on them would train the reader to ignore the check",
          post(comp_ready="True/AvailablePartialCoverage"), None, None, 0),
@@ -3402,8 +3430,13 @@ def _self_test():
          lambda: _co("False/DeletionWaitsOnCreateOutcome") == (False, True)),
         ("CreateOutcomeUnanswerable is FAILED, not unclassified (core-provider#737, staged for 2.13.151)",
          lambda: _co("False/CreateOutcomeUnanswerable") == (False, True)),
-        ("CreateOutcomeUnknown keeps its verdict: FAILED, unchanged by the escalation",
-         lambda: _co("False/CreateOutcomeUnknown") == (False, True)),
+        ("CreateOutcomeUnknown is CONVERGING, not FAILED and not unclassified (core-provider 2.13.162 "
+         "reclassified it; it escalates to CreateOutcomeUnresolved, which is FAILED)",
+         lambda: _co("False/CreateOutcomeUnknown") == (False, False)),
+        ("Unknown/ChildrenNotObserved is converging, not unclassified (core-provider 2.13.162)",
+         lambda: _co("Unknown/ChildrenNotObserved") == (False, False)),
+        ("Unknown/NotObserved is converging, not unclassified (core-provider 2.13.162, #842)",
+         lambda: _co("Unknown/NotObserved") == (False, False)),
         ("a second unknown reason behaves the same (not special-cased)",
          lambda: _co("False/SomeReasonNobodyShippedYet") == (True, False)),
         ("FALSIFIER: a KNOWN failed reason is FAILED, not unclassified",
