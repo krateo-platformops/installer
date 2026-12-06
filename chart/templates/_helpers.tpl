@@ -574,6 +574,39 @@ component renders none of that group's kinds.
 {{- $_ := set $m $leaf $value -}}
 {{- end -}}
 
+{{/* inst.forceOrClear — the SYMMETRIC form of inst.forcePath, for a leaf a FEATURE writes.
+     args: (dict "target" $spec "path" (list "a" "b") "value" X "on" <bool>)
+       on  truthy -> exactly inst.forcePath (the leaf is set to X, authoritative over componentValues)
+       on  falsy  -> the leaf is set to an EXPLICIT NULL
+
+     WHY. The component CRs rendered here reach the cluster through a 3-way JSON merge patch
+     (original = the previous release manifest, target = this render, current = live). A key that is
+     merely ABSENT from the target is deleted only if the ORIGINAL carried it, so a leaf a feature
+     once forced and a later render omits is PRESERVED whenever that history is not there to diff
+     against -- measured on krateo-057: IncidentAgent still carried repoSearch.graph.enabled=true with
+     features.repoGraph false and the server side correctly absent. An explicit null is the only
+     thing that deletes unconditionally (RFC 7386), so "feature off" must WRITE one, not merely stop
+     writing. Verified with k8s.io/apimachinery jsonmergepatch.CreateThreeWayJSONMergePatch:
+       omitted, key not in original -> {}                      (stranded key survives)
+       explicit null, not in original -> {"...":null}          (stranded key deleted)
+       explicit null, live key absent -> {}                    (steady state: no churn)
+
+     THE ON AND OFF ARMS ARE ONE CALL SITE so they cannot drift apart: a guard that wrote the leaf
+     under `if` and forgot the `else` is exactly the one-way flag this helper exists to prevent, and
+     .github/scripts/check-feature-symmetry.py refuses a bare inst.forcePath under a feature guard.
+
+     A null LOSES to a componentValues override of the same leaf (sprig `merge` fills a nil
+     destination from the source), so an operator who deliberately sets the leaf by hand keeps it;
+     only an installer-written value is undone. The apiserver prunes a null for a non-nullable CRD
+     field before defaulting, so the component chart's own default then applies. */}}
+{{- define "inst.forceOrClear" -}}
+{{- if .on -}}
+{{- include "inst.forcePath" (dict "target" .target "path" .path "value" .value) -}}
+{{- else -}}
+{{- include "inst.forcePath" (dict "target" .target "path" .path "value" nil) -}}
+{{- end -}}
+{{- end -}}
+
 {{/* Does the component's generated CRD exist AND serve this component's version yet?
      args: (list "Kind" "version")
      Version-aware: core-provider derives the served apiVersion from the chart version

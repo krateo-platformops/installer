@@ -263,9 +263,12 @@
      consumers' toolNames move in LOCKSTEP — a half-flip is the silent Accepted-but-empty mismatch the
      repo-mcp-server chart warns about (a client-side toolNames allowlist naming graph_* the server
      doesn't serve, or vice-versa). Same authority/placement as internalPorts (forcePath onto $spec).
-     Off => never written, byte-identical; needs coreAgents (the 3 components render only then). */}}
-{{- if and (eq (include "inst.featureEnabled" (list $top "repoGraph")) "true") $c.graphToggle }}
-{{- include "inst.forcePath" (dict "target" $spec "path" (splitList "." $c.graphToggle) "value" true) }}
+     Off => an EXPLICIT NULL (inst.forceOrClear), NOT "never written": a merge patch PRESERVES an omitted
+     key, so a graph.enabled written while the feature was on would otherwise outlive the feature
+     (measured on krateo-057: IncidentAgent still carried repoSearch.graph.enabled=true with
+     features.repoGraph false). Needs coreAgents (the 3 components render only then). */}}
+{{- if $c.graphToggle }}
+{{- include "inst.forceOrClear" (dict "target" $spec "path" (splitList "." $c.graphToggle) "value" true "on" (eq (include "inst.featureEnabled" (list $top "repoGraph")) "true")) }}
 {{- end }}
 {{- if $c.consumer }}
 {{- $cfg := dict }}
@@ -478,7 +481,8 @@
        inst.canHold guards each write, as for vertexAI and hitlApproval: where the CRD version the
        CR is written AT does not declare the key, the apiserver PRUNES it and the write reports
        success. */}}
-{{- if and (eq $c.name "kagent") $top.Values.features.agentGateway $top.Values.features.coreAgents }}
+{{- if eq $c.name "kagent" }}
+{{- $kagentRbacOn := and $top.Values.features.agentGateway $top.Values.features.coreAgents }}
 {{- /* ONE CONDITION FOR THE PAIR, not one per half. agentiko-mcp-server found this on #1160:
      with a canHold guard on each half, a Kagent CRD version declaring only ONE of the two keys
      writes ONE half alone -- which is exactly the "hard template-time failure in the kagent
@@ -489,9 +493,13 @@
      indistinguishable from this block not running. */ -}}
 {{- $holdRbac := eq (include "inst.canHold" (list $c.kind $emit $allCRDs "perUserRbac")) "true" }}
 {{- $holdApp := eq (include "inst.canHold" (list $c.kind $emit $allCRDs "kagentapp")) "true" }}
-{{- if and $holdRbac $holdApp }}
-{{- include "inst.forcePath" (dict "target" $spec "path" (list "perUserRbac" "enabled") "value" true) }}
-{{- include "inst.forcePath" (dict "target" $spec "path" (list "kagentapp" "kagent-tools" "enabled") "value" false) }}
+{{- /* OFF IS THE SAME PAIR, NULLED (inst.forceOrClear): with either feature off the two halves are
+     cleared TOGETHER, so a pair written while both were on cannot outlive them. A null needs no
+     canHold -- a CRD version that does not declare the key prunes it -- so the OFF arm writes
+     whenever the feature is off, and the ON arm keeps its both-or-neither rule. */ -}}
+{{- if or (not $kagentRbacOn) (and $holdRbac $holdApp) }}
+{{- include "inst.forceOrClear" (dict "target" $spec "path" (list "perUserRbac" "enabled") "value" true "on" $kagentRbacOn) }}
+{{- include "inst.forceOrClear" (dict "target" $spec "path" (list "kagentapp" "kagent-tools" "enabled") "value" false "on" $kagentRbacOn) }}
 {{- else if or $holdRbac $holdApp }}
 {{- fail (printf "kagent per-user RBAC cannot be derived: the Kagent CRD version being written at declares only ONE of `perUserRbac` (%v) and `kagentapp` (%v). Writing one alone is a hard template-time failure in the kagent chart, and writing neither would leave kagent-tools on its cluster-admin default (ClusterRole `*` on `*`) with reads including Secrets open to anyone signed in. Pin a kagent whose CRD declares both." $holdRbac $holdApp) }}
 {{- end }}
@@ -726,28 +734,28 @@
      through to the external-dns component's curated `external-dns` values (helm deep-merges it over the
      chart defaults, so unset keys keep their defaults). (b) Annotate the platform gateway with the portal
      host (exposure.tls.host) so external-dns publishes/updates the record following the LB IP — only in
-     the two-gateway split (internalDataPlane), where the platform LoadBalancer exists. Off => nothing. */ -}}
-{{- if eq (include "inst.featureEnabled" (list $top "externalDns")) "true" -}}
-{{- if eq $c.name "external-dns" -}}
-{{- $_ := include "inst.forcePath" (dict "target" $spec "path" (list "external-dns") "value" $top.Values.externalDns) -}}
-{{- end -}}
-{{- if and (eq $c.name "agentgateway-policies") $top.Values.exposure.internalDataPlane $gwPortalHost -}}
-{{- $_ := include "inst.forcePath" (dict "target" $spec "path" (list "gateway" "platformHostname") "value" $gwPortalHost) -}}
-{{- end -}}
+     the two-gateway split (internalDataPlane), where the platform LoadBalancer exists. Off => (b) an EXPLICIT
+     NULL on agentgateway-policies, which outlives externalDns (inst.forceOrClear). (a) is written below, OUTSIDE
+     this features.agentGateway conditional: it had been nested in it, so externalDns never reached the
+     external-dns component on a cluster with the gateway off. */ -}}
+{{- $extDnsOn := eq (include "inst.featureEnabled" (list $top "externalDns")) "true" -}}
+{{- if eq $c.name "agentgateway-policies" -}}
+{{- $_ := include "inst.forceOrClear" (dict "target" $spec "path" (list "gateway" "platformHostname") "value" $gwPortalHost "on" (and $extDnsOn $top.Values.exposure.internalDataPlane $gwPortalHost)) -}}
 {{- end -}}
 {{- /* features.ingress already installs the Gateway API CRDs, an agentgateway controller and a
      GatewayClass of the same name — all cluster-scoped, so a second owner collides. Stand down.
      FORCED, not fill-if-absent: these three leaves are also user-facing componentValues, so an
      override left at its default `true` would otherwise be "present" and survive fill-if-absent,
-     reinstalling a second cluster-scoped owner. Same reasoning as cors.enabled above. */ -}}
-{{- if $top.Values.features.ingress -}}
+     reinstalling a second cluster-scoped owner. Same reasoning as cors.enabled above.
+     Ingress OFF => an EXPLICIT NULL on each, so the stand-down does not outlive the feature that
+     caused it (inst.forceOrClear): an installer that stopped writing `false` would leave the
+     controller and the Gateway API CRDs uninstalled by anyone. */ -}}
 {{- if eq $c.name "agentgateway-controller" -}}
-{{- $_ := include "inst.forcePath" (dict "target" $spec "path" (list "controlPlane" "gatewayApiCrds") "value" false) -}}
-{{- $_ := include "inst.forcePath" (dict "target" $spec "path" (list "controlPlane" "controller") "value" false) -}}
+{{- $_ := include "inst.forceOrClear" (dict "target" $spec "path" (list "controlPlane" "gatewayApiCrds") "value" false "on" $top.Values.features.ingress) -}}
+{{- $_ := include "inst.forceOrClear" (dict "target" $spec "path" (list "controlPlane" "controller") "value" false "on" $top.Values.features.ingress) -}}
 {{- end -}}
 {{- if eq $c.name "agentgateway-policies" -}}
-{{- $_ := include "inst.forcePath" (dict "target" $spec "path" (list "gatewayClass" "create") "value" false) -}}
-{{- end -}}
+{{- $_ := include "inst.forceOrClear" (dict "target" $spec "path" (list "gatewayClass" "create") "value" false "on" $top.Values.features.ingress) -}}
 {{- end -}}
 {{- /* alert-provider is a plain service (NOT a kagent agent), so it can't carry a caller's
      token the way the agents above do — it has no caller; its own loop evaluates the alerts. Instead it
@@ -806,6 +814,14 @@
 {{- $_ := include "inst.fillPath" (dict "target" $spec "path" (list "clickstack" "hyperdx" "config" "FRONTEND_URL") "value" $hdxOrigin) -}}
 {{- end -}}
 {{- end -}}
+{{- end -}}
+{{- /* external-dns passthrough (a) -- MOVED OUT of the features.agentGateway conditional above, same
+     reason as the authn block below: external-dns is gated on features.externalDns alone, so nesting
+     it under the gateway meant externalDns's values were forced only when the gateway was ALSO on.
+     Component-scoped (external-dns is withdrawn with features.externalDns), hence a plain forcePath;
+     check-feature-symmetry.py derives that exemption from the pin. */ -}}
+{{- if and (eq (include "inst.featureEnabled" (list $top "externalDns")) "true") (eq $c.name "external-dns") -}}
+{{- $_ := include "inst.forcePath" (dict "target" $spec "path" (list "external-dns") "value" $top.Values.externalDns) -}}
 {{- end -}}
 {{- /* MOVED OUT of the features.agentGateway conditional, 2026-11-22. It had been nested
      inside the `if $top.Values.features.agentGateway` opened above, so on any cluster
@@ -1092,14 +1108,21 @@
      release namespace vs "cert-manager"), so "unset" is a guaranteed mismatch, not a safe default.
      A mismatch produces a CA ClusterIssuer that never becomes Ready, silently -- a Certificate
      nobody consumes raises no error. So the render FAILS instead. */ -}}
-{{- if eq (include "inst.featureEnabled" (list $top "internalTls")) "true" }}
+{{- $tlsOn := eq (include "inst.featureEnabled" (list $top "internalTls")) "true" }}
 {{- $caNs := (default dict $top.Values.internalTls).certManagerNamespace | default "" }}
+{{- /* cert-manager-issuers renders under features.ingress too, so internalTls going OFF leaves this
+     component alive and `internalCA.namespace` would outlive the feature: forceOrClear writes an
+     EXPLICIT NULL then. The refusal below stays ON-only. trust-manager and internal-ca-bundle are
+     withdrawn WITH the feature (their pin `feature` IS internalTls), so a stranded leaf there cannot
+     occur and a null on a component still draining would WIDEN its RBAC to a ClusterRole -- they keep
+     the plain forcePath inside `if $tlsOn`. */ -}}
 {{- if eq $c.name "cert-manager-issuers" }}
-{{- if not $caNs }}
+{{- if and $tlsOn (not $caNs) }}
 {{- fail "features.internalTls is on but internalTls.certManagerNamespace is empty. Set it to the namespace cert-manager RUNS in (read --cluster-resource-namespace from its deployment; on krateo-057 that is `cert-manager`, not the release namespace). It is required because cert-manager-issuers defaults the CA namespace to the RELEASE namespace while trust-manager defaults app.trust.namespace to `cert-manager` -- so leaving it unset makes the two disagree and the CA ClusterIssuer never becomes Ready, with no error anywhere." }}
 {{- end }}
-{{- include "inst.forcePath" (dict "target" $spec "path" (list "internalCA" "namespace") "value" $caNs) }}
+{{- include "inst.forceOrClear" (dict "target" $spec "path" (list "internalCA" "namespace") "value" $caNs "on" $tlsOn) }}
 {{- end }}
+{{- if $tlsOn }}
 {{/* NESTED under the subchart key since the pin moved to ingress-blueprint 0.17.0: a passthrough
      wrapper puts upstream values under the dependency name, which is cert-manager 0.10.0's
      convention too. The alternative -- re-exposing app.* at the wrapper's top level -- would be
