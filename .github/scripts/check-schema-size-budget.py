@@ -195,6 +195,32 @@ BUDGET_BYTES = 1_030_000
 #   in DIFFERENT UNITS (request-body bytes vs compiled-schema bytes) and NO CONVERSION OR RATIO between
 #   them is claimed, here or by the peer.
 #
+#
+#   *** TWO MEASUREMENTS IN THE SAME UNIT DISAGREE, AND NEITHER IS DISMISSED. ***
+#   Mode 2's window above (1,569,310-1,569,669, 359 wide) is ALSO request-body bytes -- the same
+#   unit as SECOND STACK's E and R. They DO NOT OVERLAP:
+#
+#       this file's mode-2 window   1,569,310 - 1,569,669     359 wide
+#       SECOND STACK's window       1,571,855 - 1,572,331     476 wide
+#       gap between them            2,186 bytes -- the windows do not touch
+#
+#   So the comparison drawn just above, against the 529-byte COMPILED-SCHEMA gap, was the wrong
+#   neighbour: the right one was in this same block all along, two paragraphs up, and it disagrees.
+#   CANDIDATE CAUSES, NONE CONFIRMED: different schema SHAPE; 2 served versions here vs 3 there;
+#   a different Kubernetes/etcd pair (this block's stack is older than v1.37.0 / etcd 3.7.0-0).
+#   DO NOT pick one and do not average them.
+#
+#   WHY THE BUDGET SURVIVES THE DISAGREEMENT -- derive from the LOWEST candidate, not the newest:
+#
+#       ceiling                        /3 rows   /0.96    x0.90   vs MINIFIED_BUDGET 480,000
+#       this window's LOW end          520,454  542,139  487,925        +7,925   <- WORST CASE
+#       this window's top              520,574  542,264  488,038        +8,038
+#       SECOND STACK's E               521,303  543,024  488,721        +8,721
+#       the flag, 1.5 MiB              521,639  543,374  489,036        +9,036
+#
+#   480,000 CLEARS EVERY CANDIDATE, worst case by +7,925. That is the claim this budget rests on --
+#   not that any one of these four numbers is the true ceiling. A future measurement that lands
+#   BELOW 1,569,310 is the one that would move the budget; a new measurement ABOVE it would not.
 #   THE SAFE CEILING IS E, NOT THE FLAG AND NOT R. 1,572,864 is the flag value, exactly 1.5 MiB; it is
 #   NOT where the apiserver stops working. Anything from E to R is mode 2: the create or replace
 #   exits 0 and the CRD is never Established. A budget derived from the flag value is therefore
