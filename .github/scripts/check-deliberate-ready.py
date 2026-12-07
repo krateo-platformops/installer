@@ -38,9 +38,17 @@ WHAT IS ASSERTED, in this order, each one a REFUSAL (exit 2) rather than a skip:
 TWO ARMS, TWO JOBS. The pinned arm reads a tag that never changes, so on its own it can never go red
 from upstream activity: it proves the copy matches v1.135.0, not that v1.135.0 is still current. The
 DRIFT arm (--drift) lists plumbing's tags, takes the newest ROOT release tag, reads its file and
-compares that tablesDigest with PLUMBING_DIGEST. Drift is exit 1 (actionable: re-review, move the
-pin); anything that stops the arm answering -- listing failure, no root tag, fetch failure, a file
-that does not validate -- is exit 2 and never reads as drift or as a pass.
+compares ITS `deliberate` with DELIBERATE_READY. tablesDigest also covers `terminal`, which this repo
+vendors nothing from, so the digest alone is not the signal (v1.134.0 -> v1.135.0 moved it with
+`deliberate` byte-identical). Three outcomes:
+  exit 1  `deliberate` differs from DELIBERATE_READY: DRIFT, re-review and edit the tuple.
+  exit 0  `deliberate` equal but tablesDigest != the pin: a ::warning:: ("terminal changed, bump the
+          pin, no table review"). Not red on purpose: nothing is unprotected (the pinned arm still
+          asserts the copy against the pinned bytes), and a job that is red on most plumbing releases
+          gets muted. The warning keeps the stale pin visible, worded unlike DRIFT.
+  exit 0  `deliberate` equal and digest == the pin.
+Anything that stops the arm answering -- listing failure, no root tag, fetch failure, a file that does
+not validate -- is exit 2 and never reads as drift or as a pass.
 
 THE TAG FILTER IS ANCHORED ^v<N>.<N>.<N>$. plumbing also carries nested-module tags (helm4/v0.x.y)
 that do not hold this file; picking one would refuse on a missing file and read as an outage.
@@ -180,8 +188,11 @@ def list_tags():
     return [x[len("refs/tags/"):] for x in r.stdout.split() if x.startswith("refs/tags/")], None
 
 
-def drift(pinned_digest, pinned_tag, lister=list_tags, fetcher=fetch, resolved=None):
+def drift(src, pinned_digest, pinned_tag, lister=list_tags, fetcher=fetch, resolved=None):
     """The alarm. (exit code, lines): 0 unchanged, 1 DRIFT, 2 refusal."""
+    mine, err = tool_set(src)
+    if err:
+        return 2, ["REFUSED: " + err]
     tags, err = lister()
     if err:
         return 2, ["REFUSED: " + err]
@@ -199,15 +210,27 @@ def drift(pinned_digest, pinned_tag, lister=list_tags, fetcher=fetch, resolved=N
         own = json.loads(raw)["tablesDigest"]
     except Exception as e:  # noqa: BLE001
         return 2, ["REFUSED: latest root tag %s: file unreadable or lacks tablesDigest: %s" % (latest, e)]
-    _, err = upstream_set(raw, own)
+    up, err = upstream_set(raw, own)
     if err:
         return 2, ["REFUSED: latest root tag %s: %s" % (latest, err)]
+    # What roll-snapshot.py depends on is `deliberate` ONLY. tablesDigest also covers `terminal`,
+    # which this repo vendors nothing from, so a moved digest alone is NOT a table we depend on
+    # changing (v1.134.0 -> v1.135.0 moved it with `deliberate` byte-identical). Alarming on it would
+    # cry wolf on most plumbing releases and get the job muted.
+    if up != mine:
+        return 1, ["DRIFT: plumbing %s changed `deliberate`. roll-snapshot.py has %s; plumbing %s has %s. "
+                   "ONLY in roll-snapshot.py: %s; ONLY in plumbing: %s. Re-review, edit DELIBERATE_READY, "
+                   "then move PLUMBING_TAG and PLUMBING_DIGEST."
+                   % (latest, sorted(mine), latest, sorted(up), sorted(mine - up), sorted(up - mine))]
     if own != pinned_digest:
-        return 1, ["plumbing %s moved the tables. UPSTREAM %s has %s; THIS REPO'S PIN (%s) has %s. "
-                   "Read as: pin -> upstream, %s -> %s. If upstream is the newer release, re-review the "
-                   "deliberate/terminal rows, update DELIBERATE_READY if needed, then move PLUMBING_TAG "
-                   "and PLUMBING_DIGEST; if it is not, investigate before touching the pin."
-                   % (latest, latest, own, pinned_tag, pinned_digest, pinned_digest, own)]
+        # exit 0 + ::warning::, deliberately. The copy still equals the newest release's `deliberate`,
+        # and the pinned arm still asserts it against the pinned bytes, so nothing is unprotected. A red
+        # job here would fire on most releases and be muted. The warning annotation keeps it visible
+        # and worded unlike DRIFT.
+        return 0, ["::warning::check-deliberate-ready[drift]: plumbing %s moved tablesDigest (`terminal` "
+                   "changed); `deliberate` is UNCHANGED and equals DELIBERATE_READY. UPSTREAM %s has %s; "
+                   "THIS REPO'S PIN (%s) has %s. Bump PLUMBING_TAG and PLUMBING_DIGEST; no table review "
+                   "needed." % (latest, latest, own, pinned_tag, pinned_digest)]
     return 0, ["OK: newest root tag %s (of %d tag(s) listed) carries tablesDigest %s == the pin"
                % (latest, len(tags), own)]
 
@@ -272,7 +295,7 @@ def self_test():
 
         def fetcher(t):
             return (files[t], None) if t in files else (None, "could not fetch @ %s -- 404" % t)
-        code, lines = drift(pin, "vOld", lister, fetcher)
+        code, lines = drift(src, pin, "vOld", lister, fetcher)
         ok = code == want and (text is None or any(text in l for l in lines))
         cases.append((label, ok, code, lines))
     doc2 = json.loads(raw)
@@ -280,12 +303,18 @@ def self_test():
     doc2["tablesDigest"] = compact_digest(doc2["terminal"], doc2["deliberate"])
     raw2 = json.dumps(doc2)
     dcase("drift: unchanged newest root tag is OK", ["v1.0.0", "v1.2.0"], {"v1.2.0": raw}, 0, "v1.2.0")
-    dcase("drift: newest tag moved the tables -> exit 1 old -> new", ["v1.0.0", "v1.2.0"], {"v1.2.0": raw2}, 1,
-          "pin -> upstream, %s -> %s" % (d, doc2["tablesDigest"]))
+    dcase("drift: newest tag CHANGED deliberate -> DRIFT exit 1", ["v1.0.0", "v1.2.0"], {"v1.2.0": raw2}, 1,
+          "changed `deliberate`")
+    doc3 = json.loads(raw)
+    doc3["terminal"].append({"reason": "C", "needsFalse": False})
+    doc3["tablesDigest"] = compact_digest(doc3["terminal"], doc3["deliberate"])
+    dcase("drift: only `terminal` changed -> exit 0 with a WARNING, worded unlike DRIFT", ["v1.2.0"],
+          {"v1.2.0": json.dumps(doc3)}, 0, "::warning::")
+    dcase("drift: terminal-only change must NOT say DRIFT", ["v1.2.0"], {"v1.2.0": json.dumps(doc3)}, 0, "`deliberate` is UNCHANGED")
     dcase("drift: helm4/v0.4.3 is FILTERED (not refused, not drift) and the real root tag resolves",
           ["v1.2.0", "helm4/v0.4.3"], {"v1.2.0": raw}, 0, "newest root tag v1.2.0")
     dcase("drift: helm4/v0.4.3 alone is a refusal naming no root tag", ["helm4/v0.4.3"], {}, 2, "no root tag")
-    dcase("drift: numeric order (v1.10.0 beats v1.9.0)", ["v1.9.0", "v1.10.0"], {"v1.9.0": raw, "v1.10.0": raw2}, 1, "v1.10.0")
+    dcase("drift: numeric order (v1.10.0 beats v1.9.0)", ["v1.9.0", "v1.10.0"], {"v1.9.0": raw, "v1.10.0": raw2}, 1, "plumbing v1.10.0 changed")
     dcase("drift: nested helm4/v0.x tags ignored", ["v1.2.0", "helm4/v0.9.0"], {"v1.2.0": raw}, 0, "v1.2.0")
     dcase("drift: pre-release tags ignored", ["v1.2.0", "v1.3.0-rc1"], {"v1.2.0": raw}, 0, "v1.2.0")
     dcase("drift: listing failure is a REFUSAL, not drift", None, {}, 2, "boom")
@@ -310,7 +339,12 @@ def main(argv):
         if "--digest" in argv:  # a probe: compare against another digest (proves the alarm fires)
             digest = argv[argv.index("--digest") + 1]
         res = argv[argv.index("--resolve-tag") + 1] if "--resolve-tag" in argv else None
-        code, lines = drift(digest, tag, resolved=res)
+        try:
+            dsrc = open(ROLL_SNAPSHOT, encoding="utf-8").read()
+        except OSError as e:
+            print("::error::check-deliberate-ready[drift]: REFUSED: cannot read %s: %s" % (ROLL_SNAPSHOT, e))
+            return 2
+        code, lines = drift(dsrc, digest, tag, resolved=res)
         for l in lines:
             print(("::error::check-deliberate-ready[drift]: " + l) if code else l)
         return code
