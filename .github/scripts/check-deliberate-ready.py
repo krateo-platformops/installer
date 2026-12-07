@@ -137,10 +137,20 @@ def compare(mine, up, tag):
     return out
 
 
+def _gh(args):
+    """(CompletedProcess, error). A missing `gh` or a timeout is an ERROR, never an uncaught
+    traceback: Python exits 1 on one, which is the exit code that means DRIFT."""
+    try:
+        return subprocess.run(["gh", "api"] + args, capture_output=True, text=True, timeout=180), None
+    except (OSError, subprocess.SubprocessError) as e:
+        return None, "could not run gh: %s" % e
+
+
 def fetch(tag):
-    r = subprocess.run(["gh", "api", "-H", "Accept: application/vnd.github.raw",
-                        "repos/%s/contents/%s?ref=refs/tags/%s" % (UPSTREAM_REPO, UPSTREAM_PATH, tag)],
-                       capture_output=True, text=True, timeout=180)
+    r, gerr = _gh(["-H", "Accept: application/vnd.github.raw",
+                   "repos/%s/contents/%s?ref=refs/tags/%s" % (UPSTREAM_REPO, UPSTREAM_PATH, tag)])
+    if gerr:
+        return None, gerr
     if r.returncode or not r.stdout.strip():
         return None, "could not fetch %s:%s @ refs/tags/%s -- %s" % (
             UPSTREAM_REPO, UPSTREAM_PATH, tag, (r.stderr or r.stdout).strip()[:200] or "empty response")
@@ -162,8 +172,9 @@ def newest_root_tag(tags):
 
 
 def list_tags():
-    r = subprocess.run(["gh", "api", "--paginate", "repos/%s/git/matching-refs/tags/" % UPSTREAM_REPO,
-                        "--jq", ".[].ref"], capture_output=True, text=True, timeout=180)
+    r, gerr = _gh(["--paginate", "repos/%s/git/matching-refs/tags/" % UPSTREAM_REPO, "--jq", ".[].ref"])
+    if gerr:
+        return None, gerr
     if r.returncode:
         return None, "could not list %s tags -- %s" % (UPSTREAM_REPO, (r.stderr or r.stdout).strip()[:200])
     return [x[len("refs/tags/"):] for x in r.stdout.split() if x.startswith("refs/tags/")], None
