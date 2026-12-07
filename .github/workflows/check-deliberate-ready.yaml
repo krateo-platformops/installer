@@ -10,6 +10,12 @@ name: check-deliberate-ready
 # unrelated PRs. It runs on dispatch, on a schedule (the pin is a tag, so a daily run mostly catches
 # an edit to the tool or a retagged upstream), and on PRs touching the tool, the gate or this file.
 # It FAILS, never skips, when the fetch fails.
+#
+# TWO JOBS. `deliberate-ready` (pinned arm) asserts the copy equals the bytes at the pinned tag; a tag
+# never changes, so it can never go red from upstream activity. `drift` (the ALARM) lists plumbing's
+# tags and compares the newest root release's tablesDigest with the pin, so it goes red when plumbing
+# moves the tables. The alarm does NOT run on pull requests: a PR must not be blocked because
+# upstream released something.
 
 on:
   pull_request:
@@ -36,3 +42,14 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: python3 -I .github/scripts/check-deliberate-ready.py
+
+  drift:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: plumbing's newest root release has not moved the tables since the pin
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 -I .github/scripts/check-deliberate-ready.py --drift

@@ -31,11 +31,24 @@ WHAT IS ASSERTED, in this order, each one a REFUSAL (exit 2) rather than a skip:
 
     python3 .github/scripts/check-deliberate-ready.py                          check at the pin
     python3 .github/scripts/check-deliberate-ready.py --tag T --digest sha256:..   probe another tag
+    python3 .github/scripts/check-deliberate-ready.py --drift                  the ALARM: has plumbing's
+                                                                               newest root tag moved the tables?
     python3 .github/scripts/check-deliberate-ready.py --self-test              offline falsifiers
+
+TWO ARMS, TWO JOBS. The pinned arm reads a tag that never changes, so on its own it can never go red
+from upstream activity: it proves the copy matches v1.135.0, not that v1.135.0 is still current. The
+DRIFT arm (--drift) lists plumbing's tags, takes the newest ROOT release tag, reads its file and
+compares that tablesDigest with PLUMBING_DIGEST. Drift is exit 1 (actionable: re-review, move the
+pin); anything that stops the arm answering -- listing failure, no root tag, fetch failure, a file
+that does not validate -- is exit 2 and never reads as drift or as a pass.
+
+THE TAG FILTER IS ANCHORED ^v<N>.<N>.<N>$. plumbing also carries nested-module tags (helm4/v0.x.y)
+that do not hold this file; picking one would refuse on a missing file and read as an outage.
 """
 import ast
 import hashlib
 import json
+import re
 import subprocess
 import sys
 
@@ -134,6 +147,58 @@ def fetch(tag):
     return r.stdout, None
 
 
+ROOT_TAG = re.compile(r"^v(\d+)\.(\d+)\.(\d+)$")  # anchored: helm4/v0.1.0, -rc, +build never match
+
+
+def newest_root_tag(tags):
+    best = None
+    for t in tags:
+        m = ROOT_TAG.match(t)
+        if m:
+            key = tuple(int(x) for x in m.groups())
+            if best is None or key > best[0]:
+                best = (key, t)
+    return best[1] if best else None
+
+
+def list_tags():
+    r = subprocess.run(["gh", "api", "--paginate", "repos/%s/git/matching-refs/tags/" % UPSTREAM_REPO,
+                        "--jq", ".[].ref"], capture_output=True, text=True, timeout=180)
+    if r.returncode:
+        return None, "could not list %s tags -- %s" % (UPSTREAM_REPO, (r.stderr or r.stdout).strip()[:200])
+    return [x[len("refs/tags/"):] for x in r.stdout.split() if x.startswith("refs/tags/")], None
+
+
+def drift(pinned_digest, pinned_tag, lister=list_tags, fetcher=fetch):
+    """The alarm. (exit code, lines): 0 unchanged, 1 DRIFT, 2 refusal."""
+    tags, err = lister()
+    if err:
+        return 2, ["REFUSED: " + err]
+    if not tags:
+        return 2, ["REFUSED: %s listed ZERO tags" % UPSTREAM_REPO]
+    latest = newest_root_tag(tags)
+    if not latest:
+        return 2, ["REFUSED: no root tag ^v<N>.<N>.<N>$ among %d tag(s) of %s" % (len(tags), UPSTREAM_REPO)]
+    raw, err = fetcher(latest)
+    if err:
+        return 2, ["REFUSED: " + err]
+    # Validated by the same code as the pinned arm, with the file's OWN digest as the expectation,
+    # so a corrupted fetch is a refusal and never a spurious drift.
+    try:
+        own = json.loads(raw)["tablesDigest"]
+    except Exception as e:  # noqa: BLE001
+        return 2, ["REFUSED: latest root tag %s: file unreadable or lacks tablesDigest: %s" % (latest, e)]
+    _, err = upstream_set(raw, own)
+    if err:
+        return 2, ["REFUSED: latest root tag %s: %s" % (latest, err)]
+    if own != pinned_digest:
+        return 1, ["plumbing %s moved the tables: %s -> %s (pinned arm still reads %s). Re-review the "
+                   "deliberate/terminal rows, update DELIBERATE_READY if needed, then move PLUMBING_TAG "
+                   "and PLUMBING_DIGEST." % (latest, pinned_digest, own, pinned_tag)]
+    return 0, ["OK: newest root tag %s (of %d tag(s) listed) carries tablesDigest %s == the pin"
+               % (latest, len(tags), own)]
+
+
 def run(src, raw, tag, digest):
     """(exit code, lines). 2 = refusal, 1 = drift, 0 = agree."""
     mine, err = tool_set(src)
@@ -188,6 +253,31 @@ def self_test():
     case("DELIBERATE_READY empty is refused", "DELIBERATE_READY = ()\n", raw, d, 2)
     case("DELIBERATE_READY not a literal is refused", "DELIBERATE_READY = tuple(f())\n", raw, d, 2)
     case("tool source that does not parse is refused", "DELIBERATE_READY = (\n", raw, d, 2)
+    def dcase(label, tags, files, want, text=None, pin=d):
+        def lister():
+            return (None, "boom") if tags is None else (tags, None)
+
+        def fetcher(t):
+            return (files[t], None) if t in files else (None, "could not fetch @ %s -- 404" % t)
+        code, lines = drift(pin, "vOld", lister, fetcher)
+        ok = code == want and (text is None or any(text in l for l in lines))
+        cases.append((label, ok, code, lines))
+    doc2 = json.loads(raw)
+    doc2["deliberate"].append({"reason": "New", "status": "Unknown"})
+    doc2["tablesDigest"] = compact_digest(doc2["terminal"], doc2["deliberate"])
+    raw2 = json.dumps(doc2)
+    dcase("drift: unchanged newest root tag is OK", ["v1.0.0", "v1.2.0"], {"v1.2.0": raw}, 0, "v1.2.0")
+    dcase("drift: newest tag moved the tables -> exit 1 old -> new", ["v1.0.0", "v1.2.0"], {"v1.2.0": raw2}, 1,
+          "moved the tables: %s -> %s" % (d, doc2["tablesDigest"]))
+    dcase("drift: numeric order (v1.10.0 beats v1.9.0)", ["v1.9.0", "v1.10.0"], {"v1.9.0": raw, "v1.10.0": raw2}, 1, "v1.10.0")
+    dcase("drift: nested helm4/v0.x tags ignored", ["v1.2.0", "helm4/v0.9.0"], {"v1.2.0": raw}, 0, "v1.2.0")
+    dcase("drift: pre-release tags ignored", ["v1.2.0", "v1.3.0-rc1"], {"v1.2.0": raw}, 0, "v1.2.0")
+    dcase("drift: listing failure is a REFUSAL, not drift", None, {}, 2, "boom")
+    dcase("drift: empty listing is a refusal", [], {}, 2)
+    dcase("drift: only nested tags is a refusal", ["helm4/v0.9.0"], {}, 2)
+    dcase("drift: newest tag lacking the file is a refusal", ["v1.2.0", "v1.3.0"], {"v1.2.0": raw}, 2)
+    dcase("drift: corrupted newest file is a refusal not drift", ["v1.2.0"], {"v1.2.0": raw.replace("ReconcilePaused", "ReconcilePausex", 1)}, 2, "DIGEST MISMATCH")
+    dcase("drift: truncated newest file is a refusal", ["v1.2.0"], {"v1.2.0": raw[:50]}, 2)
     fails = 0
     for label, ok, code, lines in cases:
         print("  %s %s (exit %d)" % ("ok  " if ok else "FAIL", label, code))
@@ -200,6 +290,13 @@ def main(argv):
     if "--self-test" in argv:
         return self_test()
     tag, digest = PLUMBING_TAG, PLUMBING_DIGEST
+    if "--drift" in argv:
+        if "--digest" in argv:  # a probe: compare against another digest (proves the alarm fires)
+            digest = argv[argv.index("--digest") + 1]
+        code, lines = drift(digest, tag)
+        for l in lines:
+            print(("::error::check-deliberate-ready[drift]: " + l) if code else l)
+        return code
     if "--tag" in argv:
         i = argv.index("--tag")
         tag = argv[i + 1] if i + 1 < len(argv) else ""
