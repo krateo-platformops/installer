@@ -1,0 +1,38 @@
+name: check-deliberate-ready
+
+# hack/roll-snapshot.py's DELIBERATE_READY is a hand-copied duplicate of the `deliberate` table
+# plumbing exports at conditions/ready-reasons-tables.json. The tool must stay dependency-free
+# (python3 -I, no network, no PyYAML), so the literal stays and THIS gate asserts it equals the
+# table at a PINNED plumbing tag, with the file's own tablesDigest recomputed from the fetched bytes.
+#
+# LIKE check-ready-reasons-current, IT READS ANOTHER REPO, so it does not run on every PR: a per-PR
+# network dependency is a flake source, and a gate that fails closed on a fetch error would block
+# unrelated PRs. It runs on dispatch, on a schedule (the pin is a tag, so a daily run mostly catches
+# an edit to the tool or a retagged upstream), and on PRs touching the tool, the gate or this file.
+# It FAILS, never skips, when the fetch fails.
+
+on:
+  pull_request:
+    paths:
+      - hack/roll-snapshot.py
+      - .github/scripts/check-deliberate-ready.py
+      - .github/workflows/check-deliberate-ready.yaml
+  schedule:
+    - cron: '50 6 * * *'
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  deliberate-ready:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: Falsifiers
+        run: python3 -I .github/scripts/check-deliberate-ready.py --self-test
+      - name: DELIBERATE_READY equals plumbing's deliberate table at the pinned tag
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 -I .github/scripts/check-deliberate-ready.py
