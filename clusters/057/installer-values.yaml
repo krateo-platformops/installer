@@ -32,14 +32,51 @@ componentValues:
   agentiko-mcp-server:
     auth:
       mode: exchange
-  # RECORDED BECAUSE UNRECORDED = DROPPED BY A REBUILD. The live Installer CR has carried this
-  # value since 2026-12-05, and it is the reason v1 /mcp is live on 057. Until now it existed only
-  # in the live CR, the same untracked-kubectl-patch hazard described in the header above: a
-  # cluster rebuild, or any roll that begins asserting agentgateway-policies from values, would
-  # fall back to the agp chart default backend `kagent` and silently drop v1 /mcp.
-  # mcpEntry is the only route by which agp reaches the bridge. An mcpServers entry would wrongly
-  # expose the bridge as an agent tool backend, so do not model it that way.
+  # agentgateway-policies. THE RULE FOR THIS BLOCK: record a leaf ONLY where the live value DIFFERS
+  # from the pinned chart's default (agp 0.8.1). A value equal to the default is tracking the
+  # chart; recording it would freeze it, so a later chart default change would silently not reach
+  # 057. Do NOT record the whole node "for completeness". Each leaf below names the default it
+  # overrides. All ten were live-only (the same untracked-patch hazard as the header above), so a
+  # cluster rebuild, or any roll that begins asserting this component from values, would revert
+  # each to its chart default.
   agentgateway-policies:
+    cors:
+      # Chart default ["GET","POST","PUT","PATCH","DELETE","OPTIONS"]; 057 runs three methods.
+      # NARROWER than the chart default: a rebuild that drops this WIDENS cors.
+      allowMethods:
+        - GET
+        - POST
+        - OPTIONS
+    llm:
+      # Chart default "auto"; 057 runs vertexai.
+      provider: vertexai
     mcpEntry:
+      # Chart default enabled false; 057 runs true. Live since 2026-12-05: this is why v1 /mcp
+      # is served. mcpEntry is the only route by which agp reaches the bridge; an mcpServers entry
+      # would wrongly expose it as an agent tool backend. Dropping it drops v1 /mcp.
       enabled: true
+      # Chart default "kagent"; 057 runs agentiko-mcp-server.
       backend: agentiko-mcp-server
+    networkPolicy:
+      ui:
+        # Chart default true; 057 runs FALSE. This turns kagent-ui containment OFF. The installer
+        # values.yaml says the containment cuts the portal's /autopilot proxy, so false is
+        # presumably deliberate (the reason is taken from that comment, not independently
+        # confirmed). A rebuild that drops this turns the containment ON.
+        enabled: false
+    stt:
+      # Chart default false; 057 runs true.
+      enabled: true
+    tracing:
+      # Chart default false; 057 runs true.
+      enabled: true
+    tts:
+      # Chart default false; 057 runs true.
+      enabled: true
+    uiTokenHop:
+      # Chart default false; 057 runs true.
+      enabled: true
+      impersonation:
+        # SECURITY-RELEVANT, not incidental configuration: this is the user the UI token hop
+        # impersonates by default. Chart default "" (none); 057 runs "admin".
+        defaultUser: admin
