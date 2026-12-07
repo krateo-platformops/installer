@@ -99,6 +99,11 @@ DECLARED_OPEN = {
 K8S_NATIVE_ARRAYS = {
     "volumes", "volumeMounts", "tolerations", "imagePullSecrets", "env", "listeners", "tls",
     "extraRequestGuards", "extraResponseGuards", "forwardHeaderMatches", "assumeRole", "resources",
+    # cmp-usage-collector `extraEnv`: each element is a Kubernetes core/v1 EnvVar (name plus
+    # value or valueFrom), spliced verbatim into the container env by the chart. Typing it here
+    # would re-declare a Kubernetes API type and reject valid valueFrom sources; same reasoning
+    # as the existing `env` entry.
+    "extraEnv",
 }
 
 violations = []  # (json-path, message)

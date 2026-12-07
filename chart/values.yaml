@@ -576,6 +576,14 @@ componentValues:
     # absent parent object, so a default under uiTokenHop would never materialise.
     uiTokenHop:
       enabled: true
+    # STEP 2 of the front rollout (agentgateway-policies #197): a gateway front for every in-cluster
+    # MCP server, with tokenless discovery limited to initialize / notifications/initialized /
+    # tools/list on the -front host. INERT until the RemoteMCPServer URLs point at the fronts (step 3).
+    # External entries (flux-schema) are unaffected.
+    mcpServerDefaults:
+      front:
+        enabled: true
+        anonymousDiscovery: true
     networkPolicy:
       # Containment for kagent-ui is OPT-IN even with the hop on: it cuts the portal's /autopilot/
       # proxy, which the rail still uses whenever AUTOPILOT_API_BASE_URL could not be computed.
@@ -585,8 +593,16 @@ componentValues:
     # would REPLACE that list wholesale -- an in-cluster server missing from it 404s and its agents
     # lose every tool.
     #
-    # flux-schema-mcp-server is an EXTERNAL server, fronted so its calls get the gateway's access
-    # log, tool rules and resiliency instead of leaving the cluster directly from each agent.
+    # flux-schema-mcp-server is an EXTERNAL server. THE FRONTED TOPOLOGY DESCRIBED BELOW IS THE
+    # TARGET, NOT WHAT IS LIVE. Measured on krateo-057 2026-12-07 by the agentiko-mcp-server
+    # session (my own cluster read failed, so this rests on theirs): the RemoteMCPServer there
+    # points STRAIGHT at https://schemas.fluxoperator.dev/mcp, not at the in-cluster alias. That is
+    # consistent with the agentgateway-policies #194 hold -- the front is declared here and not yet
+    # consumed. Until #194 clears, each agent's calls leave the cluster directly and get NONE of the
+    # gateway's access log, tool rules or resiliency.
+    #
+    # WHEN FRONTED (the intent, and what the keys below configure), calls route through the gateway
+    # so they gain that access log, those tool rules and that resiliency.
     #   name        an in-cluster ALIAS: a Service the chart renders, and the x-kagent-host value.
     #   port, path  the UPSTREAM's (schemas.fluxoperator.dev:443/mcp), NOT the gateway's. The
     #               RemoteMCPServer URL a consumer uses is http://<name>.<ns>:<gateway.port><path>,

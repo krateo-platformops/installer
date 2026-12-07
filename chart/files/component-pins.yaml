@@ -391,7 +391,7 @@ components:
   # this carries no schema change on top of 1.8.54's Dropdown CRD.
   #
   # Credential-scan delta for the sandbox capture: NOTHING the scan would flag.
-  version: 1.8.183
+  version: 1.8.188
   tier: platform
   feature: portal
   # 1.12.15: BYTE-IDENTICAL, verified by diffing the packaged snowplow-crds templates against 1.12.13
@@ -3065,7 +3065,7 @@ components:
   # frontend-crds >= 1.8.54 is on installer MAIN, so the portal change that uses Dropdown is blocked
   # on this merge -- not on the tag and not on a roll. Merging unblocks them; the tag waits.
   # Moves with the frontend line (one tag publishes all three). See frontend-crd above.
-  version: 1.8.183
+  version: 1.8.188
   deps:
   - frontend-crd
   - authn
@@ -6319,11 +6319,25 @@ components:
   #   is identical to 0.1.2 except the helm.sh/chart label, for any accepted value.
   #   observability#190, merge a7db924, tag 3.1.102, 13 check-runs 0 bad, release-oci OK.
   #   My probes: 0.1.3, 0.1.2 and 0.1.1 resolve; 9.9.9 absent.
-  version: 0.1.3
+  # 2026-12-07: 0.1.3 -> 0.1.5 (observability tag 3.1.159). Docs, e2e test script and the krateo.io/images annotation only; the default render differs
+  # from 0.1.3 only in the helm.sh/chart label (CronJob and scripts ConfigMap), so nothing restarts and no RBAC, Secret or ClickHouse user is added.
+  # PROBES chart krateo-slo-rollup, default registry: 0.1.5 sha256:ccda1189601f0b74a41d9d5de35c48a209252f6b1c034bba5d2a2c7cbb8b4b5a;
+  #   0.1.3 (outgoing, positive control) sha256:7f9cb9b17d8ffd86714290788d19bce6a13a3281403692846662819873f5c6b2; 9.9.9 not found.
+  version: 0.1.5
   deps:
   - otel-collector-daemonset
   tier: observability
   feature: sloRollup
+- name: krateo-portal-rollup
+  # NEW COMPONENT, LANDS DARK (features.portalRollup default false). Published from observability tag 3.1.159.
+  # obs >= 0.1.78 creates the portal_rollup ClickHouse user's Secret, and the chart declares
+  # krateo.io/requires-krateo-observability ">= 0.1.78" (krateo-observability 0.1.91 is pinned).
+  kind: KrateoPortalRollup
+  version: 0.1.3
+  deps:
+  - krateo-observability
+  tier: observability
+  feature: portalRollup
 # 0.1.19 (2026-11-06, repo tag 3.1.42, observability#104, appVersion 0.158.0). Verified published;
 # a 9.9.9 control fails to pull.
 # WHAT CHANGES: kubeletstats now emits k8s.volume.available and k8s.volume.capacity, for
@@ -6844,7 +6858,12 @@ components:
   # sse-proxy#15/#16/#17 (1.45 breaks trace export, snowplow#596/#695).
   # The 0.1.15 note above about image.tag still applies verbatim: do NOT set
   # componentValues.krateo-sse-proxy.image.tag here.
-  version: 0.1.26
+  # 2026-12-07: 0.1.26 -> 0.1.30 (observability tag 3.1.159). 0.1.29 = sse-proxy image 1.5.1 -> 1.6.0 (observability#200): a /notifications stream
+  # ends with the token it was opened with and re-resolves its caller's RBAC scope while open. 0.1.30 = krateo.io/images annotation only. No new env, RBAC,
+  # Secret or ClickHouse user; the rendered Deployment changes only in its image, so the pod rolls once.
+  # PROBES chart krateo-sse-proxy, default registry: 0.1.30 sha256:b0473fd952603df9669da69cbda54a982344a3dd67bfacb4e3d4e2a0426311c0;
+  #   0.1.26 (outgoing, positive control) sha256:6dedde2b96fd28839d8e159341739a088281e594e36d313076dcf0825c80fdec; 9.9.9 not found.
+  version: 0.1.30
   deps:
   - krateo-observability
   tier: observability
@@ -7567,7 +7586,7 @@ components:
   # publishes all three charts, and check-same-version-line REFUSES a pin set where they disagree.
   # The recorded reason is that an app pinned past its -crd pin prunes fields silently.
   # Moves with the frontend line (one tag publishes all three). See frontend-crd above.
-  version: 1.8.183
+  version: 1.8.188
   deps:
     - portal
     - kagent
@@ -9888,7 +9907,18 @@ components:
   #         networkPolicy.mcpServers gains `allowController`. DECLARED here as capability only: nothing
   #         in this installer sets any of them, so no front object renders and the controller peer stays.
   #         `allowController: false` needs front.enabled on every governed entry first.
-  version: 0.8.0
+  # 0.8.1, 0.8.0 -> 0.8.1. Adds mcpServerDefaults.front {enabled, anonymousDiscovery}: a chart-level
+  # default `front` for every in-cluster entry (declared in componentValues; nothing here sets it).
+  # krateo.io/requires-agentgateway-controller stays '>= 0.3.0', so agentgateway-controller stays at 0.3.3.
+  # The ONLY default-render change versus 0.8.0 is one access-log attribute, `escalation`, read from the
+  # client-supplied header `x-agentiko-escalation`. It is ATTRIBUTION ONLY: nothing reads it for a
+  # decision, it is explicitly not a metric label or span attribute, and its owner declined a billing
+  # column for it. It is unbounded TODAY (no enum, no length cap), the same shape as the existing
+  # `agent` attribute; bounded in agp #200, which ships in 0.8.2. Once bounded, an escalation outside
+  # the four values and an agent not matching the DNS shape both log the fixed string "invalid"
+  # (never empty), and an ABSENT header adds NO attribute: absent, valid and invalid stay separable,
+  # which is the reason the attribute is worth logging.
+  version: 0.8.1
   repo: oci://ghcr.io/krateo-agentiko/charts
   deps:
   - agentgateway-controller
