@@ -50,6 +50,7 @@ import yaml
 PINS = pathlib.Path("chart/files/component-pins.yaml")
 SCHEMA = pathlib.Path("chart/values.schema.json")
 BASELINE = pathlib.Path(".github/componentvalues-coverage-baseline.json")
+INTENTIONAL = pathlib.Path(".github/componentvalues-coverage-intentional.yaml")
 DEFAULT_REPO = "oci://ghcr.io/krateo-platformops/charts"
 # Fail closed: a run that checked almost nothing must not report a clean ratchet.
 MIN_CHECKED_FRACTION = 0.70
@@ -310,6 +311,66 @@ def measure(with_schema=True):
 OUT_OF_SCOPE: set[str] = set()
 
 
+def load_intentional(path=None):
+    """Read the INTENTIONAL rulings (#1427): (keys, no_node, errors).
+
+    keys is {component: set(identity)}, no_node is {component: set(top-level key)}. A family that
+    lacks a reason or evidence, is not verdict INTENTIONAL, or REUSES another family's reason is an
+    error: a ruling is only worth having if it says why and says it per family, so the gate refuses
+    boilerplate rather than letting one sentence silence several unrelated charts.
+    """
+    path = path or INTENTIONAL
+    keys, nn, errs, seen = {}, {}, [], {}
+    if not path.is_file():
+        return keys, nn, errs
+    d = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    for f in d.get("families") or []:
+        fid = f.get("id") or "<no id>"
+        reason = " ".join(str(f.get("reason") or "").split())
+        if f.get("verdict") != "INTENTIONAL":
+            errs.append("%s: verdict must be INTENTIONAL (a DECLARE is a schema change, not a ruling)" % fid)
+        if len(reason) < 40 or len(" ".join(str(f.get("evidence") or "").split())) < 40:
+            errs.append("%s: needs its own `reason` and `evidence`" % fid)
+        if reason in seen:
+            errs.append("%s: reason duplicates family %s -- each family states its own" % (fid, seen[reason]))
+        seen[reason] = fid
+        if not (f.get("keys") or f.get("no_node")):
+            errs.append("%s: rules no keys" % fid)
+        for comp, ks in (f.get("keys") or {}).items():
+            keys.setdefault(comp, set()).update(ks)
+        for comp, ks in (f.get("no_node") or {}).items():
+            nn.setdefault(comp, set()).update(ks)
+    return keys, nn, errs
+
+
+def apply_intentional(now, ruled_keys, ruled_nn, full):
+    """Remove ruled keys from a measurement, in place. Returns the STALE rulings.
+
+    A ruling is stale when the chart no longer offers the key. That can only be judged on a FULL
+    measurement: --values-only cannot see schema-only keys, so every ruling would look stale there.
+    """
+    stale = []
+    for comp, ks in sorted(ruled_keys.items()):
+        have = set(now["keys"].get(comp) or [])
+        if full:
+            stale += ["%s %s" % (comp, k) for k in sorted(ks - have)]
+        left = sorted(have - ks)
+        if left:
+            now["keys"][comp] = left
+        else:
+            now["keys"].pop(comp, None)
+    for comp, ks in sorted(ruled_nn.items()):
+        have = set(now["no_node"].get(comp) or [])
+        if full:
+            stale += ["%s (no node) %s" % (comp, k) for k in sorted(ks - have)]
+        left = sorted(have - ks)
+        if left:
+            now["no_node"][comp] = left
+        else:
+            now["no_node"].pop(comp, None)
+    return stale
+
+
 def diff_keys(bkeys, nkeys, checked):
     """Per component, the key identities NEW since the baseline and the ones FIXED.
 
@@ -349,7 +410,23 @@ def main() -> int:
         return 1
 
     base = json.loads(BASELINE.read_text(encoding="utf-8"))
-    now = measure(with_schema="--values-only" not in sys.argv)
+    full = "--values-only" not in sys.argv
+    now = measure(with_schema=full)
+    ruled_keys, ruled_nn, rule_errs = load_intentional()
+    stale = apply_intentional(now, ruled_keys, ruled_nn, full)
+    if rule_errs or stale:
+        for e in rule_errs:
+            print("::error::%s: %s" % (INTENTIONAL, e))
+        for e in stale:
+            print("::error::STALE ruling in %s -- the chart no longer offers it: %s" % (INTENTIONAL, e))
+        return 1
+    both = sorted("%s %s" % (c, k) for c, ks in ruled_keys.items()
+                  for k in ks & set(base.get("keys", {}).get(c) or []))
+    if both:
+        print("::error::key(s) both in the baseline AND ruled INTENTIONAL: %s. Pick one." % ", ".join(both))
+        return 1
+    print("  rulings in %s: %d key(s), %d no-node key(s) excluded"
+          % (INTENTIONAL.name, sum(map(len, ruled_keys.values())), sum(map(len, ruled_nn.values()))))
     print("  charts with NO values.schema.json (values-only fallback): %d%s"
           % (len(now["no_schema"]), (" -- " + ", ".join(now["no_schema"])) if now["no_schema"] else ""))
 
@@ -472,6 +549,11 @@ def main() -> int:
 
 def write_baseline() -> int:
     now = measure(with_schema="--values-only" not in sys.argv)
+    ruled_keys, ruled_nn, rule_errs = load_intentional()
+    if rule_errs:
+        print("::error::%s: %s" % (INTENTIONAL, "; ".join(rule_errs)))
+        return 1
+    apply_intentional(now, ruled_keys, ruled_nn, "--values-only" not in sys.argv)
     out = {
         "_comment": [
             "GENERATED by check-componentvalues-coverage.py --write-baseline. Do not hand-edit.",
@@ -678,7 +760,69 @@ def self_test() -> int:
         if want_trip and not wrong:
             print("       (the old n_c/n_t arithmetic would NOT have tripped here -- that is the bug)")
 
-    print("self-test: %d case(s), %d failure(s)" % (len(cases) + SO_N + 3 + len(DK) + len(NN) + 1 + len(FR), bad))
+    # --- the INTENTIONAL rulings (#1427). The point of each case is that a ruling silences ONLY what
+    # it names: an exclusion list that silences everything is worse than the flag it replaces.
+    import copy
+    fake = lambda: {"keys": {"a": ["<root>/global", "<root>/new"], "b": ["<root>/global"]},
+                    "no_node": {"crd": ["global"], "other": ["global", "x"]}}
+    RK, RN = {"a": {"<root>/global"}, "b": {"<root>/global"}}, {"crd": {"global"}, "other": {"global"}}
+    m = fake()
+    st = apply_intentional(m, RK, RN, True)
+    ok = (m["keys"] == {"a": ["<root>/new"]} and m["no_node"] == {"other": ["x"]} and st == [])
+    bad += 0 if ok else 1
+    print("  %-4s rulings: a ruled key is removed; a NEW key beside it, in the SAME component, still "
+          "surfaces" % ("ok" if ok else "FAIL"))
+    m = fake()
+    m["keys"]["c"] = ["<root>/global"]
+    apply_intentional(m, RK, RN, True)
+    ok = m["keys"].get("c") == ["<root>/global"]
+    bad += 0 if ok else 1
+    print("  %-4s rulings: the same key in an UNRULED component is not silenced (no key-name wildcard)"
+          % ("ok" if ok else "FAIL"))
+    m = fake()
+    m["keys"]["a"] = ["<root>/new"]
+    st = apply_intentional(m, RK, RN, True)
+    ok = st == ["a <root>/global"]
+    bad += 0 if ok else 1
+    print("  %-4s rulings: a ruling the chart no longer offers is STALE on a full run" % ("ok" if ok else "FAIL"))
+    m = fake()
+    m["keys"]["a"] = ["<root>/new"]
+    st = apply_intentional(m, RK, RN, False)
+    ok = st == []
+    bad += 0 if ok else 1
+    print("  %-4s rulings: --values-only cannot see schema-only keys, so staleness is not judged there"
+          % ("ok" if ok else "FAIL"))
+    m = fake()
+    m["no_node"]["other"] = ["global", "x", "y"]
+    apply_intentional(m, RK, RN, True)
+    ok = m["no_node"]["other"] == ["x", "y"]
+    bad += 0 if ok else 1
+    print("  %-4s rulings: a no-node component keeps its OTHER top-level keys flagged" % ("ok" if ok else "FAIL"))
+    import tempfile as _tf
+    with _tf.TemporaryDirectory() as td:
+        bp = pathlib.Path(td) / "i.yaml"
+        R = "x" * 50
+        bp.write_text(yaml.safe_dump({"families": [
+            {"id": "f1", "verdict": "INTENTIONAL", "reason": R + "1", "evidence": R, "keys": {"a": ["<root>/k"]}},
+            {"id": "f2", "verdict": "INTENTIONAL", "reason": R + "1", "evidence": R, "keys": {"b": ["<root>/k"]}},
+            {"id": "f3", "verdict": "DECLARE", "reason": R + "3", "evidence": R, "keys": {"c": ["<root>/k"]}},
+            {"id": "f4", "verdict": "INTENTIONAL", "reason": "short", "evidence": "", "keys": {"d": ["<root>/k"]}}]}))
+        _, _, errs = load_intentional(bp)
+    ok = (len(errs) == 3 and any("duplicates" in e for e in errs) and any("verdict" in e for e in errs)
+          and any("own `reason`" in e for e in errs))
+    bad += 0 if ok else 1
+    print("  %-4s rulings: a shared reason, a non-INTENTIONAL verdict and a missing reason/evidence are each refused"
+          % ("ok" if ok else "FAIL"))
+    if not ok:
+        print("        errs=%s" % errs)
+    rk, rn, errs = load_intentional()
+    ok = not errs and (rk or rn)
+    bad += 0 if ok else 1
+    print("  %-4s the committed rulings file parses with %d key(s) and no errors"
+          % ("ok" if ok else "FAIL", sum(map(len, rk.values())) + sum(map(len, rn.values()))))
+    RU = 7
+
+    print("self-test: %d case(s), %d failure(s)" % (len(cases) + SO_N + 3 + len(DK) + len(NN) + 1 + len(FR) + RU, bad))
     return 1 if bad else 0
 
 
