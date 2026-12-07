@@ -43,6 +43,7 @@ import pathlib
 import re
 import subprocess
 import sys
+import tempfile
 
 import yaml
 
@@ -60,32 +61,144 @@ def load_pins():
     return {c["name"]: c for c in items if isinstance(c, dict) and c.get("name")}
 
 
-def chart_values(pin):
-    """The chart's PUBLISHED values.yaml, read from the repo THE PIN NAMES.
+def schema_overlay(vals, schema, root=None, depth=0):
+    """Return `vals` with every key the chart's values.schema.json DECLARES added if absent.
 
-    The pin's `repo` key is the registry authority -- probing the default registry for a chart
-    pinned elsewhere returns "not found" for every version including the one running, which is
-    indistinguishable from an unpublished chart. Measured three times in one morning.
+    BLIND SPOT THIS CLOSES (found by a component owner's chart-by-chart audit, not by this gate):
+    offered keys were enumerated from values.yaml ALONE, so a key the chart's schema declares with
+    NO default in values.yaml was invisible -- settable on the chart, pruned through the installer,
+    and absent from the baseline. Six confirmed, e.g. krateo-sse-proxy service/nodePort. Every
+    coverage figure this gate printed before this change is therefore a FLOOR, not a total.
+
+    The overlay is merged into the values tree and the result goes through the SAME keys_for(), so
+    the identity is the one the baseline already uses (`<site>/<key>`). Array items follow the
+    existing scheme, which is the item's NUMERIC index (`.../operators/1/if`): each item values.yaml
+    already holds gets the schema's item keys, and an array with no items gets one synthetic item at
+    index 0. Only NAMED `properties` are walked; `additionalProperties` maps name no key.
+    """
+    root = schema if root is None else root
+    if not isinstance(schema, dict) or depth > 40:
+        return vals
+    ref = schema.get("$ref")
+    if isinstance(ref, str):
+        if not ref.startswith("#"):
+            raise ValueError("non-local $ref %r" % ref)
+        node = root
+        for part in [x for x in ref[1:].split("/") if x]:
+            node = node[part.replace("~1", "/").replace("~0", "~")]
+        vals = schema_overlay(vals, node, root, depth + 1)
+    for kw in ("allOf", "anyOf", "oneOf"):
+        for sub in schema.get(kw) or []:
+            vals = schema_overlay(vals, sub, root, depth + 1)
+    props = schema.get("properties")
+    if isinstance(props, dict) and props:
+        if vals is None:
+            vals = {}
+        if isinstance(vals, dict):
+            for k, sub in props.items():
+                cur = vals.get(k, _ABSENT)
+                if cur is _ABSENT or cur is None:
+                    cur = None if (cur is None and not _has_children(sub, root)) else _ABSENT
+                if cur is _ABSENT:
+                    vals[k] = _synth(sub, root)
+                if isinstance(vals.get(k), (dict, list)):
+                    vals[k] = schema_overlay(vals[k], sub, root, depth + 1)
+    items = schema.get("items")
+    if isinstance(items, dict) and isinstance(vals, list):
+        if not vals and _has_children(items, root):
+            vals.append({})
+        vals = [schema_overlay(i, items, root, depth + 1) if isinstance(i, (dict, list)) or i is None else i
+                for i in vals]
+    return vals
+
+
+_ABSENT = object()
+
+
+def _resolve(sub, root):
+    if isinstance(sub, dict) and isinstance(sub.get("$ref"), str):
+        if not sub["$ref"].startswith("#"):
+            raise ValueError("non-local $ref %r" % sub["$ref"])
+        node = root
+        for part in [x for x in sub["$ref"][1:].split("/") if x]:
+            node = node[part.replace("~1", "/").replace("~0", "~")]
+        return node
+    return sub
+
+
+def _has_children(sub, root):
+    sub = _resolve(sub, root)
+    if not isinstance(sub, dict):
+        return False
+    if sub.get("properties"):
+        return True
+    it = _resolve(sub.get("items"), root) if isinstance(sub.get("items"), dict) else None
+    if it and _has_children(it, root):
+        return True
+    return any(_has_children(x, root) for kw in ("allOf", "anyOf", "oneOf") for x in sub.get(kw) or [])
+
+
+def _synth(sub, root):
+    """Placeholder for a schema-declared key values.yaml does not hold: a container if the schema
+    has named children below it (so they are walked), else a scalar (only its NAME matters)."""
+    sub = _resolve(sub, root)
+    if _has_children(sub, root):
+        t = sub.get("type") if isinstance(sub, dict) else None
+        it = sub.get("items") if isinstance(sub, dict) else None
+        return [] if (t == "array" or (isinstance(it, dict) and not sub.get("properties"))) else {}
+    return 0
+
+
+def chart_values(pin, with_schema=True):
+    """The chart's PUBLISHED values.yaml (plus, if with_schema, the keys its values.schema.json
+    declares), read from the repo THE PIN NAMES.
+
+    Returns (vals, err, has_schema). The pin's `repo` key is the registry authority -- probing the
+    default registry for a chart pinned elsewhere returns "not found" for every version including
+    the one running, which is indistinguishable from an unpublished chart. Measured three times in
+    one morning.
+
+    FAIL CLOSED on the schema: one that exists but cannot be parsed or walked is an ERROR (the
+    component goes to `unpullable`, which fails the run), never a silently skipped chart. A chart
+    with NO values.schema.json falls back to values-only, and is counted (has_schema=False).
     """
     repo = pin.get("repo") or DEFAULT_REPO
     chart = pin.get("chart") or pin["name"]
     ver = str(pin.get("version") or "")
     if not ver:
-        return None, "no version in the pin"
-    r = subprocess.run(["helm", "show", "values", "%s/%s" % (repo, chart), "--version", ver],
-                       capture_output=True, text=True, timeout=180)
-    if r.returncode != 0:
-        return None, (r.stderr or r.stdout or "").strip().splitlines()[-1:] or ["no output"]
-    if not r.stdout.strip():
-        # NOT a failure. A chart with no values.yaml -- normal for a `-crds` chart, which ships
-        # only CRD manifests -- offers no keys at all, so it cannot drift and there is nothing to
-        # declare. Returning it as an empty mapping keeps it in `checked` (so a later values.yaml
-        # appearing IS seen) instead of reporting "could not pull" for a chart that pulled fine.
-        return {}, None
-    try:
-        return (yaml.safe_load(r.stdout) or {}), None
-    except yaml.YAMLError as e:
-        return None, [str(e)[:120]]
+        return None, "no version in the pin", False
+    with tempfile.TemporaryDirectory() as td:
+        r = subprocess.run(["helm", "pull", "%s/%s" % (repo, chart), "--version", ver,
+                            "--untar", "--untardir", td],
+                           capture_output=True, text=True, timeout=180)
+        if r.returncode != 0:
+            return None, (r.stderr or r.stdout or "").strip().splitlines()[-1:] or ["no output"], False
+        dirs = [d for d in pathlib.Path(td).iterdir() if d.is_dir()]
+        if len(dirs) != 1:
+            return None, ["helm pull produced %d directories" % len(dirs)], False
+        cdir = dirs[0]
+        vf, sf = cdir / "values.yaml", cdir / "values.schema.json"
+        text = vf.read_text(encoding="utf-8") if vf.is_file() else ""
+        try:
+            vals = yaml.safe_load(text) if text.strip() else {}
+        except yaml.YAMLError as e:
+            return None, [str(e)[:120]], False
+        # NOT a failure when empty: a `-crds` chart ships no values.yaml and offers no keys. Return
+        # {} so it stays in `checked` (a later values.yaml IS seen) instead of "could not pull".
+        vals = vals or {}
+        if not sf.is_file():
+            return vals, None, False
+        if not with_schema:
+            return vals, None, True
+        try:
+            sch = json.loads(sf.read_text(encoding="utf-8"))
+            if not isinstance(sch, dict):
+                raise ValueError("schema is not an object")
+            if isinstance(vals, dict):
+                vals = schema_overlay(vals, sch)
+        except (ValueError, KeyError, TypeError, RecursionError) as e:
+            return None, ["values.schema.json unusable: %s" % str(e)[:100]], True
+        return vals, None, True
 
 
 def keys_for(validator, comp, vals):
@@ -117,7 +230,7 @@ def keys_for(validator, comp, vals):
     return sorted(out)
 
 
-def measure():
+def measure(with_schema=True):
     import jsonschema
     schema = json.loads(SCHEMA.read_text(encoding="utf-8"))
     declared = ((schema.get("properties") or {}).get("componentValues") or {}).get("properties") or {}
@@ -134,13 +247,15 @@ def measure():
     # values and wholly unconfigurable -- external-secrets 76 keys, cloudnative-pg 31,
     # git-provider 18, blueprint-render-service 10, and four with one each.
     undeclared = sorted(set(pins) - set(declared))
-    checked, unpullable, keys = [], {}, {}
+    checked, unpullable, keys, no_schema = [], {}, {}, []
     for comp in targets:
-        vals, err = chart_values(pins[comp])
+        vals, err, has_schema = chart_values(pins[comp], with_schema)
         if vals is None:
             unpullable[comp] = err
             continue
         checked.append(comp)
+        if not has_schema:
+            no_schema.append(comp)
         s = keys_for(v, comp, vals)
         if s:
             keys[comp] = s
@@ -151,11 +266,13 @@ def measure():
     for comp in undeclared:
         if comp in OUT_OF_SCOPE:
             continue
-        vals, err = chart_values(pins[comp])
+        vals, err, has_schema = chart_values(pins[comp], with_schema)
         if vals is None:
             unpullable[comp] = err
             continue
         checked.append(comp)
+        if not has_schema:
+            no_schema.append(comp)
         top_keys = sorted(vals) if isinstance(vals, dict) else []
         if top_keys:
             no_node[comp] = top_keys
@@ -163,7 +280,8 @@ def measure():
             no_node_empty.append(comp)
     return {"targets": targets, "checked": sorted(checked),
             "unpullable": unpullable, "keys": keys,
-            "no_node": no_node, "no_node_empty": sorted(no_node_empty)}
+            "no_node": no_node, "no_node_empty": sorted(no_node_empty),
+            "no_schema": sorted(no_schema)}
 
 
 # Components excluded from the COMPARISON. Empty since 2026-11-24, and the mechanism is kept
@@ -231,7 +349,9 @@ def main() -> int:
         return 1
 
     base = json.loads(BASELINE.read_text(encoding="utf-8"))
-    now = measure()
+    now = measure(with_schema="--values-only" not in sys.argv)
+    print("  charts with NO values.schema.json (values-only fallback): %d%s"
+          % (len(now["no_schema"]), (" -- " + ", ".join(now["no_schema"])) if now["no_schema"] else ""))
 
     in_scope = [c for c in now["targets"] if c not in OUT_OF_SCOPE]
     n_t = len(in_scope)
@@ -351,7 +471,7 @@ def main() -> int:
 
 
 def write_baseline() -> int:
-    now = measure()
+    now = measure(with_schema="--values-only" not in sys.argv)
     out = {
         "_comment": [
             "GENERATED by check-componentvalues-coverage.py --write-baseline. Do not hand-edit.",
@@ -415,6 +535,44 @@ def self_test() -> int:
         print("  %-4s %s" % ("ok" if ok else "FAIL", label))
         if not ok:
             print("        want=%s got=%s" % (want, got))
+
+
+    # --- schema-declared keys with NO values.yaml default (the blind spot this change closes).
+    chart_schema = {"type": "object", "properties": {
+        "service": {"type": "object", "properties": {"port": {"type": "integer"}, "nodePort": {"type": "integer"}}},
+        "defaultAlerts": {"type": "array", "items": {"type": "object", "properties": {"name": {"type": "string"}, "runbook": {"type": "string"}}}},
+        "viaRef": {"$ref": "#/$defs/r"}},
+        "$defs": {"r": {"type": "object", "properties": {"deep": {"type": "string"}}}}}
+    inst = {"type": "object", "properties": {"componentValues": {"type": "object", "properties": {
+        "comp": {"type": "object", "additionalProperties": False, "properties": {
+            "service": {"type": "object", "additionalProperties": False, "properties": {"port": {}}},
+            "defaultAlerts": {"type": "array", "items": {"type": "object", "additionalProperties": False, "properties": {"name": {}}}},
+            "viaRef": {"type": "object", "additionalProperties": False, "properties": {}}}}}}}}
+    iv = jsonschema.Draft202012Validator(inst)
+    got = keys_for(iv, "comp", schema_overlay({"service": {"port": 80}, "defaultAlerts": [{"name": "a"}]}, chart_schema))
+    ok = got == ["defaultAlerts/0/runbook", "service/nodePort", "viaRef/deep"]
+    bad += 0 if ok else 1
+    print("  %-4s schema-only keys (no values.yaml default) are offered: object, array item, $ref" % ("ok" if ok else "FAIL"))
+    if not ok:
+        print("        got=%s" % got)
+    got = keys_for(iv, "comp", schema_overlay({"service": {"port": 80, "nodePort": 1}, "defaultAlerts": [], "viaRef": {"deep": "x"}}, chart_schema))
+    ok = got == ["defaultAlerts/0/runbook", "service/nodePort", "viaRef/deep"]
+    bad += 0 if ok else 1
+    print("  %-4s an EMPTY array gets one synthetic item at index 0; present keys still counted" % ("ok" if ok else "FAIL"))
+    if not ok:
+        print("        got=%s" % got)
+    got = keys_for(iv, "comp", {"service": {"port": 80}})
+    ok = got == []
+    bad += 0 if ok else 1
+    print("  %-4s no schema -> values-only behaviour, not an error" % ("ok" if ok else "FAIL"))
+    try:
+        schema_overlay({}, {"properties": {"a": {"$ref": "https://x/y"}}})
+        ok = False
+    except ValueError:
+        ok = True
+    bad += 0 if ok else 1
+    print("  %-4s an unresolvable schema node is an ERROR, not a skip (fail closed)" % ("ok" if ok else "FAIL"))
+    SO_N = 4
 
     # the fail-closed floor must actually bite
     ok = (1 / 10) < MIN_CHECKED_FRACTION
@@ -520,7 +678,7 @@ def self_test() -> int:
         if want_trip and not wrong:
             print("       (the old n_c/n_t arithmetic would NOT have tripped here -- that is the bug)")
 
-    print("self-test: %d case(s), %d failure(s)" % (len(cases) + 3 + len(DK) + len(NN) + 1 + len(FR), bad))
+    print("self-test: %d case(s), %d failure(s)" % (len(cases) + SO_N + 3 + len(DK) + len(NN) + 1 + len(FR), bad))
     return 1 if bad else 0
 
 

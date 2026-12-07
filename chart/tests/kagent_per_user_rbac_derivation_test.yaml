@@ -3,9 +3,15 @@
 # THE DEFECT THIS CLOSES, found by agentiko-mcp-server 2026-11-24 and verified on krateo-057.
 # Rendered from published kagent 0.1.24 with THIS chart's defaults -- componentValues.kagent =
 # PROVENANCE: this fixture's CONTENT was rendered from kagent 0.1.24, and the served CRD tag below
-# says v0-1-27 because the pin moved to 0.1.27 and check-test-fixture-served-tags requires the
-# fixture to follow it. 0.1.24 and 0.1.27 ship a BYTE-IDENTICAL values.schema.json (verified by
-# pulling both charts and comparing sorted JSON), so every assertion holds at either tag unchanged.
+# says v0-1-30 because the pin moved to 0.1.30 and check-test-fixture-served-tags requires the
+# fixture to follow it. 0.1.24, 0.1.27 and 0.1.28 ship a BYTE-IDENTICAL values.schema.json
+# (re-verified for 0.1.28 by `helm pull oci://ghcr.io/krateo-agentiko/charts/kagent --version
+# 0.1.27` and `--version 0.1.28` -- this component's own repo key -- then `cmp` + `shasum -a 256`
+# on values.schema.json: both 59f26deb680aaac5d8aafab4a352a6fe024734ecccddff41dfa6ab12bdc67cce,
+# 4838 bytes; chart digests sha256:7055734d... and sha256:cb1ee45e...), so every assertion holds at
+# either tag unchanged. 0.1.30 DOES change values.schema.json (one new key,
+# perUserRbac.remoteMCPServerUrl, which no assertion here reads), so for 0.1.30 this fixture is
+# RE-TAGGED only, not re-rendered; none of its assertions touch that key.
 # IF A LATER kagent CHANGES THAT SCHEMA, this fixture must be RE-RENDERED, not re-tagged --
 # the served-tags gate forces the tag to follow the pin and CANNOT tell whether the content
 # still matches, so re-tagging a fixture whose schema moved would make it assert a falsehood.
@@ -42,8 +48,8 @@ tests:
         "composition.krateo.io/v0-1-6/KagentCrds":
           gvr: {group: composition.krateo.io, version: v0-1-6, resource: kagentcrdses}
           namespaced: true
-        "composition.krateo.io/v0-1-27/Kagent":
-          gvr: {group: composition.krateo.io, version: v0-1-27, resource: kagents}
+        "composition.krateo.io/v0-1-30/Kagent":
+          gvr: {group: composition.krateo.io, version: v0-1-30, resource: kagents}
           namespaced: true
       objects: &objs
         - apiVersion: apiextensions.k8s.io/v1
@@ -53,7 +59,7 @@ tests:
             group: composition.krateo.io
             names: {kind: KagentCrds}
             versions: [{name: v0-1-6, served: true}]
-        # THE SUBJECT: Kagent v0-1-27 DECLARES both perUserRbac and kagentapp
+        # THE SUBJECT: Kagent v0-1-30 DECLARES both perUserRbac and kagentapp
         - apiVersion: apiextensions.k8s.io/v1
           kind: CustomResourceDefinition
           metadata: {name: kagents.composition.krateo.io}
@@ -61,7 +67,7 @@ tests:
             group: composition.krateo.io
             names: {kind: Kagent}
             versions:
-              - name: v0-1-27
+              - name: v0-1-30
                 served: true
                 schema:
                   openAPIV3Schema:
@@ -104,7 +110,7 @@ tests:
       - exists: {path: spec.kagentapp.kagent-tools.enabled}
         documentSelector: {path: kind, value: Kagent}
 
-  - it: "CASE 3 FALSIFIER: agentGateway OFF -> NEITHER half written, byte-identical to today"
+  - it: "CASE 3 FALSIFIER: agentGateway OFF -> NEITHER half is SET, and BOTH are cleared with an explicit null"
     set:
       features.coreAgents: true
       features.agentGateway: false
@@ -115,10 +121,19 @@ tests:
     asserts:
       - notFailedTemplate: {}
       # With no gateway there is no caller token, so closing the tools route would take the
-      # agents' Kubernetes tools away. That is a SEPARATE decision, deliberately not taken here.
-      - notExists: {path: spec.perUserRbac.enabled}
+      # agents' Kubernetes tools away. That is a SEPARATE decision, deliberately not taken here:
+      # nothing is SET. But "never written" is not "removed" -- the CR is maintained by a merge
+      # patch, where an omitted key is PRESERVED -- so a pair written while the gateway was on
+      # would outlive it. The OFF arm therefore writes an EXPLICIT null for both halves.
+      # `exists` first: a null still EXISTS in the render, which is what makes `equal null` below
+      # mean "the key is present and null" rather than "the key is absent".
+      - exists: {path: spec.perUserRbac.enabled}
         documentSelector: {path: kind, value: Kagent}
-      - notExists: {path: spec.kagentapp.kagent-tools.enabled}
+      - equal: {path: spec.perUserRbac.enabled, value: null}
+        documentSelector: {path: kind, value: Kagent}
+      - exists: {path: spec.kagentapp.kagent-tools.enabled}
+        documentSelector: {path: kind, value: Kagent}
+      - equal: {path: spec.kagentapp.kagent-tools.enabled, value: null}
         documentSelector: {path: kind, value: Kagent}
 
   - it: "CASE 5 FALSIFIER: agentGateway ON but coreAgents OFF writes NEITHER half"
@@ -166,7 +181,7 @@ tests:
             group: composition.krateo.io
             names: {kind: KagentCrds}
             versions: [{name: v0-1-6, served: true}]
-        # THE SUBJECT: Kagent v0-1-27 DECLARES both perUserRbac and kagentapp
+        # THE SUBJECT: Kagent v0-1-30 DECLARES both perUserRbac and kagentapp
         - apiVersion: apiextensions.k8s.io/v1
           kind: CustomResourceDefinition
           metadata: {name: kagents.composition.krateo.io}
@@ -174,7 +189,7 @@ tests:
             group: composition.krateo.io
             names: {kind: Kagent}
             versions:
-              - name: v0-1-27
+              - name: v0-1-30
                 served: true
                 schema:
                   openAPIV3Schema:
@@ -208,7 +223,7 @@ tests:
             group: composition.krateo.io
             names: {kind: KagentCrds}
             versions: [{name: v0-1-6, served: true}]
-        # THE SUBJECT: Kagent v0-1-27 DECLARES both perUserRbac and kagentapp
+        # THE SUBJECT: Kagent v0-1-30 DECLARES both perUserRbac and kagentapp
         - apiVersion: apiextensions.k8s.io/v1
           kind: CustomResourceDefinition
           metadata: {name: kagents.composition.krateo.io}
@@ -216,7 +231,7 @@ tests:
             group: composition.krateo.io
             names: {kind: Kagent}
             versions:
-              - name: v0-1-27
+              - name: v0-1-30
                 served: true
                 schema:
                   openAPIV3Schema:

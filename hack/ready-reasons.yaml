@@ -22,6 +22,12 @@ composition:
       # annotation today, so neither is reachable there until one does.
       - ManagementPolicyInvalid
       - DeletionPolicyInvalid
+      unevaluated:
+      # core-provider 2.13.162 (#842), vendored 2026-12-06. Synced=Unknown/NotObserved, writer
+      # composition-dynamic-controller, parent verdict `-`. Written together with
+      # Ready=Unknown/NotObserved in the first pass after a graceful pause is removed, in place of
+      # Synced=False/ReconcileGracefullyPaused; the next pass that completes or fails writes Synced.
+      - NotObserved
       note: a PAUSED composition reports Ready=True with Synced=False/ReconcilePaused. It was healthy
         when paused and nothing is maintaining that state now, so it must not satisfy a dependency gate.
         inst.readyFromConditions requires Synced=True for exactly this reason.
@@ -168,15 +174,16 @@ composition:
   source:
     repo: krateo-platformops/core-provider
     path: docs/ready-reasons.md
-    checked_against: 203763f32f6b1275d2eb236e9282b35e69962ecc
-    checked_on: '2026-12-05'
+    checked_against: bbe2cfc35ea4b73da421062aba0ccbc678b8e3b1
+    checked_on: '2026-12-06'
   # EXPLICIT, DATA-ONLY allowances for a Ready reason whose class here DISAGREES with upstream's
   # parent verdict (see check-ready-reasons-current.py). An entry needs reason, my_class,
   # upstream_verdict, why; and when my_class is a class roll-snapshot skips (converging /
   # unevaluated), covered_by naming a registered detector (never_evaluated_by_coverage |
   # stuck_converging). An entry with no live divergence behind it is refused as STALE.
-  # No divergence is declared today: every Ready reason is classed as upstream's parent verdict.
-  allowed_divergences: []
+  # NONE DECLARED. ChildrenForbidden (core-provider#851) was the only one; it waited for 2.13.162,
+  # which classifies it failed as this file does, so the entry was refused as STALE and removed.
+  # With no entries the key is omitted: the gate reads it with `or []`.
   converged:
   - Available
   - AvailablePartialCoverage
@@ -191,7 +198,6 @@ composition:
   - Creating
   - HelmOperationInProgress
   - PendingHelmOperation
-  - ChildrenForbidden
   - InventoryNotRecorded
   - Deleting
   # Present in core-provider 2.13.161 (docs/ready-reasons.md line 43). Ready=False, upstream parent
@@ -202,9 +208,36 @@ composition:
   # a clean run on an older core-provider proves nothing about this branch. The message is the
   # chart's and must not be matched on.
   - Degraded
-  failed:
-  - Unavailable
+  # core-provider 2.13.162, vendored 2026-12-06. Ready=False, parent verdict `converging`, writer
+  # unstructured-runtime. RECLASSIFIED from failed in 2.13.162 (it was failed through 2.13.161): a
+  # create whose outcome cannot be determined is not repeated, and the existence check is retried
+  # every resync, so a transient cause clears by itself. It is NOT indefinite as this reason: once
+  # krateo.io/external-create-pending is older than the runtime's escalation bound (15m default)
+  # it is reported as CreateOutcomeUnresolved, which stays failed. This reclassification is why
+  # the chart label krateo.io/requires-portal must be >= 1.8.285: a portal at 1.8.284 or below
+  # renders it as failed.
+  # LOUDNESS: roll-snapshot reported it at once as COMPOSITIONS FAILED while it was failed; now it
+  # is quiet inside CONVERGING_BUDGET_S and reported by stuck_converging only when readyAt parses.
   - CreateOutcomeUnknown
+  # core-provider 2.13.162, vendored 2026-12-06. Ready=Unknown, parent verdict `converging`,
+  # writer composition-dynamic-controller, indefinite until the children's own controllers observe
+  # them again. No child could be assessed because a child's own controller reports ObserveFailed.
+  # Reachable ONLY via ObserveFailed (a child at NotObserved is itself converging and holds the
+  # parent at Creating instead). Not ChildrenForbidden, which is a refused read and stays failed.
+  - ChildrenNotObserved
+  # core-provider 2.13.162 (#842), vendored 2026-12-06. Ready=Unknown, parent verdict `converging`,
+  # writer composition-dynamic-controller, until the next pass stamps Ready. Written (with
+  # Synced=Unknown/NotObserved) in the first pass after krateo.io/gracefully-paused is removed,
+  # retracting the pause Ready. A persistent one is a real bug, bounded by stuck_converging.
+  # DIFFERENT NAMESPACE from compositionDefinition.NotObserved, which is a provider-runtime reason.
+  - NotObserved
+  failed:
+  # core-provider#318. RECLASSIFIED here from converging on 2026-12-06, AHEAD of upstream
+  # (krateo-platformops/core-provider#851): the cdc's SA was refused a child read, a defect in the
+  # RBAC core-provider generates. Propagation lag has its own reason (GrantNotSettled), so no later
+  # pass clears it. Released as failed in core-provider 2.13.162, so upstream now agrees.
+  - ChildrenForbidden
+  - Unavailable
   - HooksMayNotHaveRun
   # core-provider#598, vendored 2026-11-21. A management policy withheld the operation, so the
   # desired state was never applied and nothing is retrying it on its own.
@@ -224,7 +257,8 @@ composition:
   # vendored 2026-11-30. Both are Ready=False, verdict failed -- NEITHER is Ready=Unknown.
   # CreateOutcomeUnresolved: a create whose outcome is unknown that stayed CreateOutcomeUnknown for
   # more than 15 minutes (unstructured-runtime's default). CreateOutcomeUnknown above now ESCALATES
-  # to it instead of being indefinite; CreateOutcomeUnknown's own verdict is unchanged (failed).
+  # to it instead of being indefinite. CreateOutcomeUnknown ITSELF was failed when this was written;
+  # core-provider 2.13.162 reclassified it converging (see composition.converging).
   - CreateOutcomeUnresolved
   # DeletionWaitsOnCreateOutcome: written as soon as such an object is deleted; the finalizer is
   # NOT released.
@@ -271,11 +305,13 @@ composition:
   # REMOVE this entry.
   - UpdateWithheldByPolicy
 compositionDefinition:
+  # NONE DECLARED. NotObserved (core-provider#849) was the only one; 2.13.162 classifies it
+  # converging as this file does, so the entry was refused as STALE and removed.
   source:
     repo: krateo-platformops/core-provider
     path: docs/cd-ready-reasons.md
-    checked_against: 203763f32f6b1275d2eb236e9282b35e69962ecc
-    checked_on: '2026-12-05'
+    checked_against: bbe2cfc35ea4b73da421062aba0ccbc678b8e3b1
+    checked_on: '2026-12-06'
     released_in:
       # All four below land in 2.13.120, which is NOT CUT YET. #602 merged AFTER the 2.13.119 tag
       # (3f0cfe6), so 2.13.119 does NOT contain them. Until 2.13.120 is released AND rolled, a
@@ -558,6 +594,12 @@ compositionDefinition:
   converging:
   - Creating
   - Deleting
+  # core-provider#849, RECLASSIFIED here from unevaluated on 2026-12-06, AHEAD of the released table
+  # (reader-before-writer; see allowed_divergences). The row is released (provider-runtime, 2.13.82):
+  # Connect or Observe returned an error not marked ReadyAssessed, carried on Synced. Status-uniform
+  # for the classifier. DIFFERENT FROM the NotObserved entries under condition_types
+  # (ControllerActive, AuthnMappingApplied), which are unevaluated on THEIR condition and unchanged.
+  - NotObserved
   failed:
   # core-provider#602, vendored 2026-11-21, NOT YET RELEASED -- see released_in below.
   # provider-runtime v1.21.0 writes this on a CD, which is a DIFFERENT writer from the
@@ -631,8 +673,27 @@ compositionDefinition:
   # satisfied here because both rows are merged upstream as of the commit named in `source`.
   - ChartDigestMismatch
   - ChartVersionMismatch
-  unevaluated:
-  - NotObserved
+  # core-provider 2.13.162, vendored 2026-12-06. Five Ready=False rows on CompositionDefinition,
+  # writer core-provider, parent verdict FAILED. They split the permanent causes out of
+  # Unavailable, which is now only the transient ones (a retryable chart-fetch failure past its
+  # grace, a pool member's controller not running in its pool, a controller that just lost
+  # availability after a completed rollout):
+  #   ChartUnreadable          the chart cannot be read: 401, 403, 404, an invalid chart, or an
+  #                            unclassified error
+  #   ScaledToZeroUndeclared   0 replicas and the definition did not opt into scale-to-zero
+  #   ControllerRolloutFailed  Progressing=False/ProgressDeadlineExceeded
+  #   ControllerNotRunning     unavailable 3 consecutive passes over >= 2 minutes after a completed
+  #                            rollout (status.controllerAvailability)
+  #   ServedVersionRefused     adding the new API version is refused: held older versions would
+  #                            make the definition too large for the cluster's store (#494)
+  # All five are in roll-snapshot CD_FAILED_REASONS. Before 2.13.162 these arrived as Unavailable,
+  # so a definition in one of these states was already failed: this widens what the tool names.
+  - ChartUnreadable
+  - ScaledToZeroUndeclared
+  - ControllerRolloutFailed
+  - ControllerNotRunning
+  - ServedVersionRefused
+  unevaluated: []
 
 # REASONS WRITTEN BY CONTROLLERS OTHER THAN core-provider / the cdc / provider-runtime.
 #

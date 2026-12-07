@@ -174,6 +174,23 @@ def count_cel_sources(schema):
     return out
 
 
+# AUTHOR-WRITTEN x-kubernetes-validations (source 4 of count_cel_sources). Each is a DECISION, like
+# EXPECTED_CONDITIONALS above: it binds at ADMISSION, and an existing CR that violates it becomes
+# silently UNUPDATABLE. Anything not listed here is refused by main().
+EXPECTED_PASSTHROUGH = [
+    # componentValues.model-configs.models.<alias>.route.auth   ADDED 2026-12-05
+    #   route.auth is EXACTLY ONE of (apiKeyPassthrough=true, no apiKeySecret/apiKeySecretKey) or
+    #   (apiKeySecret AND apiKeySecretKey). Mirrored from model-configs' own schema (94140c6). It is
+    #   author-written CEL and NOT a oneOf because crdgen v1.121.0 degrades a oneOf of divergent
+    #   shapes to x-kubernetes-preserve-unknown-fields (StructureLoosened: the node stops being
+    #   closed AND the XOR is lost). Measured against a real apiserver (GKE 1.36.4) before adding:
+    #   all six XOR violations refused, the valid forms accepted. CHECKED that no live Installer CR
+    #   sets `route` (krateo-057 and krateo-demo: 0 of 1 each; `route` was PRUNED before this, so it
+    #   could not have been persisted), so this binds nothing that exists.
+    "componentValues.model-configs.models.additionalProperties.route.auth",
+]
+
+
 def main() -> int:
     if not SCHEMA.is_file():
         print("::error::%s not found -- run from the repo root" % SCHEMA)
@@ -233,8 +250,17 @@ def main() -> int:
     # let a dependentRequired or a bounded non-scalar uniqueItems add an admission constraint
     # without moving the number this gate asserts on.
     src = count_cel_sources(schema)
+    unexpected_pt = sorted(set(src["passthrough"]) - set(EXPECTED_PASSTHROUGH))
+    missing_pt = sorted(set(EXPECTED_PASSTHROUGH) - set(src["passthrough"]))
+    if missing_pt:
+        print("::error::EXPECTED_PASSTHROUGH names x-kubernetes-validations site(s) the schema no "
+              "longer carries: %s. A declared admission rule that vanished is a constraint nobody "
+              "chose to drop." % missing_pt)
+        bad += 1
     extra = {k: v for k, v in src.items()
-             if k not in ("if_then", "_inert_uniqueItems") and v}
+             if k not in ("if_then", "passthrough", "_inert_uniqueItems") and v}
+    if unexpected_pt:
+        extra["passthrough"] = unexpected_pt
     total = sum(len(v) for k, v in src.items() if k != "_inert_uniqueItems")
     print("  CEL-emitting constructs: if_then=%d dependentRequired=%d uniqueItems_cel=%d "
           "passthrough=%d  -> %d CEL rule(s) expected on the CRD"
@@ -245,7 +271,7 @@ def main() -> int:
               "%s. Each binds at ADMISSION exactly as an if/then does -- an existing CR that "
               "violates a new one becomes silently UNUPDATABLE. If intended, say so here "
               "deliberately and check no live CR violates it first."
-              % (total - len(src["if_then"]), extra))
+              % (sum(len(v) for v in extra.values()), extra))
         bad += 1
     if src["_inert_uniqueItems"]:
         print("::error::%d `uniqueItems: true` site(s) have NON-SCALAR items and no `maxItems`, so "

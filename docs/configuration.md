@@ -770,7 +770,7 @@ componentValues:
 
 The RBAC defaults, with no rules set, authenticate every caller and gate nothing.
 
-Six things worth knowing before turning it on:
+Nine things worth knowing before turning it on:
 
 - **The gateway's Service is not this chart's to flip.** The agentgateway controller creates the
   proxy Service from the `Gateway`, so `agentgateway-policies` is named directly in the exposure
@@ -784,8 +784,46 @@ Six things worth knowing before turning it on:
 - **`mcpServers` is load-bearing.** With `proxy.url` set, every agent's MCP call is rewritten
   through the gateway, so an in-cluster server missing from that list `404`s and its agents lose
   every tool. If you replace the chart's list, cross-check it against
-  `kubectl -n krateo-system get remotemcpserver`. External MCP servers (`flux-schema-mcp-server`)
-  are *not* proxied and must not be listed.
+  `kubectl -n krateo-system get remotemcpserver`. To *add* a server, use `extraMcpServers`, which
+  appends to the default list instead of replacing it.
+- **External MCP servers are proxied too, as `extraMcpServers` entries with `external.host`**
+  (chart >= 0.7.0; the installer ships `flux-schema-mcp-server` this way, replacing the earlier
+  rule that external servers must not be listed). `name` is an in-cluster alias, and `port` and
+  `path` are the **upstream's**, not the gateway's: the RemoteMCPServer URL is
+  `http://<name>.<namespace>:<gateway.port><path>`, so the gateway's port appears there and the
+  upstream's (443) does not. TLS to the host is always on and verified. A public catalogue whose
+  tools kagent lists without a token needs `anonymousDiscovery: true`, which admits only
+  `initialize`, `notifications/initialized` and `tools/list` without a token, on that entry's front
+  route; `tools/call` stays token-only. The proxy pods need egress to the host on 443. Roll this
+  chart first and flip the RemoteMCPServer second.
+- **A per-server rate limit is opt-in, and a refusal is NOT an HTTP 429.** Set
+  `rateLimit: {requestsPerMinute: N, burst: M}` on any `mcpServers` / `extraMcpServers` item (it is
+  off when absent). One bucket per JWT subject, per proxy replica, counting every HTTP request to
+  that server, not only `tools/call`. **Verified on both agentgateway v1.7.0 (the pinned controller,
+  0.3.3) and v1.8.1:** a refused `tools/call` is returned as **HTTP 200** with plain JSON (not SSE) and
+  a result with `isError: true` and the text "rate limit exceeded (retry after Ns; limit L,
+  remaining 0)", plus the `x-ratelimit-limit`, `x-ratelimit-remaining` and `x-ratelimit-reset`
+  headers. **There is no 429, on either version.** Searching logs or dashboards for 429 finds nothing
+  while every request is being refused, which reads as "rate limiting is off". Enforcement is per
+  `jwt.sub`: one user being refused does not refuse another, and a route with no limit is never
+  refused.
+  A method other than `tools/call` (`tools/list`, `ping`) past the limit gets HTTP 200,
+  `application/json`, JSON-RPC error `-32003` with the message "rate limit exceeded", **no**
+  `isError`, and the same `x-ratelimit-*` headers. Every refused row in the access log carries
+  `reason=RateLimit` and no served row does (7 of 7 and 0 of 5). All of this is measured on **both**
+  v1.7.0 (controller 0.3.3) and v1.8.1 (controller 0.5.1), 10/10 checks each, with the proxy version
+  asserted from the pod image (the agentgateway-policies regression script, agp PR #183).
+- **The chart removes agentgateway's three standard log attributes, and what that does depends on the
+  proxy.** `frontend.accessLog.attributes.remove: [agentgateway.user, agentgateway.group,
+  agentgateway.session]` is the chart's default (they carry email, group and session id). Measured
+  on both versions: none of the three appears in any access-log row (225 and 231 rows scanned). The
+  cause differs. **On v1.7.0 they are absent because the proxy never emits them, so the `remove` is
+  inert. On v1.8.1 the proxy emits them and the `remove` is what keeps them out.** So a controller
+  bump from 0.3.3 to a v1.8.x one is the point at which that `remove` starts doing work, not a no-op.
+  A suggested starting point is `requestsPerMinute: 300`, `burst: 100`. That is a
+  **measurement, not a default**: roughly 3x the busiest minute observed for one user on one
+  cluster. It is not a capacity figure, and nothing in the schema sets it. The installer does not
+  set a limit on `flux-schema-mcp-server`.
 - **With `ingress` also on**, the edge blueprint already owns the Gateway API CRDs, an
   agentgateway controller and a `GatewayClass` of the same name — all cluster-scoped. The
   installer stands this feature's copies down (`controlPlane.*: false`,

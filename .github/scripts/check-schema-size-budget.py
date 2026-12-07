@@ -70,6 +70,11 @@ SCHEMA = "chart/values.schema.json"
 # history: 0.3.633 fitted with 7,518 to spare; 0.3.634 was 807 OVER and its ConfigMap was REJECTED,
 # which left v0-3-634 wedged in the CRD next to v0-3-633 and only THEN produced the etcd error.
 CONFIGMAP_LIMIT = 1_048_576
+# WALL 1 UNITS (checked 2026-12-07): core-provider reads the PUBLISHED chart from the registry, so
+# the schema it writes into the per-version ConfigMap is the STRIPPED one, exactly as for wall 2.
+# With compaction ON (the live regime) wall 1 therefore measures the stripped minified copy. In the
+# retired PRETTY-PRINTED mode it still reads the committed file on disk: that is the conservative
+# direction (larger), and its merge-target baseline is also in committed bytes.
 
 # WALL 1 NOW STATES ITS OWN PRECONDITION rather than assuming it. core-provider #485 stores that
 # ConfigMap as COMPACT json (json.Compact: insignificant whitespace removed, key order and number
@@ -131,10 +136,85 @@ BUDGET_BYTES = 1_030_000
 # under #484, which caps the CRD at "current + one transitional version":
 #     minified x COMPILE_RATIO x 2 + VACUUM_BYTES <= APISERVER_LIMIT
 #  => minified <= (1_572_864 - 7_947) / (0.96 x 2) ~= 814,000
-# so 780,000 keeps ~4% under that with room for an ordinary component node. This check is correct
-# both before and after #485; the on-disk one above should be DELETED once a core-provider carrying
-# #485 is pinned, and until then it is the one that actually binds.
-MINIFIED_BUDGET = 780_000
+# This check is correct both before and after #485; the on-disk one above should be DELETED once a
+# core-provider carrying #485 is pinned, and until then it is the one that actually binds.
+#
+# THE FIGURE IS NOW MEASURED, NOT DERIVED. The arithmetic above (~814,000) is kept as documentation;
+# the enforced number is 800,000, raised from 780,000 on the strength of this measurement:
+#
+#   Kind v0.33.0, node image Kubernetes v1.37.0 with etcd 3.7.0-0, upstream defaults (etcd
+#   --max-request-bytes 1,572,864). Schema: the REAL chart/values.schema.json from installer main at
+#   6019669 (775,711 minified bytes), compiled with krateo-platformops/plumbing/crdgen v1.119.1 (the
+#   library core-provider uses). Grown by cloning real componentValues.* subtrees and shrunk by
+#   deleting them, so the node mix is real, not synthetic filler. A trial counted as accepted only if
+#   the CRD also became Established=True and NamesAccepted=True.
+#
+#   served versions | largest accepted AND Established | first refused
+#                 1 |                        1,646,431 |     1,646,870
+#                 2 |                          826,593 |       827,122   <- binding case
+#                 3 |                          553,618 |       554,014
+#
+#   * 2 served versions is the binding case: core-provider adds the new served version before pruning
+#     the old, so a roll transiently needs the n+1 row.
+#   * Measured compile ratio 0.948 (735,557 body bytes for 775,711 minified) vs COMPILE_RATIO 0.96.
+#   * The derivation (~814,000) came out 1.5% LOW against 826,593 measured: conservative, not wrong.
+#   * At 3 served versions the ceiling is 553,618, so main's current size is ALREADY refused there
+#     with `etcdserver: request is too large` -- the error that wedged krateo-057 on 2026-11-13.
+#
+#   TWO REFUSAL MODES, the second is the dangerous one:
+#   1. HARD REFUSAL at about 1,570,000 CRD body bytes: `etcdserver: request is too large`, from etcd
+#      via kube-apiserver. No client-side 413 ever appeared.
+#   2. ACCEPTED BUT WEDGED, in a narrow window of about 1,569,310-1,569,669 body bytes: the create or
+#      replace SUCCEEDS, but the CRD NEVER becomes Established, because the apiserver's naming
+#      controller cannot write status.conditions (stored object + status exceeds the limit). Log:
+#      `naming_controller.go:337 ... installers.composition.krateo.io failed with: etcdserver:
+#      request is too large`. The CRD stays unserved, and deleting it HUNG until it was replaced with
+#      a tiny schema. A check that only tests the apply's exit status calls this a PASS.
+#
+#   VALID ONLY for the versions above (kind v0.33.0, Kubernetes v1.37.0, etcd 3.7.0-0, crdgen
+#   v1.119.1, default --max-request-bytes). Re-measure if any of them, or the limit, changes.
+#   CAVEAT: the byte figure comes from ONE schema shape and could shift with the shape of new keys.
+#   That is why the budget keeps 26,593 bytes in hand against the measured 826,593 ceiling instead of
+#   going to the measured number. NOT TESTED: core-provider's own client, server-side apply, field
+#   managers; the measurement used kubectl's Update path.
+#
+# WALL 2 NOW MEASURES THE SHIPPED (STRIPPED) SCHEMA, NOT THE COMMITTED ONE. The table above, and the
+# old figure of 800,000, are in COMMITTED-file bytes. But the CRD is compiled from the PUBLISHED chart,
+# and release-oci strips `description` at build time (commit 1d898af, 2026-12-03, "release: strip
+# schema descriptions at build time; wall 3 measures what ships (#1343)"). The previous figure
+# PREDATES that strip, so wall 2 was budgeting against bytes that never reach etcd -- by about 3x.
+# Wall 3 already measured the stripped copy; wall 2 now reuses that SAME copy (built by the vendored
+# values_schema_strip.py in dep_free_archive_bytes), and the strip is not re-implemented.
+#
+# MEASURED 2026-12-07, end to end (the chain is committed -> ships -> CRD):
+#     committed chart/values.schema.json, minified ............. 783,063   (64.4% is `description`)
+#     description-stripped, minified (this gate's copy) ........ 278,664
+#     PUBLISHED chart 0.3.759 values.schema.json ............... 269,274   (only 96 bytes of
+#                                                                description left => release-oci DID strip)
+#     LIVE CRD, two clusters, served version v0-3-754 .......... 248,928 bytes per served version
+#                                                                (61 description keys, 13,758 bytes)
+#   crdgen ratio live/published = 0.924. CAVEAT: the live CRD is v0-3-754 and the published chart is
+#   0.3.759, different versions, so the ratio is approximate; it is below COMPILE_RATIO (0.96), which
+#   is kept as the conservative figure. It also explains the 2026-11-13 wedge: per-served-version
+#   sizes were ~600,000 then, so a third version breached the limit; at 248,928 it would take six.
+#
+# DERIVATION of the budget, in stripped-minified bytes, from the arithmetic documented above:
+#     rows = 3     current + the transitional version core-provider adds before pruning (#484's
+#                  contract, 2 rows) + ONE vacated version still inside its grace period -- exactly
+#                  the third version that wedged 057 and got ten core-provider releases retracted.
+#     per-version compiled ceiling = (APISERVER_LIMIT - VACUUM_BYTES) / rows
+#                                  = (1_572_864 - 7_947) / 3 = 521_639
+#     stripped-minified ceiling    = 521_639 / COMPILE_RATIO (0.96) = 543_374
+#     explicit margin 10%          -> 489_036, rounded DOWN to 480_000
+# The margin covers one-schema-shape measurement, the ratio being measured across two versions, and
+# the 0.2% gap between APISERVER_LIMIT and the measured refusal (~1,570,000 body bytes). Headroom
+# against the 2026-12-07 figure is 480,000 - 278,664 = +201,336 (a growth factor of 1.72, not the
+# 2.9x that the 2-row arithmetic (~814,000) would permit; 2 rows was deliberately NOT used because it
+# leaves no room for the failure that has actually occurred).
+# CONSEQUENCE, intended: if the strip is ever removed from release-oci the gate measures the
+# committed file (783,063) and REFUSES, which is correct -- that would put 3x the bytes in the CRD.
+# Re-measure the chain above if crdgen, the strip script or the release workflow changes.
+MINIFIED_BUDGET = 480_000
 
 # WALL 3 -- HELM'S OWN RELEASE SECRET, discovered the hard way on 2026-11-14. helm stores EVERY
 # release revision in a Secret, and a Secret's data may not exceed 1 MiB DECODED. The release record
@@ -338,7 +418,8 @@ def verdict(disk_bytes: int, minified_bytes: int, baseline: int = None,
         lines += [
             "WALL 1  the per-version schema ConfigMap — COMPACT, because core-provider %s >= %s"
             % (".".join(map(str, cp_version)), ".".join(map(str, COMPACT_CONFIGMAP_FLOOR))),
-            "  stored quantity is the MINIFIED schema: %s bytes" % f"{minified_bytes:,}",
+            "  stored quantity is the MINIFIED SHIPPED schema (core-provider reads the published, "
+            "description-stripped chart): %s bytes" % f"{minified_bytes:,}",
             "  hard limit %s   headroom %s"
             % (f"{CONFIGMAP_LIMIT:,}", f"{CONFIGMAP_LIMIT - minified_bytes:+,}"),
             "  (on disk %s — NOT the binding quantity while compaction is on)" % f"{disk_bytes:,}",
@@ -370,10 +451,10 @@ def verdict(disk_bytes: int, minified_bytes: int, baseline: int = None,
 
     # ---- WALL 2: the CRD object / etcd request ----
     lines += [
-        "WALL 2  the CRD object / etcd request",
-        "  minified %s -> compiled per served version ~%s (x%s)"
+        "WALL 2  the CRD object / etcd request, measured on the SHIPPED (description-stripped) schema",
+        "  shipped minified %s -> compiled per served version ~%s (x%s)"
         % (f"{minified_bytes:,}", f"{per:,}", COMPILE_RATIO),
-        "  minified budget %s   headroom %s"
+        "  shipped-minified budget %s   headroom %s"
         % (f"{MINIFIED_BUDGET:,}", f"{MINIFIED_BUDGET - minified_bytes:+,}"),
     ]
     for n in (1, 2, 3):
@@ -412,7 +493,17 @@ def verdict(disk_bytes: int, minified_bytes: int, baseline: int = None,
     return (ok_wall1 and ok_mini and ok_arch), lines
 
 
-def dep_free_archive_bytes(strip=None):
+def count_key(node, key):
+    """How many dict keys named `key` remain anywhere in `node` (informational; data such as
+    defaults legitimately keeps some, by the vendored script's design)."""
+    if isinstance(node, dict):
+        return sum((1 if k == key else 0) + count_key(v, key) for k, v in node.items())
+    if isinstance(node, list):
+        return sum(count_key(x, key) for x in node)
+    return 0
+
+
+def dep_free_archive_bytes(strip=None, shipped=None):
     """Bytes of `helm package` on a dependency-free copy of the chart, or (None, reason).
 
     WHY DEP-FREE. A checkout has no chart/charts/ -- the release workflow resolves dependencies at
@@ -427,22 +518,31 @@ def dep_free_archive_bytes(strip=None):
 
     `strip` is the set of schema keys the release workflow removes (default: read from it). The
     removal happens in the temporary COPY only.
+
+    `shipped`, if a dict, is filled with the SAME stripped copy's schema (walls 1 and 2 measure it
+    too): keys `minified` (bytes, compact JSON), `description_keys` (remaining). It is filled BEFORE
+    helm is needed, so a missing helm refuses wall 3 without hiding the schema measurement.
     """
     if strip is None:
         strip = shipped_strip_keys()
     import shutil
     import tempfile
-    if shutil.which("helm") is None:
-        return None, ("helm is not on PATH, so wall 3 could not be measured. This is a REFUSAL, "
-                      "not a skip: an unmeasured wall reads exactly like a safe one.")
     tmp = tempfile.mkdtemp(prefix="sizebudget-")
     try:
         dst = os.path.join(tmp, "chart")
         shutil.copytree("chart", dst)
         try:
             prepare_schema_copy(dst, strip)
+            if shipped is not None:
+                with open(os.path.join(dst, "values.schema.json"), encoding="utf-8") as fh:
+                    sdoc = json.load(fh)
+                shipped["minified"] = len(json.dumps(sdoc, separators=(",", ":")).encode())
+                shipped["description_keys"] = count_key(sdoc, "description")
         except (OSError, ValueError) as exc:
             return None, "could not strip the measurement copy: %s" % exc
+        if shutil.which("helm") is None:
+            return None, ("helm is not on PATH, so wall 3 could not be measured. This is a REFUSAL, "
+                          "not a skip: an unmeasured wall reads exactly like a safe one.")
         try:
             import yaml
             cy = os.path.join(dst, "Chart.yaml")
@@ -500,7 +600,7 @@ def self_test() -> int:
 
     def case(label, want, **kw):
         nonlocal bad
-        a = dict(disk_bytes=900_000, minified_bytes=600_000, baseline=None,
+        a = dict(disk_bytes=900_000, minified_bytes=300_000, baseline=None,
                  cp_version=ON, archive_bytes=SAFE_ARCH)
         a.update(kw)
         got, _ = verdict(**a)
@@ -785,8 +885,18 @@ def main(argv) -> int:
         return 2
     cp = core_provider_version()
     strip = shipped_strip_keys()
-    arch, arch_why = dep_free_archive_bytes(strip)
+    shipped = {}
+    arch, arch_why = dep_free_archive_bytes(strip, shipped)
+    if "minified" not in shipped:
+        print("::error::check-schema-size-budget: walls 1 and 2 could not be measured on the SHIPPED "
+              "(stripped) schema: %s. Unmeasured is a REFUSAL, not a pass." % arch_why)
+        return 2
+    committed_mini = mini
+    mini = shipped["minified"]      # walls 1 (compact) and 2 are in SHIPPED bytes from here on
     ok, lines = verdict(disk, mini, base, cp_version=cp, archive_bytes=arch, stripped=strip)
+    lines.insert(0, "SHIPPED SCHEMA the walls measure: %s bytes minified (committed file %s minified); "
+                    "%d `description` key(s) remain (defaults/data keep theirs)"
+                 % (f"{mini:,}", f"{committed_mini:,}", shipped["description_keys"]))
     if arch is None:
         lines.append("  reason: %s" % arch_why)
     print(f"check-schema-size-budget: {len(props)} component nodes examined")
@@ -795,7 +905,7 @@ def main(argv) -> int:
     if ok:
         print(f"check-schema-size-budget: OK — wall 1 on the MINIFIED schema ({mini:,} <= "
               f"{CONFIGMAP_LIMIT:,}) because core-provider "
-              f"{'.'.join(map(str, cp))} carries #485; wall 2 minified <= {MINIFIED_BUDGET:,}; "
+              f"{'.'.join(map(str, cp))} carries #485; wall 2 shipped-minified {mini:,} <= {MINIFIED_BUDGET:,}; "
               f"wall 3 dep-free archive {arch:,} <= {ARCHIVE_BUDGET:,}")
         return 0
     if arch is None:
@@ -825,8 +935,8 @@ def main(argv) -> int:
               f".helmignore'd in favour of the generated data-only copy.")
         return 1
     if not (minified_bytes_ok := mini <= MINIFIED_BUDGET):
-        print(f"::error::check-schema-size-budget: {SCHEMA} is {mini:,} bytes MINIFIED, over the "
-              f"durable budget of {MINIFIED_BUDGET:,}. That budget comes from wall 2 under "
+        print(f"::error::check-schema-size-budget: the SHIPPED (description-stripped) {SCHEMA} is {mini:,} bytes MINIFIED "
+              f"(committed file: {committed_mini:,}), over the durable budget of {MINIFIED_BUDGET:,}. That budget comes from wall 2 under "
               f"core-provider #484, which caps the CRD at current + one transitional version: "
               f"minified x {COMPILE_RATIO} x 2 + {VACUUM_BYTES:,} must stay under {APISERVER_LIMIT:,}. "
               f"This one does not go away when #485 ships.")

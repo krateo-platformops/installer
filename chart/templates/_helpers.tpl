@@ -574,6 +574,39 @@ component renders none of that group's kinds.
 {{- $_ := set $m $leaf $value -}}
 {{- end -}}
 
+{{/* inst.forceOrClear — the SYMMETRIC form of inst.forcePath, for a leaf a FEATURE writes.
+     args: (dict "target" $spec "path" (list "a" "b") "value" X "on" <bool>)
+       on  truthy -> exactly inst.forcePath (the leaf is set to X, authoritative over componentValues)
+       on  falsy  -> the leaf is set to an EXPLICIT NULL
+
+     WHY. The component CRs rendered here reach the cluster through a 3-way JSON merge patch
+     (original = the previous release manifest, target = this render, current = live). A key that is
+     merely ABSENT from the target is deleted only if the ORIGINAL carried it, so a leaf a feature
+     once forced and a later render omits is PRESERVED whenever that history is not there to diff
+     against -- measured on krateo-057: IncidentAgent still carried repoSearch.graph.enabled=true with
+     features.repoGraph false and the server side correctly absent. An explicit null is the only
+     thing that deletes unconditionally (RFC 7386), so "feature off" must WRITE one, not merely stop
+     writing. Verified with k8s.io/apimachinery jsonmergepatch.CreateThreeWayJSONMergePatch:
+       omitted, key not in original -> {}                      (stranded key survives)
+       explicit null, not in original -> {"...":null}          (stranded key deleted)
+       explicit null, live key absent -> {}                    (steady state: no churn)
+
+     THE ON AND OFF ARMS ARE ONE CALL SITE so they cannot drift apart: a guard that wrote the leaf
+     under `if` and forgot the `else` is exactly the one-way flag this helper exists to prevent, and
+     .github/scripts/check-feature-symmetry.py refuses a bare inst.forcePath under a feature guard.
+
+     A null LOSES to a componentValues override of the same leaf (sprig `merge` fills a nil
+     destination from the source), so an operator who deliberately sets the leaf by hand keeps it;
+     only an installer-written value is undone. The apiserver prunes a null for a non-nullable CRD
+     field before defaulting, so the component chart's own default then applies. */}}
+{{- define "inst.forceOrClear" -}}
+{{- if .on -}}
+{{- include "inst.forcePath" (dict "target" .target "path" .path "value" .value) -}}
+{{- else -}}
+{{- include "inst.forcePath" (dict "target" .target "path" .path "value" nil) -}}
+{{- end -}}
+{{- end -}}
+
 {{/* Does the component's generated CRD exist AND serve this component's version yet?
      args: (list "Kind" "version")
      Version-aware: core-provider derives the served apiVersion from the chart version
@@ -646,8 +679,10 @@ component renders none of that group's kinds.
      DELIBERATELY NOT CHANGED. Refusing ZeroEvidence today would gate real dependants -- the 8
      below -- on a condition no operator can clear, which is the same trap pointed the other way.
      The fix is a SECOND reason word so a consumer can tell (1) from (2), by exactly the argument
-     that separated ChildrenForbidden from NotObserved. core-provider is taking that to Diego;
-     when the word exists, meaning (1) must NOT pass and this arm keeps meaning (2) only.
+     that separated ChildrenForbidden from NotObserved. DECIDED 2026-12-06 for ChildrenForbidden
+     itself (krateo-platformops/core-provider#851: a defect, not a transient, so it is refused);
+     the second ZeroEvidence word is still open, and when it exists meaning (1) must NOT pass and
+     this arm keeps meaning (2) only.
 
      KEYED ON `reason`, NEVER ON MESSAGE TEXT. The caveat message is prose and will be
      reworded; a gate reading prose breaks silently when it is.
@@ -691,18 +726,16 @@ component renders none of that group's kinds.
 {{- $s := .status | toString -}}
 {{- if eq $s "True" -}}{{- $r = "true" -}}
 {{- else if and (eq $s "Unknown") (eq (.reason | toString) "ZeroEvidence") -}}{{- $r = "true" -}}
-{{/* ChildrenForbidden (core-provider#318): the cdc's SA got a 403 reading a managed child, so it
-     was PREVENTED from observing rather than having observed unhealth. Accepted for the same
-     reason as ZeroEvidence and NOT for the reason NotObserved is refused: a 403 from the
-     authorization layer is a STEADY STATE -- nothing becomes forbidden later the way something
-     becomes observed later. It persists until an operator changes a Role, so blocking a
-     dependant on it would block forever. NotObserved stays refused precisely because it is the
-     transient kind: an attempt failed and the next may succeed.
-     WITHOUT this arm the cost is NOT a fleet-wide outage -- compositions.yaml:124 renders on
-     `depsReady OR compositionExists`, so every existing install is unaffected. The cost falls
-     entirely on a FRESH install, where a dependant would never be emitted on any pass because
-     the condition never clears on its own. That is why this is allowlisted rather than tolerated. */}}
-{{- else if and (eq $s "Unknown") (eq (.reason | toString) "ChildrenForbidden") -}}{{- $r = "true" -}}
+{{/* ChildrenForbidden (core-provider#318) is deliberately NOT accepted here. It means the cdc's
+     ServiceAccount was refused a child read: a DEFECT in the RBAC core-provider generates, not a
+     transient. Decided 2026-12-06 by the project owner, krateo-platformops/core-provider#851.
+     Propagation lag has its OWN reason (GrantNotSettled), so no later pass ever clears a
+     ChildrenForbidden and a gate should stop on it rather than pass it. It was accepted here until
+     then, on the argument that a 403 is a steady state; that argument held, but the conclusion
+     (let the dependant through) did not -- a steady defect is a reason to stop.
+     Blast radius when removed: 0 of 90 and 0 of 59 CompositionDefinitions on the two clusters
+     measured, 0 compositions in composition.krateo.io, 0 events -- nothing read it, so stricter
+     wedges nothing today. ZeroEvidence above is unchanged. */}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
