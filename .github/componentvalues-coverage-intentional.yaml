@@ -1,0 +1,164 @@
+# INTENTIONAL exclusions for check-componentvalues-coverage.py (tracking: #1427).
+#
+# A key a pinned chart offers (values.yaml or values.schema.json) that chart/values.schema.json does
+# not declare is PRUNED by the apiserver on the way into the Installer CR while the write reports
+# success. Each key is therefore either DECLAREd in the installer schema or recorded HERE as
+# deliberately unsettable, with the reason and the evidence. A family with no entry below is NOT
+# ruled intentional: it stays a failure of the gate until it is declared or ruled.
+#
+# Every family needs its OWN reason and evidence (no shared boilerplate: the gate refuses a
+# duplicate reason). Evidence was read from the charts at the PINNED versions on 2026-12-07.
+# A ruling whose key the chart no longer offers is STALE and fails the gate (full run only).
+#
+# `keys` is component -> [key identity `<site>/<key>`]. `no_node` is the same shape for a pinned
+# component that has NO componentValues node at all and ships only these top-level keys.
+families:
+
+  - id: global-injected-no-reader
+    verdict: INTENTIONAL
+    reason: >-
+      The root `global` key exists only so the chart's own additionalProperties:false schema accepts
+      the `global` block Krateo's chart-inspector / composition runtime injects at install time
+      (the chart's own schema descriptions say so). These seven charts declare no `dependencies:` and
+      no template reads `.Values.global`, so there is nothing for an operator to set.
+    evidence: >-
+      helm pull at the pinned versions (github-provider-kog 0.16.2, github-provider-kog-config
+      0.16.2, internal-ca-bundle 0.16.0, keycloak-operator 0.4.2, krateo-keycloak-realm 0.7.4,
+      cert-manager-issuers 0.18.0, krateo-capability-roles 0.7.1 from krateo-saas). values.yaml has
+      no `global` key; `grep -rE 'Values\.global' <chart>` over the whole extracted tree matches
+      nothing; Chart.yaml lists no dependencies:. values.schema.json `properties.global` is described as
+      injected ("by the chart-inspector" for kog, kog-config and realm; "by the platform at install
+      time" for keycloak-operator) or is a bare "Global values" object (issuers, ca-bundle).
+      capability-roles says "injected by the Composition Dynamic Controller when installed via composition".
+    keys:
+      github-provider-kog: ["<root>/global"]
+      github-provider-kog-config: ["<root>/global"]
+      internal-ca-bundle: ["<root>/global"]
+      keycloak-operator: ["<root>/global"]
+      krateo-keycloak-realm: ["<root>/global"]
+      cert-manager-issuers: ["<root>/global"]
+      krateo-capability-roles: ["<root>/global"]
+
+  - id: global-wrapper-subchart-never-reads-it
+    verdict: INTENTIONAL
+    reason: >-
+      These two charts DO have subcharts, so Helm would share a parent `global` into them; the key is
+      still inert because no template in the wrapper or in any of its subcharts reads `.Values.global`
+      (the upstream agentgateway chart takes its settings from top-level keys instead). The schema
+      key only admits the runtime-injected block.
+    evidence: >-
+      agentgateway 0.10.0 (blueprints; deps agentgateway-crds + agentgateway 1.4.1 from
+      oci://ghcr.io/agentgateway/charts) and agentgateway-controller 0.3.3 (agentiko; deps
+      gateway-api-crds 0.18.1, agentgateway-crds v1.7.0, agentgateway v1.7.0). `grep -rhoE
+      '\.Values\.global\.[A-Za-z0-9_.]+'` over both extracted trees, charts/ included: 0 matches.
+      values.schema.json descriptions: "Helm global values (injected when this chart is used as a
+      subchart)" / "(injected by the composition runtime)".
+    keys:
+      agentgateway: ["<root>/global"]
+      agentgateway-controller: ["agentgateway/global"]
+
+  - id: global-kyverno-reachable-via-open-subchart-node
+    verdict: INTENTIONAL
+    reason: >-
+      The upstream kyverno subchart DOES read `.Values.global.*` (nodeSelector, tolerations,
+      priorityClassName, caCertificates, image registry), so this is a live surface, not an inert
+      key. It is ruled intentional only because the same settings are reachable another way: the
+      installer's `componentValues.kyverno.kyverno` node is open (no additionalProperties:false,
+      no declared properties), so `kyverno.global.*` can be written there and is not pruned.
+      REVISIT if that node is ever closed.
+    evidence: >-
+      kyverno 3.9.4 (blueprints), charts/kyverno/values.yaml line 1 `global:` and the
+      "Overrides `global.nodeSelector`" comments at lines 205/635/670; chart/values.schema.json
+      componentValues.kyverno.properties.kyverno has additionalProperties unset and no properties.
+    keys:
+      kyverno: ["<root>/global"]
+
+  - id: global-on-crd-only-charts
+    verdict: INTENTIONAL
+    reason: >-
+      Pinned `-crd` charts that ship CRDs and nothing else: an empty values.yaml and a schema whose
+      only property is `global` (the injected block). There is no knob to expose, so no
+      componentValues node is wanted for them; their only top-level key is this one.
+    evidence: >-
+      helm pull at the pinned versions (access-review-crd 0.2.0, alert-provider-crd 0.2.92,
+      git-provider-crd 0.17.0, identity-lifecycle-crd 0.7.2, incident-provider-crd 0.17.4,
+      nightly-review-crd 0.2.10 from krateo-platformops; gateway-api-crds 0.10.0 from
+      krateo-blueprints): values.yaml has no non-comment line, values.schema.json properties ==
+      ['global'], and no template reads `.Values.global`.
+    no_node:
+      access-review-crd: ["global"]
+      alert-provider-crd: ["global"]
+      gateway-api-crds: ["global"]
+      git-provider-crd: ["global"]
+      identity-lifecycle-crd: ["global"]
+      incident-provider-crd: ["global"]
+      nightly-review-crd: ["global"]
+
+  - id: krateo-agent-lib-library-chart
+    verdict: INTENTIONAL
+    reason: >-
+      `krateo-agent-lib` is a dependency declared in each agent chart's Chart.yaml, but it is a Helm
+      LIBRARY chart (type: library): it renders nothing and its values.yaml is literally `{}`. Its
+      helpers read the CONSUMING chart's own `.Values` (vertexAI.*, serviceAccount.annotations),
+      never `.Values.krateo-agent-lib`, so a value under that key configures nothing. The key exists
+      in the agent schemas only so the root additionalProperties:false accepts the key Helm
+      coalesces for the dependency. The settings that matter (vertexAI, serviceAccount) are
+      top-level agent keys, handled separately.
+    evidence: >-
+      All eight pulled at the pinned versions (agentiko 0.8.14, authn-agent 0.24.3, clickstack-agent
+      3.1.15, core-provider-agent 0.62.4, frontend-agent 1.5.9, incident-agent 0.3.14,
+      installer-agent 0.3.13, snowplow-agent 1.2.6). Chart.yaml dependencies: krateo-agent-lib
+      0.1.0/0.2.0 from oci://ghcr.io/krateo-agentiko/charts; charts/krateo-agent-lib/Chart.yaml
+      `type: library`; charts/krateo-agent-lib/values.yaml has 1 non-comment line, `{}`;
+      templates/_genai.tpl reads .Values.vertexAI.* (lines 22-72) and _serviceaccount.tpl
+      .Values.serviceAccount (line 30); 0 template references to .Values.krateo-agent-lib.
+      Schema property is `{"type": "object"}` with no children (agentiko's says "Present so the
+      root additionalProperties:false schema accepts the dependency's top-level values key").
+    keys:
+      agentiko: ["<root>/krateo-agent-lib"]
+      authn-agent: ["<root>/krateo-agent-lib"]
+      clickstack-agent: ["<root>/krateo-agent-lib"]
+      core-provider-agent: ["<root>/krateo-agent-lib"]
+      frontend-agent: ["<root>/krateo-agent-lib"]
+      incident-agent: ["<root>/krateo-agent-lib"]
+      installer-agent: ["<root>/krateo-agent-lib"]
+      snowplow-agent: ["<root>/krateo-agent-lib"]
+
+  - id: service-nodeport-installer-pinned
+    verdict: INTENTIONAL
+    reason: >-
+      NodePort is NOT unsupported: `exposure.type: NodePort` is a documented first-class mode. It is
+      unsettable here because the installer already owns the value. In NodePort mode compositions.yaml
+      writes `service.nodePort` from the component pin's `nodePort` (authn 31001, snowplow 31002,
+      frontend 31000, krateo-sse-proxy 31003) into $spec, and `merge $spec $custom` gives $spec
+      precedence, so a componentValues value would be overridden. In every other mode it is not
+      merely inert but hazardous: krateo-sse-proxy's template emits nodePort whenever the value is
+      set, regardless of service.type, which the apiserver refuses on a ClusterIP/LoadBalancer
+      Service. To change the port, change the pin's `nodePort`.
+    evidence: >-
+      chart/templates/compositions.yaml lines 154-159 (set "nodePort" from $c.nodePort when
+      exposure.type == NodePort) and 569-577 (the merge, dest wins); chart/files/component-pins.yaml
+      lines 980, 1944, 3077, 6873; pin schema property nodePort at chart/values.schema.json:25389.
+      Charts authn 0.62.0 and frontend 1.8.188 guard `nodePort` with `eq .Values.service.type
+      "NodePort"` (templates/service.yaml:18); krateo-sse-proxy 0.1.30 guards only on
+      `if .Values.service.nodePort` (templates/service.yaml:17). All three chart schemas describe it
+      as "Set by the installer to pin a deterministic, host-mappable port."
+    keys:
+      authn: ["service/nodePort"]
+      frontend: ["service/nodePort"]
+      krateo-sse-proxy: ["service/nodePort"]
+
+  - id: agentgateway-crds-passthrough-not-for-direct-use
+    verdict: INTENTIONAL
+    reason: >-
+      `agentgateway-crds` is the name of the CRDs subchart the agentgateway blueprint depends on. Its
+      own values.yaml has no settable value (it ships only CRD manifests), and the blueprint's schema
+      declares the key only because Helm coalesces a values key named after every subchart and that
+      schema is additionalProperties:false; the schema text says "Not intended for direct use."
+    evidence: >-
+      agentgateway 0.10.0 (blueprints): Chart.yaml dependency agentgateway-crds 1.4.1 from
+      oci://ghcr.io/agentgateway/charts; charts/agentgateway-crds/values.yaml has no non-comment
+      line; templates/ holds agentgateway.dev_*.yaml CRDs; values.schema.json
+      properties.agentgateway-crds.description.
+    keys:
+      agentgateway: ["<root>/agentgateway-crds"]

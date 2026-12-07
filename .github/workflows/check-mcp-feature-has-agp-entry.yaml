@@ -1,0 +1,46 @@
+name: check-mcp-feature-has-agp-entry
+# Every MCP-serving component whose feature is ON must be in agentgateway-policies' EFFECTIVE MCP
+# server list (the pinned chart's default mcpServers + the installer's extraMcpServers). With
+# mcpServerDefaults.front enabled, a component with no entry gets no -front route: silently
+# unreachable. The effective list lives in the PRIVATE agp chart, so this pulls it. A failed pull is
+# reported ENVIRONMENT (exit 2), a missing entry REFUSED (exit 1). See the script's docstring for how
+# "MCP-serving" is derived and what that derivation can miss.
+on:
+  pull_request:
+    # NO `branches:` filter: it would skip the gate on a STACKED pull request.
+    paths:
+      - 'chart/values.yaml'
+      - 'chart/values-agent-only.yaml'
+      - 'chart/files/component-pins.min.yaml'
+      - '.github/scripts/check-mcp-feature-has-agp-entry.py'
+      - '.github/workflows/check-mcp-feature-has-agp-entry.yaml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  # Named, not `check`, so `gh pr checks` shows which gate this is.
+  mcp-feature-has-agp-entry:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+      - name: Install PyYAML
+        run: pip install --quiet pyyaml
+      - name: Self-test the gate (the failing cases must fail)
+        run: python3 .github/scripts/check-mcp-feature-has-agp-entry.py --self-test
+      - name: Install helm
+        uses: azure/setup-helm@b9e51907a09c216f16ebe8536097933489208112 # v4
+        with:
+          version: v3.19.0
+      - name: Log in to ghcr.io
+        run: |
+          if [ -z "${{ secrets.PACKAGES_TOKEN }}" ]; then
+            echo "::error::ENVIRONMENT: PACKAGES_TOKEN is not set or not visible to this repository."
+            echo "::error::The agentgateway-policies chart is private; the effective MCP list cannot be read."
+            exit 1
+          fi
+          echo "${{ secrets.PACKAGES_TOKEN }}" | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
+      - name: Every enabled MCP server has an agentgateway-policies entry
+        run: python3 .github/scripts/check-mcp-feature-has-agp-entry.py
