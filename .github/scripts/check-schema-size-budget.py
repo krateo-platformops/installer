@@ -131,10 +131,48 @@ BUDGET_BYTES = 1_030_000
 # under #484, which caps the CRD at "current + one transitional version":
 #     minified x COMPILE_RATIO x 2 + VACUUM_BYTES <= APISERVER_LIMIT
 #  => minified <= (1_572_864 - 7_947) / (0.96 x 2) ~= 814,000
-# so 780,000 keeps ~4% under that with room for an ordinary component node. This check is correct
-# both before and after #485; the on-disk one above should be DELETED once a core-provider carrying
-# #485 is pinned, and until then it is the one that actually binds.
-MINIFIED_BUDGET = 780_000
+# This check is correct both before and after #485; the on-disk one above should be DELETED once a
+# core-provider carrying #485 is pinned, and until then it is the one that actually binds.
+#
+# THE FIGURE IS NOW MEASURED, NOT DERIVED. The arithmetic above (~814,000) is kept as documentation;
+# the enforced number is 800,000, raised from 780,000 on the strength of this measurement:
+#
+#   Kind v0.33.0, node image Kubernetes v1.37.0 with etcd 3.7.0-0, upstream defaults (etcd
+#   --max-request-bytes 1,572,864). Schema: the REAL chart/values.schema.json from installer main at
+#   6019669 (775,711 minified bytes), compiled with krateo-platformops/plumbing/crdgen v1.119.1 (the
+#   library core-provider uses). Grown by cloning real componentValues.* subtrees and shrunk by
+#   deleting them, so the node mix is real, not synthetic filler. A trial counted as accepted only if
+#   the CRD also became Established=True and NamesAccepted=True.
+#
+#   served versions | largest accepted AND Established | first refused
+#                 1 |                        1,646,431 |     1,646,870
+#                 2 |                          826,593 |       827,122   <- binding case
+#                 3 |                          553,618 |       554,014
+#
+#   * 2 served versions is the binding case: core-provider adds the new served version before pruning
+#     the old, so a roll transiently needs the n+1 row.
+#   * Measured compile ratio 0.948 (735,557 body bytes for 775,711 minified) vs COMPILE_RATIO 0.96.
+#   * The derivation (~814,000) came out 1.5% LOW against 826,593 measured: conservative, not wrong.
+#   * At 3 served versions the ceiling is 553,618, so main's current size is ALREADY refused there
+#     with `etcdserver: request is too large` -- the error that wedged krateo-057 on 2026-11-13.
+#
+#   TWO REFUSAL MODES, the second is the dangerous one:
+#   1. HARD REFUSAL at about 1,570,000 CRD body bytes: `etcdserver: request is too large`, from etcd
+#      via kube-apiserver. No client-side 413 ever appeared.
+#   2. ACCEPTED BUT WEDGED, in a narrow window of about 1,569,310-1,569,669 body bytes: the create or
+#      replace SUCCEEDS, but the CRD NEVER becomes Established, because the apiserver's naming
+#      controller cannot write status.conditions (stored object + status exceeds the limit). Log:
+#      `naming_controller.go:337 ... installers.composition.krateo.io failed with: etcdserver:
+#      request is too large`. The CRD stays unserved, and deleting it HUNG until it was replaced with
+#      a tiny schema. A check that only tests the apply's exit status calls this a PASS.
+#
+#   VALID ONLY for the versions above (kind v0.33.0, Kubernetes v1.37.0, etcd 3.7.0-0, crdgen
+#   v1.119.1, default --max-request-bytes). Re-measure if any of them, or the limit, changes.
+#   CAVEAT: the byte figure comes from ONE schema shape and could shift with the shape of new keys.
+#   That is why the budget keeps 26,593 bytes in hand against the measured 826,593 ceiling instead of
+#   going to the measured number. NOT TESTED: core-provider's own client, server-side apply, field
+#   managers; the measurement used kubectl's Update path.
+MINIFIED_BUDGET = 800_000
 
 # WALL 3 -- HELM'S OWN RELEASE SECRET, discovered the hard way on 2026-11-14. helm stores EVERY
 # release revision in a Secret, and a Secret's data may not exceed 1 MiB DECODED. The release record
