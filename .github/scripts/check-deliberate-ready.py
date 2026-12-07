@@ -31,7 +31,7 @@ WHAT IS ASSERTED, in this order, each one a REFUSAL (exit 2) rather than a skip:
 
     python3 .github/scripts/check-deliberate-ready.py                          check at the pin
     python3 .github/scripts/check-deliberate-ready.py --tag T --digest sha256:..   probe another tag
-    python3 .github/scripts/check-deliberate-ready.py --drift                  the ALARM: has plumbing's
+    python3 .github/scripts/check-deliberate-ready.py --drift [--resolve-tag T]  the ALARM: has plumbing's
                                                                                newest root tag moved the tables?
     python3 .github/scripts/check-deliberate-ready.py --self-test              offline falsifiers
 
@@ -180,14 +180,14 @@ def list_tags():
     return [x[len("refs/tags/"):] for x in r.stdout.split() if x.startswith("refs/tags/")], None
 
 
-def drift(pinned_digest, pinned_tag, lister=list_tags, fetcher=fetch):
+def drift(pinned_digest, pinned_tag, lister=list_tags, fetcher=fetch, resolved=None):
     """The alarm. (exit code, lines): 0 unchanged, 1 DRIFT, 2 refusal."""
     tags, err = lister()
     if err:
         return 2, ["REFUSED: " + err]
     if not tags:
         return 2, ["REFUSED: %s listed ZERO tags" % UPSTREAM_REPO]
-    latest = newest_root_tag(tags)
+    latest = resolved or newest_root_tag(tags)  # `resolved` is a PROBE override, never used in CI
     if not latest:
         return 2, ["REFUSED: no root tag ^v<N>.<N>.<N>$ among %d tag(s) of %s" % (len(tags), UPSTREAM_REPO)]
     raw, err = fetcher(latest)
@@ -203,9 +203,11 @@ def drift(pinned_digest, pinned_tag, lister=list_tags, fetcher=fetch):
     if err:
         return 2, ["REFUSED: latest root tag %s: %s" % (latest, err)]
     if own != pinned_digest:
-        return 1, ["plumbing %s moved the tables: %s -> %s (pinned arm still reads %s). Re-review the "
+        return 1, ["plumbing %s moved the tables. UPSTREAM %s has %s; THIS REPO'S PIN (%s) has %s. "
+                   "Read as: pin -> upstream, %s -> %s. If upstream is the newer release, re-review the "
                    "deliberate/terminal rows, update DELIBERATE_READY if needed, then move PLUMBING_TAG "
-                   "and PLUMBING_DIGEST." % (latest, pinned_digest, own, pinned_tag)]
+                   "and PLUMBING_DIGEST; if it is not, investigate before touching the pin."
+                   % (latest, latest, own, pinned_tag, pinned_digest, pinned_digest, own)]
     return 0, ["OK: newest root tag %s (of %d tag(s) listed) carries tablesDigest %s == the pin"
                % (latest, len(tags), own)]
 
@@ -279,7 +281,10 @@ def self_test():
     raw2 = json.dumps(doc2)
     dcase("drift: unchanged newest root tag is OK", ["v1.0.0", "v1.2.0"], {"v1.2.0": raw}, 0, "v1.2.0")
     dcase("drift: newest tag moved the tables -> exit 1 old -> new", ["v1.0.0", "v1.2.0"], {"v1.2.0": raw2}, 1,
-          "moved the tables: %s -> %s" % (d, doc2["tablesDigest"]))
+          "pin -> upstream, %s -> %s" % (d, doc2["tablesDigest"]))
+    dcase("drift: helm4/v0.4.3 is FILTERED (not refused, not drift) and the real root tag resolves",
+          ["v1.2.0", "helm4/v0.4.3"], {"v1.2.0": raw}, 0, "newest root tag v1.2.0")
+    dcase("drift: helm4/v0.4.3 alone is a refusal naming no root tag", ["helm4/v0.4.3"], {}, 2, "no root tag")
     dcase("drift: numeric order (v1.10.0 beats v1.9.0)", ["v1.9.0", "v1.10.0"], {"v1.9.0": raw, "v1.10.0": raw2}, 1, "v1.10.0")
     dcase("drift: nested helm4/v0.x tags ignored", ["v1.2.0", "helm4/v0.9.0"], {"v1.2.0": raw}, 0, "v1.2.0")
     dcase("drift: pre-release tags ignored", ["v1.2.0", "v1.3.0-rc1"], {"v1.2.0": raw}, 0, "v1.2.0")
@@ -304,7 +309,8 @@ def main(argv):
     if "--drift" in argv:
         if "--digest" in argv:  # a probe: compare against another digest (proves the alarm fires)
             digest = argv[argv.index("--digest") + 1]
-        code, lines = drift(digest, tag)
+        res = argv[argv.index("--resolve-tag") + 1] if "--resolve-tag" in argv else None
+        code, lines = drift(digest, tag, resolved=res)
         for l in lines:
             print(("::error::check-deliberate-ready[drift]: " + l) if code else l)
         return code
