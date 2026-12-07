@@ -143,7 +143,8 @@ BUDGET_BYTES = 1_030_000
 # the enforced number is 800,000, raised from 780,000 on the strength of this measurement:
 #
 #   Kind v0.33.0, node image Kubernetes v1.37.0 with etcd 3.7.0-0, upstream defaults (etcd
-#   --max-request-bytes 1,572,864). Schema: the REAL chart/values.schema.json from installer main at
+#   --max-request-bytes 1,572,864 -- that is the FLAG VALUE, exactly 1.5 MiB (1536 x 1024), not a
+#   measured threshold; the measured boundary is under SECOND STACK below). Schema: the REAL chart/values.schema.json from installer main at
 #   6019669 (775,711 minified bytes), compiled with krateo-platformops/plumbing/crdgen v1.119.1 (the
 #   library core-provider uses). Grown by cloning real componentValues.* subtrees and shrunk by
 #   deleting them, so the node mix is real, not synthetic filler. A trial counted as accepted only if
@@ -169,14 +170,77 @@ BUDGET_BYTES = 1_030_000
 #      controller cannot write status.conditions (stored object + status exceeds the limit). Log:
 #      `naming_controller.go:337 ... installers.composition.krateo.io failed with: etcdserver:
 #      request is too large`. The CRD stays unserved, and deleting it HUNG until it was replaced with
-#      a tiny schema. A check that only tests the apply's exit status calls this a PASS.
+#      a tiny schema (one observation on one stack, not reproduced; see DELETABILITY below). A check
+#      that only tests the apply's exit status calls this a PASS.
 #
 #   VALID ONLY for the versions above (kind v0.33.0, Kubernetes v1.37.0, etcd 3.7.0-0, crdgen
 #   v1.119.1, default --max-request-bytes). Re-measure if any of them, or the limit, changes.
 #   CAVEAT: the byte figure comes from ONE schema shape and could shift with the shape of new keys.
+#   (The stack is no longer the only one measured -- see SECOND STACK below -- but the ONE-schema-
+#   shape caveat stands: every measurement so far, on both stacks, is one shape of schema.)
 #   That is why the budget keeps 26,593 bytes in hand against the measured 826,593 ceiling instead of
 #   going to the measured number. NOT TESTED: core-provider's own client, server-side apply, field
 #   managers; the measurement used kubectl's Update path.
+#
+#   SECOND STACK, measured by a peer session's run (not by the session that wrote the block above),
+#   which reproduces BOTH refusal modes: kind v0.33.0, Kubernetes v1.37.0 pinned by digest, etcd
+#   3.7.0-0, with a synthetic CRD carrying three served versions. Figures are REQUEST-BODY bytes:
+#       E = 1,571,855   largest CRD that became Established            (1,009 below the flag)
+#       R = 1,572,331   smallest CRD refused outright                  (  533 below the flag)
+#       window R - E = 476 bytes, which is refusal mode 2 (accepted, never Established)
+#   A probe CRD was confirmed Established alongside the wedged one; that is the control that makes
+#   "never Established" mean something, rather than being merely consistent with a broken cluster.
+#   This strengthens the mode-2 finding: it is not an artefact of one stack. Both mode-2 widths (476
+#   here, 529 in the compiled-schema table above at 2 served versions) look comparable, but they are
+#   in DIFFERENT UNITS (request-body bytes vs compiled-schema bytes) and NO CONVERSION OR RATIO between
+#   them is claimed, here or by the peer.
+#
+#
+#   *** TWO MEASUREMENTS IN THE SAME UNIT DISAGREE, AND NEITHER IS DISMISSED. ***
+#   Mode 2's window above (1,569,310-1,569,669, 359 wide) is ALSO request-body bytes -- the same
+#   unit as SECOND STACK's E and R. They DO NOT OVERLAP:
+#
+#       this file's mode-2 window   1,569,310 - 1,569,669     359 wide
+#       SECOND STACK's window       1,571,855 - 1,572,331     476 wide
+#       gap between them            2,186 bytes -- the windows do not touch
+#
+#   So the comparison drawn just above, against the 529-byte COMPILED-SCHEMA gap, was the wrong
+#   neighbour: the right one was in this same block all along, two paragraphs up, and it disagrees.
+#   CANDIDATE CAUSES, NONE CONFIRMED: different schema SHAPE; 2 served versions here vs 3 there;
+#   a different Kubernetes/etcd pair (this block's stack is older than v1.37.0 / etcd 3.7.0-0).
+#   DO NOT pick one and do not average them.
+#
+#   WHY THE BUDGET SURVIVES THE DISAGREEMENT -- derive from the LOWEST candidate, not the newest:
+#
+#       ceiling                        /3 rows   /0.96    x0.90   vs MINIFIED_BUDGET 480,000
+#       this window's LOW end          520,454  542,139  487,925        +7,925   <- WORST CASE
+#       this window's top              520,574  542,264  488,038        +8,038
+#       SECOND STACK's E               521,303  543,024  488,721        +8,721
+#       the flag, 1.5 MiB              521,639  543,374  489,036        +9,036
+#
+#   480,000 CLEARS EVERY CANDIDATE, worst case by +7,925. That is the claim this budget rests on --
+#   not that any one of these four numbers is the true ceiling. A future measurement that lands
+#   BELOW 1,569,310 is the one that would move the budget; a new measurement ABOVE it would not.
+#   THE SAFE CEILING IS E, NOT THE FLAG AND NOT R. 1,572,864 is the flag value, exactly 1.5 MiB; it is
+#   NOT where the apiserver stops working. Anything from E to R is mode 2: the create or replace
+#   exits 0 and the CRD is never Established. A budget derived from the flag value is therefore
+#   nominally derived from a size that is already wedged.
+#
+#   UNIFORM ACROSS THE WINDOW, MEASURED: the same peer run probed 11 sizes between E and R, at
+#   1,571,859  1,571,864  1,571,931  1,572,064  1,572,093  1,572,197  1,572,264  1,572,297
+#   1,572,314  1,572,322  1,572,326 request-body bytes. 11 of 11 were WEDGED (accepted, and not
+#   Established within 20 s). The target at 1,572,093 stayed un-Established for the whole watch window
+#   with the probe CRD Established alongside it. The 476-byte window is therefore not a fuzzy boundary
+#   where behaviour varies: accept-and-never-Established held for every probe inside it.
+#
+#   DELETABILITY INSIDE THE WINDOW IS NOT MEASURED, AND THIS RUN COULD NOT HAVE MEASURED IT. The
+#   peer's cleanup replaces every probe with a tiny schema BEFORE deleting it, wedged or not (that
+#   keeps cleanup from hanging). So no probe in the window was ever deleted as-is, and the recovery
+#   step runs before the delete by construction: nothing in that run supports or contradicts "delete
+#   hangs". The claim above that deleting the wedged CRD HUNG until it was replaced with a tiny schema
+#   is ONE observation, by the session that wrote the first block, on ONE stack, not reproduced. To
+#   get the answer, delete a CRD inside the window as-is, without the replace-with-tiny step first.
+#   Not yet measured; do not read this as pending or expected.
 #
 # WALL 2 NOW MEASURES THE SHIPPED (STRIPPED) SCHEMA, NOT THE COMMITTED ONE. The table above, and the
 # old figure of 800,000, are in COMMITTED-file bytes. But the CRD is compiled from the PUBLISHED chart,
@@ -206,6 +270,20 @@ BUDGET_BYTES = 1_030_000
 #                                  = (1_572_864 - 7_947) / 3 = 521_639
 #     stripped-minified ceiling    = 521_639 / COMPILE_RATIO (0.96) = 543_374
 #     explicit margin 10%          -> 489_036, rounded DOWN to 480_000
+#   The 1_572_864 above is the etcd FLAG VALUE (exactly 1.5 MiB), not a measured threshold. The
+#   measured ceilings are E = 1_571_855 (largest Established) and R = 1_572_331 (smallest refused),
+#   a 476-byte mode-2 window (SECOND STACK, above; request-body bytes). THE BUDGET DOES NOT CHANGE:
+#   re-derived under all three candidate ceilings, the same arithmetic as above (- VACUUM_BYTES, / 3
+#   rows, / COMPILE_RATIO, x 0.90) gives
+#       ceiling used                         /3 rows   /0.96    x0.90   vs MINIFIED_BUDGET 480_000
+#       the flag 1_572_864                   521_639   543_374  489_036      +9_036
+#       smallest REFUSED 1_572_331           521_461   543_189  488_870      +8_870
+#       largest ESTABLISHED 1_571_855        521_303   543_024  488_721      +8_721
+#   (x0.90 is truncated, as in the 489_036 above.) Choosing E over the flag lowers the pre-rounding
+#   figure by 315 bytes, and the round-down to 480_000 absorbs it with 8_721 to spare. This is a
+#   correction of WHICH number the derivation is anchored to, not of the number enforced. The two
+#   units are not mixed: the ceilings are request-body bytes and are applied here to a per-version
+#   compiled size exactly as the arithmetic above already did; that approximation is not new.
 # The margin covers one-schema-shape measurement, the ratio being measured across two versions, and
 # the 0.2% gap between APISERVER_LIMIT and the measured refusal (~1,570,000 body bytes). Headroom
 # against the 2026-12-07 figure is 480,000 - 278,664 = +201,336 (a growth factor of 1.72, not the
