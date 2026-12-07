@@ -32,3 +32,65 @@ componentValues:
   agentiko-mcp-server:
     auth:
       mode: exchange
+  # agentgateway-policies. THE RULE FOR THIS BLOCK: record a leaf ONLY where the live value DIFFERS
+  # from the pinned chart's default (agp 0.8.1). A value equal to the default is tracking the
+  # chart; recording it would freeze it, so a later chart default change would silently not reach
+  # 057. Do NOT record the whole node "for completeness". Each leaf below names the default it
+  # overrides. All eleven were live-only (the same untracked-patch hazard as the header above), so a
+  # cluster rebuild, or any roll that begins asserting this component from values, would revert
+  # each to its chart default.
+  agentgateway-policies:
+    cors:
+      # Chart default ["GET","POST","PUT","PATCH","DELETE","OPTIONS"]; 057 runs three methods.
+      # NARROWER than the chart default: a rebuild that drops this WIDENS cors.
+      allowMethods:
+        - GET
+        - POST
+        - OPTIONS
+    llm:
+      # Chart default "auto"; 057 runs vertexai.
+      provider: vertexai
+    mcpEntry:
+      # Chart default enabled false; 057 runs true. Live since 2026-12-05: this is why v1 /mcp
+      # is served. mcpEntry is the only route by which agp reaches the bridge; an mcpServers entry
+      # would wrongly expose it as an agent tool backend. Dropping it drops v1 /mcp.
+      enabled: true
+      # Chart default "kagent"; 057 runs agentiko-mcp-server.
+      backend: agentiko-mcp-server
+    networkPolicy:
+      ui:
+        # Chart default true; 057 runs FALSE. This turns kagent-ui containment OFF. The installer
+        # values.yaml says the containment cuts the portal's /autopilot proxy, so false is
+        # presumably deliberate (the reason is taken from that comment, not independently
+        # confirmed). A rebuild that drops this turns the containment ON.
+        enabled: false
+    stt:
+      # Chart default false; 057 runs true.
+      enabled: true
+    tracing:
+      # Chart default false; 057 runs true.
+      enabled: true
+      platform:
+        # tracing.platform.filter. Chart default: ABSENT under tracing.platform (the chart does
+        # default tracing.platform, but only to removeAttributes). Absent means the platform
+        # Gateway INHERITS the shared tracing.filter,
+        # `backend.type == "ai" || backend.type == "mcp" || response.code >= 400`.
+        # 057 runs "": export EVERY sampled span on the platform Gateway. Absent and "" are NOT
+        # the same thing here. The installer schema says "" is correct ONLY for an install whose
+        # collectors tail-sample.
+        # NOT VERIFIED HERE: whether 057's otel collectors actually tail-sample. If they do not,
+        # this is exporting more than intended -- a question for the observability owner, not a
+        # reason to leave the value unrecorded.
+        # Losing this on a rebuild DROPS spans (narrower filter); it does not loosen a control,
+        # unlike cors.allowMethods above.
+        filter: ""
+    tts:
+      # Chart default false; 057 runs true.
+      enabled: true
+    uiTokenHop:
+      # Chart default false; 057 runs true.
+      enabled: true
+      impersonation:
+        # SECURITY-RELEVANT, not incidental configuration: this is the user the UI token hop
+        # impersonates by default. Chart default "" (none); 057 runs "admin".
+        defaultUser: admin
