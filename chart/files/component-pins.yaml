@@ -10337,7 +10337,8 @@ components:
   # own. Lives in krateo-blueprints, NOT the default krateo-platformops/charts, so the repo key is
   # mandatory -- I probed all candidate repos rather than assuming the default.
   # Ships no values.schema.json at all, so the reserved-`global` trap does not apply to it (that
-  # trap is what held access-review at 0.1.7 and still blocks tenant-access/trial-reaper).
+  # trap is what held access-review at 0.1.7; tenant-access and trial-reaper both declare `global`
+  # as of 0.2.100 (measured 2026-12-08), so neither is blocked by it any more).
   kind: KeycloakOperator
   chart: keycloak-operator
   repo: oci://ghcr.io/krateo-blueprints/charts
@@ -10619,7 +10620,15 @@ components:
   # THE SCHEMA NODE MERGED FIRST (installer#1422). The chart's identityLifecycle is OPEN while this
   # repo's is CLOSED, so without that declaration the chart would accept the new key and the closed
   # node would prune it silently.
-  version: 0.7.4
+  # 0.7.5, from 0.7.4: adds ONE values key, realm.attributes (map string -> string, default {}),
+  #   declared in componentValues by installer#1485. MEASURED by diffing the PULLED charts:
+  #   schema leaves +1 (/realm/attributes), 0 removed, 0 renamed; root `required` none on both;
+  #   values.yaml and files/values.defaults.yaml gain only `attributes: {}`; Chart.yaml's
+  #   krateo.io/requires-* floors unchanged (keycloak-config-kog >= 0.16.0, oasgen-provider >= 0.67.0);
+  #   rendered kinds unchanged, so requiresApiGroups stays keycloak.ogen.krateo.io. The realm
+  #   template now merges realm.attributes with the chart-owned adminEventsExpiration and the chart
+  #   fails the render if adminEventsExpiration is set in realm.attributes.
+  version: 0.7.5
   # THE RENDER-TIME GATE THAT MATTERS. Every object this chart emits is a KOG-generated kind in
   # keycloak.ogen.krateo.io, and those CRDs do not exist until keycloak-config-kog's oasgen
   # RestDefinitions have been reconciled. requiresApiGroups is hard-ANDed outside the $exists
@@ -11023,6 +11032,42 @@ components:
   - portal
   tier: platform
   feature: capabilityRoles
+- name: krateo-scheduled-export
+# krateo-scheduled-export 0.7.4: NEW component, OFF by default (features.scheduledExport). Copied
+# from krateo-capability-roles: same OCI base (krateo-saas, so `repo` is mandatory), same `kind` shape.
+#
+# FAILS CLOSED (0.7.4; 0.7.3 rendered zero objects and exited 0, which check-rendered-names refuses).
+# With `exports` empty the chart REFUSES to render ("exports is empty, so krateo-scheduled-export would
+# install nothing"), so enabling features.scheduledExport without at least one export is a loud render
+# failure, not a no-op. The pin itself is inert while the feature is off (default).
+#
+# DO NOT ENABLE THE FEATURE, AND SO DO NOT POPULATE `exports`, ON ANY CLUSTER STILL RUNNING THE LEGACY
+# ClusterPolicy tenant-namespace-on-login (demo, today): each export identity's first login would mint a
+# spurious `tenant-scheduled-export-<name>` namespace with Role, RoleBinding, LimitRange and
+# ResourceQuota. Enable only after the tenantOnboarding cutover. The pin is safe; enabling it is not.
+# Never edit the legacy policy.
+#
+# An export grants a User identity read access to what it declares. The chart schema forbids `secrets`,
+# `*` and any verb but get/list/watch; the installer node mirrors those restrictions and loosens none.
+# `clusterRead` can still grant cluster-wide list on other kinds: review every entry.
+#
+# Needs Kubernetes 1.35+ (jq is mounted as an image volume), authn >= 0.23, snowplow with GET /export,
+# and an operator-created Secret named by sink.secretName (never carried in installer values).
+  kind: KrateoScheduledExport
+  chart: krateo-scheduled-export
+  repo: oci://ghcr.io/krateo-platformops/krateo-saas
+  # requiresApiGroups, not just deps: the chart renders a kind from serviceaccount.authn.krateo.io/v1alpha1
+  # (authn's mapping). deps is ORDERING ONLY and skips a dep whose feature is disabled (authn and snowplow
+  # are both `feature: portal`), so scheduledExport on with portal off would emit a chart that
+  # chart-inspector cannot render. snowplow is reached over HTTP, not a CRD: deps is the only mechanism.
+  version: 0.7.4
+  requiresApiGroups:
+  - serviceaccount.authn.krateo.io
+  deps:
+  - authn
+  - snowplow
+  tier: platform
+  feature: scheduledExport
 - name: krateo-tag-governance
   # NEW COMPONENT, 0.7.3 (the only release of this chart's line that carries the compliance view).
   # Published under the krateo-saas OCI base, not charts/, so `repo` is mandatory; chart version is

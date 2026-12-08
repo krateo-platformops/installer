@@ -20724,6 +20724,283 @@
           },
           "type": "object"
         },
+        "krateo-scheduled-export": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Values for krateo-scheduled-export. The chart REFUSES to render until `exports` has at least one entry (fails closed, 0.7.4). Declared in full because this node is additionalProperties:false, so an undeclared key is silently PRUNED on its way to the composition. No key carries a default (the chart's own defaults win). The sink Secret's contents are never settable here: only its name.",
+          "properties": {
+            "authn": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "url": {
+                  "type": "string"
+                },
+                "namespace": {
+                  "type": "string"
+                },
+                "audience": {
+                  "type": "string"
+                }
+              }
+            },
+            "snowplow": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "url": {
+                  "type": "string"
+                }
+              }
+            },
+            "sink": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "secretName": {
+                  "type": "string",
+                  "description": "Name of an operator-created Secret in the release namespace (keys S3_ENDPOINT, S3_REGION, S3_BUCKET, S3_ACCESS_KEY, S3_SECRET_KEY). The chart never creates it."
+                },
+                "prefix": {
+                  "type": "string"
+                }
+              }
+            },
+            "images": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "curl": {
+                  "type": "string",
+                  "pattern": "@sha256:[0-9a-f]{64}$"
+                },
+                "jq": {
+                  "type": "string",
+                  "pattern": "@sha256:[0-9a-f]{64}$"
+                }
+              }
+            },
+            "exports": {
+              "type": "array",
+              "description": "Scheduled exports, one CronJob each. At least one is required when the component is enabled (empty fails the render). Do not populate on any cluster still running the legacy tenant-namespace-on-login ClusterPolicy: each export identity's first login would mint a spurious tenant-scheduled-export-<name> namespace. Each entry grants the identity scheduled-export-<name> read access to what read/clusterRead declare: review every clusterRead entry.",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "name",
+                  "schedule",
+                  "target"
+                ],
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "pattern": "^[a-z0-9]([-a-z0-9]{0,30}[a-z0-9])?$",
+                    "description": "DNS-1123 label (max 32): also the identity suffix scheduled-export-<name>"
+                  },
+                  "schedule": {
+                    "type": "string",
+                    "minLength": 9,
+                    "description": "Cron schedule"
+                  },
+                  "format": {
+                    "type": "string",
+                    "enum": [
+                      "csv",
+                      "json",
+                      "pdf"
+                    ]
+                  },
+                  "target": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "apiVersion",
+                      "resource",
+                      "name"
+                    ],
+                    "properties": {
+                      "apiVersion": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "resource": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "name": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "namespace": {
+                        "type": "string"
+                      }
+                    }
+                  },
+                  "path": {
+                    "type": "string",
+                    "description": "jq row selector"
+                  },
+                  "columns": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "field"
+                      ],
+                      "properties": {
+                        "field": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "header": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  },
+                  "title": {
+                    "type": "string",
+                    "description": "PDF title (pdf only)"
+                  },
+                  "read": {
+                    "type": "array",
+                    "description": "Namespaced read grants for the export identity: one entry per namespace (default: the target's namespace)",
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "rules"
+                      ],
+                      "properties": {
+                        "namespace": {
+                          "type": "string"
+                        },
+                        "rules": {
+                          "type": "array",
+                          "minItems": 1,
+                          "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": [
+                              "apiGroups",
+                              "resources",
+                              "verbs"
+                            ],
+                            "properties": {
+                              "apiGroups": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string"
+                                }
+                              },
+                              "resources": {
+                                "type": "array",
+                                "minItems": 1,
+                                "items": {
+                                  "type": "string",
+                                  "not": {
+                                    "anyOf": [
+                                      {
+                                        "const": "*"
+                                      },
+                                      {
+                                        "const": "secrets"
+                                      }
+                                    ]
+                                  }
+                                },
+                                "description": "Resource kinds. `*` and `secrets` are refused, as in the chart's own schema."
+                              },
+                              "verbs": {
+                                "type": "array",
+                                "minItems": 1,
+                                "items": {
+                                  "type": "string",
+                                  "enum": [
+                                    "get",
+                                    "list",
+                                    "watch"
+                                  ]
+                                },
+                                "description": "Read verbs only, as in the chart's own schema."
+                              },
+                              "resourceNames": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string"
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  },
+                  "clusterRead": {
+                    "type": "array",
+                    "description": "Cluster-wide read grants, only when the target resolves cluster-scoped data. Can grant cluster-wide list on any kind except secrets: review every entry.",
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "apiGroups",
+                        "resources",
+                        "verbs"
+                      ],
+                      "properties": {
+                        "apiGroups": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "resources": {
+                          "type": "array",
+                          "minItems": 1,
+                          "items": {
+                            "type": "string",
+                            "not": {
+                              "anyOf": [
+                                {
+                                  "const": "*"
+                                },
+                                {
+                                  "const": "secrets"
+                                }
+                              ]
+                            }
+                          },
+                          "description": "Resource kinds. `*` and `secrets` are refused, as in the chart's own schema."
+                        },
+                        "verbs": {
+                          "type": "array",
+                          "minItems": 1,
+                          "items": {
+                            "type": "string",
+                            "enum": [
+                              "get",
+                              "list",
+                              "watch"
+                            ]
+                          },
+                          "description": "Read verbs only, as in the chart's own schema."
+                        },
+                        "resourceNames": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
         "krateo-sse-proxy": {
           "additionalProperties": false,
           "properties": {
@@ -26623,6 +26900,31 @@
             "resourceQuota": {
               "additionalProperties": false,
               "properties": {
+                "etcdSurge": {
+                  "additionalProperties": false,
+                  "description": "Room in the quota for the surge pod of an etcd child's control-plane rollout (tenant-onboarding 0.2.100). Declared here so a CR can carry it before the chart is pinned. The chart's own `required` on max (cpu, memory) is deliberately NOT mirrored: componentValues is a partial override merged over the chart defaults, and a nested `required` would reject a CR that sets only one of them; the chart's own `required` in the template catches a missing value at render. No `default`.",
+                  "properties": {
+                    "enabled": {
+                      "type": "boolean"
+                    },
+                    "max": {
+                      "additionalProperties": false,
+                      "description": "The most one etcd child adds to the quota.",
+                      "properties": {
+                        "cpu": {
+                          "pattern": "^[0-9]+m?$",
+                          "type": "string"
+                        },
+                        "memory": {
+                          "pattern": "^[0-9]+(Ki|Mi|Gi)?$",
+                          "type": "string"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  },
+                  "type": "object"
+                },
                 "hard": {
                   "additionalProperties": {
                     "type": "string"
@@ -26695,6 +26997,167 @@
           },
           "title": "Tenant onboarding",
           "type": "object"
+        },
+        "trial-reaper": {
+          "type": "object",
+          "additionalProperties": false,
+          "title": "trial-reaper values",
+          "description": "Overrides for trial-reaper 0.2.100 (oci://ghcr.io/krateo-blueprints/charts): the platform reconciler that tears down expired Self-Service Krateo trials, revoking the LLM key first. Typed from the chart's own values.schema.json with every `default` omitted (crdgen would copy a default here into the Installer CR) and with the chart's open `global` replaced by the typed engine-injected block and its open `resources` closed to cpu/memory. The chart has no root `required`. SAFETY: the chart default dryRun is true (report only, delete nothing); credits.enabled stays off unless showback lists the reaper ServiceAccount under auth.readers.",
+          "properties": {
+            "global": {
+              "additionalProperties": false,
+              "description": "Context keys the composition-dynamic-controller injects when this chart installs as a component (plumbing InjectGlobalValues), plus the helm-standard imageRegistry override.",
+              "properties": {
+                "compositionApiVersion": {
+                  "type": "string"
+                },
+                "compositionGroup": {
+                  "type": "string"
+                },
+                "compositionId": {
+                  "type": "string"
+                },
+                "compositionInstalledVersion": {
+                  "type": "string"
+                },
+                "compositionKind": {
+                  "type": "string"
+                },
+                "compositionName": {
+                  "type": "string"
+                },
+                "compositionNamespace": {
+                  "type": "string"
+                },
+                "compositionResource": {
+                  "type": "string"
+                },
+                "gracefullyPaused": {
+                  "enum": [
+                    "true",
+                    "false"
+                  ],
+                  "type": "string"
+                },
+                "imageRegistry": {
+                  "type": "string"
+                },
+                "krateoNamespace": {
+                  "type": "string"
+                }
+              },
+              "title": "Global values (injected by the Krateo composition engine)",
+              "type": "object"
+            },
+            "image": {
+              "type": "string",
+              "pattern": ":[0-9A-Za-z._-]+$",
+              "not": {
+                "pattern": ":latest$"
+              },
+              "description": "Image with bash, kubectl and python3. Pinned tag, never :latest."
+            },
+            "intervalSeconds": {
+              "type": "integer",
+              "minimum": 10,
+              "description": "Seconds between reconcile passes."
+            },
+            "dryRun": {
+              "type": "boolean",
+              "description": "Report only; delete nothing."
+            },
+            "tenantLabel": {
+              "type": "string",
+              "pattern": "^[^=]+=[^=]*$",
+              "description": "key=value label marking tenant namespaces."
+            },
+            "tenantNamespacePrefix": {
+              "type": "string",
+              "minLength": 1
+            },
+            "creditNamespace": {
+              "type": "string",
+              "minLength": 1
+            },
+            "credits": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "USD LLM credit state.",
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                },
+                "trialUsd": {
+                  "type": "number",
+                  "exclusiveMinimum": 0,
+                  "description": "Lifetime USD allowance of a trial tenant."
+                },
+                "standardMonthlyUsd": {
+                  "type": "number",
+                  "exclusiveMinimum": 0,
+                  "description": "USD allowance of a standard tenant per anniversary window."
+                },
+                "metricsPort": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 65535
+                },
+                "showback": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "url": {
+                      "type": "string",
+                      "pattern": "^https?://"
+                    },
+                    "metric": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9_.-]+$"
+                    },
+                    "timeoutSeconds": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "source": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9_.-]+$"
+                    }
+                  }
+                }
+              }
+            },
+            "resources": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "Container resources, typed to cpu and memory only (the chart's own schema leaves this an open object; closed here).",
+              "properties": {
+                "limits": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "cpu": {
+                      "type": "string"
+                    },
+                    "memory": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "requests": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "cpu": {
+                      "type": "string"
+                    },
+                    "memory": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
         },
         "zendesk-kog": {
           "additionalProperties": false,
@@ -28389,6 +28852,12 @@
           "title": "Selfservice status projection",
           "type": "boolean"
         },
+        "scheduledExport": {
+          "default": false,
+          "description": "Opt-in. Installs krateo-scheduled-export: one CronJob per entry of componentValues['krateo-scheduled-export'].exports, each exporting a snowplow view to an S3-compatible bucket. OFF by default. Enabling it REQUIRES at least one export: the chart fails closed and refuses to render with `exports` empty. DO NOT ENABLE on any cluster still running the legacy tenant-namespace-on-login ClusterPolicy: each export identity's first login would mint a spurious tenant-scheduled-export-<name> namespace. Needs Kubernetes 1.35+, authn >= 0.23, snowplow with GET /export, and an operator-created sink Secret.",
+          "title": "Scheduled export",
+          "type": "boolean"
+        },
         "serviceDesk": {
           "default": false,
           "description": "Install the service-desk page: a ticket queue plus a separate raise-a-ticket screen. OFF by default and deliberately NOT folded into `portal` the way the other pages are, because this chart CREATES two namespaces and a Ticket CRD, and its authorization is a policy decision rather than a default: requesterGroups grants create-without-read on the queue, readerGroups grants the desk itself. Enabling it with neither set installs a queue nobody can open and a form nobody can post to.",
@@ -28425,6 +28894,10 @@
           "default": false,
           "description": "Opt-in. Installs tenant-onboarding: the v2 Kyverno GeneratingPolicy that provisions a tenant's namespace contents (Role, LimitRange, ResourceQuota) plus the two Kyverno aggregation ClusterRoles. OFF by default, and the chart's OWN `enabled` also defaults false, so the component renders ZERO objects until both are on -- that double gate is deliberate: a key that defaults ON in a pinned chart is briefly LIVE during the roll that introduces it even when the CR carries the key to disable it (measured on krateo-057, 2026-11-13: agentgateway-policies' mcpEntry rendered an internet-facing /mcp route for ~43s across helm revisions 160-161 before the CR's enabled:false arrived in 162). REQUIRES KYVERNO, which is NOT an installer component; there is deliberately no requiresApiGroups on the pin for the same reason as krateo-capability-roles. HAND-OVER ORDER: the chart REFUSES to render while the legacy ClusterPolicy tenant-namespace-on-login still exists (refuseWhileLegacyPolicyExists, default true) -- orphan its generate rules and delete it first, or enabling this fails the render with a named message. That refusal is a feature: it makes the ordering structural instead of procedural.",
           "title": "Tenant onboarding",
+          "type": "boolean"
+        },
+        "trialReaper": {
+          "description": "Opt-in trial reaper (chart trial-reaper, from oci://ghcr.io/krateo-blueprints/charts): the platform reconciler that tears down expired Self-Service Krateo trials, revoking the LLM key first. Declared so the key is settable on the Installer CR; its settings are componentValues.trial-reaper. No default here, so an unset flag stays off. The chart's own dryRun defaults true (report only, delete nothing): set componentValues.trial-reaper.dryRun false deliberately.",
           "type": "boolean"
         }
       },
