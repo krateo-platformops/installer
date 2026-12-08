@@ -525,7 +525,7 @@ def fx_rel(name, chart, ver, rev, status="deployed"):
 
 
 def fx_kc(dep_gen=2, tmpl="t1", pod_hash="h1", restarts=0, pod_uid="p1", cr_gen=1, cur="rev1", upd="rev1",
-          sts=True, deploy=True, unreadable=False, with_pods=True, crs=True):
+          sts=True, deploy=True, unreadable=False, with_pods=True, crs=True, nosel=False):
     d = {"deployments": [], "pods": [], "keycloaks": [{"metadata": {"name": "keycloak", "generation": cr_gen}}],
          "statefulsets": []}
     if deploy:
@@ -540,6 +540,8 @@ def fx_kc(dep_gen=2, tmpl="t1", pod_hash="h1", restarts=0, pod_uid="p1", cr_gen=
                               "status": {"currentRevision": cur, "updateRevision": upd}},
                              {"metadata": {"name": "pg", "ownerReferences": [{"kind": "Cluster"}]},
                               "status": {"currentRevision": "z", "updateRevision": "y"}}]
+    if nosel and d["deployments"]:
+        d["deployments"][0]["spec"]["selector"] = {}
     if not with_pods:
         d["pods"] = []
     if not crs:
@@ -639,6 +641,17 @@ def self_test():
         "echo A/B: absent at snapshot AND a real failure elsewhere -> 1 beats 3": [F("MUST NOT MOVE", "release keycloak revision"), N("no Keycloak StatefulSet")],
         "echo A: Deployment has no pods at the snapshot": [N("no pods of Deployment")],
         "echo B: no Keycloak CR at the snapshot": [N("no Keycloak CR")],
+        "both: CR without metadata.uid": [R("lacks metadata.uid")],
+        "both: observedGeneration ahead of generation": [R("inconsistent read")],
+        "both: CompositionDefinition appeared/vanished between snapshot and now": [R("existence changed")],
+        "both: CompositionDefinition uid changed (recreated)": [R("uid changed")],
+        "both: release now resolves to a different release name": [R("resolved to")],
+        "both: two CompositionDefinitions for one chart (snapshot)": [R("CompositionDefinitions")],
+        "echo A: Deployment without selector.matchLabels (snapshot)": [R("selector.matchLabels")],
+        "snapshot: cannot write the file": [R("cannot write")],
+        "live: command cannot be run": [R("cannot run")],
+        "live: command exits non-zero": [R("failed (rc")],
+        "live: command prints non-JSON": [R("non-JSON")],
         "echo A: operator Deployment vanished": [F("ARM A", "VANISHED")],
         "echo: CD generation DID move": [F("MUST NOT MOVE", "CompositionDefinition keycloak generation")],
         "echo: Installer observedGeneration lags": [R("not yet observed")],
@@ -699,6 +712,19 @@ def self_test():
     case("version-move: keycloak arms do not apply (a restart is expected)", 0, after=fx(
         cr=adv, kc_gen=3, kc_rev=3, kc_ver="0.5.0", dep_gen=3, tmpl="t9", restarts=2, cur="a", upd="b"),
         mode="version-move", expect_version="0.5.0")
+    # guards found UNMUTATED by the Refusal mutation run
+    nocd = [c for c in fx()["cds"] if c["metadata"]["name"] != "keycloak"]
+    recd = [dict(c, metadata=dict(c["metadata"], uid="other")) if c["metadata"]["name"] == "keycloak" else c for c in fx()["cds"]]
+    case("both: a release whose chart string has no semver is ignored, not fatal", 0, mode="echo",
+         before=fx(extra_rel=[fx_rel("w", "weird", "x", 1)]), after=fx(cr=adv, extra_rel=[fx_rel("w", "weird", "x", 1)]))
+    nouid = fx_cr(11, 11)
+    del nouid["metadata"]["uid"]
+    case("both: CR without metadata.uid", 2, mode="echo", after=fx(cr=nouid))
+    case("both: observedGeneration ahead of generation", 2, mode="echo", after=fx(cr=fx_cr(11, 12)))
+    case("both: CompositionDefinition appeared/vanished between snapshot and now", 2, mode="echo", after=dict(fx(cr=adv), cds=nocd))
+    case("both: CompositionDefinition uid changed (recreated)", 2, mode="echo", after=dict(fx(cr=adv), cds=recd))
+    case("both: release now resolves to a different release name", 2, mode="echo",
+         after=dict(fx(cr=adv), helm=[fx_rel("keycloak-renamed", "keycloak", "0.4.2", 2)] + fx()["helm"][1:]))
     # echo detection arms
     case("echo: CD generation DID move", 1, mode="echo", after=fx(cr=adv, kc_gen=3))
     case("echo: Installer observedGeneration lags", 2, mode="echo", after=fx(cr=fx_cr(11, 10)))
@@ -741,10 +767,25 @@ def self_test():
             ("both: component absent from spec.components (snapshot)", "nope", fx()),
             ("both: baseline taken mid-reconcile (snapshot)", "keycloak", fx(cr=fx_cr(10, 9))),
             ("echo B: baseline taken mid-restart, update != current (snapshot)", "keycloak", fx(cur="r1", upd="r2")),
-            ("echo A: Deployment unreadable at the snapshot", "keycloak", fx(unreadable=True))):
+            ("echo A: Deployment unreadable at the snapshot", "keycloak", fx(unreadable=True)),
+            ("both: two CompositionDefinitions for one chart (snapshot)", "keycloak",
+             dict(fx(), cds=fx()["cds"] + [fx_cd("keycloak-dup", "keycloak", 1)])),
+            ("echo A: Deployment without selector.matchLabels (snapshot)", "keycloak", fx(nosel=True))):
         lines = []
         got = run(mkargs(component=comp, snapshot=os.path.join(tmp, "s%d.json" % len(rows))), FixtureSource(before), lines.append)
         rows.append(judge(name, 2, got, lines))
+    lines = []
+    got = run(mkargs(snapshot=os.path.join(tmp, "no", "such", "dir", "x.json")), FixtureSource(fx()), lines.append)
+    rows.append(judge("snapshot: cannot write the file", 2, got, lines))
+    live = LiveSource(CTX, "ns", "cr")
+    for name, argv in (("live: command cannot be run", ["/nonexistent/binary-xyz"]), ("live: command exits non-zero", ["false"]),
+                       ("live: command prints non-JSON", ["echo", "notjson"])):
+        try:
+            live._run(argv)
+            msg = "no refusal"
+        except Refusal as e:
+            msg = "REFUSED: %s" % e
+        rows.append(judge(name, 2, 2 if msg.startswith("REFUSED") else 0, [msg]))
     # prefix trap: keycloak must NOT resolve to keycloak-operator / keycloak-config-kog
     c = run(mkargs(snapshot=os.path.join(tmp, "p.json")), FixtureSource(fx()), quiet)
     rel = json.load(open(os.path.join(tmp, "p.json")))["release"]["name"] if c == 0 else None
