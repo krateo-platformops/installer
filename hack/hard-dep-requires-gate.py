@@ -50,6 +50,44 @@ API_RE = re.compile(r"^apiVersion:\s*[\"']?([A-Za-z0-9./-]+)[\"']?\s*$", re.M)
 CRD_GROUP_RE = re.compile(r"^\s*group:\s*[\"']?([A-Za-z0-9.-]+)[\"']?\s*$", re.M)
 
 
+# RENDER-ONLY FIXTURES. Five charts fail closed at their own defaults because a required value has
+# no default (a template `fail`, not a schema default, so nothing the umbrella sends can fill it).
+# Their values live ONCE, in RENDER_VALUES of .github/scripts/check-rendered-names.py, which also owns
+# the "renders bare, so the entry is stale" refusal; this gate only IMPORTS them so it can RENDER
+# these charts. They change what is rendered, never what is asserted, and are inert probes (the
+# values are never applied to a cluster; helm template does not dial).
+RENDER_VALUES_SRC = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                                 ".github", "scripts", "check-rendered-names.py")
+# Charts that MUST receive a fixture. If the shared dict loses one, this gate withholds NAMING the
+# chart instead of rendering it bare -- a bare render can fail (caught as "could not be RENDERED") or,
+# like zendesk 0.3.0, render ZERO objects and exit 0 (not caught by that path).
+NEEDS_FIXTURE = ("internal-ca-bundle", "krateo-keycloak-realm", "zendesk-kog",
+                 "zendesk-organisations", "krateo-scheduled-export")
+
+
+def load_render_values():
+    """Returns (dict, None) or (None, reason). Any failure to load is a WITHHOLD, never a fallback to
+    rendering with no values."""
+    try:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("check_rendered_names", RENDER_VALUES_SRC)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        rv = mod.RENDER_VALUES
+        if not isinstance(rv, dict):
+            return None, f"RENDER_VALUES is a {type(rv).__name__}, not a dict"
+        return rv, None
+    except BaseException as e:  # SystemExit from a broken import must withhold too
+        return None, f"{type(e).__name__}: {str(e)[:200]}"
+
+
+def deep_merge(base, over):
+    out = dict(base)
+    for k, v in over.items():
+        out[k] = deep_merge(out[k], v) if isinstance(out.get(k), dict) and isinstance(v, dict) else v
+    return out
+
+
 def group_of(api_version):
     return api_version.split("/")[0] if "/" in api_version else ""
 
@@ -265,6 +303,20 @@ def main():
     schema = json.load(open(SCHEMA))
     by_name = {c["name"]: c for c in pins}
 
+    fixtures, why = load_render_values()
+    if fixtures is None:
+        print(f"::error::WITHHOLDING — could not IMPORT RENDER_VALUES from "
+              f"{os.path.relpath(RENDER_VALUES_SRC)}: {why}. Five charts cannot render without it, "
+              f"and rendering them bare would be a verdict about nothing.")
+        return 2
+    pinned = {c["name"]: c for c in pins}
+    lost = [n for n in NEEDS_FIXTURE
+            if n in pinned and fixtures.get(pinned[n].get("chart", n)) is None]
+    if lost:
+        print(f"::error::WITHHOLDING — RENDER_VALUES has no entry for: {', '.join(lost)}. These "
+              f"charts need a render-only fixture; rendering them bare would fail or render nothing.")
+        return 2
+
     tmp = tempfile.mkdtemp(prefix="hard-dep-gate-")
     try:
         rendered, shipped, failed, unrendered, stale_input, excluded = {}, {}, [], [], [], []
@@ -281,7 +333,13 @@ def main():
                                   f"untarred chart")
                 continue
             vals = component_values(c["name"], schema)
+            fx = fixtures.get(c.get("chart", c["name"]))
+            if fx:
+                vals = deep_merge(vals, fx)
             out, err = render(c["name"], root, vals)
+            if out is not None and c["name"] in NEEDS_FIXTURE \
+                    and not any(isinstance(d, dict) for d in yaml.safe_load_all(out)):
+                out, err = None, "rendered ZERO objects even with its fixture"
             if c["name"] in UNRENDERABLE_BY_DESIGN:
                 # The exclusion must still be earned. If this chart NOW renders, the entry has
                 # outlived its reason and must go -- an exclusion that excludes nothing reads as
