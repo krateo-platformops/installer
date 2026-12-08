@@ -19,6 +19,7 @@ advanced from, so a post-hoc run cannot work. Run --snapshot BEFORE the edit, --
   MUST NOT MOVE  the component's CompositionDefinition metadata.generation
   MUST NOT MOVE  the component's helm release revision
   MUST NOT MOVE  the component's helm release chart version
+  plus, for keycloak components (see KEYCLOAK ARMS), arms A and B below
 --mode version-move (the component jumps to the pin)
   MUST ADVANCE   Installer CR metadata.generation
   MUST REACH     Installer CR status.observedGeneration == the new generation
@@ -33,6 +34,22 @@ is the ONE whose spec.chart.url basename equals it. Zero or several releases/CDs
 REFUSE, never pick. A component with no CompositionDefinition (an upstream chart) has no CD arm:
 that arm is NOT EXERCISED (3).
 
+KEYCLOAK ARMS (echo mode only). A re-render that changes nothing in Helm can still restart pods,
+because an annotation (checksum, restartedAt) can move without a Helm revision, so the helm arms
+alone do not prove nothing happened. Active when the component name contains "keycloak" (override
+with --keycloak-arms / --no-keycloak-arms; the SNAPSHOT records the choice and verify follows it).
+  A  the operator Deployment (--operator-deployment, default keycloak-operator) did not roll:
+       MUST NOT MOVE  its metadata.generation
+       MUST NOT MOVE  its pod template hash (sha256 of spec.template AND the pods' pod-template-hash)
+       MUST BE ZERO   pod restarts since the snapshot, read from the PODS (a replaced pod, whose
+                      counter reset to 0, is a failure too -- it is a restart the counter hides)
+  B  Keycloak itself did not restart (StatefulSets owned by a Keycloak CR):
+       MUST NOT MOVE  every Keycloak CR's metadata.generation (set of CRs too)
+       MUST BE EQUAL  each StatefulSet's status.updateRevision == status.currentRevision
+       MUST BE UNCHANGED both revisions, against the snapshot
+If an arm's objects are absent at the SNAPSHOT, that arm is NOT EXERCISED (3), never a pass.
+A Deployment/pod/CR/StatefulSet list that cannot be read is a REFUSAL (2).
+
 REFUSALS (2): unparsable snapshot; snapshot naming another cluster / CR uid / component; overwrite of
 an existing snapshot without --force; a snapshot taken while the CR was mid-reconcile; unresolvable or
 ambiguous release; unreachable cluster; observedGeneration lagging generation ("not yet observed,
@@ -44,6 +61,7 @@ EXIT CODES (match the peer scripts): 0 pass, 1 fail, 2 refusal, 3 not-exercised.
 including the ones that must fail/refuse, returned the expected code.
 """
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -55,7 +73,7 @@ import time
 PASS, FAIL, REFUSE, NOTEX = "PASS", "FAIL", "REFUSE", "NOT-EXERCISED"
 CODE = {PASS: 0, FAIL: 1, REFUSE: 2, NOTEX: 3}
 MIN_SETTLE = 10
-SCHEMA = 1
+SCHEMA = 2
 
 
 class Refusal(Exception):
@@ -100,6 +118,26 @@ class LiveSource:
     def helm(self):
         return self._run(["helm", "--kube-context", self.ctx, "list", "-A", "--max", "1000", "-o", "json"])
 
+    def _items(self, kind):
+        return self._k("-n", self.ns, "get", kind, "-o", "json").get("items", [])
+
+    def deployments(self):
+        return self._items("deployments.apps")
+
+    def pods(self):
+        return self._items("pods")
+
+    def statefulsets(self):
+        return self._items("statefulsets.apps")
+
+    def keycloaks(self):
+        try:
+            return self._items("keycloaks.k8s.keycloak.org")
+        except Refusal as e:
+            if "doesn't have a resource type" in str(e) or "no matches for kind" in str(e):
+                return []  # the CRD is not installed: the CRs are genuinely absent
+            raise
+
 
 class FixtureSource:
     """installer: a dict, or a list of reads consumed in order (the last repeats)."""
@@ -120,6 +158,24 @@ class FixtureSource:
 
     def helm(self):
         return self.fx["helm"]
+
+    def _get(self, key):
+        v = self.fx.get(key, [])
+        if v == "UNREADABLE":
+            raise Refusal("%s: kubectl get failed (fixture)" % key)
+        return v
+
+    def deployments(self):
+        return self._get("deployments")
+
+    def pods(self):
+        return self._get("pods")
+
+    def statefulsets(self):
+        return self._get("statefulsets")
+
+    def keycloaks(self):
+        return self._get("keycloaks")
 
 
 # ---------------------------------------------------------------- reading
@@ -178,6 +234,97 @@ def resolve(src, cr, component):
     return chart, cd, rel
 
 
+# ---------------------------------------------------------------- keycloak arms
+def kc_enabled(args):
+    if args.keycloak_arms is not None:
+        return args.keycloak_arms
+    return "keycloak" in (args.component or "")
+
+
+def tmpl_hash(dep):
+    blob = json.dumps(dep.get("spec", {}).get("template", {}), sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(blob.encode()).hexdigest()[:16]
+
+
+def kc_state(src, args):
+    """What the keycloak arms compare. Absent objects are recorded as absent, not guessed."""
+    deps = [d for d in src.deployments() if d["metadata"]["name"] == args.operator_deployment]
+    dep, pods = None, {}
+    if deps:
+        d = deps[0]
+        sel = d.get("spec", {}).get("selector", {}).get("matchLabels") or {}
+        if not sel:
+            raise Refusal("Deployment %s has no selector.matchLabels; cannot find its pods" % args.operator_deployment)
+        hashes = set()
+        for p in src.pods():
+            lab = p["metadata"].get("labels", {})
+            if all(lab.get(k) == v for k, v in sel.items()):
+                st = p.get("status", {})
+                n = sum(c.get("restartCount", 0) for c in st.get("containerStatuses", []) + st.get("initContainerStatuses", []))
+                pods[p["metadata"]["name"]] = {"uid": p["metadata"].get("uid", ""), "restarts": n}
+                hashes.add(lab.get("pod-template-hash", ""))
+        dep = {"name": d["metadata"]["name"], "generation": int(d["metadata"]["generation"]),
+               "templateHash": tmpl_hash(d), "podTemplateHashes": sorted(hashes)}
+    crs = {c["metadata"]["name"]: int(c["metadata"]["generation"]) for c in src.keycloaks()}
+    sts = {}
+    for s in src.statefulsets():
+        if any(o.get("kind") == "Keycloak" for o in s["metadata"].get("ownerReferences", [])):
+            st = s.get("status", {})
+            sts[s["metadata"]["name"]] = {"current": st.get("currentRevision"), "update": st.get("updateRevision")}
+    return {"enabled": True, "deployment": dep, "pods": pods, "keycloaks": crs, "statefulsets": sts}
+
+
+def kc_check_baseline(kc):
+    for n, r in kc["statefulsets"].items():
+        if not r["current"] or r["current"] != r["update"]:
+            raise Refusal("baseline taken mid-restart: StatefulSet %s currentRevision %s != updateRevision %s -- wait and re-run"
+                          % (n, r["current"], r["update"]))
+
+
+def kc_arms(snap, live, arm):
+    """Arms A and B. `arm(status, rule, detail)` records and prints."""
+    sd, ld = snap["deployment"], live["deployment"]
+    if sd is None:
+        arm(NOTEX, "ARM A", "operator Deployment absent at the snapshot: not exercised")
+    elif ld is None:
+        arm(FAIL, "ARM A", "operator Deployment %s VANISHED since the snapshot" % sd["name"])
+    else:
+        arm(PASS if ld["generation"] == sd["generation"] else FAIL, "MUST NOT MOVE",
+            "Deployment %s metadata.generation (%d -> %d)" % (sd["name"], sd["generation"], ld["generation"]))
+        same = ld["templateHash"] == sd["templateHash"] and ld["podTemplateHashes"] == sd["podTemplateHashes"]
+        arm(PASS if same else FAIL, "MUST NOT MOVE", "Deployment pod template hash (spec %s -> %s; pods %s -> %s)" % (
+            sd["templateHash"], ld["templateHash"], ",".join(sd["podTemplateHashes"]), ",".join(ld["podTemplateHashes"])))
+        bad = []
+        for n, p in snap["pods"].items():
+            q = live["pods"].get(n)
+            if q is None or q["uid"] != p["uid"]:
+                bad.append("%s replaced/gone" % n)
+            elif q["restarts"] > p["restarts"]:
+                bad.append("%s restarts %d -> %d" % (n, p["restarts"], q["restarts"]))
+        bad += ["%s is a NEW pod" % n for n in live["pods"] if n not in snap["pods"]]
+        if not snap["pods"]:
+            arm(NOTEX, "MUST BE ZERO", "no pods of Deployment %s at the snapshot: restart arm not exercised" % sd["name"])
+        else:
+            arm(FAIL if bad else PASS, "MUST BE ZERO",
+                "pod restarts since snapshot across %d pod(s)%s" % (len(snap["pods"]), (": " + "; ".join(bad)) if bad else ""))
+    if not snap["keycloaks"]:
+        arm(NOTEX, "ARM B", "no Keycloak CR at the snapshot: CR generation arm not exercised")
+    else:
+        sk, lk = snap["keycloaks"], live["keycloaks"]
+        arm(PASS if sk == lk else FAIL, "MUST NOT MOVE", "Keycloak CR metadata.generation (%s -> %s)" % (
+            json.dumps(sk, sort_keys=True), json.dumps(lk, sort_keys=True)))
+    if not snap["statefulsets"]:
+        arm(NOTEX, "ARM B", "no Keycloak StatefulSet at the snapshot: revision arms not exercised")
+    else:
+        ss, ls = snap["statefulsets"], live["statefulsets"]
+        uneq = ["%s %s != %s" % (n, r["update"], r["current"]) for n, r in sorted(ls.items()) if r["update"] != r["current"] or not r["update"]]
+        arm(FAIL if uneq or set(ls) != set(ss) else PASS, "MUST BE EQUAL",
+            "StatefulSet updateRevision == currentRevision" + ((": " + "; ".join(uneq)) if uneq else "")
+            + ("" if set(ls) == set(ss) else " (StatefulSet set changed: %s -> %s)" % (sorted(ss), sorted(ls))))
+        arm(PASS if ss == ls else FAIL, "MUST BE UNCHANGED", "StatefulSet revisions vs snapshot (%s -> %s)" % (
+            json.dumps(ss, sort_keys=True), json.dumps(ls, sort_keys=True)))
+
+
 # ---------------------------------------------------------------- snapshot
 def do_snapshot(args, src, out):
     path = args.snapshot
@@ -189,7 +336,10 @@ def do_snapshot(args, src, out):
         raise Refusal("baseline taken mid-reconcile: generation %d, observedGeneration %d -- wait and re-run"
                       % (v["generation"], v["observedGeneration"]))
     chart, cd, rel = resolve(src, cr, args.component)
-    snap = {"schema": SCHEMA, "context": args.context, "namespace": args.namespace, "crName": args.cr_name,
+    kc = kc_state(src, args) if kc_enabled(args) else {"enabled": False}
+    if kc["enabled"]:
+        kc_check_baseline(kc)
+    snap = {"schema": SCHEMA, "keycloak": kc, "context": args.context, "namespace": args.namespace, "crName": args.cr_name,
             "component": args.component, "taken": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             "cr": v, "chart": chart, "compositionDefinition": cd, "release": rel}
     body = json.dumps(snap, indent=2, sort_keys=True) + "\n"
@@ -204,6 +354,14 @@ def do_snapshot(args, src, out):
     out("  component %s -> chart %s" % (args.component, chart))
     out("  release %s/%s revision %d chart %s-%s" % (rel["namespace"], rel["name"], rel["revision"], chart, rel["chartVersion"]))
     out("  CompositionDefinition %s" % (("%s generation %d" % (cd["name"], cd["generation"])) if cd else "none (no CD arm)"))
+    if kc["enabled"]:
+        d = kc["deployment"]
+        out("  keycloak arms ON: Deployment %s; %d pod(s) %s; Keycloak CRs %s; StatefulSets %s" % (
+            ("%s generation %d" % (d["name"], d["generation"])) if d else "ABSENT (arm A not exercised)",
+            len(kc["pods"]), json.dumps(kc["pods"], sort_keys=True), json.dumps(kc["keycloaks"], sort_keys=True),
+            json.dumps(kc["statefulsets"], sort_keys=True) or "{}"))
+    else:
+        out("  keycloak arms OFF for this component")
     return 0
 
 
@@ -212,8 +370,11 @@ def load_snapshot(path, args):
         with open(path) as fh:
             s = json.load(fh)
         assert s["schema"] == SCHEMA
-        for k in ("context", "namespace", "crName", "component", "cr", "chart", "release"):
+        for k in ("context", "namespace", "crName", "component", "cr", "chart", "release", "keycloak"):
             assert k in s, k
+        if s["keycloak"]["enabled"]:
+            for k in ("deployment", "pods", "keycloaks", "statefulsets"):
+                assert k in s["keycloak"], k
         s["cr"]["uid"], int(s["cr"]["generation"]), int(s["release"]["revision"]), s["release"]["chartVersion"]
         if s.get("compositionDefinition") is not None:
             int(s["compositionDefinition"]["generation"])
@@ -285,6 +446,8 @@ def do_verify(args, src, out, sleep):
         arm(PASS if rel["revision"] == s_rel["revision"] else FAIL, "MUST NOT MOVE", d)
         arm(PASS if rel["chartVersion"] == s_rel["chartVersion"] else FAIL, "MUST NOT MOVE",
             "release chart version (%s -> %s)" % (s_rel["chartVersion"], rel["chartVersion"]))
+        if snap["keycloak"]["enabled"]:
+            kc_arms(snap["keycloak"], kc_state(src, args), arm)
     else:
         arm(PASS if rel["revision"] == s_rel["revision"] + 1 else FAIL, "MUST BE +1", d)
         arm(PASS if rel["chartVersion"] == args.expect_version else FAIL, "MUST BECOME",
@@ -321,6 +484,9 @@ def build_parser():
     p.add_argument("--mode", choices=("echo", "version-move"))
     p.add_argument("--expect-version")
     p.add_argument("--settle", type=int, default=MIN_SETTLE, help="seconds between the two observedGeneration reads (min 10)")
+    p.add_argument("--keycloak-arms", action=argparse.BooleanOptionalAction, default=None,
+                   help="echo-mode arms A/B (default: on when the component name contains 'keycloak')")
+    p.add_argument("--operator-deployment", default="keycloak-operator")
     p.add_argument("--self-test", action="store_true")
     return p
 
@@ -348,15 +514,36 @@ def fx_rel(name, chart, ver, rev, status="deployed"):
     return {"name": name, "namespace": "krateo-system", "revision": str(rev), "chart": "%s-%s" % (chart, ver), "status": status}
 
 
-def fx(cr=None, kc_gen=2, kc_rev=2, kc_ver="0.4.2", extra_rel=()):
-    return {"installer": cr or fx_cr(10, 10),
+def fx_kc(dep_gen=2, tmpl="t1", pod_hash="h1", restarts=0, pod_uid="p1", cr_gen=1, cur="rev1", upd="rev1",
+          sts=True, deploy=True, unreadable=False):
+    d = {"deployments": [], "pods": [], "keycloaks": [{"metadata": {"name": "keycloak", "generation": cr_gen}}],
+         "statefulsets": []}
+    if deploy:
+        d["deployments"] = [{"metadata": {"name": "keycloak-operator", "generation": dep_gen},
+                             "spec": {"selector": {"matchLabels": {"app": "kop"}}, "template": {"metadata": {"annotations": {"x": tmpl}}}}}]
+        d["pods"] = [{"metadata": {"name": "kop-1", "uid": pod_uid, "labels": {"app": "kop", "pod-template-hash": pod_hash}},
+                      "status": {"containerStatuses": [{"restartCount": restarts}]}},
+                     {"metadata": {"name": "other", "uid": "o", "labels": {"app": "other"}},
+                      "status": {"containerStatuses": [{"restartCount": 99}]}}]
+    if sts:
+        d["statefulsets"] = [{"metadata": {"name": "keycloak", "ownerReferences": [{"kind": "Keycloak"}]},
+                              "status": {"currentRevision": cur, "updateRevision": upd}},
+                             {"metadata": {"name": "pg", "ownerReferences": [{"kind": "Cluster"}]},
+                              "status": {"currentRevision": "z", "updateRevision": "y"}}]
+    if unreadable:
+        d["deployments"] = "UNREADABLE"
+    return d
+
+
+def fx(cr=None, kc_gen=2, kc_rev=2, kc_ver="0.4.2", extra_rel=(), **kcargs):
+    return dict(fx_kc(**kcargs), **{"installer": cr or fx_cr(10, 10),
             "cds": [fx_cd("keycloak", "keycloak", kc_gen), fx_cd("keycloak-operator", "keycloak-operator", 2)],
             "helm": [fx_rel("keycloak", "keycloak", kc_ver, kc_rev),
                      fx_rel("keycloak-operator", "keycloak-operator", "0.4.2", 2),
                      fx_rel("keycloak-config-kog", "keycloak-config-kog", "0.16.0", 2),
                      fx_rel("cnpg", "cloudnative-pg", "0.29.1", 3),
                      fx_rel("twin-a", "twin", "1.0.0", 1), fx_rel("twin-b", "twin", "1.0.0", 1),
-                     fx_rel("nochart", "nochart", "2.0.0", 1)] + list(extra_rel)}
+                     fx_rel("nochart", "nochart", "2.0.0", 1)] + list(extra_rel)})
 
 
 def self_test():
@@ -387,8 +574,14 @@ def self_test():
         vctx = kw.get("verify_context", CTX)
         a = mkargs(component=comp, verify=path, mode=kw.get("mode", "echo"), settle=kw.get("settle", MIN_SETTLE),
                    expect_version=kw.get("expect_version"), context=vctx)
-        got = run(a, FixtureSource(kw["after"]), quiet, sleep=slept.append)
-        rows.append((name, expect, got, got == expect))
+        lines = []
+        got = run(a, FixtureSource(kw["after"]), lines.append, sleep=slept.append)
+        # must_see: [(status, rule, detail-substring)] -- the NAMED arm must be the one that said so, so
+        # that two arms covering the same fault cannot hide a broken one behind the other.
+        missing = [m for m in kw.get("must_see", [])
+                   if not any(l.startswith(m[0]) and m[1] in l and m[2] in l for l in lines)]
+        rows.append((name + ("" if not missing else " [arm line missing: %s]" % (missing,)), expect, got,
+                     got == expect and not missing))
 
     def edit(path, fn):
         s = json.load(open(path))
@@ -400,6 +593,33 @@ def self_test():
     case("echo: clean removal (control)", 0, mode="echo", after=fx(cr=adv))
     case("version-move: clean jump (control)", 0, mode="version-move", expect_version="0.5.0",
          after=fx(cr=adv, kc_gen=3, kc_rev=3, kc_ver="0.5.0"))
+    # keycloak arms A and B (echo only)
+    case("echo A: operator Deployment generation moved", 1, mode="echo", after=fx(cr=adv, dep_gen=3),
+         must_see=[(FAIL, "MUST NOT MOVE", "Deployment keycloak-operator metadata.generation")])
+    case("echo A: pod template hash changed (spec)", 1, mode="echo", after=fx(cr=adv, tmpl="t2"),
+         must_see=[(FAIL, "MUST NOT MOVE", "pod template hash")])
+    case("echo A: pod template hash changed (pod label)", 1, mode="echo", after=fx(cr=adv, pod_hash="h2"),
+         must_see=[(FAIL, "MUST NOT MOVE", "pod template hash")])
+    case("echo A: pod restart count increased", 1, mode="echo", after=fx(cr=adv, restarts=1),
+         must_see=[(FAIL, "MUST BE ZERO", "restarts 0 -> 1")])
+    case("echo A: pod replaced (counter reset hides the restart)", 1, mode="echo", after=fx(cr=adv, pod_uid="p2"),
+         must_see=[(FAIL, "MUST BE ZERO", "replaced")])
+    case("echo A: an unrelated pod with 99 restarts is ignored (selector)", 0, mode="echo", after=fx(cr=adv))
+    case("echo B: Keycloak CR generation moved", 1, mode="echo", after=fx(cr=adv, cr_gen=2),
+         must_see=[(FAIL, "MUST NOT MOVE", "Keycloak CR metadata.generation")])
+    case("echo B: updateRevision != currentRevision", 1, mode="echo", after=fx(cr=adv, cur="rev1", upd="rev2"),
+         must_see=[(FAIL, "MUST BE EQUAL", "rev2 != rev1")])
+    case("echo B: updateRevision changed vs the snapshot", 1, mode="echo", after=fx(cr=adv, cur="rev2", upd="rev2"),
+         must_see=[(FAIL, "MUST BE UNCHANGED", "vs snapshot"), (PASS, "MUST BE EQUAL", "")])
+    case("echo B: StatefulSet absent from the snapshot", 3, mode="echo", before=fx(sts=False), after=fx(cr=adv))
+    case("echo A: Deployment absent from the snapshot", 3, mode="echo", before=fx(deploy=False), after=fx(cr=adv, deploy=False))
+    case("echo A: Deployment unreadable now", 2, mode="echo", after=fx(cr=adv, unreadable=True))
+    case("echo A/B: absent at snapshot AND a real failure elsewhere -> 1 beats 3", 1, mode="echo",
+         before=fx(sts=False), after=fx(cr=adv, kc_rev=3))
+    case("echo A: operator Deployment vanished", 1, mode="echo", after=fx(cr=adv, deploy=False))
+    case("version-move: keycloak arms do not apply (a restart is expected)", 0, after=fx(
+        cr=adv, kc_gen=3, kc_rev=3, kc_ver="0.5.0", dep_gen=3, tmpl="t9", restarts=2, cur="a", upd="b"),
+        mode="version-move", expect_version="0.5.0")
     # echo detection arms
     case("echo: CD generation DID move", 1, mode="echo", after=fx(cr=adv, kc_gen=3))
     case("echo: Installer observedGeneration lags", 2, mode="echo", after=fx(cr=fx_cr(11, 10)))
@@ -440,7 +660,9 @@ def self_test():
             ("both: component with no resolvable release (snapshot)", "ghost", fx()),
             ("both: component matching TWO releases (snapshot)", "twin", fx()),
             ("both: component absent from spec.components (snapshot)", "nope", fx()),
-            ("both: baseline taken mid-reconcile (snapshot)", "keycloak", fx(cr=fx_cr(10, 9)))):
+            ("both: baseline taken mid-reconcile (snapshot)", "keycloak", fx(cr=fx_cr(10, 9))),
+            ("echo B: baseline taken mid-restart, update != current (snapshot)", "keycloak", fx(cur="r1", upd="r2")),
+            ("echo A: Deployment unreadable at the snapshot", "keycloak", fx(unreadable=True))):
         got = run(mkargs(component=comp, snapshot=os.path.join(tmp, "s%d.json" % len(rows))), FixtureSource(before), quiet)
         rows.append((name, 2, got, got == 2))
     # prefix trap: keycloak must NOT resolve to keycloak-operator / keycloak-config-kog
