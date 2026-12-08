@@ -432,6 +432,60 @@
               "default": "agentgateway.dev/agentgateway",
               "type": "string"
             },
+            "credits": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "Mirrors the chart's `credits` block (per-tenant token credits metering the LLM route against an external balance service). Requires llm.enabled. Closed node, as in the chart; `service.backendRef` is open in the chart and open here.",
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                },
+                "domain": {
+                  "type": "string"
+                },
+                "tenantExpression": {
+                  "type": "string"
+                },
+                "costExpression": {
+                  "type": "string"
+                },
+                "perRequestCap": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "minimum": 1
+                },
+                "service": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "backendRef": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "group": {
+                          "type": "string"
+                        },
+                        "kind": {
+                          "type": "string"
+                        },
+                        "name": {
+                          "type": "string"
+                        },
+                        "namespace": {
+                          "type": "string"
+                        },
+                        "port": {
+                          "type": "integer"
+                        }
+                      },
+                      "description": "Mirrors the chart's backendRef (group, kind, name, namespace, port). The chart leaves this node open; it is closed and typed here because the installer schema stays fully typed (no-unknowns gate)."
+                    }
+                  }
+                }
+              }
+            },
             "gateway": {
               "additionalProperties": false,
               "default": {
@@ -451,6 +505,38 @@
               },
               "description": "The chart marks `gateway` root-required with `name` and `listeners` required inside it. The default is on THIS object, not only on its children: structural-schema defaulting fills fields of objects that are PRESENT, so child defaults never apply when the parent is absent and the CR is rejected for the missing required key. Values copied from the chart's own values.yaml \u2014 the chart defaulting them does NOT satisfy the generated CRD, because crdgen keeps `required` and the CR's spec is built from componentValues (installer#489).",
               "properties": {
+                "addresses": {
+                  "type": "array",
+                  "description": "Mirrors the chart's `gateway.addresses`. Optional: pin the Gateway to pre-reserved address(es) instead of a cloud-assigned ephemeral one. Each entry is `{type, value}` (type one of IPAddress, Hostname, NamedAddress; default IPAddress); `value` is required. The chart leaves the entry node open; it is closed here because its two keys are fully known and the installer schema stays fully typed.",
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "value"
+                    ],
+                    "properties": {
+                      "type": {
+                        "type": "string",
+                        "enum": [
+                          "IPAddress",
+                          "Hostname",
+                          "NamedAddress"
+                        ]
+                      },
+                      "value": {
+                        "type": "string",
+                        "description": "The reserved IP or hostname."
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                },
+                "annotations": {
+                  "type": "object",
+                  "description": "Mirrors the chart's `gateway.annotations`: string-to-string map of annotations on the Gateway. Set cert-manager.io/cluster-issuer here to have cert-manager's gateway-shim issue a Certificate for each listener declaring tls.certificateRefs.",
+                  "additionalProperties": {
+                    "type": "string"
+                  }
+                },
                 "listeners": {
                   "items": {
                     "type": "object"
@@ -466,6 +552,71 @@
             "gatewayClassName": {
               "default": "agentgateway",
               "type": "string"
+            },
+            "llm": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "Mirrors the chart's `llm` block (T1 LLM brokering: the gateway fronts Vertex AI). `enabled` + `hostname` generate an extra HTTPS listener and its HTTPRoute, so if this block is not declared here it is pruned and that hostname stops serving. Closed node, as in the chart. Fail-closed upstream: without a labelled client-key Secret every request is 401.",
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                },
+                "hostname": {
+                  "type": "string",
+                  "description": "Public hostname of the endpoint; also appended as an HTTPS listener with its own certificate."
+                },
+                "tls": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "secretName": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "vertex": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "projectId": {
+                      "type": "string"
+                    },
+                    "region": {
+                      "type": "string"
+                    },
+                    "model": {
+                      "type": "string",
+                      "description": "Optional: pin every request to one model. Empty = client chooses."
+                    },
+                    "credentialSecret": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "name": {
+                          "type": "string"
+                        },
+                        "key": {
+                          "type": "string"
+                        }
+                      },
+                      "description": "Operator-placed ADC service-account JSON; never templated by this chart."
+                    }
+                  }
+                },
+                "clientKeys": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "matchLabels": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "string"
+                      },
+                      "description": "Label selector for the per-client key Secrets (entries: {\"keyHash\":\"sha256:<hex>\",\"metadata\":{...}}). Per-trial issuance is T2."
+                    }
+                  }
+                }
+              }
             }
           },
           "title": "agentgateway (edge / ingress)",
