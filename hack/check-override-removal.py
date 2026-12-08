@@ -340,7 +340,8 @@ def do_snapshot(args, src, out):
     if kc["enabled"]:
         kc_check_baseline(kc)
     snap = {"schema": SCHEMA, "keycloak": kc, "context": args.context, "namespace": args.namespace, "crName": args.cr_name,
-            "component": args.component, "taken": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "component": args.component, "entryVersion": [c for c in cr["spec"]["components"] if c.get("name") == args.component][0].get("version", "<absent>"),
+            "taken": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             "cr": v, "chart": chart, "compositionDefinition": cd, "release": rel}
     body = json.dumps(snap, indent=2, sort_keys=True) + "\n"
     try:
@@ -421,6 +422,15 @@ def do_verify(args, src, out, sleep):
         out("%-14s %-13s %s" % (status, rule, detail))
 
     arm(PASS if g1 > g0 else FAIL, "MUST ADVANCE", "Installer CR metadata.generation (%d -> %d)" % (g0, g1))
+    if g1 == g0:
+        # State cannot tell "ran before the edit" from "the edit never landed": both read N -> N.
+        ent = [c for c in cr.get("spec", {}).get("components", []) if c.get("name") == args.component]
+        v = ent[0].get("version", "<absent>") if ent else "?"
+        out("  NOTE: generation did not move since the snapshot (taken %s). The CR is byte-for-byte what it was, so this tool"
+            % snap.get("taken", "?"))
+        out("  NOTE: cannot tell 'verify ran BEFORE the edit was applied' from 'the edit never landed'. Check the edit was actually")
+        out("  NOTE: applied (live spec.components[%s].version is %r; the baseline entry was %r) before concluding the removal failed."
+            % (args.component, v, snap.get("entryVersion", "?")))
     arm(PASS, "MUST REACH", "status.observedGeneration == generation (%d, on the later read)" % og)
 
     s_cd, s_rel = snap["compositionDefinition"], snap["release"]
@@ -515,7 +525,7 @@ def fx_rel(name, chart, ver, rev, status="deployed"):
 
 
 def fx_kc(dep_gen=2, tmpl="t1", pod_hash="h1", restarts=0, pod_uid="p1", cr_gen=1, cur="rev1", upd="rev1",
-          sts=True, deploy=True, unreadable=False):
+          sts=True, deploy=True, unreadable=False, with_pods=True, crs=True):
     d = {"deployments": [], "pods": [], "keycloaks": [{"metadata": {"name": "keycloak", "generation": cr_gen}}],
          "statefulsets": []}
     if deploy:
@@ -530,6 +540,10 @@ def fx_kc(dep_gen=2, tmpl="t1", pod_hash="h1", restarts=0, pod_uid="p1", cr_gen=
                               "status": {"currentRevision": cur, "updateRevision": upd}},
                              {"metadata": {"name": "pg", "ownerReferences": [{"kind": "Cluster"}]},
                               "status": {"currentRevision": "z", "updateRevision": "y"}}]
+    if not with_pods:
+        d["pods"] = []
+    if not crs:
+        d["keycloaks"] = []
     if unreadable:
         d["deployments"] = "UNREADABLE"
     return d
@@ -560,6 +574,23 @@ def self_test():
     def quiet(_):
         pass
 
+    def seen(l, m):
+        return l.startswith(m[0]) and m[1] in l and m[2] in l
+
+    def judge(name, expect, got, lines):
+        """EVERY non-passing case must declare, in SEE, the arm line(s) it targets. The exit code alone
+        cannot tell which arm spoke, so two arms covering one fault would hide a dead one. Any other
+        non-PASS line is COLLATERAL and also fails the case: declare an overlap instead of ignoring it."""
+        want = SEE.get(name)
+        if expect != 0 and not want:
+            return (name + " [no arm assertion declared]", expect, got, False)
+        want = want or []
+        missing = [m for m in want if not any(seen(l, m) for l in lines)]
+        loud = [l for l in lines if l.split(" ")[0] in (FAIL, NOTEX, "REFUSED:")]
+        extra = [l.strip()[:70] for l in loud if not any(seen(l, m) for m in want)]
+        tag = ("" if not missing else " [arm line missing: %s]" % (missing,)) + ("" if not extra else " [collateral: %s]" % (extra,))
+        return (name + tag, expect, got, got == expect and not missing and not extra)
+
     def case(name, expect, **kw):
         """kw: before/after fixtures, mode, expect_version, component, snapfile mutator."""
         comp = kw.get("component", "keycloak")
@@ -576,46 +607,94 @@ def self_test():
                    expect_version=kw.get("expect_version"), context=vctx)
         lines = []
         got = run(a, FixtureSource(kw["after"]), lines.append, sleep=slept.append)
-        # must_see: [(status, rule, detail-substring)] -- the NAMED arm must be the one that said so, so
-        # that two arms covering the same fault cannot hide a broken one behind the other.
-        missing = [m for m in kw.get("must_see", [])
-                   if not any(l.startswith(m[0]) and m[1] in l and m[2] in l for l in lines)]
-        rows.append((name + ("" if not missing else " [arm line missing: %s]" % (missing,)), expect, got,
-                     got == expect and not missing))
+        rows.append(judge(name, expect, got, lines))
 
     def edit(path, fn):
         s = json.load(open(path))
         fn(s)
         json.dump(s, open(path, "w"))
 
+    def F(rule, sub):
+        return (FAIL, rule, sub)
+
+    def N(sub):
+        return (NOTEX, "", sub)
+
+    def R(sub):
+        return ("REFUSED:", "", sub)
+
+    SEE = {
+        "echo A: operator Deployment generation moved": [F("MUST NOT MOVE", "Deployment keycloak-operator metadata.generation")],
+        "echo A: pod template hash changed (spec)": [F("MUST NOT MOVE", "pod template hash")],
+        "echo A: pod template hash changed (pod label)": [F("MUST NOT MOVE", "pod template hash")],
+        "echo A: pod restart count increased": [F("MUST BE ZERO", "restarts 0 -> 1")],
+        "echo A: pod replaced (counter reset hides the restart)": [F("MUST BE ZERO", "replaced")],
+        "echo B: Keycloak CR generation moved": [F("MUST NOT MOVE", "Keycloak CR metadata.generation")],
+        # a DECLARED overlap: once the snapshot guard refuses update != current, EQUAL can only fire together with UNCHANGED
+        "echo B: updateRevision != currentRevision": [F("MUST BE EQUAL", "rev2 != rev1"), F("MUST BE UNCHANGED", "vs snapshot")],
+        "echo B: updateRevision changed vs the snapshot": [F("MUST BE UNCHANGED", "vs snapshot"), (PASS, "MUST BE EQUAL", "")],
+        "echo B: StatefulSet absent from the snapshot": [N("no Keycloak StatefulSet")],
+        "echo A: Deployment absent from the snapshot": [N("operator Deployment absent")],
+        "echo A: Deployment unreadable now": [R("deployments")],
+        "echo A/B: absent at snapshot AND a real failure elsewhere -> 1 beats 3": [F("MUST NOT MOVE", "release keycloak revision"), N("no Keycloak StatefulSet")],
+        "echo A: Deployment has no pods at the snapshot": [N("no pods of Deployment")],
+        "echo B: no Keycloak CR at the snapshot": [N("no Keycloak CR")],
+        "echo A: operator Deployment vanished": [F("ARM A", "VANISHED")],
+        "echo: CD generation DID move": [F("MUST NOT MOVE", "CompositionDefinition keycloak generation")],
+        "echo: Installer observedGeneration lags": [R("not yet observed")],
+        "echo: helm revision moved": [F("MUST NOT MOVE", "release keycloak revision")],
+        "echo: helm chart version moved": [F("MUST NOT MOVE", "release chart version")],
+        "echo: CR generation did not advance (edit never landed)": [F("MUST ADVANCE", "Installer CR metadata.generation"),
+                                                                    ("  NOTE", "BEFORE the edit", "")],
+        "echo: no CD for component (upstream chart)": [N("no CompositionDefinition")],
+        "echo: caught up on first read, lag on LATER read": [R("not yet observed")],
+        "version-move: CD generation did NOT move": [F("MUST ADVANCE", "CompositionDefinition")],
+        "version-move: helm revision +2 instead of +1": [F("MUST BE +1", "release keycloak revision")],
+        "version-move: chart version did not change": [F("MUST BECOME", "release chart version")],
+        "version-move: chart moved to the wrong version": [F("MUST BECOME", "0.4.9")],
+        "version-move: revision did not move at all": [F("MUST BE +1", "(2 -> 2)")],
+        "version-move: no --expect-version": [R("--expect-version")],
+        "version-move: --expect-version equals baseline": [R("echo, not a move")],
+        "both: snapshot names a different cluster": [R("snapshot context")],
+        "both: snapshot does not parse (garbage)": [R("does not parse")],
+        "both: snapshot parses but is not a snapshot": [R("does not parse")],
+        "both: snapshot names a different component": [R("snapshot component")],
+        "both: different Installer CR (uid) than the baseline": [R("uid")],
+        "both: --context differs from the snapshot's": [R("snapshot context")],
+        "both: --settle below 10s": [R("--settle")],
+        "both: generation went backwards": [R("BACKWARDS")],
+        "both: release mid-upgrade": [R("not deployed")],
+        "both: component with no resolvable release (snapshot)": [R("0 helm releases")],
+        "both: component matching TWO releases (snapshot)": [R("2 helm releases")],
+        "both: component absent from spec.components (snapshot)": [R("0 spec.components entries")],
+        "both: baseline taken mid-reconcile (snapshot)": [R("mid-reconcile")],
+        "echo B: baseline taken mid-restart, update != current (snapshot)": [R("mid-restart")],
+        "echo A: Deployment unreadable at the snapshot": [R("deployments")],
+        "snapshot: overwrite without --force refused, file untouched": [R("refusing to overwrite")],
+    }
     adv = fx_cr(11, 11)
     # positive controls
     case("echo: clean removal (control)", 0, mode="echo", after=fx(cr=adv))
     case("version-move: clean jump (control)", 0, mode="version-move", expect_version="0.5.0",
          after=fx(cr=adv, kc_gen=3, kc_rev=3, kc_ver="0.5.0"))
     # keycloak arms A and B (echo only)
-    case("echo A: operator Deployment generation moved", 1, mode="echo", after=fx(cr=adv, dep_gen=3),
-         must_see=[(FAIL, "MUST NOT MOVE", "Deployment keycloak-operator metadata.generation")])
-    case("echo A: pod template hash changed (spec)", 1, mode="echo", after=fx(cr=adv, tmpl="t2"),
-         must_see=[(FAIL, "MUST NOT MOVE", "pod template hash")])
-    case("echo A: pod template hash changed (pod label)", 1, mode="echo", after=fx(cr=adv, pod_hash="h2"),
-         must_see=[(FAIL, "MUST NOT MOVE", "pod template hash")])
-    case("echo A: pod restart count increased", 1, mode="echo", after=fx(cr=adv, restarts=1),
-         must_see=[(FAIL, "MUST BE ZERO", "restarts 0 -> 1")])
-    case("echo A: pod replaced (counter reset hides the restart)", 1, mode="echo", after=fx(cr=adv, pod_uid="p2"),
-         must_see=[(FAIL, "MUST BE ZERO", "replaced")])
+    case("echo A: operator Deployment generation moved", 1, mode="echo", after=fx(cr=adv, dep_gen=3))
+    case("echo A: pod template hash changed (spec)", 1, mode="echo", after=fx(cr=adv, tmpl="t2"))
+    case("echo A: pod template hash changed (pod label)", 1, mode="echo", after=fx(cr=adv, pod_hash="h2"))
+    case("echo A: pod restart count increased", 1, mode="echo", after=fx(cr=adv, restarts=1))
+    case("echo A: pod replaced (counter reset hides the restart)", 1, mode="echo", after=fx(cr=adv, pod_uid="p2"))
     case("echo A: an unrelated pod with 99 restarts is ignored (selector)", 0, mode="echo", after=fx(cr=adv))
-    case("echo B: Keycloak CR generation moved", 1, mode="echo", after=fx(cr=adv, cr_gen=2),
-         must_see=[(FAIL, "MUST NOT MOVE", "Keycloak CR metadata.generation")])
-    case("echo B: updateRevision != currentRevision", 1, mode="echo", after=fx(cr=adv, cur="rev1", upd="rev2"),
-         must_see=[(FAIL, "MUST BE EQUAL", "rev2 != rev1")])
-    case("echo B: updateRevision changed vs the snapshot", 1, mode="echo", after=fx(cr=adv, cur="rev2", upd="rev2"),
-         must_see=[(FAIL, "MUST BE UNCHANGED", "vs snapshot"), (PASS, "MUST BE EQUAL", "")])
+    case("echo B: Keycloak CR generation moved", 1, mode="echo", after=fx(cr=adv, cr_gen=2))
+    case("echo B: updateRevision != currentRevision", 1, mode="echo", after=fx(cr=adv, cur="rev1", upd="rev2"))
+    case("echo B: updateRevision changed vs the snapshot", 1, mode="echo", after=fx(cr=adv, cur="rev2", upd="rev2"))
     case("echo B: StatefulSet absent from the snapshot", 3, mode="echo", before=fx(sts=False), after=fx(cr=adv))
     case("echo A: Deployment absent from the snapshot", 3, mode="echo", before=fx(deploy=False), after=fx(cr=adv, deploy=False))
     case("echo A: Deployment unreadable now", 2, mode="echo", after=fx(cr=adv, unreadable=True))
     case("echo A/B: absent at snapshot AND a real failure elsewhere -> 1 beats 3", 1, mode="echo",
          before=fx(sts=False), after=fx(cr=adv, kc_rev=3))
+    case("echo A: Deployment has no pods at the snapshot", 3, mode="echo", before=fx(with_pods=False),
+         after=fx(cr=adv, with_pods=False))
+    case("echo B: no Keycloak CR at the snapshot", 3, mode="echo", before=fx(crs=False), after=fx(cr=adv, crs=False))
     case("echo A: operator Deployment vanished", 1, mode="echo", after=fx(cr=adv, deploy=False))
     case("version-move: keycloak arms do not apply (a restart is expected)", 0, after=fx(
         cr=adv, kc_gen=3, kc_rev=3, kc_ver="0.5.0", dep_gen=3, tmpl="t9", restarts=2, cur="a", upd="b"),
@@ -663,8 +742,9 @@ def self_test():
             ("both: baseline taken mid-reconcile (snapshot)", "keycloak", fx(cr=fx_cr(10, 9))),
             ("echo B: baseline taken mid-restart, update != current (snapshot)", "keycloak", fx(cur="r1", upd="r2")),
             ("echo A: Deployment unreadable at the snapshot", "keycloak", fx(unreadable=True))):
-        got = run(mkargs(component=comp, snapshot=os.path.join(tmp, "s%d.json" % len(rows))), FixtureSource(before), quiet)
-        rows.append((name, 2, got, got == 2))
+        lines = []
+        got = run(mkargs(component=comp, snapshot=os.path.join(tmp, "s%d.json" % len(rows))), FixtureSource(before), lines.append)
+        rows.append(judge(name, 2, got, lines))
     # prefix trap: keycloak must NOT resolve to keycloak-operator / keycloak-config-kog
     c = run(mkargs(snapshot=os.path.join(tmp, "p.json")), FixtureSource(fx()), quiet)
     rel = json.load(open(os.path.join(tmp, "p.json")))["release"]["name"] if c == 0 else None
@@ -672,9 +752,11 @@ def self_test():
     # the no-clobber guard
     p = os.path.join(tmp, "g.json")
     run(mkargs(snapshot=p), FixtureSource(fx()), quiet)
-    got = run(mkargs(snapshot=p), FixtureSource(fx(cr=fx_cr(50, 50))), quiet)
+    lines = []
+    got = run(mkargs(snapshot=p), FixtureSource(fx(cr=fx_cr(50, 50))), lines.append)
     kept = json.load(open(p))["cr"]["generation"] == 10
-    rows.append(("snapshot: overwrite without --force refused, file untouched", 2, got, got == 2 and kept))
+    j = judge("snapshot: overwrite without --force refused, file untouched", 2, got, lines)
+    rows.append((j[0], j[1], j[2], j[3] and kept))
     got = run(mkargs(snapshot=p, force=True), FixtureSource(fx(cr=fx_cr(50, 50))), quiet)
     rows.append(("snapshot: --force overwrites", 0, got, got == 0 and json.load(open(p))["cr"]["generation"] == 50))
     # the two reads are really >=10s apart
