@@ -222,7 +222,7 @@ def render(name, chart_dir, values=None):
 
 
 def shipped_crd_groups(chart_dir):
-    """CRD groups the chart ships from its `crds/` DIRECTORY, parsed as YAML.
+    """CRD groups the chart ships from its `crds/` DIRECTORY (not one under `templates/`), parsed as YAML.
 
     Only crds/ is read here, because helm does NOT render that directory -- it applies those files
     install-once, outside the template pipeline, so they never appear in `helm template` output.
@@ -241,6 +241,16 @@ def shipped_crd_groups(chart_dir):
     shipped, unparsed = set(), []
     for root, _dirs, files in os.walk(chart_dir):
         if os.path.basename(root) != "crds":
+            continue
+        # A `crds` directory UNDER a `templates/` directory is a set of TEMPLATES (cloudnative-pg,
+        # external-secrets and kyverno keep theirs there, wrapped in `{{- if .Values.installCRDs }}`),
+        # not helm's unrendered crds/ convention. Raw-parsing them dies on the template actions, and
+        # they are already seen, correctly gated, in the rendered output. This is deliberately NOT
+        # "top-level crds/ only": helm also applies the crds/ of a vendored SUBCHART
+        # (mongodb-operator ships three groups from charts/mongodb-kubernetes/crds), and a
+        # malformed file in a real crds/ directory must still withhold.
+        rel = os.path.relpath(root, chart_dir).split(os.sep)
+        if "templates" in rel:
             continue
         for f in sorted(files):
             if not f.endswith((".yaml", ".yml")):
