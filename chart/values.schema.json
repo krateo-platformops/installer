@@ -27465,6 +27465,99 @@
               }
             }
           }
+        },
+        "user-layouts": {
+          "additionalProperties": false,
+          "description": "Per-person dashboard layouts: a namespace, one Kyverno GeneratingPolicy and two Kyverno aggregation ClusterRoles. Mirrors the chart's own values.schema.json at 0.2.98, with ONE deliberate difference: the chart declares `global` as an open object (additionalProperties true), which the installer's no-unknowns gate refuses, so `global` is closed with the same typed keys tenant-onboarding uses. The chart has no root `required` (its template helper `user-layouts.validate` enforces required keys, which a partial override merged over the chart defaults satisfies) and its schema carries 0 `default` at any depth, so nothing is materialised into the Installer CR by crdgen.",
+          "properties": {
+            "enabled": {
+              "description": "Render the namespace, the policy and its Kyverno grants. The chart's own default is false, so with the key unset the chart renders ZERO objects.",
+              "type": "boolean"
+            },
+            "global": {
+              "additionalProperties": false,
+              "description": "Context keys the composition-dynamic-controller injects when this chart installs as a component (plumbing InjectGlobalValues), plus the helm-standard imageRegistry override.",
+              "properties": {
+                "compositionApiVersion": {
+                  "type": "string"
+                },
+                "compositionGroup": {
+                  "type": "string"
+                },
+                "compositionId": {
+                  "type": "string"
+                },
+                "compositionInstalledVersion": {
+                  "type": "string"
+                },
+                "compositionKind": {
+                  "type": "string"
+                },
+                "compositionName": {
+                  "type": "string"
+                },
+                "compositionNamespace": {
+                  "type": "string"
+                },
+                "compositionResource": {
+                  "type": "string"
+                },
+                "gracefullyPaused": {
+                  "enum": [
+                    "true",
+                    "false"
+                  ],
+                  "type": "string"
+                },
+                "imageRegistry": {
+                  "type": "string"
+                },
+                "krateoNamespace": {
+                  "type": "string"
+                }
+              },
+              "title": "Global values (injected by the Krateo composition engine)",
+              "type": "object"
+            },
+            "kyvernoRbac": {
+              "additionalProperties": false,
+              "properties": {
+                "backgroundControllerSecretRead": {
+                  "description": "Grant Kyverno's background controller cluster-wide Secret read (the trigger). The installer sets this false: the pinned Kyverno chart already grants it.",
+                  "type": "boolean"
+                },
+                "backgroundControllerServiceAccount": {
+                  "additionalProperties": false,
+                  "description": "The service account Kyverno's background controller runs as; must match the real Kyverno release.",
+                  "properties": {
+                    "name": {
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "namespace": {
+                      "minLength": 1,
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                },
+                "reportsControllerSecretRead": {
+                  "description": "Grant Kyverno's reports controller Secret read, which Kyverno 1.19.2 needs to report the policy ready. The installer sets this false: the pinned Kyverno chart already grants it.",
+                  "type": "boolean"
+                }
+              },
+              "type": "object"
+            },
+            "namespace": {
+              "description": "The namespace holding every person's layout ConfigMap. Created by the chart and kept on uninstall.",
+              "maxLength": 63,
+              "minLength": 1,
+              "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+              "type": "string"
+            }
+          },
+          "title": "User layouts",
+          "type": "object"
         }
       },
       "title": "Per-component spec overrides",
@@ -28425,6 +28518,12 @@
           "default": false,
           "description": "Opt-in. Installs tenant-onboarding: the v2 Kyverno GeneratingPolicy that provisions a tenant's namespace contents (Role, LimitRange, ResourceQuota) plus the two Kyverno aggregation ClusterRoles. OFF by default, and the chart's OWN `enabled` also defaults false, so the component renders ZERO objects until both are on -- that double gate is deliberate: a key that defaults ON in a pinned chart is briefly LIVE during the roll that introduces it even when the CR carries the key to disable it (measured on krateo-057, 2026-11-13: agentgateway-policies' mcpEntry rendered an internet-facing /mcp route for ~43s across helm revisions 160-161 before the CR's enabled:false arrived in 162). REQUIRES KYVERNO, which is NOT an installer component; there is deliberately no requiresApiGroups on the pin for the same reason as krateo-capability-roles. HAND-OVER ORDER: the chart REFUSES to render while the legacy ClusterPolicy tenant-namespace-on-login still exists (refuseWhileLegacyPolicyExists, default true) -- orphan its generate rules and delete it first, or enabling this fails the render with a named message. That refusal is a feature: it makes the ordering structural instead of procedural.",
           "title": "Tenant onboarding",
+          "type": "boolean"
+        },
+        "userLayouts": {
+          "default": false,
+          "description": "Opt-in. Installs user-layouts: a Kyverno GeneratingPolicy that gives each human sign-in its own dashboard-layout ConfigMap, Role and RoleBinding in one namespace, plus the namespace and two Kyverno aggregation ClusterRoles. OFF by default, and the chart's OWN `enabled` also defaults false, so the component renders ZERO objects until both are on. REQUIRES KYVERNO (policies.kyverno.io/v1, 1.19 or later), which this installer pins only under identityLifecycle. Needs authn's exact-usernames mode (componentValues.authn.exactUsernames.enabled) to stamp the session Secrets the policy selects.",
+          "title": "User layouts",
           "type": "boolean"
         }
       },
