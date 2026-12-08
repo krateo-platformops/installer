@@ -21302,6 +21302,173 @@
           "title": "krateo-sse-proxy values",
           "type": "object"
         },
+        "krateo-tag-governance": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Overrides for krateo-tag-governance 0.7.3 (oci://ghcr.io/krateo-platformops/krateo-saas). The chart ships the MECHANISM only: a portal Form that creates Kyverno ValidatingPolicy objects, a compliance RESTAction and Table, remediation and delegation Forms, and a delegation Alert. Typed from the chart's own values.schema.json with every `default` omitted (crdgen would copy a default here into the Installer CR) and with the chart's open `global` replaced by the typed engine-injected block. The chart has no root `required`. Tag-rule content is authored at runtime through the portal form, never here.",
+          "title": "krateo-tag-governance values",
+          "properties": {
+            "global": {
+              "additionalProperties": false,
+              "description": "Context keys the composition-dynamic-controller injects when this chart installs as a component (plumbing InjectGlobalValues), plus the helm-standard imageRegistry override.",
+              "properties": {
+                "compositionApiVersion": {
+                  "type": "string"
+                },
+                "compositionGroup": {
+                  "type": "string"
+                },
+                "compositionId": {
+                  "type": "string"
+                },
+                "compositionInstalledVersion": {
+                  "type": "string"
+                },
+                "compositionKind": {
+                  "type": "string"
+                },
+                "compositionName": {
+                  "type": "string"
+                },
+                "compositionNamespace": {
+                  "type": "string"
+                },
+                "compositionResource": {
+                  "type": "string"
+                },
+                "gracefullyPaused": {
+                  "enum": [
+                    "true",
+                    "false"
+                  ],
+                  "type": "string"
+                },
+                "imageRegistry": {
+                  "type": "string"
+                },
+                "krateoNamespace": {
+                  "type": "string"
+                }
+              },
+              "title": "Global values (injected by the Krateo composition engine)",
+              "type": "object"
+            },
+            "governance": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "Tag governance mechanism settings.",
+              "properties": {
+                "kinds": {
+                  "type": "array",
+                  "minItems": 1,
+                  "description": "Kinds a tag policy can govern; the policy form offers exactly these. Each needs the API group/version and an explicit plural resource. A kind outside the built-in `view` ClusterRole also needs a grant on Kyverno's reports controller (componentValues.kyverno), or its ValidatingPolicy reports nothing.",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "apiVersion",
+                      "kind",
+                      "resource"
+                    ],
+                    "properties": {
+                      "apiVersion": {
+                        "type": "string",
+                        "description": "group/version, or the bare version for the core group"
+                      },
+                      "kind": {
+                        "type": "string"
+                      },
+                      "resource": {
+                        "type": "string",
+                        "description": "plural resource name"
+                      }
+                    }
+                  }
+                },
+                "policyNamePrefix": {
+                  "type": "string",
+                  "description": "Prefix for generated Kyverno ValidatingPolicy names; also how the compliance view selects tag policies."
+                },
+                "remediation": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "description": "Remediation form settings.",
+                  "properties": {
+                    "targets": {
+                      "type": "array",
+                      "description": "Namespaced resource types remediable from the portal; one remediation Form per entry. Every entry must also be in governance.kinds or the render fails. Cluster-scoped kinds cannot be listed.",
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "apiVersion",
+                          "kind",
+                          "resource"
+                        ],
+                        "properties": {
+                          "apiVersion": {
+                            "type": "string"
+                          },
+                          "kind": {
+                            "type": "string"
+                          },
+                          "resource": {
+                            "type": "string",
+                            "description": "plural resource name"
+                          }
+                        }
+                      }
+                    }
+                  }
+                },
+                "reportPageSize": {
+                  "type": "integer",
+                  "description": "Page size for the non-compliance table."
+                }
+              }
+            },
+            "notifications": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "Delegation and notification settings.",
+              "properties": {
+                "alert": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "description": "Platform alert on every delegation. Renders an Alert (observability.krateo.io/v1alpha1), so the Alert CRD must exist when enabled.",
+                  "properties": {
+                    "enabled": {
+                      "type": "boolean",
+                      "description": "Ship the delegation Alert."
+                    },
+                    "interval": {
+                      "type": "string",
+                      "enum": [
+                        "1m",
+                        "5m",
+                        "15m",
+                        "30m",
+                        "1h",
+                        "6h",
+                        "12h",
+                        "1d"
+                      ],
+                      "description": "Evaluation window."
+                    },
+                    "namespace": {
+                      "type": "string",
+                      "description": "Namespace the Alert lives in. Must be the alert provider's own namespace, not the release namespace."
+                    }
+                  }
+                },
+                "eventReason": {
+                  "type": "string",
+                  "description": "Reason set on the Event emitted when remediation is delegated."
+                }
+              }
+            }
+          }
+        },
         "kyverno": {
           "additionalProperties": false,
           "description": "Per-cluster overrides for the kyverno blueprint. The RBAC the krateo ClusterPolicies need is NOT here \u2014 it is defaulted by the wrapper chart from 3.9.4, because every krateo install running those policies needs the same 18 rules and each operator was otherwise rediscovering them. This node is only for what legitimately differs per cluster.",
@@ -28529,6 +28696,12 @@
         },
         "structureGraph": {
           "description": "Deploy structure-graph-mcp-server, the code-STRUCTURE grounding layer (a Graphify tree-sitter AST graph of the engine repos: query_graph/shortest_path/get_neighbors/graph_stats). Both consumers \u2014 krateo-autopilot and core-provider-agent \u2014 reference it off by default, so turning this on without also setting their mcpServers.structureGraph.enabled deploys a server nothing names. Needs coreAgents. Default false.",
+          "type": "boolean"
+        },
+        "tagGovernance": {
+          "default": false,
+          "title": "Tag governance",
+          "description": "Opt-in. Installs krateo-tag-governance 0.7.3 (oci://ghcr.io/krateo-platformops/krateo-saas): the portal mechanism that creates Kyverno ValidatingPolicy tag policies and lists and remediates their violations. OFF by default, so the pin is inert until enabled. REQUIRES KYVERNO 1.19 or later and the Alert CRD: the pin declares requiresApiGroups observability.krateo.io and policies.kyverno.io, so the component is withheld (reported in withheld-components) until the cluster serves both. Policies authored through the form must start in Audit: Enforce maps to Deny and blocks non-conforming resources cluster-wide, tenant namespaces included.",
           "type": "boolean"
         },
         "tenantOnboarding": {
