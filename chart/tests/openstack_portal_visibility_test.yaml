@@ -1,0 +1,64 @@
+# openstack-capabilities portalVisibility.groups is DERIVED from componentValues.blueprints-page.readerGroups.
+#
+# Source is the Blueprints PAGE list, not componentValues.portal.readerGroups (the shell floor, a
+# superset). Unset/empty => the `groups` key is OMITTED so openstack's chart default applies; never
+# a failure and never a literal. compositions.yaml is lookup-gated, so the fixture serves the CRD at
+# the pinned version (change v0-3-48 on an openstack-capabilities pin bump, nothing else).
+suite: openstack-capabilities portalVisibility.groups is derived from the Blueprints page grant
+templates:
+  - templates/compositions.yaml
+tests:
+  - it: "page readerGroups set -> groups derived from it (deduped), NOT from the portal floor"
+    set:
+      features.openstack: true
+      bootstrap.coreProvider.enabled: false
+      componentValues:
+        blueprints-page: {readerGroups: [admins, devs, admins]}
+        portal: {readerGroups: [floor-only]}
+    kubernetesProvider: &prov
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+      objects: &objs
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: openstackcapabilities.composition.krateo.io}
+          spec:
+            group: composition.krateo.io
+            names: {kind: OpenstackCapabilities}
+            versions: [{name: v0-3-48, served: true}]
+    asserts:
+      - notFailedTemplate: {}
+      - equal:
+          path: spec.portalVisibility.groups
+          value: [admins, devs]
+        documentSelector: {path: kind, value: OpenstackCapabilities}
+
+  - it: "page readerGroups UNSET -> the Composition is emitted and carries NO portalVisibility.groups"
+    set:
+      features.openstack: true
+      bootstrap.coreProvider.enabled: false
+      componentValues:
+        portal: {readerGroups: [floor-only]}
+    kubernetesProvider: *prov
+    asserts:
+      - notFailedTemplate: {}
+      - isKind: {of: OpenstackCapabilities}
+        documentSelector: {path: kind, value: OpenstackCapabilities}
+      - notExists:
+          path: spec.portalVisibility.groups
+        documentSelector: {path: kind, value: OpenstackCapabilities}
+
+  - it: "page readerGroups EMPTY -> omitted too (the chart requires minItems 1)"
+    set:
+      features.openstack: true
+      bootstrap.coreProvider.enabled: false
+      componentValues:
+        blueprints-page: {readerGroups: []}
+    kubernetesProvider: *prov
+    asserts:
+      - isKind: {of: OpenstackCapabilities}
+        documentSelector: {path: kind, value: OpenstackCapabilities}
+      - notExists:
+          path: spec.portalVisibility.groups
+        documentSelector: {path: kind, value: OpenstackCapabilities}
