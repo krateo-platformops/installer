@@ -1,0 +1,49 @@
+name: check-override-removal
+
+# Operator-side guard for hack/check-override-removal.py, the before/after verifier for removing a
+# spec.components `version` override. It is a READ-ONLY tool run by hand against a live cluster, so
+# CI never runs it against one; this workflow keeps the INSTRUMENT honest.
+#
+# TWO LAYERS, because a green self-test alone proves little:
+#   --self-test       every arm and refusal guard against fixtures, each failing case asserting the
+#                     NAMED arm line (exit codes alone cannot say which arm spoke).
+#   mutation sweep    hack/mutate-check-override-removal.py forces each arm() to PASS and skips each
+#                     `raise Refusal` in a copy of the tool and requires --self-test to go red every
+#                     time. A survivor is an arm or guard no case reaches, or one a second arm masks.
+#   --self-check      the sweep run against a neutered self-test must report ALL mutants survived, so
+#                     the sweep itself cannot silently go blind.
+#
+# paths: filter is EXPLICIT (a bare `pull_request:` would fire on every PR) and has no `branches:`
+# filter, deliberately -- see check-chart-root-schema-gate.yaml: a branches filter skips STACKED PRs
+# and the green tick is then read as verified. Both scripts are stdlib-only, so `python3 -I` is safe.
+
+on:
+  pull_request:
+    paths:
+      - hack/check-override-removal.py
+      - hack/mutate-check-override-removal.py
+      - .github/workflows/check-override-removal.yaml
+  push:
+    branches: [main]
+    paths:
+      - hack/check-override-removal.py
+      - hack/mutate-check-override-removal.py
+      - .github/workflows/check-override-removal.yaml
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  override-removal:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: Self-test (every arm and guard against fixtures)
+        run: python3 -I hack/check-override-removal.py --self-test
+      - name: Mutation sweep (every arm and guard must be killed by the self-test)
+        run: python3 -I hack/mutate-check-override-removal.py
+      - name: The sweep can see a survivor
+        run: python3 -I hack/mutate-check-override-removal.py --self-check
