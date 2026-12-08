@@ -27745,10 +27745,10 @@
         },
         "user-layouts": {
           "additionalProperties": false,
-          "description": "Per-person dashboard layouts: a namespace, one Kyverno GeneratingPolicy and two Kyverno aggregation ClusterRoles. Mirrors the chart's own values.schema.json at 0.2.98, with ONE deliberate difference: the chart declares `global` as an open object (additionalProperties true), which the installer's no-unknowns gate refuses, so `global` is closed with the same typed keys tenant-onboarding uses. The chart has no root `required` (its template helper `user-layouts.validate` enforces required keys, which a partial override merged over the chart defaults satisfies) and its schema carries 0 `default` at any depth, so nothing is materialised into the Installer CR by crdgen.",
+          "description": "Per-person dashboard layouts: a namespace, one Kyverno GeneratingPolicy, a Role and RoleBinding for Kyverno's background controller, and two Kyverno aggregation ClusterRoles that grant Secret read. Mirrors the chart's own values.schema.json at 0.2.100, with ONE deliberate difference: the chart declares `global` as an open object (additionalProperties true), which the installer's no-unknowns gate refuses, so `global` is closed with the same typed keys tenant-onboarding uses. The chart has no root `required` (its template helper `user-layouts.validate` enforces required keys, which a partial override merged over the chart defaults satisfies) and its schema carries 0 `default` at any depth, so nothing is materialised into the Installer CR by crdgen. NO VALUES ARE CHOSEN by the installer for any key here; see the two kyvernoRbac switches.",
           "properties": {
             "enabled": {
-              "description": "Render the namespace, the policy and its Kyverno grants. The chart's own default is false, so with the key unset the chart renders ZERO objects.",
+              "description": "The chart's OWN gate, separate from features.userLayouts. The feature only adds the component; the installer does not set this key. The chart's default is false, so with only the feature on the chart renders ZERO objects until a CR sets componentValues.user-layouts.enabled=true. Same double gate as tenantOnboarding.",
               "type": "boolean"
             },
             "global": {
@@ -27800,7 +27800,7 @@
               "additionalProperties": false,
               "properties": {
                 "backgroundControllerSecretRead": {
-                  "description": "Grant Kyverno's background controller cluster-wide Secret read (the trigger). The installer sets this false: the pinned Kyverno chart already grants it.",
+                  "description": "Grants Kyverno's BACKGROUND controller cluster-wide Secret read (the policy trigger). false is correct only where the cluster's Kyverno already grants its controllers Secret read (measured on demo 2026-12-08). A cluster whose Kyverno lacks it must set them true, or the GeneratingPolicy never goes Ready. The chart's default is TRUE, which renders a ClusterRole granting that controller get/list/watch on secrets in all namespaces.",
                   "type": "boolean"
                 },
                 "backgroundControllerServiceAccount": {
@@ -27819,14 +27819,14 @@
                   "type": "object"
                 },
                 "reportsControllerSecretRead": {
-                  "description": "Grant Kyverno's reports controller Secret read, which Kyverno 1.19.2 needs to report the policy ready. The installer sets this false: the pinned Kyverno chart already grants it.",
+                  "description": "Grants Kyverno's REPORTS controller Secret read, which Kyverno 1.19.2 needs to report the policy ready. false is correct only where the cluster's Kyverno already grants its controllers Secret read (measured on demo 2026-12-08). A cluster whose Kyverno lacks it must set them true, or the GeneratingPolicy never goes Ready. The chart's default is TRUE, which renders a ClusterRole granting that controller get/list/watch on secrets in all namespaces.",
                   "type": "boolean"
                 }
               },
               "type": "object"
             },
             "namespace": {
-              "description": "The namespace holding every person's layout ConfigMap. Created by the chart and kept on uninstall.",
+              "description": "The namespace holding every person's layout ConfigMap. The chart CREATES it (templates/namespace.yaml, helm.sh/resource-policy: keep). CROSS-COMPONENT TRAP: it must equal componentValues.portal.layout.namespace and componentValues.dashboard-page.layout.namespace, which only READ it. All three default to krateo-user-layouts and agree today only because nobody sets any of them. Set one alone and the chart creates namespace A while the portal and the dashboard read B, with nothing red, and the orphan namespace is kept. Set all three or none. No schema default: the default lives in the chart's values.yaml.",
               "maxLength": 63,
               "minLength": 1,
               "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
@@ -28805,7 +28805,7 @@
         },
         "userLayouts": {
           "default": false,
-          "description": "Opt-in. Installs user-layouts: a Kyverno GeneratingPolicy that gives each human sign-in its own dashboard-layout ConfigMap, Role and RoleBinding in one namespace, plus the namespace and two Kyverno aggregation ClusterRoles. OFF by default, and the chart's OWN `enabled` also defaults false, so the component renders ZERO objects until both are on. REQUIRES KYVERNO (policies.kyverno.io/v1, 1.19 or later), which this installer pins only under identityLifecycle. Needs authn's exact-usernames mode (componentValues.authn.exactUsernames.enabled) to stamp the session Secrets the policy selects.",
+          "description": "Opt-in. Installs user-layouts: a Kyverno GeneratingPolicy that gives each human sign-in its own dashboard-layout ConfigMap, Role and RoleBinding in one namespace, plus the namespace and two Kyverno aggregation ClusterRoles. OFF by default, and the chart's OWN `enabled` also defaults false (set via componentValues.user-layouts.enabled), so the component renders ZERO objects until both are on. REQUIRES KYVERNO (policies.kyverno.io/v1, 1.19 or later), which this installer pins only under identityLifecycle; the pin is withheld until policies.kyverno.io is served. The chart's kyvernoRbac switches default to a cluster-wide Secret-read grant for Kyverno's controllers; see componentValues.user-layouts.kyvernoRbac.",
           "title": "User layouts",
           "type": "boolean"
         }
