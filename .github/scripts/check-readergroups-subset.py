@@ -84,6 +84,24 @@ Every printed value names its SOURCE, because the fix differs: a `cluster values
 edit; a `chart default <chart>@<ver>` value needs that page chart changed or an explicit override in
 componentValues; `installer chart/values.yaml` is edited in this repo.
 
+A RATCHET FOR THE INSTALLER'S OWN DEFAULTS. With no cluster file the gate reads the installer's
+defaults, and at portal 1.8.284 those are themselves non-subset: the floor is [admins] (portal's
+readerGroups is [] and only enableAdminUser is on) while six page charts default to [admins, devs],
+so a DEFAULT INSTALL ships six dead `devs` grants. Failing on them would leave main red; a warning
+would decay unread. So they are enumerated in .github/readergroups-subset-baseline.json and the
+gate is a RATCHET, in the shape check-componentvalues-coverage.py uses (a GENERATED json file with a
+`_comment`, written by --write-baseline, compared by identity):
+  * a NEW violation fails;
+  * a baselined entry that is NO LONGER violated ALSO FAILS, telling the author to remove it, so the
+    list can only shrink and a stale entry cannot mask a later regression;
+  * an unchanged state passes.
+An entry is keyed on page + group + SOURCE, never a count: a count passes when one violation is fixed
+and another appears. The source is the KIND (`chart default <chart>`), with the chart version left
+out, so an ordinary portal pin bump does not churn the baseline. When the last entry is fixed the
+baseline is empty: delete it and the ratchet, and the gate is strict. The baseline applies ONLY when
+no cluster file is given; a cluster file is judged strictly, every violation fails.
+--write-baseline refuses an empty result, and `--expect N` makes it refuse any other count.
+
 WHAT IT CANNOT SEE -- READ THIS BEFORE TRUSTING A GREEN TICK. This gate reads VALUES FILES, not live
 clusters. It cannot see a cluster whose Installer CR was edited directly, which is EXACTLY HOW DEMO
 GOT INTO THIS STATE: the repo's values were fine and the CR carried `devs` on three pages with no
@@ -97,6 +115,8 @@ USAGE
                                                       (a Helm values file with componentValues:, or
                                                       an Installer CR with spec.componentValues:)
     check-readergroups-subset.py --self-test          fixtures; the detector must detect
+    --write-baseline [--expect N]  regenerate the baseline from the current defaults (no cluster file)
+    --baseline F                   TEST ONLY: read this baseline file instead of the committed one
     --chart-defaults-file F.json   TEST ONLY: {"<chart>": <its values.yaml as JSON>} instead of
                                    pulling; the self-test uses it, CI never does
 
@@ -130,6 +150,7 @@ EXCLUDED = {
 # (cluster values, then installer schema default, then the portal chart's own default).
 IMPLIED = {"devs": "enableCyberjokerUser", "sre": "enableIncidentResponse", "admins": "enableAdminUser"}
 
+BASELINE = ".github/readergroups-subset-baseline.json"
 SRC_CLUSTER = "cluster values"
 SRC_INSTALLER = "installer chart/values.yaml"
 SRC_SCHEMA = "installer schema default"
@@ -263,12 +284,16 @@ def fix_hint(page, g, src):
     return "edit the value in %s, or add %r to portal.readerGroups" % (src, g)
 
 
-def report(res):
+def report(res, base=None):
     print("shell floor (portal.readerGroups plus flag-granted groups):")
     for g, src in sorted(res["floor"].items()):
         print("  %-10s via %s" % (g, src))
     print("%d page chart(s) checked on their EFFECTIVE readerGroups" % res["n"])
     for page, g, src in res["bad"]:
+        if base is not None and vkey(page, g, src) in base:
+            print("BASELINED (known, tracked in %s; does not fail) %s lists %r [source: %s]"
+                  % (BASELINE, page, g, src))
+            continue
         print(
             "VIOLATION (FAILS THE BUILD) %s readerGroups lists %r [source: %s], not in the shell "
             "floor: the group gets the page Role and still sees nothing. Fix: %s."
@@ -280,6 +305,46 @@ def report(res):
             "floor: %s can open the shell but not this page. Fine if intended."
             % (page, res["srcs"][page], lacks)
         )
+
+
+def vkey(page, group, src):
+    """Ratchet identity: page + group + source KIND (chart version dropped on purpose)."""
+    return (page, group, src.split("@")[0])
+
+
+def load_baseline(path):
+    d = json.load(open(path, encoding="utf-8"))
+    return {(e["page"], e["group"], e["source"]) for e in d["violations"]}
+
+
+def compare(bad, base):
+    """-> (new, fixed) as sorted key lists, both of which fail."""
+    now = {vkey(*b) for b in bad}
+    return sorted(now - base), sorted(base - now)
+
+
+def write_baseline(res, expect, path=BASELINE):
+    keys = sorted({vkey(*b) for b in res["bad"]})
+    if not keys:
+        print("REFUSED: refusing to write an EMPTY baseline: either every violation is fixed (delete "
+              "the baseline and the ratchet) or this run measured nothing")
+        return 2
+    if expect is not None and len(keys) != expect:
+        print("REFUSED: --expect %d but measured %d violations: %s" % (expect, len(keys), keys))
+        return 2
+    out = {
+        "_comment": [
+            "GENERATED by check-readergroups-subset.py --write-baseline. Do not hand-edit.",
+            "Each entry is a page readerGroups value that is NOT in the shell floor at the installer's",
+            "own defaults: a dead grant a default install ships. Keyed page + group + source kind",
+            "(chart version omitted so a pin bump does not churn it). The gate fails on a NEW entry and",
+            "ALSO on an entry here that is no longer violated (remove it): the list can only shrink.",
+        ],
+        "violations": [{"page": p, "group": g, "source": s} for p, g, s in keys],
+    }
+    pathlib.Path(path).write_text(json.dumps(out, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    print("wrote %s: %d violation(s)" % (path, len(keys)))
+    return 0
 
 
 def pin_versions(names):
@@ -387,6 +452,58 @@ def self_test(pages, cvschema):
         fails.append("classify must refuse an unclassified readerGroups site")
     if not classify([("portal",)])[1]:
         fails.append("classify must refuse a stale EXCLUDED entry")
+    # RATCHET: the three transitions, each on the installer-defaults state (6 chart-default devs)
+    defaults = run({})
+    six = {vkey(*b) for b in defaults["bad"]}
+    if len(six) != 6:
+        fails.append("ratchet fixture: want 6 violations at defaults, got %d" % len(six))
+    if compare(defaults["bad"], six) != ([], []):
+        fails.append("ratchet unchanged: must be (no new, no fixed)")
+    new, fixed = compare(defaults["bad"], six - {sorted(six)[0]})
+    if len(new) != 1 or fixed:
+        fails.append("ratchet NEW violation: must report 1 new, got %s %s" % (new, fixed))
+    new, fixed = compare(defaults["bad"], six | {("x-page", "devs", "chart default x-page")})
+    if new or len(fixed) != 1:
+        fails.append("ratchet FIXED violation: a stale baseline entry must be reported, got %s %s" % (new, fixed))
+    swap = (six - {sorted(six)[0]}) | {("x-page", "devs", "chart default x-page")}
+    new, fixed = compare(defaults["bad"], swap)
+    if len(new) != 1 or len(fixed) != 1:
+        fails.append("ratchet SWAP (same count): must be 1 new AND 1 fixed, got %s %s" % (new, fixed))
+    # the version must not be part of the identity (a pin bump must not churn the baseline)
+    bumped = [(p, g, s.replace("1.8.284", "1.8.999")) for p, g, s in defaults["bad"]]
+    if compare(bumped, six) != ([], []):
+        fails.append("ratchet identity must ignore the chart version")
+    # the committed baseline must exist, parse and be non-empty (an emptied one would read as green)
+    try:
+        b = load_baseline(BASELINE)
+        if not b:
+            fails.append("the committed baseline is EMPTY: if every violation is fixed, delete the ratchet")
+    except (OSError, ValueError, KeyError) as e:
+        fails.append("the committed baseline is unreadable: %s" % e)
+    # write_baseline must refuse empty and a wrong --expect
+    with tempfile.TemporaryDirectory() as d:
+        bp = os.path.join(d, "b.json")
+        if write_baseline(dict(bad=[]), None, bp) != 2 or os.path.exists(bp):
+            fails.append("write_baseline must refuse an empty result")
+        if write_baseline(defaults, 5, bp) != 2 or os.path.exists(bp):
+            fails.append("write_baseline must refuse a wrong --expect")
+        if write_baseline(defaults, 6, bp) != 0 or len(load_baseline(bp)) != 6:
+            fails.append("write_baseline --expect 6 must write 6 entries")
+        # CLI transitions through the real ratchet path (no cluster file)
+        cfp = os.path.join(d, "charts.json")
+        json.dump({k: [v[0], v[1]] for k, v in ch.items()}, open(cfp, "w"))
+        full = json.load(open(bp))
+        short = dict(full, violations=full["violations"][1:])
+        extra = dict(full, violations=full["violations"] + [{"page": "x-page", "group": "devs", "source": "chart default x-page"}])
+        for name, doc, code, needle in (("unchanged", full, 0, "ratchet: 6 known"),
+                                        ("new", short, 1, "NEW violation"),
+                                        ("fixed", extra, 1, "NO LONGER violated")):
+            fp = os.path.join(d, name + ".json")
+            json.dump(doc, open(fp, "w"))
+            r = subprocess.run([sys.executable, os.path.abspath(__file__), "--baseline", fp,
+                                "--chart-defaults-file", cfp], capture_output=True, text=True)
+            if r.returncode != code or needle not in r.stdout:
+                fails.append("CLI ratchet %s: exit %d (want %d), needle %r:\n%s" % (name, r.returncode, code, needle, r.stdout))
     # end to end through the CLI: exit codes, sources and INFO text
     with tempfile.TemporaryDirectory() as d:
         cf = os.path.join(d, "charts.json")
@@ -409,10 +526,16 @@ def self_test(pages, cvschema):
 
 
 def main(argv):
-    args, i, cfile = [], 0, None
+    args, i, cfile, bfile, expect = [], 0, None, BASELINE, None
     while i < len(argv):
         if argv[i] == "--chart-defaults-file":
             cfile = argv[i + 1]
+            i += 1
+        elif argv[i] == "--baseline":
+            bfile = argv[i + 1]
+            i += 1
+        elif argv[i] == "--expect":
+            expect = int(argv[i + 1])
             i += 1
         elif not argv[i].startswith("--"):
             args.append(argv[i])
@@ -434,7 +557,7 @@ def main(argv):
             print("SELF-TEST FAILED:\n  " + "\n  ".join(fails))
             return 2
         print("self-test ok: demo 6 dead (3 cluster + 3 chart default), 057 clean via the flag, "
-              "narrower page INFO-only, %d checked page charts" % len(pages))
+              "narrower page INFO-only, ratchet new/fixed/unchanged/swap, %d checked page charts" % len(pages))
         return 0
     try:
         if cfile:
@@ -446,11 +569,33 @@ def main(argv):
         print("REFUSED: cannot resolve chart defaults (no values-only fallback): %s" % e)
         return 2
     res = check(Resolver(cluster, installer, cvschema, ch), pages)
-    report(res)
-    if res["bad"]:
+    if "--write-baseline" in argv:
+        if args:
+            print("REFUSED: --write-baseline records the installer's own defaults; pass no cluster file")
+            return 2
+        return write_baseline(res, expect, bfile)
+    if args:  # a cluster file is judged strictly: every violation fails, no baseline
+        report(res)
+        if res["bad"]:
+            return 1
+        print("OK (cluster values layered over installer + chart defaults; baseline not applied)")
+        return 0
+    try:
+        base = load_baseline(bfile)
+    except (OSError, ValueError, KeyError) as e:
+        print("REFUSED: cannot read the baseline %s: %s" % (bfile, e))
+        return 2
+    report(res, base)
+    new, fixed = compare(res["bad"], base)
+    for p, g, src in new:
+        print("::error::NEW violation %s lists %r [source kind: %s]: not in the baseline. Fix it; do "
+              "not baseline it." % (p, g, src))
+    for p, g, src in fixed:
+        print("::error::baselined entry %s / %r [%s] is NO LONGER violated. That is good: remove it "
+              "from %s (--write-baseline) so a later regression cannot hide behind it." % (p, g, src, BASELINE))
+    if new or fixed:
         return 1
-    print("OK (%s)" % ("cluster values layered over installer + chart defaults" if args
-                       else "installer + chart defaults only; a cluster's own CR is not seen"))
+    print("OK (ratchet: %d known violation(s) unchanged; a cluster's own CR is not seen)" % len(base))
     return 0
 
 
