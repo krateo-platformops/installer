@@ -61,6 +61,14 @@ gate refuses to run if that set changes without this file being updated (see cla
   ALSO OUT OF SCOPE, not under componentValues: `components[].readerGroups` in the pin-entry schema
     is a per-blueprint Role reading compositiondefinitions in a blueprint namespace.
 
+THE OPPOSITE DIRECTION IS REPORTED, NEVER FAILED. The subset check is one-directional by
+construction: it sees a group in a page and not in the floor, and is blind to a page NARROWER than
+the floor. On demo that hid the more consequential half: blueprints-page [admins, devs, tenants]
+against floor [admins, sre, tenants] -- `sre` is in the floor and absent from the page, so `sre`
+cannot open Blueprints whatever any other chart grants. A page deliberately narrower than the floor
+is legitimate (marketplace-page is [admins] on 057), so this is printed as `INFO (not a failure)`
+per page and never changes the exit code. It is decided by a person reading it, not by this gate.
+
 WHAT IT CANNOT SEE -- READ THIS BEFORE TRUSTING A GREEN TICK. This gate reads VALUES FILES, not live
 clusters. It cannot see a cluster whose Installer CR was edited directly, which is EXACTLY HOW DEMO
 GOT INTO THIS STATE: the repo's values were fine and the CR carried `devs` on three pages with no
@@ -200,28 +208,37 @@ def floor_of(cv):
 
 
 def check(cv, pages):
-    """-> (violations [(page, group)], floor, implied, n_pages_with_groups)"""
+    """-> (violations [(page, group)], floor, implied, n_pages_with_groups, narrow {page: [group]}).
+    `narrow` (floor groups the page lacks) is INFORMATION ONLY and never a failure."""
     floor, implied = floor_of(cv)
-    bad, n = [], 0
+    bad, n, narrow = [], 0, {}
     for page in pages:
         pg = groups(cv, page)
         if pg is None:
             continue
         n += 1
         bad += [(page, g) for g in pg if g not in floor]
-    return bad, floor, implied, n
+        lacks = sorted(floor - set(pg))
+        if lacks:
+            narrow[page] = lacks
+    return bad, floor, implied, n, narrow
 
 
-def report(bad, floor, implied, n):
+def report(bad, floor, implied, n, narrow):
     print("shell floor (componentValues.portal.readerGroups + flag-granted): %s" % sorted(floor))
     for g, flag in sorted(implied.items()):
         print("  %s is floor via portal.%s, not via readerGroups" % (g, flag))
     print("%d page node(s) set readerGroups and were checked" % n)
     for page, g in bad:
         print(
-            "VIOLATION componentValues.%s.readerGroups lists %r, which is not in "
+            "VIOLATION (FAILS THE BUILD) componentValues.%s.readerGroups lists %r, which is not in "
             "componentValues.portal.readerGroups: the group gets the page Role and still sees "
             "nothing. Add %r to portal.readerGroups, or remove it from %s." % (page, g, g, page)
+        )
+    for page, lacks in sorted(narrow.items()):
+        print(
+            "INFO (not a failure, exit code unaffected) %s is narrower than the shell floor: "
+            "%s can open the shell but not this page. Fine if intended." % (page, lacks)
         )
 
 
@@ -249,7 +266,7 @@ def self_test(pages):
     want = {("blueprints-page", "devs"), ("compositions-page", "devs"), ("dashboard-page", "devs")}
     if set(bad) != want:
         fails.append("demo fixture: expected exactly %s, got %s" % (sorted(want), sorted(bad)))
-    bad, _f, _i, n = check(C057, pages)
+    bad, _f, _i, n, _w = check(C057, pages)
     if bad or n != 4:
         fails.append("057 fixture: expected 0 violations over 4 pages, got %s over %d" % (bad, n))
     # the flag-granted path must clear devs, or a cluster that turned the sample user on is refused
@@ -269,14 +286,26 @@ def self_test(pages):
         fails.append("classify must refuse an unclassified readerGroups site")
     if not classify([("portal",)])[1]:
         fails.append("classify must refuse a stale EXCLUDED entry")
+    # a page NARROWER than the floor: INFO only, and the CLI must still exit 0 (not a symmetric diff)
+    nar = _cv(["admins", "sre"], {"marketplace-page": ["admins"]})
+    bad, _f, _i, _n, narrow = check(nar, pages)
+    if bad or narrow != {"marketplace-page": ["sre"]}:
+        fails.append("narrower page: want no violation and INFO for sre, got %s %s" % (bad, narrow))
+    _bad, _f, _i, _n, dn = check(DEMO, pages)
+    if dn.get("blueprints-page") != ["sre"]:
+        fails.append("demo blueprints-page must report sre as floor-but-not-page, got %s" % dn)
     # end to end through the CLI, so exit codes are tested and not just check()
     with tempfile.TemporaryDirectory() as d:
-        for name, cv, code in (("demo", DEMO, 1), ("c057", C057, 0)):
+        for name, cv, code in (("demo", DEMO, 1), ("c057", C057, 0), ("narrow", nar, 0)):
             f = os.path.join(d, name + ".yaml")
             with open(f, "w") as fh:
                 yaml.safe_dump({"spec": {"componentValues": cv}}, fh)
             r = subprocess.run([sys.executable, os.path.abspath(__file__), f],
                                capture_output=True, text=True)
+            if name == "narrow" and "INFO (not a failure" not in r.stdout:
+                fails.append("narrow fixture printed no INFO line:\n" + r.stdout)
+            if name == "demo" and "INFO (not a failure" not in r.stdout:
+                fails.append("demo fixture printed no INFO line for sre:\n" + r.stdout)
             if r.returncode != code or (code == 1 and "devs" not in r.stdout):
                 fails.append("CLI on %s fixture: exit %d, wanted %d\n%s" % (name, r.returncode, code, r.stdout + r.stderr))
     return fails
@@ -301,8 +330,8 @@ def main(argv):
             return 2
         print("self-test ok: demo's 3 rows detected, 057's 4 clean, %d checked page charts" % len(pages))
         return 0
-    bad, floor, implied, n = check(cv, pages)
-    report(bad, floor, implied, n)
+    bad, floor, implied, n, narrow = check(cv, pages)
+    report(bad, floor, implied, n, narrow)
     if bad:
         return 1
     print("OK (%s)" % ("values layered over chart defaults" if args else "chart defaults only; a cluster's own CR is not seen"))
