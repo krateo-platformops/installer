@@ -11059,6 +11059,43 @@ components:
   - policies.kyverno.io
   tier: platform
   feature: tagGovernance
+- name: blueprint-contract
+  # NEW COMPONENT, 0.2.100 (first release of the chart was 0.2.99; 0.2.100 adds record.enabled, default true).
+  # Chart from oci://ghcr.io/krateo-blueprints/charts (copied shape: tenant-onboarding, plus a
+  # requiresApiGroups gate as on github-provider-kog-config).
+  #
+  # WHAT IT RENDERS (helm template, default values, 4 objects, all cluster-scoped): 2 ValidatingPolicy
+  # (policies.kyverno.io/v1: krateo-blueprint-descriptor, krateo-blueprint-contract-registration; both
+  # Audit + failurePolicy Ignore, so they fail OPEN and block nothing) and 2 ClusterRole aggregated into
+  # Kyverno's admission and reports controllers (read of compositiondefinitions and configmaps). With
+  # descriptorNamespaces set it also renders a Role + RoleBinding per namespace. No workload, no Secret.
+  #
+  # OFF BY DEFAULT. features.blueprintContract has no schema default, so this pin is inert until enabled.
+  #
+  # HARD GATE: requiresApiGroups [policies.kyverno.io], derived from the RENDERED apiVersions of the
+  # pulled 0.2.100 chart (only non-core, non-rbac group; also checked with descriptorNamespaces set).
+  # `deps` cannot express it (ordering only; inst.depsReady skips a dep whose feature is off), so a
+  # cluster without the group WITHHOLDS this component instead of failing the apply on a missing CRD.
+  # `deps: [blueprint-rollout]` is ORDERING only: the registration policy reads the records that
+  # blueprint-rollout creates (its record namespace), and with descriptorNamespaces set the Role in
+  # that namespace fails to apply if the namespace does not exist yet.
+  #
+  # The chart declares NO krateo.io/requires-* floor annotations (Chart.yaml annotations are the OCI
+  # labels only; grep of the whole pulled chart finds none).
+  #
+  # Schema: features.blueprintContract and componentValues.blueprint-contract were declared by #1490;
+  # this PR changes neither. record.namespace / record.prefix must equal blueprint-rollout's
+  # recordNamespace / recordPrefix (both default, no cross-check exists in either chart).
+  kind: BlueprintContract
+  chart: blueprint-contract
+  repo: oci://ghcr.io/krateo-blueprints/charts
+  version: 0.2.100
+  deps:
+  - blueprint-rollout
+  requiresApiGroups:
+  - policies.kyverno.io
+  tier: platform
+  feature: blueprintContract
 - name: zendesk-kog
 # ciRepo, added 2026-11-21: check-pin-ci asserts THIS repo's CI and does not consult `sources`.
 #
