@@ -109,6 +109,24 @@ RENDER_VALUES = {
     # gate exists to refuse, which is why the chart fails closed and why the fixture must supply the
     # value rather than the gate skipping the chart.
     "builder-gate": {"instances": [{"name": "portal-builder", "builders": ["portal-builder"]}]},
+    # krateo-scheduled-export 0.7.4 fails closed on an empty `exports` ("exports is empty, so
+    # krateo-scheduled-export would install nothing"); 0.7.3 rendered zero objects and exited 0, which
+    # this gate refused as a vacuous pass. The export is a PROBE (placeholder target and grants), not a
+    # real one: real exports live on a cluster's CR only. It exercises the read and clusterRead paths.
+    "krateo-scheduled-export": {
+        "exports": [
+            {
+                "name": "probe",
+                "schedule": "0 6 * * *",
+                "target": {"apiVersion": "templates.krateo.io/v1", "resource": "restactions",
+                           "name": "probe", "namespace": "krateo-system"},
+                "read": [{"namespace": "krateo-system",
+                          "rules": [{"apiGroups": ["templates.krateo.io"],
+                                     "resources": ["restactions"], "verbs": ["get", "list"]}]}],
+                "clusterRead": [{"apiGroups": [""], "resources": ["namespaces"], "verbs": ["list"]}],
+            }
+        ]
+    },
 }
 
 RFC1123_SUBDOMAIN = re.compile(r"^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$")
