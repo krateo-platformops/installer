@@ -182,3 +182,27 @@ families:
       declare the three keys, which is why the gate sees them as offered.
     keys:
       krateo-observability: ["clickstack/clickhouse/image", "clickstack/clickhouse/persistence", "clickstack/clickhouse/resources"]
+
+  - id: tenant-onboarding-legacy-guard-must-not-be-cr-settable
+    verdict: INTENTIONAL
+    reason: >-
+      `refuseWhileLegacyPolicyExists` is the chart's off-switch for its own safety guard: set it
+      false and the render no longer refuses while the hand-installed legacy ClusterPolicy
+      `tenant-namespace-on-login` exists, so that policy and the chart's GeneratingPolicy
+      `krateo-tenant-onboarding` run together and race for the same tenants. The guard is a
+      `lookup`, which no CI gate can verify (it returns an empty map under `helm template`, exactly as
+      when the object is absent), so the only protection is not offering the off-switch. The
+      apiserver pruning an attempt to set it is the DESIRED outcome here, unlike a silently pruned
+      ordinary key. Handing over means deleting the legacy policy first, and deleting it wipes every
+      tenant namespace it generated.
+    evidence: >-
+      tenant-onboarding 0.2.65 (oci://ghcr.io/krateo-blueprints/charts): templates/_helpers.tpl
+      `tenant-onboarding.guard` is `if and .Values.enabled .Values.refuseWhileLegacyPolicyExists`
+      then `if (lookup "kyverno.io/v1" "ClusterPolicy" "" "tenant-namespace-on-login")` then `fail`;
+      values.yaml sets it true. `helm template` with enabled: true and the key true exits 0 and
+      renders 3 objects, so a passing render proves nothing about the guard. On krateo-demo the
+      legacy policy exists (created 2026-10-21, no helm labels or annotations, applied with kubectl
+      apply) and its own description says "never delete this policy (synchronize=true deletes every
+      generated tenant with it)".
+    keys:
+      tenant-onboarding: ["<root>/refuseWhileLegacyPolicyExists"]
