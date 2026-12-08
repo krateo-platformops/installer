@@ -58,11 +58,6 @@ CRD_GROUP_RE = re.compile(r"^\s*group:\s*[\"']?([A-Za-z0-9.-]+)[\"']?\s*$", re.M
 # values are never applied to a cluster; helm template does not dial).
 RENDER_VALUES_SRC = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                                  ".github", "scripts", "check-rendered-names.py")
-# Charts that MUST receive a fixture. If the shared dict loses one, this gate withholds NAMING the
-# chart instead of rendering it bare -- a bare render can fail (caught as "could not be RENDERED") or,
-# like zendesk 0.3.0, render ZERO objects and exit 0 (not caught by that path).
-NEEDS_FIXTURE = ("internal-ca-bundle", "krateo-keycloak-realm", "zendesk-kog",
-                 "zendesk-organisations", "krateo-scheduled-export")
 
 
 def load_render_values():
@@ -309,14 +304,6 @@ def main():
               f"{os.path.relpath(RENDER_VALUES_SRC)}: {why}. Five charts cannot render without it, "
               f"and rendering them bare would be a verdict about nothing.")
         return 2
-    pinned = {c["name"]: c for c in pins}
-    lost = [n for n in NEEDS_FIXTURE
-            if n in pinned and fixtures.get(pinned[n].get("chart", n)) is None]
-    if lost:
-        print(f"::error::WITHHOLDING — RENDER_VALUES has no entry for: {', '.join(lost)}. These "
-              f"charts need a render-only fixture; rendering them bare would fail or render nothing.")
-        return 2
-
     tmp = tempfile.mkdtemp(prefix="hard-dep-gate-")
     try:
         rendered, shipped, failed, unrendered, stale_input, excluded = {}, {}, [], [], [], []
@@ -337,8 +324,11 @@ def main():
             if fx:
                 vals = deep_merge(vals, fx)
             out, err = render(c["name"], root, vals)
-            if out is not None and c["name"] in NEEDS_FIXTURE \
-                    and not any(isinstance(d, dict) for d in yaml.safe_load_all(out)):
+            # Judged on the actual render outcome, not on a list of charts that "need" a fixture.
+            if out is None:
+                err = (f"fails even with its RENDER_VALUES fixture: {err}" if fx else
+                       f"no RENDER_VALUES entry for {c.get('chart', c['name'])}: {err}")
+            elif fx and not any(isinstance(d, dict) for d in yaml.safe_load_all(out)):
                 out, err = None, "rendered ZERO objects even with its fixture"
             if c["name"] in UNRENDERABLE_BY_DESIGN:
                 # The exclusion must still be earned. If this chart NOW renders, the entry has
