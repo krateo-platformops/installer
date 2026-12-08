@@ -348,11 +348,18 @@ def apply_intentional(now, ruled_keys, ruled_nn, full):
 
     A ruling is stale when the chart no longer offers the key. That can only be judged on a FULL
     measurement: --values-only cannot see schema-only keys, so every ruling would look stale there.
+
+    A component whose chart was NOT pulled (now["unpullable"]) is UNJUDGEABLE, not stale: it has no
+    measured keys because nothing was read, and "the chart no longer offers it" would be a claim
+    about a chart this run never opened. Its rulings are skipped for staleness and the component
+    is recorded in now["unjudged"] so the caller can say so.
     """
     stale = []
+    dark = set(now.get("unpullable") or {})
+    now["unjudged"] = sorted(c for c in (set(ruled_keys) | set(ruled_nn)) if c in dark) if full else []
     for comp, ks in sorted(ruled_keys.items()):
         have = set(now["keys"].get(comp) or [])
-        if full:
+        if full and comp not in dark:
             stale += ["%s %s" % (comp, k) for k in sorted(ks - have)]
         left = sorted(have - ks)
         if left:
@@ -361,7 +368,7 @@ def apply_intentional(now, ruled_keys, ruled_nn, full):
             now["keys"].pop(comp, None)
     for comp, ks in sorted(ruled_nn.items()):
         have = set(now["no_node"].get(comp) or [])
-        if full:
+        if full and comp not in dark:
             stale += ["%s (no node) %s" % (comp, k) for k in sorted(ks - have)]
         left = sorted(have - ks)
         if left:
@@ -427,6 +434,9 @@ def main() -> int:
         return 1
     print("  rulings in %s: %d key(s), %d no-node key(s) excluded"
           % (INTENTIONAL.name, sum(map(len, ruled_keys.values())), sum(map(len, ruled_nn.values()))))
+    if now.get("unjudged"):
+        print("  rulings NOT judged for staleness (chart could not be pulled, so nothing is claimed about "
+              "what it offers): %s" % ", ".join(now["unjudged"]))
     print("  charts with NO values.schema.json (values-only fallback): %d%s"
           % (len(now["no_schema"]), (" -- " + ", ".join(now["no_schema"])) if now["no_schema"] else ""))
 
@@ -820,7 +830,17 @@ def self_test() -> int:
     bad += 0 if ok else 1
     print("  %-4s the committed rulings file parses with %d key(s) and no errors"
           % ("ok" if ok else "FAIL", sum(map(len, rk.values())) + sum(map(len, rn.values()))))
-    RU = 7
+    m = fake()
+    m["unpullable"] = {"a": "401"}
+    m["keys"].pop("a")
+    st = apply_intentional(m, RK, RN, True)
+    ok = st == [] and m["unjudged"] == ["a"]
+    bad += 0 if ok else 1
+    print("  %-4s rulings: a ruled component whose chart was NOT pulled is unjudged, never STALE"
+          % ("ok" if ok else "FAIL"))
+    if not ok:
+        print("        stale=%s unjudged=%s" % (st, m.get("unjudged")))
+    RU = 8
 
     print("self-test: %d case(s), %d failure(s)" % (len(cases) + SO_N + 3 + len(DK) + len(NN) + 1 + len(FR) + RU, bad))
     return 1 if bad else 0
