@@ -59,18 +59,26 @@ EXPECT = "repo-mcp-server"
 MCP_ENTRY = "<mcpEntry.backend>"
 
 # DECLARED component (pin name) -> agp entry `name`. NOT string equality: a rename must fail here.
-# NOT COMPLETE. Expected with agp 0.8.2 (unreleased, do not add yet): builder-gate-blueprint,
-# builder-gate-controller, builder-gate-portal, each an `extraMcpServers` entry with
-# tokenPassthrough: true. Also: the `kagent-tools` entry fronts the RemoteMCPServer
-# `kagent-tool-server`, which is not itself a pin; the pin that carries it is `kagent`.
-# structure-graph-mcp-server is deliberately UNMAPPED: agp has no entry for it, and enabling
-# features.structureGraph must refuse until one exists and is declared here.
+# builder-gate is NOT mapped here: it is not a pinned component with an MCP kind/name, so this gate
+# never derives it. Its three `extraMcpServers` entries (tokenPassthrough: true) live in
+# chart/values.yaml, named builder-gate-blueprint-builder, builder-gate-controller-builder and
+# builder-gate-portal-builder. THE `-builder` SUFFIX MATTERS: an entry name is the `x-kagent-host`
+# value and must equal the builder-gate Service name, which comes from each cluster's
+# `instances[].name` (the chart defaults `instances: []`, so the chart alone cannot tell you the
+# names). Source: the live Services on krateo-057, builder-gate-blueprint-builder,
+# builder-gate-controller-builder, builder-gate-portal-builder. A wrong name renders fine, passes
+# every structural check, and routes to a host that does not exist.
+# The `kagent-tools` entry fronts the RemoteMCPServer `kagent-tool-server`, which is not itself a
+# pin; the pin that carries it is `kagent`.
+# structure-graph-mcp-server is mapped from agp 0.8.2, whose default `mcpServers` carries an entry
+# named exactly `structure-graph-mcp-server` (port 8080, path /mcp, StreamableHTTP).
 COMPONENT_ENTRY = {
     "repo-mcp-server": "repo-mcp-server",
     "config-refs-mcp-server": "config-refs",
     "clickhouse-mcp-server": "clickhouse-mcp-server",
     "kagent": "kagent-tools",
     "agentiko-mcp-server": MCP_ENTRY,
+    "structure-graph-mcp-server": "structure-graph-mcp-server",
 }
 
 
@@ -311,9 +319,13 @@ def self_test():
           ev([dict(name="kagent", kind="Kagent", mcpBackend=True, feature="a")], {"a": True},
              docs=[be("repo-mcp-server")]) == "refused")
     check("S9 unmapped, kind/name says MCP, feature on -> REFUSED (nobody declared it)",
-          ev([C("structure-graph-mcp-server", "a")], {"a": True}) == "refused")
+          ev([C("some-unmapped-mcp-server", "a")], {"a": True}) == "refused")
     check("S10 unmapped + feature off -> skipped",
-          ev([C("structure-graph-mcp-server", "a")], {"a": False}) == "pass")
+          ev([C("some-unmapped-mcp-server", "a")], {"a": False}) == "pass")
+    check("S10b structure-graph-mcp-server is mapped: entry present -> pass, absent -> refused",
+          ev([C("structure-graph-mcp-server", "a")], {"a": True},
+             docs=DOCS + [be("structure-graph-mcp-server")]) == "pass"
+          and ev([C("structure-graph-mcp-server", "a")], {"a": True}) == "refused")
     check("S11 map row whose component is no longer pinned -> refused (rename fails loudly)",
           ev([R], {"a": True}, pad=False) == "refused")
     check("S12 mcpEntry enabled naming the component -> pass; not enabled -> refused",
