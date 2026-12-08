@@ -20724,6 +20724,283 @@
           },
           "type": "object"
         },
+        "krateo-scheduled-export": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Values for krateo-scheduled-export. The chart REFUSES to render until `exports` has at least one entry (fails closed, 0.7.4). Declared in full because this node is additionalProperties:false, so an undeclared key is silently PRUNED on its way to the composition. No key carries a default (the chart's own defaults win). The sink Secret's contents are never settable here: only its name.",
+          "properties": {
+            "authn": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "url": {
+                  "type": "string"
+                },
+                "namespace": {
+                  "type": "string"
+                },
+                "audience": {
+                  "type": "string"
+                }
+              }
+            },
+            "snowplow": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "url": {
+                  "type": "string"
+                }
+              }
+            },
+            "sink": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "secretName": {
+                  "type": "string",
+                  "description": "Name of an operator-created Secret in the release namespace (keys S3_ENDPOINT, S3_REGION, S3_BUCKET, S3_ACCESS_KEY, S3_SECRET_KEY). The chart never creates it."
+                },
+                "prefix": {
+                  "type": "string"
+                }
+              }
+            },
+            "images": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "curl": {
+                  "type": "string",
+                  "pattern": "@sha256:[0-9a-f]{64}$"
+                },
+                "jq": {
+                  "type": "string",
+                  "pattern": "@sha256:[0-9a-f]{64}$"
+                }
+              }
+            },
+            "exports": {
+              "type": "array",
+              "description": "Scheduled exports, one CronJob each. At least one is required when the component is enabled (empty fails the render). Do not populate on any cluster still running the legacy tenant-namespace-on-login ClusterPolicy: each export identity's first login would mint a spurious tenant-scheduled-export-<name> namespace. Each entry grants the identity scheduled-export-<name> read access to what read/clusterRead declare: review every clusterRead entry.",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "name",
+                  "schedule",
+                  "target"
+                ],
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "pattern": "^[a-z0-9]([-a-z0-9]{0,30}[a-z0-9])?$",
+                    "description": "DNS-1123 label (max 32): also the identity suffix scheduled-export-<name>"
+                  },
+                  "schedule": {
+                    "type": "string",
+                    "minLength": 9,
+                    "description": "Cron schedule"
+                  },
+                  "format": {
+                    "type": "string",
+                    "enum": [
+                      "csv",
+                      "json",
+                      "pdf"
+                    ]
+                  },
+                  "target": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "apiVersion",
+                      "resource",
+                      "name"
+                    ],
+                    "properties": {
+                      "apiVersion": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "resource": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "name": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "namespace": {
+                        "type": "string"
+                      }
+                    }
+                  },
+                  "path": {
+                    "type": "string",
+                    "description": "jq row selector"
+                  },
+                  "columns": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "field"
+                      ],
+                      "properties": {
+                        "field": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "header": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  },
+                  "title": {
+                    "type": "string",
+                    "description": "PDF title (pdf only)"
+                  },
+                  "read": {
+                    "type": "array",
+                    "description": "Namespaced read grants for the export identity: one entry per namespace (default: the target's namespace)",
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "rules"
+                      ],
+                      "properties": {
+                        "namespace": {
+                          "type": "string"
+                        },
+                        "rules": {
+                          "type": "array",
+                          "minItems": 1,
+                          "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": [
+                              "apiGroups",
+                              "resources",
+                              "verbs"
+                            ],
+                            "properties": {
+                              "apiGroups": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string"
+                                }
+                              },
+                              "resources": {
+                                "type": "array",
+                                "minItems": 1,
+                                "items": {
+                                  "type": "string",
+                                  "not": {
+                                    "anyOf": [
+                                      {
+                                        "const": "*"
+                                      },
+                                      {
+                                        "const": "secrets"
+                                      }
+                                    ]
+                                  }
+                                },
+                                "description": "Resource kinds. `*` and `secrets` are refused, as in the chart's own schema."
+                              },
+                              "verbs": {
+                                "type": "array",
+                                "minItems": 1,
+                                "items": {
+                                  "type": "string",
+                                  "enum": [
+                                    "get",
+                                    "list",
+                                    "watch"
+                                  ]
+                                },
+                                "description": "Read verbs only, as in the chart's own schema."
+                              },
+                              "resourceNames": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string"
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  },
+                  "clusterRead": {
+                    "type": "array",
+                    "description": "Cluster-wide read grants, only when the target resolves cluster-scoped data. Can grant cluster-wide list on any kind except secrets: review every entry.",
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "apiGroups",
+                        "resources",
+                        "verbs"
+                      ],
+                      "properties": {
+                        "apiGroups": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "resources": {
+                          "type": "array",
+                          "minItems": 1,
+                          "items": {
+                            "type": "string",
+                            "not": {
+                              "anyOf": [
+                                {
+                                  "const": "*"
+                                },
+                                {
+                                  "const": "secrets"
+                                }
+                              ]
+                            }
+                          },
+                          "description": "Resource kinds. `*` and `secrets` are refused, as in the chart's own schema."
+                        },
+                        "verbs": {
+                          "type": "array",
+                          "minItems": 1,
+                          "items": {
+                            "type": "string",
+                            "enum": [
+                              "get",
+                              "list",
+                              "watch"
+                            ]
+                          },
+                          "description": "Read verbs only, as in the chart's own schema."
+                        },
+                        "resourceNames": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
         "krateo-sse-proxy": {
           "additionalProperties": false,
           "properties": {
@@ -28548,6 +28825,12 @@
           "default": false,
           "description": "Install selfservice-status: the RESTAction that gives a SelfserviceKrateo composition its portal URL, plan and trial deadline, read from the one HTTPRoute the blueprint labels krateo.io/portal-route. OFF by default because the base installer ships no selfservice blueprint, so without this flag no customer gets its CompositionDefinition or RESTAction. Turning it on is a deliberate CR edit: features.* in a values file is SILENTLY INERT on an upgrade. The RESTAction lands in namespaces.krateo (every component Composition does), so a consuming CompositionDefinition sets apiRef.namespace to that namespace, NOT to the blueprint's own. Requires snowplow and authn, and a snowplow at or above 1.12.38 for the consumer's spec.apiRef to work at all.",
           "title": "Selfservice status projection",
+          "type": "boolean"
+        },
+        "scheduledExport": {
+          "default": false,
+          "description": "Opt-in. Installs krateo-scheduled-export: one CronJob per entry of componentValues['krateo-scheduled-export'].exports, each exporting a snowplow view to an S3-compatible bucket. OFF by default. Enabling it REQUIRES at least one export: the chart fails closed and refuses to render with `exports` empty. DO NOT ENABLE on any cluster still running the legacy tenant-namespace-on-login ClusterPolicy: each export identity's first login would mint a spurious tenant-scheduled-export-<name> namespace. Needs Kubernetes 1.35+, authn >= 0.23, snowplow with GET /export, and an operator-created sink Secret.",
+          "title": "Scheduled export",
           "type": "boolean"
         },
         "serviceDesk": {
