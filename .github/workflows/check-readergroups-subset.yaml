@@ -1,0 +1,36 @@
+name: check-readergroups-subset
+
+# A page chart's readerGroups must be a subset of componentValues.portal.readerGroups. The portal
+# shell grant is the FLOOR beneath every page grant (a group needs the shell AND the page), so a
+# group on a page but not in the floor gets a page Role and still sees nothing: a silent no-op,
+# not a hole. See the script's docstring for the mechanism, the demo/057 measurements, the named
+# exclusion (agentiko-mcp-server events.readerGroups) and, importantly, what it CANNOT see: it
+# reads values files, not live clusters, so a CR edited directly (how demo got here) is invisible
+# to this CI run.
+#
+# NOT A REQUIRED CHECK on main until it has been right for a while.
+
+on:
+  pull_request:
+    # NO `branches:` and NO `paths:` filter, deliberately -- the same reasons check-schema-size-budget
+    # records: a branches filter skips a stacked PR, a paths filter makes the check ABSENT (read as a
+    # pass) on a PR that misses its paths. The script is milliseconds of python.
+  push:
+    branches: [main]
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  readergroups-subset:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5 — was v4 (Node 20, deprecated)
+      - name: Install PyYAML
+        run: pip install --quiet pyyaml
+      - name: Self-test the gate before trusting its verdict
+        run: python3 .github/scripts/check-readergroups-subset.py --self-test
+      - name: Assert every page readerGroups is inside the shell floor
+        run: python3 .github/scripts/check-readergroups-subset.py
