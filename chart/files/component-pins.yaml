@@ -11384,3 +11384,50 @@ components:
   version: 0.2.100
   tier: platform
   feature: trialReaper
+- name: blueprint-sandbox
+  # NEW COMPONENT, 0.2.102 (0.2.101 was never published). Chart from oci://ghcr.io/krateo-blueprints/charts
+  # (copied shape: blueprint-rollout, same base and fields).
+  #
+  # WHAT IT RENDERS (helm template, defaults, runner.mode stub, 16 objects): 3 ValidatingPolicy, 2 MutatingPolicy,
+  # 2 DeletingPolicy, 1 GeneratingPolicy (all policies.kyverno.io/v1), 3 ClusterRole, 2 Role, 2 RoleBinding,
+  # 2 ConfigMap, 1 Namespace (krateo-sandbox), 1 ServiceAccount. No workload at install: a request ConfigMap makes
+  # the policies start a run in its own stamped, confined namespace. No Secret.
+  #
+  # OFF BY DEFAULT. features.blueprintSandbox has no schema default, so this pin is inert until enabled.
+  # There is NO top-level `enabled` in the chart (its schema is closed), so none is declared.
+  #
+  # runner.mode: `stub` is the chart DEFAULT (a script that sleeps and returns a stubbed verdict). `real` is a
+  # PER-CLUSTER choice and must come from that cluster's externally supplied roll values, never chart/values.yaml
+  # or a CR patch. With `real` the render FAILS (not degrades) unless all of these are set:
+  #   networkPolicy.apiServerCIDRs, networkPolicy.egressDenyCIDRs,
+  #   verdict.clickhouse.namespaceSelector, verdict.clickhouse.podSelector, verdict.clickhouse.port
+  # and the ClickHouse login Secret clickhouse-sandbox-endpoint (keys server-url, username, password) must exist in
+  # verdict.namespace (krateo-sandbox-verdict), provisioned by the krateo-observability chart (not this one).
+  #
+  # HARD GATE: requiresApiGroups [policies.kyverno.io], derived from the RENDERED apiVersions of the pulled
+  # 0.2.102 chart (the only non-core, non-rbac group; real mode adds networking.k8s.io, a built-in group).
+  # UNSURE: the chart renders Validating, Mutating, Deleting and Generating policies and the gate is group-level, so
+  # a cluster serving only some of those kinds passes the gate; which Kyverno version first serves each was not
+  # checked. `deps` cannot express a gate (ordering only).
+  #
+  # deps [blueprint-rollout]: ORDERING. The sandbox writes its result to the blueprint-rollout ConfigMap and reads
+  # the blueprint records in the rollout's record namespace (config.*, recordPrefix, recordNamespace,
+  # approverGroups and backgroundController must equal blueprint-rollout's; no cross-check exists in either
+  # chart). blueprint-contract is NOT a dep: the sandbox only stamps krateo.io/contract-version on a run
+  # namespace from the record, and it is the contract chart's sandbox policy that reads that stamp.
+  #
+  # The chart declares NO krateo.io/requires-* floor annotations. Its Chart.yaml carries krateo.io/images (the
+  # runner image, ghcr.io/krateo-blueprints/blueprint-sandbox-runner:0.2.102, tag = chart version).
+  #
+  # Schema: features.blueprintSandbox and componentValues.blueprint-sandbox were declared by #1490 and cover every
+  # key of 0.2.102 (compared path by path); this PR changes neither.
+  kind: BlueprintSandbox
+  chart: blueprint-sandbox
+  repo: oci://ghcr.io/krateo-blueprints/charts
+  version: 0.2.102
+  deps:
+  - blueprint-rollout
+  requiresApiGroups:
+  - policies.kyverno.io
+  tier: platform
+  feature: blueprintSandbox
