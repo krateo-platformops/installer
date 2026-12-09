@@ -24,7 +24,7 @@ families:
     evidence: >-
       helm pull at the pinned versions (github-provider-kog 0.16.2, github-provider-kog-config
       0.16.2, internal-ca-bundle 0.16.0, keycloak-operator 0.4.2, krateo-keycloak-realm 0.7.5,
-      cert-manager-issuers 0.18.0, krateo-capability-roles 0.7.1 and krateo-scheduled-export 0.7.4 from krateo-saas). values.yaml has
+      cert-manager-issuers 0.18.0, krateo-capability-roles 0.7.4 and krateo-scheduled-export 0.7.4 from krateo-saas; capability-roles re-read at 0.7.4 for this entry). values.yaml has
       no `global` key; `grep -rE 'Values\.global' <chart>` over the whole extracted tree matches
       nothing; Chart.yaml lists no dependencies:. values.schema.json `properties.global` is described as
       injected ("by the chart-inspector" for kog, kog-config and realm; "by the platform at install
@@ -164,26 +164,6 @@ families:
     keys:
       agentgateway: ["<root>/agentgateway-crds"]
 
-  - id: clickstack-clickhouse-removed-values-rejected-at-render
-    verdict: INTENTIONAL
-    reason: >-
-      The krateo-observability wrapper chart's own values.schema.json still lists clickstack.clickhouse
-      `image`, `persistence` and `resources`, but the vendored clickstack 3.8.0 subchart REJECTS all
-      three at render time (they are 1.x/2.x values it no longer reads; the replacement is
-      clickhouse.cluster.spec). Declaring them here would admit a CR that cannot render, so they are
-      deliberately undeclared: the apiserver pruning them is the lesser failure than a render error.
-    evidence: >-
-      krateo-observability 0.1.91 (pinned), also 0.1.69/0.1.70/0.1.75, all vendoring clickstack 3.8.0:
-      charts/clickstack/templates/_helpers.tpl `clickstack.validateRemovedValues` `$removed` dict maps
-      "clickhouse.image", "clickhouse.resources" and "clickhouse.persistence" to "configure the
-      ClickHouseCluster resource under clickhouse.cluster.spec"; invoked from
-      charts/clickstack/templates/hyperdx/configmap.yaml. `helm template` with each key set alone
-      exits 1 ("these values from chart 1.x or 2.x are no longer read"); a control setting only
-      clickhouse.enabled exits 0. The wrapper chart's values.schema.json lines 117/120/132 still
-      declare the three keys, which is why the gate sees them as offered.
-    keys:
-      krateo-observability: ["clickstack/clickhouse/image", "clickstack/clickhouse/persistence", "clickstack/clickhouse/resources"]
-
   - id: tenant-onboarding-legacy-guard-must-not-be-cr-settable
     verdict: INTENTIONAL
     reason: >-
@@ -207,3 +187,46 @@ families:
       generated tenant with it)".
     keys:
       tenant-onboarding: ["<root>/refuseWhileLegacyPolicyExists"]
+
+  - id: tenant-onboarding-enabled-must-not-be-cr-settable
+    verdict: INTENTIONAL
+    reason: >-
+      tenant-onboarding's `enabled` is a render switch the installer must not offer. From chart 0.2.101
+      (acmp #57) it defaults true and `enabled: false` FAILS the render at the chart's own
+      validate.yaml, which also requires the key to be PRESENT in the merged values (the chart default
+      supplies it when the CR is silent). componentValues is a partial override merged over every
+      chart's defaults, so a CR that set it false would abort the whole umbrella render, not just this
+      component. `features.tenantOnboarding` is the single gate and has no schema default, so an unset
+      flag stays off. The apiserver pruning an attempt to set `enabled` is the DESIRED outcome, the
+      same shape as the refuseWhileLegacyPolicyExists ruling above (#1484).
+    evidence: >-
+      Pinned 0.2.65 (read with helm pull, oci://ghcr.io/krateo-blueprints/charts): values.yaml sets
+      `enabled: false`; templates/policy.yaml line 31 and templates/rbac.yaml line 7 wrap on
+      `.Values.enabled`. The 0.2.101 behaviour (default true, validate.yaml lines 8-15, wrappers
+      removed) is as reported by acmp for #57: 0.2.101 was NOT pullable from the registry when this
+      was written, so it is unverified here and must be re-read when the pin moves.
+    keys:
+      tenant-onboarding: ["<root>/enabled"]
+
+  - id: user-layouts-enabled-must-not-be-cr-settable
+    verdict: INTENTIONAL
+    reason: >-
+      user-layouts' `enabled` is a render switch the installer must not offer, the same argument as
+      tenant-onboarding-enabled-must-not-be-cr-settable above. From chart 0.2.102 (0.2.101 was tagged
+      but never published) it defaults true and `enabled: false` FAILS the render. componentValues is a
+      partial override merged over the chart's defaults, so a CR that set it false would abort the
+      whole umbrella render, not just this component. `features.userLayouts` is the single gate and has
+      no schema default, so an unset flag stays off. The apiserver pruning an attempt to set `enabled`
+      is the DESIRED outcome. The schema PR (#1505) leaves the key undeclared for this reason.
+    evidence: >-
+      Pinned 0.2.102 (helm pull, oci://ghcr.io/krateo-blueprints/charts/user-layouts, digest
+      sha256:ce200381547313c6734425f6e7bf064965bab25286a89a9ed8c1f9aee9cdba37), re-read for this entry:
+      values.yaml line 5 sets `enabled: true`. templates/_helpers.tpl lines 12-14 (define
+      "user-layouts.validate", included by validate.yaml, namespace.yaml, policy.yaml and rbac.yaml)
+      read `{{- if not .Values.enabled }}` then fail "enabled is false, so user-layouts would install
+      nothing and report success. To turn per-person dashboard layouts off, do not install the chart:
+      disable the feature that installs it, instead of setting enabled to false". Lines 7-11 also
+      require the key to be present. Measured: `helm template x user-layouts --set enabled=false`
+      exits with that error at validate.yaml:6:4.
+    keys:
+      user-layouts: ["<root>/enabled"]

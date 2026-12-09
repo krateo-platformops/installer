@@ -38,6 +38,7 @@ on:
 
 permissions:
   contents: read
+  packages: read
 
 jobs:
   chart-root-schema-gate:
@@ -49,3 +50,46 @@ jobs:
         run: python3 -m pip install --quiet pyyaml
       - name: Exercise the chart root-schema gate
         run: python3 .github/scripts/selftest-chart-root-schema-gate.py
+      # THE PR'S OWN PINS. The self-test above proves the gate's RULES and never looks at a pin, which
+      # is how #1532 landed with 70 green checks carrying a pin (tenant-capacity) whose root `required`
+      # would wedge the Installer umbrella. Everything below gates the components THIS PR adds or bumps.
+      #
+      # THE PLANTED CONTROL FIRST: offline, deterministic. A pin whose chart has an undeclared root
+      # `required` must be REFUSED (exit 3) through the same code path the real step uses, and its
+      # permissive twin must pass, or the step below proves nothing.
+      - name: The PR pin step detects a refusable pin (planted control)
+        run: python3 .github/scripts/check-pr-pins-root-schema.py --self-test
+      - name: Fetch the base branch
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: git fetch --no-tags --depth=1 origin "+refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}"
+      - name: Compute the components this PR changes
+        id: changed
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: python3 .github/scripts/check-pr-pins-root-schema.py --base-ref "origin/${BASE_REF}" --list-only
+      # Only a PR that changes pins needs the registry. A PR that changes none must not depend on a
+      # secret or on GHCR being reachable (the nightly's reason for not running --all on PRs). A PR
+      # that DOES change pins fails here, loudly, if the secret is absent: it never skips.
+      - name: Install helm
+        if: github.event_name == 'pull_request' && steps.changed.outputs.count != '0'
+        uses: azure/setup-helm@b9e51907a09c216f16ebe8536097933489208112 # v4
+        with:
+          version: v3.19.0
+      - name: Log in to ghcr.io
+        if: github.event_name == 'pull_request' && steps.changed.outputs.count != '0'
+        run: |
+          if [ -z "${{ secrets.PACKAGES_TOKEN }}" ]; then
+            echo "::error::PACKAGES_TOKEN is not set or not visible to this run (a pull request from a fork gets no secrets). This PR changes pins, which must be gated, and the charts need packages:read. Failing rather than skipping: a gate that silently skips reports green without having checked anything."
+            exit 1
+          fi
+          echo "${{ secrets.PACKAGES_TOKEN }}" | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
+      - name: Gate the root schema of every pin this PR adds or bumps
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        # Exits 3 on REFUSED, 2 on WITHHELD, 1 on anything unexpected; an empty change set says so
+        # and passes. Only the changed charts are pulled.
+        run: python3 .github/scripts/check-pr-pins-root-schema.py --base-ref "origin/${BASE_REF}"
