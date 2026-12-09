@@ -230,3 +230,102 @@ families:
       exits with that error at validate.yaml:6:4.
     keys:
       user-layouts: ["<root>/enabled"]
+
+  - id: otel-gateway-contract-values
+    verdict: INTENTIONAL
+    reason: >-
+      These three keys of otel-collector-gateway's own surface are fixed contracts, not operator knobs.
+      fullnameOverride is krateo-otel-gateway: the Service name that child collectors dial derives from it.
+      config carries the ClickHouse exporter (the headless Service on :9000) and the gateway-writer Secret
+      reference, i.e. the trust and storage wiring. mode is deployment, which is what makes the chart a
+      gateway and not a daemonset. Overriding any of them redirects or breaks telemetry while the Deployment
+      stays Ready, so the installer must not offer them. Only replicaCount, resources and
+      networkPolicy.enabled are declared.
+    evidence: >-
+      otel-collector-gateway 0.1.2 (default registry, digest
+      sha256:73ff7ae7690b470e739cdbf7d372e72355283fc4f91009e8e40353227f85c13b), values.yaml read for this
+      entry: opentelemetry-collector.fullnameOverride is "krateo-otel-gateway", .mode is "deployment", and
+      the CH_ENDPOINT environment value is a tcp:// URL to
+      krateo-clickstack-clickhouse-clickhouse-headless.krateo-system.svc:9000 with credentials from the
+      Secret gateway-writer (keys username and password). The chart's own values.schema.json declares all
+      three, so they are chart-settable; the owner's spec says the Service name, the writer Secret, the
+      ClickHouse endpoint and the pod label are contracts and demo needs nothing set.
+    keys:
+      otel-collector-gateway:
+        - "opentelemetry-collector/fullnameOverride"
+        - "opentelemetry-collector/config"
+        - "opentelemetry-collector/mode"
+
+  - id: otel-gateway-vendored-upstream-knobs
+    verdict: INTENTIONAL
+    reason: >-
+      These fourteen keys are the knobs of the vendored upstream opentelemetry-collector 0.170.0 chart that
+      otel-collector-gateway wraps. They are visible to this gate only because the wrapper's values.yaml
+      overrides them for its own purposes. The wrapper's values.schema.json does not declare any of them: it
+      declares exactly config, fullnameOverride, mode, replicaCount and resources under
+      opentelemetry-collector. Exposing them would make the installer maintain an upstream API it does not
+      own, across every upstream bump, for settings the gateway needs fixed.
+    evidence: >-
+      otel-collector-gateway 0.1.2: Chart.yaml dependencies is [{name: opentelemetry-collector,
+      repository: https://open-telemetry.github.io/opentelemetry-helm-charts, version: 0.170.0}] and the
+      subchart is vendored under charts/opentelemetry-collector. The wrapper's values.schema.json
+      properties under opentelemetry-collector are [config, fullnameOverride, mode, replicaCount,
+      resources]. The wrapper's values.yaml DOES set these fourteen (read for this entry), so they come
+      from its defaults, not from the schema: the schema declares none of them.
+    keys:
+      otel-collector-gateway:
+        - "opentelemetry-collector/clusterRole"
+        - "opentelemetry-collector/command"
+        - "opentelemetry-collector/configMap"
+        - "opentelemetry-collector/enableConfigChecksumAnnotation"
+        - "opentelemetry-collector/extraEnvs"
+        - "opentelemetry-collector/image"
+        - "opentelemetry-collector/livenessProbe"
+        - "opentelemetry-collector/podAnnotations"
+        - "opentelemetry-collector/podLabels"
+        - "opentelemetry-collector/ports"
+        - "opentelemetry-collector/presets"
+        - "opentelemetry-collector/readinessProbe"
+        - "opentelemetry-collector/rewriteDeprecatedComponentNames"
+        - "opentelemetry-collector/service"
+
+  - id: otel-gateway-global-for-vendored-subchart
+    verdict: INTENTIONAL
+    reason: >-
+      otel-collector-gateway declares a chart dependency, so `global` exists for Helm's normal propagation
+      into the vendored upstream subchart, which reads global.imageRegistry for its image reference. It is
+      not a platform-injected block, and the wrapper itself sets and reads nothing under global. This is
+      deliberately NOT in global-injected-no-reader, whose evidence is that its charts declare no
+      dependencies.
+    evidence: >-
+      otel-collector-gateway 0.1.2: Chart.yaml dependencies lists opentelemetry-collector 0.170.0; the
+      wrapper's values.yaml has no `global` key; `grep -rl 'Values\.global'` over the extracted chart
+      matches three files, all under charts/opentelemetry-collector/ (the vendored subchart) and none
+      under the wrapper's templates/: templates/_pod.tpl lines 54 and 56 read
+      (.Values.global).imageRegistry (a vendored TEMPLATE, not only docs), ci/deployment-values.yaml
+      (a CI fixture) and UPGRADING.md (documentation).
+    keys:
+      otel-collector-gateway: ["<root>/global"]
+
+  - id: otel-gateway-networkpolicy-peer-set
+    verdict: INTENTIONAL
+    reason: >-
+      networkPolicy.peers and networkPolicy.extraIngress decide WHO may write to the gateway's OTLP ports,
+      a trust decision owned by the component. Its default peer set admits only the platform's collectors
+      (the otel-collector-daemonset instance, with vcluster's managed-by label, from tenant namespaces
+      or sandbox namespaces). extraIngress appends raw NetworkPolicy ingress rules after it. The installer
+      exposes networkPolicy.enabled so an operator can turn enforcement off wholesale on a CNI that does not
+      enforce it, but the peer set itself is not an installer knob. The chart's networkPolicy node is
+      closed and has exactly enabled, peers and extraIngress.
+    evidence: >-
+      otel-collector-gateway 0.1.2, values.yaml read for this entry: networkPolicy.peers has 3 entries, the
+      first being podSelector matchLabels app.kubernetes.io/instance=otel-collector-daemonset with
+      matchExpressions vcluster.loft.sh/managed-by Exists, namespaceSelector krateo.io/tenant="true".
+      networkPolicy.extraIngress defaults to [] ; templates/networkpolicy.yaml appends it verbatim after the
+      peers rule (`with .Values.networkPolicy.extraIngress` then toYaml), so a non-empty value adds ingress
+      rules. values.schema.json: networkPolicy is additionalProperties false with properties enabled, peers
+      and extraIngress.
+    keys:
+      otel-collector-gateway:
+        - "networkPolicy/peers"
+        - "networkPolicy/extraIngress"
