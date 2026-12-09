@@ -1,27 +1,24 @@
-# krateo-keycloak-realm stepUpLadder and oidcConfig.stepUp.sendMaxAge must be DECLARED in the
-# installer schema, because the Installer CRD is compiled from it and prunes undeclared keys
-# silently: a CR carrying them loses them with no error.
+# krateo-keycloak-realm stepUpLadder (enabled, flowAlias) must be DECLARED in the installer schema,
+# because the Installer CRD is compiled from it and prunes undeclared keys silently: a CR carrying
+# them loses them with no error.
 #
 # helm validates .Values against values.schema.json before rendering, so a render that succeeds
-# proves the key is declared, and a failed render proves the node is closed / typed. CASE 1 alone
-# would also pass against a schema that accepted anything under componentValues, so the CONTROLS
-# (2-4) are what make it a test: each must fail with exactly the schema's refusal.
-suite: krateo-keycloak-realm stepUpLadder and stepUp.sendMaxAge are declared, closed and typed
+# proves the key is declared, and a failed render proves the node is closed / typed / constrained.
+# CASE 1 alone would also pass against a schema that accepted anything under componentValues, so
+# the CONTROLS are what make it a test. The pattern controls (5, 6) matter most: a `pattern` that
+# is present but wrong passes a positive case and silently accepts anything.
+suite: krateo-keycloak-realm stepUpLadder is declared, closed, typed and constrained
 templates:
   - templates/self-bootstrap.yaml
 tests:
-  - it: "CASE 1 -- both keys are settable"
+  - it: "CASE 1 -- both keys are settable, with the component chart's own default alias"
     set:
       bootstrap.coreProvider.enabled: true
       componentValues:
         krateo-keycloak-realm:
           stepUpLadder:
             enabled: true
-          oidcConfig:
-            stepUp:
-              acrValues:
-                - loa2
-              sendMaxAge: true
+            flowAlias: krateo-portal-stepup
     asserts:
       - notFailedTemplate: {}
 
@@ -48,16 +45,45 @@ tests:
       - failedTemplate:
           errorPattern: 'stepUpLadder.*enabled.*(boolean|type)'
 
-  - it: "CASE 4 CONTROL -- oidcConfig.stepUp.sendMaxAge must be a boolean"
+  - it: "CASE 4 CONTROL -- stepUpLadder.flowAlias must be a string"
     set:
       bootstrap.coreProvider.enabled: true
       componentValues:
         krateo-keycloak-realm:
-          oidcConfig:
-            stepUp:
-              acrValues:
-                - loa2
-              sendMaxAge: "yes"
+          stepUpLadder:
+            flowAlias: 5
     asserts:
       - failedTemplate:
-          errorPattern: 'sendMaxAge.*(boolean|type)'
+          errorPattern: 'stepUpLadder.*flowAlias.*(string|type)'
+
+  - it: "CASE 5 CONTROL -- flowAlias with capitals is refused (the pattern constrains)"
+    set:
+      bootstrap.coreProvider.enabled: true
+      componentValues:
+        krateo-keycloak-realm:
+          stepUpLadder:
+            flowAlias: Has-Capitals
+    asserts:
+      - failedTemplate:
+          errorPattern: 'stepUpLadder.*flowAlias.*(match|pattern)'
+
+  - it: "CASE 6 CONTROL -- a 64-character flowAlias is refused (maxLength constrains)"
+    set:
+      bootstrap.coreProvider.enabled: true
+      componentValues:
+        krateo-keycloak-realm:
+          stepUpLadder:
+            flowAlias: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    asserts:
+      - failedTemplate:
+          errorPattern: 'stepUpLadder.*flowAlias.*(length|long|maxLength|64)'
+
+  - it: "CASE 7 -- a 63-character flowAlias is accepted (the boundary)"
+    set:
+      bootstrap.coreProvider.enabled: true
+      componentValues:
+        krateo-keycloak-realm:
+          stepUpLadder:
+            flowAlias: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    asserts:
+      - notFailedTemplate: {}
