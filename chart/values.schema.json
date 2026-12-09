@@ -18361,6 +18361,34 @@
                 "name": {
                   "description": "Name of the OIDCConfig object. The portal's strategy list keys off it.",
                   "type": "string"
+                },
+                "stepUp": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "description": "authn's OIDCConfig spec.stepUp, rendered by the realm chart's oidcconfig.yaml. New in krateo-keycloak-realm 0.7.6 (needs authn-crds 0.31.0 or later); inert on an older pin, whose chart schema refuses the key outright. Unset, or an empty object, renders no stepUp key at all. Mirrors the chart's own values.schema.json for the node: types, patterns and bounds only. NO DEFAULT HERE on purpose: a `default:` in this schema is written into every Installer CR by the self-bootstrap patch and would invent a value with no source (authn applies its own defaults: maxAge 5m, ttl 15m). NO `required` here either, because the chart's schema has none; the chart enforces acrValues itself at RENDER time. WHERE THE REAL VALIDATION LIVES, and deliberately NOT mirrored because this JSON Schema cannot express it and a copy in a second language would drift: the chart's render refuses (a) stepUp set without a non-empty acrValues, (b) a maxAge that is zero, (c) a ttl under 10m (authn's MinStepUpTTL, the Kubernetes CSR API minimum), and (d) any acrValues entry that is not a key of realm.attributes[\"acr.loa.map\"] when that map is set (the refusal names the map's keys). A refused render surfaces on the composition, not at admission.",
+                  "properties": {
+                    "acrValues": {
+                      "type": "array",
+                      "minItems": 1,
+                      "description": "ID token acr values that prove the higher assurance level; each non-empty, no whitespace. The chart requires this whenever stepUp is set, at render time, and checks each entry against realm.attributes[\"acr.loa.map\"] when that map is set.",
+                      "items": {
+                        "type": "string",
+                        "pattern": "^\\S+$"
+                      }
+                    },
+                    "maxAge": {
+                      "type": "string",
+                      "minLength": 1,
+                      "pattern": "^([0-9]+h)?([0-9]+m)?([0-9]+s)?$",
+                      "description": "How long ago the user may have authenticated; authn defaults to 5m and refuses zero (checked by the chart at render). Only hours, minutes and seconds in that order, e.g. 10m, 1h, 1h30m or 90s; fractions and other units are refused."
+                    },
+                    "ttl": {
+                      "type": "string",
+                      "minLength": 1,
+                      "pattern": "^([0-9]+h)?([0-9]+m)?([0-9]+s)?$",
+                      "description": "Lifetime of the step-up credential; authn defaults to 15m and refuses under 10m (checked by the chart at render). Only hours, minutes and seconds in that order, e.g. 10m, 1h, 1h30m or 90s; fractions and other units are refused."
+                    }
+                  }
                 }
               },
               "title": "authn OIDCConfig emitted by the realm chart",
@@ -28540,6 +28568,77 @@
               }
             }
           }
+        },
+        "otel-collector-gateway": {
+          "type": "object",
+          "additionalProperties": false,
+          "title": "OTel collector gateway",
+          "description": "Overrides for otel-collector-gateway 0.1.2 (default registry): the host-side OTLP gateway that sandbox and tenant child clusters forward metrics to. DELIBERATELY NARROW: only replicaCount, resources and networkPolicy.enabled are declared. opentelemetry-collector.fullnameOverride (Service krateo-otel-gateway), opentelemetry-collector.config, the gateway-writer Secret and the ClickHouse endpoint are contracts the platform builds on and are NOT settable here. Every key is an override of the chart's own values.yaml and carries NO `default:` (crdgen would materialise one into every Installer CR); leave a key UNSET to take the chart's value. The chart's opentelemetry-collector and global nodes are open objects; they are closed here to the declared keys (global: imageRegistry only).",
+          "properties": {
+            "opentelemetry-collector": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "Values forwarded to the upstream opentelemetry-collector subchart. Only replicaCount and resources are settable.",
+              "properties": {
+                "replicaCount": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "description": "Gateway replicas. Mirrors the chart schema (integer, minimum 0)."
+                },
+                "resources": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "limits": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "cpu": {
+                          "type": "string"
+                        },
+                        "memory": {
+                          "type": "string"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "requests": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "cpu": {
+                          "type": "string"
+                        },
+                        "memory": {
+                          "type": "string"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  },
+                  "type": "object"
+                }
+              }
+            },
+            "networkPolicy": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "Ingress to the gateway's OTLP ports. Only `enabled` is settable; peers and extraIngress are not declared.",
+              "properties": {
+                "enabled": {
+                  "type": "boolean",
+                  "description": "Render the NetworkPolicy."
+                }
+              }
+            },
+            "global": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "Only imageRegistry is declared: the helm-standard override, read by the vendored opentelemetry-collector subchart (templates/_pod.tpl lines 54 and 56 prefix the image reference with (.Values.global).imageRegistry). The otel-collector-daemonset and otel-collector-deployment nodes declare the same key and type. Their other ten keys are context keys the composition-dynamic-controller injects, which this chart's own schema does not name and which are not settable here.",
+              "properties": {
+                "imageRegistry": {
+                  "type": "string"
+                }
+              }
+            }
+          }
         }
       },
       "title": "Per-component spec overrides",
@@ -29541,6 +29640,11 @@
           "description": "Opt-in, and the ONLY gate for user-layouts (the chart's own `enabled` is deliberately not declarable: it fails the render when false). Installs user-layouts: a Kyverno GeneratingPolicy that gives each human sign-in its own dashboard-layout ConfigMap, Role and RoleBinding in one namespace, plus the namespace and two Kyverno aggregation ClusterRoles. From chart 0.2.102 the chart renders at its defaults, so turning this feature on installs it immediately and the componentValues.user-layouts.kyvernoRbac switches must be decided BEFORE the first roll. REQUIRES KYVERNO (policies.kyverno.io/v1, 1.19 or later), which this installer pins only under identityLifecycle; the pin is withheld until policies.kyverno.io is served. The chart's kyvernoRbac switches default to a cluster-wide Secret-read grant for Kyverno's controllers.",
           "title": "User layouts",
           "type": "boolean"
+        },
+        "otelGateway": {
+          "type": "boolean",
+          "title": "OTel collector gateway",
+          "description": "Opt-in (no schema default: an unset flag stays off). Installs otel-collector-gateway, the host-side OTLP gateway that sandbox and tenant child clusters forward metrics to: Deployment, Service krateo-otel-gateway (4317/4318), ConfigMap, ServiceAccount, ClusterRole and ClusterRoleBinding (pods, namespaces) and a NetworkPolicy. Independent of the sandbox feature: child-cluster forwarding uses the same gateway. It needs the Secret gateway-writer and the ClickHouse of krateo-observability to be useful, but renders without them."
         }
       },
       "title": "Feature flags",
