@@ -11544,6 +11544,27 @@ components:
   repo: oci://ghcr.io/krateo-blueprints/charts
   tier: platform
   feature: tenantAccess
+- name: tenant-capacity
+  kind: TenantCapacity
+  # NEW COMPONENT, 0.2.102, behind features.tenantCapacity (schema declared first: a CR key absent from the schema is
+  # pruned silently). Chart from oci://ghcr.io/krateo-blueprints/charts (copied shape: user-layouts).
+  # WHAT IT RENDERS (helm template, defaults): 2 policies.kyverno.io/v1 ValidatingPolicy (the capacity cap and
+  # instanceNameUnique) and 1 rbac.authorization.k8s.io/v1 ClusterRole. requiresApiGroups: [policies.kyverno.io],
+  # the only non-core, non-rbac group. The chart declares no krateo.io/requires-* annotations, has no top-level
+  # `enabled`, and its root `required` (platformConfig) is deliberately not mirrored in the installer schema.
+  # THE CAP IS NOT A CHART VALUE: the chart reads data key `max-children` of ConfigMap
+  # krateo-system/selfservice-platform (templates/policy.yaml, resource.Get at the platformConfig defaults); the installer
+  # writes that ConfigMap from selfservicePlatform (chart/templates/selfservice-platform.yaml), so the roll must carry
+  # selfservicePlatform.max-children. With the key absent there is NO cap; present but not a positive integer refuses
+  # every new SelfserviceKrateo.
+  # Registry probes (helm show chart, exit status): 0.2.102 rc 0, 0.2.65 rc 0 (control), 9.9.999 rc 1.
+  chart: tenant-capacity
+  repo: oci://ghcr.io/krateo-blueprints/charts
+  requiresApiGroups:
+  - policies.kyverno.io
+  version: 0.2.102
+  tier: platform
+  feature: tenantCapacity
 - name: blueprint-sandbox
   # NEW COMPONENT, 0.2.102 (0.2.101 was never published). Chart from oci://ghcr.io/krateo-blueprints/charts
   # (copied shape: blueprint-rollout, same base and fields).
@@ -11594,3 +11615,48 @@ components:
   - policies.kyverno.io
   tier: platform
   feature: blueprintSandbox
+# tenant-placement 0.2.102: NEW COMPONENT behind features.tenantPlacement (off unless the CR sets it). Chart from
+# oci://ghcr.io/krateo-blueprints/charts with explicit `chart:` (copied shape: user-layouts, #1519).
+# The schema landed first (#1526: features.tenantPlacement, componentValues.tenant-placement); this change adds neither.
+# tenant-admission 0.2.102: NEW COMPONENT behind features.tenantAdmission (off unless the CR sets it). Chart from
+# oci://ghcr.io/krateo-blueprints/charts with explicit `chart:` (copied shape: user-layouts, #1519).
+# The schema landed first (#1525: features.tenantAdmission, componentValues.tenant-admission); this change adds neither.
+#
+# NO requiresApiGroups, deliberately. helm template of the pulled 0.2.102 archive at its defaults renders only
+# admissionregistration.k8s.io objects. ValidatingAdmissionPolicy/MutatingAdmissionPolicy are built-in
+# (admissionregistration.k8s.io); requiresApiGroups can only express CRD-backed groups (inst.requiresApiGroups
+# passes only when a served CRD of the group exists, and this group has 0 CRDs), so declaring it would withhold
+# the component forever. The dependency on the cluster serving these kinds is a Kubernetes-version requirement
+# that is not gated. Needs MutatingAdmissionPolicy and ValidatingAdmissionPolicy served. The chart renders
+# admissionregistration.k8s.io/v1 for all four objects (templates/policies.yaml:18,51,77,111), which matches
+# what acmp reports demo serves for MAP (v1, Kubernetes v1.36.4); not independently measured by me. A cluster serving MAP
+# only as v1alpha1/v1beta1 would reject this chart.
+# Measured by helm template at 0.2.102 defaults: MutatingAdmissionPolicy, MutatingAdmissionPolicyBinding, ValidatingAdmissionPolicy and
+# ValidatingAdmissionPolicyBinding, ALL admissionregistration.k8s.io/v1; none v1alpha1/v1beta1. Installer measured demo serving all three
+# kinds at v1 (not re-measured here), so the endpoints match; failurePolicy is Fail, so a version mismatch would half-apply the pair.
+# The chart declares no krateo.io/requires-* floor annotations (Chart.yaml carries only the four
+# org.opencontainers.image.* keys) and no top-level `enabled` (its schema refuses one).
+# kind TenantPlacement is core-provider's crdgen derivation from the chart name (Chart.yaml name: tenant-placement;
+# check-pin-kinds.py enforces it). Not measured on a live cluster: the chart is not deployed yet.
+- name: tenant-placement
+  kind: TenantPlacement
+  chart: tenant-placement
+  repo: oci://ghcr.io/krateo-blueprints/charts
+  version: 0.2.102
+  tier: platform
+  feature: tenantPlacement
+# that is not gated. Needs ValidatingAdmissionPolicy (GA in Kubernetes 1.30; acmp measured demo at v1.36.4). The chart renders
+# admissionregistration.k8s.io/v1 for both kinds (templates/hostpath.yaml:20,40).
+# Measured by helm template at 0.2.102 defaults: ValidatingAdmissionPolicy and ValidatingAdmissionPolicyBinding, both admissionregistration.k8s.io/v1.
+# Installer measured demo serving that kind at v1 (not re-measured here). No v1alpha1/v1beta1.
+# The chart declares no krateo.io/requires-* floor annotations (Chart.yaml carries only the four
+# org.opencontainers.image.* keys) and no top-level `enabled` (its schema refuses one).
+# kind TenantAdmission is core-provider's crdgen derivation from the chart name (Chart.yaml name: tenant-admission;
+# check-pin-kinds.py enforces it). Not measured on a live cluster: the chart is not deployed yet.
+- name: tenant-admission
+  kind: TenantAdmission
+  chart: tenant-admission
+  repo: oci://ghcr.io/krateo-blueprints/charts
+  version: 0.2.102
+  tier: platform
+  feature: tenantAdmission
