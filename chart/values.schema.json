@@ -17897,6 +17897,16 @@
               "additionalProperties": false,
               "description": "The tenant's role in their own namespace. Renders three Kyverno policies (policies.kyverno.io/v1). A GeneratingPolicy binds each tenant user, in their own namespace, to <aggregationRoles.namePrefix><defaultRole>, or to the role an admin lists for them in the ConfigMap <rolesConfigMap.namespace>/<rolesConfigMap.name> (data `<user>: <role>`). A ValidatingPolicy keeps that ConfigMap's entries to the catalog's roles, and a MutatingPolicy re-evaluates every tenant namespace when it changes. Kyverno's background controller needs `bind` on each role it may bind (policies/kyverno/kyverno-values.yaml).",
               "properties": {
+                "orphanDownstreamOnPolicyDelete": {
+                  "description": "Keep the generated RoleBindings when the binding policy is deleted or replaced (a helm take-over, an uninstall). Kyverno deletes them otherwise. Set false to remove them with the policy. Chart default true. The 0.7.5 adoption depends on this key: the live 0.6.2 policies lack the flag, so deleting or replacing them without it destroys the 12 generated krateo-tenant-reader RoleBindings on the demo cluster; adopt in place is the only safe path.",
+                  "title": "orphanDownstreamOnPolicyDelete",
+                  "type": "boolean"
+                },
+                "tenantUsernameAnnotation": {
+                  "description": "Namespace annotation that carries the tenant's user name. Preferred over the label when set; onboarding always sets it, but sets the label only for a user name that fits a label value. Chart default krateo.io/tenant-username.",
+                  "title": "tenantUsernameAnnotation",
+                  "type": "string"
+                },
                 "enabled": {
                   "description": "Render the tenant role binding, its ConfigMap guard and its resync policy",
                   "title": "enabled",
@@ -17959,6 +17969,16 @@
               "additionalProperties": false,
               "description": "Tenant read access to the resources a tenant's compositions manage. Renders the aggregating ClusterRole <aggregationRoles.namePrefix><roleName>, a Kyverno GeneratingPolicy that binds it with a namespaced RoleBinding in every tenant namespace, and a Kyverno ValidatingPolicy that keeps it read-only and Secret-free (policies.kyverno.io/v1). Requires Kyverno 3.9.2 (v1.19) installed with policies/kyverno/kyverno-values.yaml (the controller permissions these policies need).",
               "properties": {
+                "orphanDownstreamOnPolicyDelete": {
+                  "description": "Keep the generated RoleBindings when the binding policy is deleted or replaced (a helm take-over, an uninstall). Kyverno deletes them otherwise. Set false to remove them with the policy. Chart default true. The 0.7.5 adoption depends on this key: the live 0.6.2 policies lack the flag, so deleting or replacing them without it destroys the 12 generated krateo-tenant-reader RoleBindings on the demo cluster; adopt in place is the only safe path.",
+                  "title": "orphanDownstreamOnPolicyDelete",
+                  "type": "boolean"
+                },
+                "tenantUsernameAnnotation": {
+                  "description": "Namespace annotation that carries the tenant's user name. Preferred over the label when set; onboarding always sets it, but sets the label only for a user name that fits a label value. Chart default krateo.io/tenant-username.",
+                  "title": "tenantUsernameAnnotation",
+                  "type": "string"
+                },
                 "bindingName": {
                   "description": "Name of the RoleBinding generated in each tenant namespace. Changing it on a live install is not covered by the tests; reinstall the chart instead, which only recreates these RoleBindings.",
                   "title": "bindingName",
@@ -28424,6 +28444,127 @@
           },
           "title": "User layouts",
           "type": "object"
+        },
+        "gatedActions": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Step-up gated actions. NOT a pinned component: this node is read by the installer's own template (templates/gated-actions.yaml), which renders from the ONE `actions` list a ValidatingAdmissionPolicy + Binding per entry (denying the listed write unless the caller's groups carry the required level-of-assurance group), the ConfigMap krateo-system/krateo-gated-actions (actions.json, read by the portal) and a namespaced Role + RoleBinding granting `readerGroup` get on that one ConfigMap. Off by default; an empty list renders nothing. Every settable leaf is declared here and the node is closed, so an undeclared key is pruned by the apiserver.",
+          "properties": {
+            "enabled": {
+              "type": "boolean",
+              "description": "Render the gated-actions objects. Off by default. When true, `readerGroup` is required: the render fails without it."
+            },
+            "readerGroup": {
+              "type": "string",
+              "description": "REQUIRED when enabled; there is deliberately NO default. The group bound to read krateo-system/krateo-gated-actions. Use whichever group authn-issued identities actually carry. Do NOT use system:authenticated: it includes every ServiceAccount in the cluster, not just signed-in people, so it is broader than it looks."
+            },
+            "acrGroups": {
+              "type": "object",
+              "description": "Maps each acr level to the group a caller must carry to pass the policy. Defaults (values.yaml) are silver -> krateo:loa:1 and gold -> krateo:loa:2. A new assurance level is a new key here, not a template change; an entry whose acr is not a key here fails the render.",
+              "additionalProperties": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "actions": {
+              "type": "array",
+              "description": "The single source of truth. Empty or absent renders nothing. Each entry becomes one ValidatingAdmissionPolicy + Binding and one entry of actions.json.",
+              "maxItems": 64,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "capability",
+                  "acr",
+                  "match"
+                ],
+                "properties": {
+                  "capability": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200,
+                    "pattern": "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$",
+                    "description": "Stable identifier of the action, e.g. identity-lifecycle.access-request.decide. Lowercase alphanumerics, '-' and '.'; it names the policy (krateo-gated-<capability>) and appears in the denial message."
+                  },
+                  "acr": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 63,
+                    "description": "Assurance level required; must be a key of acrGroups (silver and gold by default). Not a schema enum, so that adding a level in acrGroups needs no schema change; the render fails on an unknown level."
+                  },
+                  "label": {
+                    "type": "string",
+                    "maxLength": 500,
+                    "description": "Human text appended to the denial message after 'krateo:step-up-required acr=<acr> capability=<capability>; ' and shown by the portal. Optional; a default text is used when absent."
+                  },
+                  "match": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "group",
+                      "resource",
+                      "verbs"
+                    ],
+                    "properties": {
+                      "group": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 253,
+                        "description": "API group of the gated resource."
+                      },
+                      "resource": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 253,
+                        "description": "Plural resource name."
+                      },
+                      "verbs": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 5,
+                        "description": "Verbs to gate. patch maps to the UPDATE admission operation, deletecollection to DELETE.",
+                        "items": {
+                          "type": "string",
+                          "enum": [
+                            "create",
+                            "update",
+                            "patch",
+                            "delete",
+                            "deletecollection"
+                          ]
+                        }
+                      },
+                      "apiVersions": {
+                        "type": "array",
+                        "maxItems": 16,
+                        "description": "API versions to match. Optional; all versions when absent.",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 63
+                        }
+                      },
+                      "namespaces": {
+                        "type": "array",
+                        "maxItems": 64,
+                        "description": "Namespaces to match (by kubernetes.io/metadata.name). Optional; all namespaces when absent.",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 63
+                        }
+                      }
+                    }
+                  },
+                  "condition": {
+                    "type": "string",
+                    "maxLength": 4000,
+                    "description": "Optional CEL rendered into the policy's matchConditions: the policy fires only when it is true. LOAD-BEARING: without it a policy on update/patch also refuses the resource's own controller (identity-lifecycle's reconciler adds a finalizer to accessrequests with a plain UPDATE), stalling every request. Not included in actions.json; the portal ignores it."
+                  }
+                }
+              }
+            }
+          }
         }
       },
       "title": "Per-component spec overrides",
