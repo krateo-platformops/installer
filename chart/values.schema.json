@@ -26974,6 +26974,96 @@
           "title": "Tenant access",
           "type": "object"
         },
+        "tenant-capacity": {
+          "additionalProperties": false,
+          "description": "Per-platform capacity guard: one Kyverno ValidatingPolicy that refuses a new SelfserviceKrateo once the number of live instances reaches the cap read from the platform ConfigMap, and a second ValidatingPolicy (instanceNameUnique) that refuses a duplicate or changed spec.instanceName, plus one ClusterRole for Kyverno's admission controller. Mirrors the chart's own values.schema.json at 0.2.102, with these deliberate differences: (1) the chart declares `global` as an open object (additionalProperties true), which the installer's no-unknowns gate refuses, so `global` is closed with the same typed keys user-layouts uses; (2) the chart's root `required` (platformConfig) and the nested `required` (namespace, name, key) are NOT mirrored: componentValues is a partial override merged over the chart defaults, and a `required` inside this node would wedge the umbrella render when the node is absent; (3) the chart's three `default` values on platformConfig are NOT copied (crdgen would materialise them into every CR). The chart has no top-level `enabled`. THE CAP ITSELF IS NOT A CHART VALUE: the chart reads the data key platformConfig.key (chart default max-children) of the ConfigMap platformConfig.namespace/platformConfig.name (chart defaults krateo-system/selfservice-platform), written by the installer from selfservicePlatform. NO VALUES ARE CHOSEN by the installer for any key here.",
+          "properties": {
+            "global": {
+              "additionalProperties": false,
+              "description": "Context keys the composition-dynamic-controller injects when this chart installs as a component (plumbing InjectGlobalValues), plus the helm-standard imageRegistry override.",
+              "properties": {
+                "compositionApiVersion": {
+                  "type": "string"
+                },
+                "compositionGroup": {
+                  "type": "string"
+                },
+                "compositionId": {
+                  "type": "string"
+                },
+                "compositionInstalledVersion": {
+                  "type": "string"
+                },
+                "compositionKind": {
+                  "type": "string"
+                },
+                "compositionName": {
+                  "type": "string"
+                },
+                "compositionNamespace": {
+                  "type": "string"
+                },
+                "compositionResource": {
+                  "type": "string"
+                },
+                "gracefullyPaused": {
+                  "enum": [
+                    "true",
+                    "false"
+                  ],
+                  "type": "string"
+                },
+                "imageRegistry": {
+                  "type": "string"
+                },
+                "krateoNamespace": {
+                  "type": "string"
+                }
+              },
+              "title": "Global values (injected by the Krateo composition engine)",
+              "type": "object"
+            },
+            "instanceNameUnique": {
+              "additionalProperties": false,
+              "description": "Refuse a SelfserviceKrateo whose spec.instanceName another instance already uses, and any change of spec.instanceName. Switches a sub-feature of the chart (the chart's own default is on); it does not fail the render when false.",
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                }
+              },
+              "title": "Unique instanceName",
+              "type": "object"
+            },
+            "platformConfig": {
+              "additionalProperties": false,
+              "description": "The admin-owned ConfigMap holding the maximum number of child Krateo instances. The chart's defaults for namespace, name and key live in the chart's values.yaml, not here.",
+              "properties": {
+                "key": {
+                  "description": "Data key holding the limit as a positive integer string. Absent means no cap.",
+                  "maxLength": 253,
+                  "pattern": "^[-._a-zA-Z0-9]+$",
+                  "type": "string"
+                },
+                "name": {
+                  "description": "ConfigMap name.",
+                  "maxLength": 253,
+                  "pattern": "^[a-z0-9]([-.a-z0-9]*[a-z0-9])?$",
+                  "type": "string"
+                },
+                "namespace": {
+                  "description": "Namespace of the ConfigMap; must be one tenants cannot write.",
+                  "maxLength": 63,
+                  "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+                  "type": "string"
+                }
+              },
+              "title": "Platform ConfigMap",
+              "type": "object"
+            }
+          },
+          "title": "Tenant capacity",
+          "type": "object"
+        },
         "tenant-onboarding": {
           "additionalProperties": false,
           "description": "v2 tenant namespace provisioning: one Kyverno GeneratingPolicy plus two aggregation ClusterRoles. Copied VERBATIM from the chart's own values.schema.json at tag 0.2.65 -- nothing stripped, which is why 0.2.65 was pinned rather than 0.2.64. 0.2.64 still carried a ROOT-level `required` of seven keys that would have aborted the WHOLE umbrella render, since componentValues is a PARTIAL override merged over the chart defaults and a CR carries only the keys a cluster sets. Its author's walker could not see it: enumerating paths never yields a property of the root. The array-item `required` on role.rules[] is retained and is safe -- array items may require their own keys. Missing top-level keys are caught by the chart's own named `fail`s in validate.yaml, which is a better error than a schema path. 0 `default` at any depth, so nothing is materialised into the Installer CR by crdgen.",
@@ -29131,6 +29221,11 @@
           "title": "Tenant access",
           "type": "boolean"
         },
+        "tenantCapacity": {
+          "description": "Opt-in. Installs tenant-capacity: a Kyverno ValidatingPolicy that caps how many SelfserviceKrateo instances may exist (the cap is the data key max-children of krateo-system/selfservice-platform, i.e. selfservicePlatform.max-children), a second ValidatingPolicy that keeps spec.instanceName unique and immutable, and a ClusterRole for Kyverno's admission controller. REQUIRES KYVERNO (policies.kyverno.io/v1); the pin declares requiresApiGroups for it. With no max-children key the cap is off. A key that is present but not a positive integer refuses EVERY new SelfserviceKrateo. No default here, so an unset flag stays off.",
+          "title": "Tenant capacity",
+          "type": "boolean"
+        },
         "tenantOnboarding": {
           "default": false,
           "description": "Opt-in. Installs tenant-onboarding: the v2 Kyverno GeneratingPolicy that provisions a tenant's namespace contents (Role, LimitRange, ResourceQuota) plus the two Kyverno aggregation ClusterRoles. OFF by default, and the chart's OWN `enabled` also defaults false, so the component renders ZERO objects until both are on -- that double gate is deliberate: a key that defaults ON in a pinned chart is briefly LIVE during the roll that introduces it even when the CR carries the key to disable it (measured on krateo-057, 2026-11-13: agentgateway-policies' mcpEntry rendered an internet-facing /mcp route for ~43s across helm revisions 160-161 before the CR's enabled:false arrived in 162). REQUIRES KYVERNO, which is NOT an installer component; there is deliberately no requiresApiGroups on the pin for the same reason as krateo-capability-roles. HAND-OVER ORDER: the chart REFUSES to render while the legacy ClusterPolicy tenant-namespace-on-login still exists (refuseWhileLegacyPolicyExists, default true) -- orphan its generate rules and delete it first, or enabling this fails the render with a named message. That refusal is a feature: it makes the ordering structural instead of procedural.",
@@ -29430,6 +29525,12 @@
         "parent-sso-realm": {
           "type": "string",
           "title": "parent-sso: realm"
+        },
+        "max-children": {
+          "description": "The cap tenant-capacity enforces: the maximum number of live SelfserviceKrateo instances, a positive integer of at most 9 digits, as a string (the chart's own rule is ^[1-9][0-9]{0,8}$). Absent means no cap. Present but not matching refuses EVERY new instance, so the schema refuses it first. Read by the tenant-capacity chart at platformConfig.namespace/platformConfig.name key platformConfig.key (default max-children).",
+          "pattern": "^[1-9][0-9]{0,8}$",
+          "title": "Maximum number of child instances, a positive integer string",
+          "type": "string"
         },
         "parent-sso-client-configuration": {
           "type": "string",
