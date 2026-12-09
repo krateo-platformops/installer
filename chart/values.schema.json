@@ -29004,12 +29004,86 @@
     },
     "exposure": {
       "additionalProperties": false,
-      "description": "Exposure model for browser-facing components. LoadBalancer/NodePort set spec.service.type and are resolved via Helm lookup at reconcile time; Gateway keeps Services ClusterIP and emits one Gateway API HTTPRoute per exposed component, attached to a BYO Gateway.",
+      "description": "Exposure model for browser-facing components. LoadBalancer/NodePort set spec.service.type and are resolved via Helm lookup at reconcile time; Gateway keeps Services ClusterIP and emits one Gateway API HTTPRoute per exposed component, attached to a BYO Gateway (or, with edge.enabled, one the installer renders).",
       "properties": {
         "baseDomain": {
           "description": "Per-component hostnames are derived as <svcMatch>.<baseDomain> (authn.<baseDomain>, snowplow.<baseDomain>, ...). Override any single host via exposure.hosts.<component-name>. Used only when type=Gateway; the frontend config peer URLs become https://<host>.",
           "title": "Base domain (type=Gateway)",
           "type": "string"
+        },
+        "edge": {
+          "additionalProperties": false,
+          "title": "Installer-owned edge (type=Gateway, gatewayMode=host)",
+          "description": "When enabled the installer renders the Gateway named by gatewayRef (one HTTPS listener per exposed component, hostname <svcMatch>.<baseDomain> or its hosts override, plus a cleartext :80 listener) and the edge cert-manager Certificate (one dnsNames entry per the same set), derived from the same source as the per-component HTTPRoutes so a route cannot exist without a listener and a SAN. Existing hand-made objects are adopted in place. Skipped when features.ingress is on (the agentgateway component renders that Gateway) and when gatewayMode=path. Default off. Listeners on a live Gateway that are not exposed components are DROPPED on adoption unless listed in extraListeners.",
+          "properties": {
+            "enabled": {
+              "type": "boolean",
+              "default": false,
+              "description": "Render and own the Gateway and the edge Certificate. Off (default) keeps the BYO-Gateway behaviour: the installer renders neither."
+            },
+            "gatewayClassName": {
+              "type": "string",
+              "description": "GatewayClass of the rendered Gateway. Inherited from a live Gateway of the same name when unset; with neither, the render fails rather than guessing one."
+            },
+            "certificate": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "The edge Certificate and the Secret every HTTPS listener references.",
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "default": "krateo-edge-tls",
+                  "description": "Certificate name, in the Gateway's namespace."
+                },
+                "secretName": {
+                  "type": "string",
+                  "description": "Secret the Certificate writes and the listeners reference. Inherited from a live Certificate, else the Certificate name."
+                },
+                "issuerRef": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "description": "cert-manager issuer. Inherited from a live Certificate when unset; with neither, the render fails rather than guessing one.",
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    },
+                    "kind": {
+                      "type": "string",
+                      "default": "ClusterIssuer",
+                      "enum": [
+                        "Issuer",
+                        "ClusterIssuer"
+                      ]
+                    },
+                    "group": {
+                      "type": "string",
+                      "default": "cert-manager.io"
+                    }
+                  }
+                }
+              }
+            },
+            "extraListeners": {
+              "type": "array",
+              "description": "Additional HTTPS listeners to keep on the Gateway (e.g. a hand-made host that is not an exposed component). Their hostnames are added to the Certificate.",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "name",
+                  "hostname"
+                ],
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "hostname": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
         },
         "gatewayMode": {
           "default": "host",
@@ -29023,7 +29097,7 @@
         },
         "gatewayRef": {
           "additionalProperties": false,
-          "description": "The Gateway API Gateway the emitted HTTPRoutes attach to (parentRef). BYO / agentgateway \u2014 the installer does NOT create the Gateway or its CRDs. Required when type=Gateway.",
+          "description": "The Gateway API Gateway the emitted HTTPRoutes attach to (parentRef). BYO / agentgateway, or rendered by the installer when exposure.edge.enabled; the installer never creates the Gateway API CRDs. Required when type=Gateway.",
           "properties": {
             "name": {
               "type": "string"

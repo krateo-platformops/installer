@@ -996,6 +996,33 @@ covers the two auto-exposed modes. */}}
 {{- end -}}
 {{- end -}}
 
+{{/* inst.isExposed — THE single definition of "this component is browser-exposed through the
+     Gateway". args: (list $top $c). "true" or "". Both httproutes.yaml (one HTTPRoute per exposed
+     component) and edge.yaml (one listener + one certificate SAN per exposed component) call it, so
+     the route set and the listener/SAN set cannot drift apart -- a route with no listener is
+     installer#1542. Do NOT restate this predicate anywhere; call it. */}}
+{{- define "inst.isExposed" -}}
+{{- $top := index . 0 -}}{{- $c := index . 1 -}}
+{{- if and $c.expose (not $c.registerOnly) (eq (include "inst.compEnabled" (list $top $c)) "true") -}}true{{- end -}}
+{{- end -}}
+
+{{/* inst.edgeHosts — YAML `hosts:` list of {name, host} for every exposed component that has a
+     hostname (exposure.hosts[name] or <svcMatch>.<baseDomain>). args: $top. Same set and same
+     inst.hostname derivation httproutes.yaml uses. Deliberately does NOT depend on the backend
+     Service existing yet (httproutes skips a route until its Service appears; a listener/SAN that
+     flapped with Service readiness would re-issue the certificate). */}}
+{{- define "inst.edgeHosts" -}}
+{{- $top := . -}}
+{{- $out := list -}}
+{{- range $c := (include "inst.componentsYaml" $top | fromYaml).components -}}
+{{- if eq (include "inst.isExposed" (list $top $c)) "true" -}}
+{{- $host := include "inst.hostname" (list $top $c) -}}
+{{- if $host -}}{{- $out = append $out (dict "name" $c.name "host" $host) -}}{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- dict "hosts" $out | toYaml -}}
+{{- end -}}
+
 {{/* inst.svcname — the EXACT name of the live Service backing a peer, for an HTTPRoute backendRef.
      args: (list $top $svcMatch). Prefers an exact name match, else the first contains-match
      (mirrors inst.peerurl). "" until the Service exists (route emitted next reconcile). Needs the

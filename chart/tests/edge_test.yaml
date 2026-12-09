@@ -1,0 +1,325 @@
+# WHAT THIS SUITE DOES AND DOES NOT COVER.
+#
+# edge.yaml renders the Gateway + edge Certificate from the SAME exposed-component set the
+# HTTPRoutes use (inst.isExposed / inst.edgeHosts). Covered: opt-in gating, the listener/SAN set
+# under a realistic exposure config, parity of that set with the HTTPRoute set, and the two refusals.
+#
+# NOT covered, and for the reason httproutes_test.yaml documents: helm-unittest 1.2.1 cannot serve a
+# by-name lookup of the KIND `Gateway`, so the live-Gateway paths (reusing a live listener name by
+# hostname, inheriting gatewayClassName, skipping a Gateway owned by another release) are never
+# exercised here. A test asserting them would pass vacuously. They are verified on a live cluster.
+suite: installer-owned edge - Gateway listeners and Certificate SANs
+templates:
+  - templates/edge.yaml
+tests:
+  - it: emits nothing by default (edge is opt-in)
+    set:
+      exposure.type: Gateway
+      exposure.baseDomain: cmp.krateo.dev
+      exposure.gatewayRef.name: krateo-gateway
+      bootstrap.coreProvider.enabled: false
+    template: templates/edge.yaml
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr:
+            version: v1
+            group: apiextensions.k8s.io
+            resource: customresourcedefinitions
+        "v1/Service":
+          gvr:
+            version: v1
+            resource: services
+          namespaced: true
+      objects:
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: gateways.gateway.networking.k8s.io
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: httproutes.gateway.networking.k8s.io
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: certificates.cert-manager.io
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: emits nothing when exposure.type is not Gateway, even with edge.enabled
+    set:
+      exposure.type: LoadBalancer
+      exposure.baseDomain: cmp.krateo.dev
+      exposure.gatewayRef.name: krateo-gateway
+      exposure.edge.enabled: true
+      exposure.edge.gatewayClassName: agentgateway
+      exposure.edge.certificate.issuerRef.name: letsencrypt
+      bootstrap.coreProvider.enabled: false
+    template: templates/edge.yaml
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr:
+            version: v1
+            group: apiextensions.k8s.io
+            resource: customresourcedefinitions
+        "v1/Service":
+          gvr:
+            version: v1
+            resource: services
+          namespaced: true
+      objects:
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: gateways.gateway.networking.k8s.io
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: httproutes.gateway.networking.k8s.io
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: certificates.cert-manager.io
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: emits nothing when features.ingress is on (agentgateway renders that Gateway)
+    set:
+      exposure.type: Gateway
+      exposure.baseDomain: cmp.krateo.dev
+      exposure.gatewayRef.name: krateo-gateway
+      exposure.edge.enabled: true
+      exposure.edge.gatewayClassName: agentgateway
+      exposure.edge.certificate.issuerRef.name: letsencrypt
+      features.ingress: true
+      bootstrap.coreProvider.enabled: false
+    template: templates/edge.yaml
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr:
+            version: v1
+            group: apiextensions.k8s.io
+            resource: customresourcedefinitions
+        "v1/Service":
+          gvr:
+            version: v1
+            resource: services
+          namespaced: true
+      objects:
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: gateways.gateway.networking.k8s.io
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: httproutes.gateway.networking.k8s.io
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: certificates.cert-manager.io
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: with edge.enabled renders the Gateway and the Certificate
+    set:
+      exposure.type: Gateway
+      exposure.baseDomain: cmp.krateo.dev
+      exposure.hosts.frontend: cmp.krateo.dev
+      exposure.gatewayRef.name: krateo-gateway
+      exposure.gatewayRef.namespace: krateo-system
+      exposure.edge.enabled: true
+      exposure.edge.gatewayClassName: agentgateway
+      exposure.edge.certificate.issuerRef.name: letsencrypt
+      exposure.edge.extraListeners:
+        - name: https-llm
+          hostname: llm.cmp.krateo.dev
+      bootstrap.coreProvider.enabled: false
+    template: templates/edge.yaml
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr:
+            version: v1
+            group: apiextensions.k8s.io
+            resource: customresourcedefinitions
+        "v1/Service":
+          gvr:
+            version: v1
+            resource: services
+          namespaced: true
+      objects:
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: gateways.gateway.networking.k8s.io
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: httproutes.gateway.networking.k8s.io
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: certificates.cert-manager.io
+    asserts:
+      - hasDocuments:
+          count: 2
+      - documentIndex: 0
+        isKind:
+          of: Gateway
+      - documentIndex: 0
+        equal:
+          path: metadata.name
+          value: krateo-gateway
+      - documentIndex: 0
+        equal:
+          path: spec.gatewayClassName
+          value: agentgateway
+      - documentIndex: 0
+        equal:
+          path: spec.listeners[0].name
+          value: http
+      - documentIndex: 0
+        contains:
+          path: spec.listeners
+          any: true
+          content:
+            name: https-krateo-sse-proxy
+            hostname: krateo-sse-proxy.cmp.krateo.dev
+            port: 443
+            protocol: HTTPS
+            tls:
+              mode: Terminate
+              certificateRefs:
+                - kind: Secret
+                  name: krateo-edge-tls
+            allowedRoutes:
+              namespaces:
+                from: Same
+      - documentIndex: 0
+        contains:
+          path: spec.listeners
+          any: true
+          content:
+            name: https-llm
+            hostname: llm.cmp.krateo.dev
+            port: 443
+            protocol: HTTPS
+            tls:
+              mode: Terminate
+              certificateRefs:
+                - kind: Secret
+                  name: krateo-edge-tls
+            allowedRoutes:
+              namespaces:
+                from: Same
+      - documentIndex: 1
+        isKind:
+          of: Certificate
+      - documentIndex: 1
+        equal:
+          path: metadata.name
+          value: krateo-edge-tls
+      - documentIndex: 1
+        contains:
+          path: spec.dnsNames
+          content: krateo-sse-proxy.cmp.krateo.dev
+      - documentIndex: 1
+        equal:
+          path: spec.dnsNames
+          value:
+            - authn.cmp.krateo.dev
+            - snowplow.cmp.krateo.dev
+            - cmp.krateo.dev
+            - krateo-sse-proxy.cmp.krateo.dev
+            - llm.cmp.krateo.dev
+      - documentIndex: 1
+        contains:
+          path: spec.dnsNames
+          content: llm.cmp.krateo.dev
+      - documentIndex: 1
+        equal:
+          path: spec.issuerRef.name
+          value: letsencrypt
+
+  - it: refuses to guess an issuer when none is set and no live Certificate exists
+    set:
+      exposure.type: Gateway
+      exposure.baseDomain: cmp.krateo.dev
+      exposure.gatewayRef.name: krateo-gateway
+      exposure.edge.enabled: true
+      exposure.edge.gatewayClassName: agentgateway
+      bootstrap.coreProvider.enabled: false
+    template: templates/edge.yaml
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr:
+            version: v1
+            group: apiextensions.k8s.io
+            resource: customresourcedefinitions
+        "v1/Service":
+          gvr:
+            version: v1
+            resource: services
+          namespaced: true
+      objects:
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: gateways.gateway.networking.k8s.io
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: httproutes.gateway.networking.k8s.io
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: certificates.cert-manager.io
+    asserts:
+      - failedTemplate:
+          errorPattern: "will not guess one"
+
+  - it: refuses to guess a GatewayClass when none is set and no live Gateway exists
+    set:
+      exposure.type: Gateway
+      exposure.baseDomain: cmp.krateo.dev
+      exposure.gatewayRef.name: krateo-gateway
+      exposure.edge.enabled: true
+      exposure.edge.certificate.issuerRef.name: letsencrypt
+      bootstrap.coreProvider.enabled: false
+    template: templates/edge.yaml
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr:
+            version: v1
+            group: apiextensions.k8s.io
+            resource: customresourcedefinitions
+        "v1/Service":
+          gvr:
+            version: v1
+            resource: services
+          namespaced: true
+      objects:
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: gateways.gateway.networking.k8s.io
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: httproutes.gateway.networking.k8s.io
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: certificates.cert-manager.io
+    asserts:
+      - failedTemplate:
+          errorPattern: "will not guess one"

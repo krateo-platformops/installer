@@ -146,18 +146,41 @@ exposure:
   # Ignored when type=Gateway (routing is by hostname).
   #
   # --- type: Gateway only (Gateway API HTTPRoute per exposed component) ---
-  # PRECONDITION: the Gateway API CRDs + a Gateway (agentgateway / BYO) must already exist;
-  # the installer creates neither. Emitted HTTPRoutes are gated on the HTTPRoute CRD being
-  # served, so setting Gateway without the CRDs is inert (no wedge), not a hard failure.
+  # PRECONDITION: the Gateway API CRDs must already exist; the installer never creates them.
+  # The Gateway itself is BYO / agentgateway (features.ingress) UNLESS exposure.edge.enabled, in
+  # which case the installer renders the Gateway and the edge Certificate too (see `edge` below).
+  # Emitted HTTPRoutes are gated on the HTTPRoute CRD being served, so setting Gateway without
+  # the CRDs is inert (no wedge), not a hard failure.
   # REQUIRED when type=Gateway: gatewayRef.name AND a host source (baseDomain or a per-component
   # hosts override). With neither, no routes are emitted and the frontend keeps its localhost
   # dev-defaults — a silent misconfiguration, so set both.
   # gatewayRef:
   #   name: krateo-gateway
   #   namespace: krateo-system    # empty defaults to namespaces.krateo
-  # baseDomain: example.com       # -> authn.example.com, snowplow.example.com, sse-proxy.example.com
+  # baseDomain: example.com       # -> authn.example.com, snowplow.example.com, krateo-sse-proxy.example.com
+  #                               #    (<svcMatch>.<baseDomain>; the sse-proxy component is named krateo-sse-proxy)
   # hosts:                        # per-component hostname overrides (keys are component names)
   #   frontend: portal.example.com
+  #
+  # edge:                         # INSTALLER-OWNED EDGE (installer#1542). Default off (BYO Gateway).
+  #   enabled: true               #   Render the Gateway named by gatewayRef: one HTTPS listener per exposed
+  #                               #   component (the same set and hostnames as the HTTPRoutes) plus a :80
+  #                               #   listener, and the cert-manager Certificate `certificate.name` with one
+  #                               #   dnsNames entry per listener. A newly exposed component can no longer
+  #                               #   have a route without a listener and a SAN. Existing hand-made objects
+  #                               #   are ADOPTED in place (helm.sh/resource-policy: keep). Skipped when
+  #                               #   features.ingress is on (agentgateway renders that Gateway) and in
+  #                               #   gatewayMode=path. Listeners on a live Gateway that are not exposed
+  #                               #   components are DROPPED on adoption: list them in extraListeners.
+  #   gatewayClassName: agentgateway   # inherited from a live Gateway when unset; else REQUIRED (no guess)
+  #   certificate:
+  #     name: krateo-edge-tls     #   default; secretName inherited from a live Certificate, else the name
+  #     issuerRef:                #   inherited from a live Certificate when unset
+  #       name: letsencrypt
+  #       kind: ClusterIssuer
+  #   extraListeners:             #   hand-made HTTPS listeners to keep (hostname also added to the cert)
+  #     - name: https-llm
+  #       hostname: llm.example.com
   #
   # gatewayMode: host             # host (default) | path
   # HOST (default): each exposed component gets its OWN hostname (above) and its own HTTPRoute,
