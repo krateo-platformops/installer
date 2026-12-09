@@ -222,6 +222,7 @@ exposure:
 #     --type merge -p '{"spec":{"features":{"<key>":true}}}'
 features:
   coreProvider: true              # engine-present MARKER: core-provider is always-on via bootstrap (gates no component here)
+  adminAuditRead: false            # OPT-IN read-only cluster-wide grant: Group `admins` may `list` audit.krateo.io auditrecords (admins-read-auditrecords ClusterRole/Binding); platform release only
   coreAgents: false                # base agent layer: kagent + model-configs (the fleet's ModelConfigs) + repo-mcp-server (the fleet's grounding server) + installer-agent + krateo-autopilot + incident-agent (alert root-cause analysis) + core-provider-agent (the sole blueprint author)
   specialistAgents: false          # the 4 component specialist agents + clickhouse-mcp + the alert/incident pipeline (alert-provider, incident-controller) + nightly-review (needs coreAgents)
   codegenAgents: false             # LEGACY, KEEP FALSE: the codegen specialists were retired in #144 and krateo-blueprint-agent is DRAINING behind this flag; enabling it redeploys a retired agent nothing routes to
@@ -456,6 +457,37 @@ localModel:
 #     snowplow:
 #       replicaCount: 2
 componentValues:
+  # gatedActions: STEP-UP GATED ACTIONS (templates/gated-actions.yaml). NOT a component: there is no
+  #   pin behind this node, so nothing is deep-merged into a Composition. It is read by the
+  #   installer's own template, which renders from the ONE `actions` list
+  #     - a ValidatingAdmissionPolicy + Binding per entry (denies the write unless the caller's groups
+  #       carry the entry's level-of-assurance group),
+  #     - ConfigMap krateo-system/krateo-gated-actions (actions.json, which the portal reads),
+  #     - a namespaced Role + RoleBinding letting `readerGroup` read that one ConfigMap.
+  #   OFF by default. `actions` ships ABSENT (= empty), which renders nothing; an entry looks like:
+  #     actions:
+  #       - capability: identity-lifecycle.access-request.decide
+  #         acr: gold
+  #         label: Approve or reject an access request
+  #         match:
+  #           group: identity.krateo.io
+  #           resource: accessrequests
+  #           verbs:
+  #             - update
+  #             - patch
+  #           apiVersions:
+  #             - v1alpha1
+  #           namespaces:
+  #             - krateo-access-requests
+  #         condition: "<CEL; the policy fires only when it is true>"
+  #   `condition` matters: without it the policy also refuses the resource's own controller.
+  #   `readerGroup` has NO default (system:authenticated includes every ServiceAccount); enabling
+  #   the feature without setting it fails the render.
+  gatedActions:
+    enabled: false
+    acrGroups:
+      silver: krateo:loa:1
+      gold: krateo:loa:2
   # incident-provider: NO retention override. Diego decided 2026-11-16 (installer#1006) to use the
   #   chart's own default of 720h (30 days), so the key is absent here DELIBERATELY rather than set
   #   to 720h -- setting a value equal to the default adds a second place to maintain it.

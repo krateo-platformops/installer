@@ -1,0 +1,54 @@
+{{/* ---------------------------------------------------------------------------------------------
+     ClusterRole + ClusterRoleBinding admins-read-auditrecords -- a read-only, cluster-wide grant
+     so that members of the Group `admins` can `list` audit records platform-wide.
+
+     WHY CLUSTER-WIDE, WHEN THE admins-read-*-pages BINDINGS ARE NAMESPACED. Those RoleBindings
+     are rendered by the page component charts, each inside its own namespace (#261). This one
+     cannot be namespaced: krateo-sse-proxy's /audit resolves its scope with a SubjectAccessReview
+     for verb `list`, resource `auditrecords`, apiGroup `audit.krateo.io` at namespace "" (cluster
+     scope), answers `*` only if that is allowed, and otherwise falls back to per-namespace
+     checks, which leaves an admin at scope `none`. Only a ClusterRoleBinding satisfies a
+     cluster-scope check. This is the installer's first user-facing cluster-wide grant, a
+     departure from #261 that the owner approved explicitly.
+
+     WHAT IS DELIBERATELY ABSENT. Each of these is a decision, not an oversight:
+       - core `events`: the portal chart already supplies it. Portal >= 1.8.288 renders its own
+         `<release>-admins-read` ClusterRole + ClusterRoleBinding to the Group `admins` when
+         componentValues.portal.adminGroupReadAccess is true, including the cluster-scope
+         `list events` that gates sse-proxy's `*` short-circuit. Do NOT add it back here; it would
+         duplicate that grant.
+       - the events.k8s.io API group, and `get` / `watch`: nothing uses them. sse-proxy gates on
+         `list` and streams from ClickHouse under its own identity.
+       - any write verb, and any tenant-scoped resource.
+
+     OFF BY DEFAULT (features.adminAuditRead) so no existing cluster gains a permission by
+     upgrading. PLATFORM-RELEASE ONLY, via `not .Values.bootstrap.coreProvider.enabled`, the same
+     gate selfservice-platform.yaml uses: 057 runs two releases of this chart and both would
+     otherwise render the same cluster-scoped names.
+*/}}
+{{- if and .Values.features.adminAuditRead (not .Values.bootstrap.coreProvider.enabled) }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: admins-read-auditrecords
+rules:
+  - apiGroups:
+      - audit.krateo.io
+    resources:
+      - auditrecords
+    verbs:
+      - list
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: admins-read-auditrecords
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: admins-read-auditrecords
+subjects:
+  - apiGroup: rbac.authorization.k8s.io
+    kind: Group
+    name: admins
+{{- end }}

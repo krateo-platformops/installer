@@ -47,6 +47,8 @@ COMPANIONS = {
 
 # Objects that belong to the umbrella itself rather than to any component, so no feature gates them.
 UMBRELLA = {("Job", "installer-ordered-teardown")}
+# Flags the chart refuses to render together (templates/feature-exclusions.yaml, #557).
+EXCLUSIVE = ("ingress", "agentGateway")
 KUBE_VERSION = "1.36.0"  # the chart declares kubeVersion >= 1.36.0-0; helm's default 1.34 fails
 
 def render(chart_dir, features):
@@ -189,24 +191,47 @@ def main():
             print(dep.stderr.strip()[:2000])
             sys.exit(1)
 
+        # features.ingress and features.agentGateway are MUTUALLY EXCLUSIVE (#557): the chart refuses
+        # to render with both on (templates/feature-exclusions.yaml), so "every feature on" is not a
+        # renderable baseline. There are two, one per side of the exclusion (ingress side first). Each
+        # feature is judged in the FIRST baseline where it is on and its components render; a
+        # feature whose components appear in neither is still the vacuity failure. Not judged in
+        # both: with ingress off, a feature such as internalTls legitimately cascades into
+        # ingress-gated components, which reads as undeclared removals.
         all_on = {f: True for f in declared}
-        base = render(staged, all_on)
-        print(f"baseline: {len(base)} objects with all {len(declared)} features on")
-        if len(base) < 10:
-            print("::error::baseline render produced too few objects — this comparison means nothing")
-            sys.exit(1)
+        baselines = []
+        for dropped in reversed(EXCLUSIVE):
+            if dropped in declared:
+                flags = {**all_on, dropped: False}
+                base = render(staged, flags)
+                print(f"baseline (without {dropped}): {len(base)} objects with {len(flags) - 1} of {len(declared)} features on")
+                if len(base) < 10:
+                    print("::error::baseline render produced too few objects \u2014 this comparison means nothing")
+                    sys.exit(1)
+                baselines.append((flags, base))
 
         failures = []
         for feat in gating:
             comps = by_feature[feat]
-            present = {n for (_k, _ns, n) in base if n in comps}
-            off = render(staged, {**all_on, feat: False}) if present else None
-            fs = verdict(feat, comps, base, off)
-            failures.extend(fs)
-            if fs:
-                continue
-            removed = base - off
-            print(f"  {feat:18s} off -> -{len(removed):2d} objects, all attributable")
+            judged = False
+            vacuous = []
+            for flags, base in baselines:
+                if not flags.get(feat):
+                    continue
+                present = {n for (_k, _ns, n) in base if n in comps}
+                if not present:
+                    vacuous.append(verdict(feat, comps, base, None))
+                    continue
+                off = render(staged, {**flags, feat: False})
+                judged = True
+                fs = verdict(feat, comps, base, off)
+                failures.extend(fs)
+                if not fs:
+                    removed = base - off
+                    print(f"  {feat:18s} off -> -{len(removed):2d} objects, all attributable")
+                break
+            if not judged:
+                failures.extend(vacuous[0] if vacuous else [f"{feat}: no baseline has it on"])
 
         if failures:
             print("::error::feature-render: turning a feature off does not cleanly remove its "
