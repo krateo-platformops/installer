@@ -29350,6 +29350,174 @@
           "title": "Base domain (type=Gateway)",
           "type": "string"
         },
+        "edge": {
+          "additionalProperties": false,
+          "type": "object",
+          "title": "Edge Gateway (type=Gateway)",
+          "description": "Settings for the edge Gateway's listeners and address. Every key is optional and NONE has a default: absence means the chart renders nothing for it. Closed on purpose so a misspelt key is refused at render time instead of silently ignored.",
+          "properties": {
+            "addresses": {
+              "type": "array",
+              "maxItems": 16,
+              "description": "The edge Gateway's spec.addresses. Deliberately has NO default and the chart must never carry a literal here: this repo never depends on a static IP, so any address is operator-supplied per cluster. Absent or empty renders no spec.addresses.",
+              "items": {
+                "additionalProperties": false,
+                "type": "object",
+                "required": [
+                  "type",
+                  "value"
+                ],
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "IPAddress",
+                      "Hostname"
+                    ],
+                    "description": "Gateway API's two standard address types. Implementation-specific (domain-prefixed) types are not expressible; widen the enum if one is ever needed."
+                  },
+                  "value": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 253
+                  }
+                }
+              }
+            },
+            "extraListeners": {
+              "type": "array",
+              "maxItems": 64,
+              "items": {
+                "additionalProperties": false,
+                "type": "object",
+                "required": [
+                  "name",
+                  "port",
+                  "protocol"
+                ],
+                "description": "One Gateway API v1 Listener, typed to the fields an edge listener needs.",
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 253,
+                    "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$",
+                    "description": "Listener name (Gateway API SectionName), unique on the Gateway, e.g. https-llm."
+                  },
+                  "hostname": {
+                    "type": "string",
+                    "maxLength": 253,
+                    "pattern": "^(\\*\\.)?[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$",
+                    "description": "Hostname the listener matches (Gateway API Hostname). Unset matches any."
+                  },
+                  "port": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 65535
+                  },
+                  "protocol": {
+                    "type": "string",
+                    "enum": [
+                      "HTTP",
+                      "HTTPS",
+                      "TLS",
+                      "TCP",
+                      "UDP"
+                    ],
+                    "description": "Gateway API standard protocols; implementation-specific protocols are not expressible here."
+                  },
+                  "tls": {
+                    "additionalProperties": false,
+                    "type": "object",
+                    "description": "TLS config for HTTPS/TLS listeners.",
+                    "properties": {
+                      "mode": {
+                        "type": "string",
+                        "enum": [
+                          "Terminate",
+                          "Passthrough"
+                        ]
+                      },
+                      "certificateRefs": {
+                        "type": "array",
+                        "maxItems": 64,
+                        "items": {
+                          "additionalProperties": false,
+                          "type": "object",
+                          "required": [
+                            "name"
+                          ],
+                          "properties": {
+                            "group": {
+                              "type": "string",
+                              "description": "API group of the referent. Gateway API's own default (core, i.e. empty) applies when unset; this schema sets none."
+                            },
+                            "kind": {
+                              "type": "string",
+                              "description": "Kind of the referent. Gateway API's own default (Secret) applies when unset."
+                            },
+                            "name": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 253,
+                              "description": "Name of the kubernetes.io/tls Secret."
+                            },
+                            "namespace": {
+                              "type": "string",
+                              "description": "Namespace of the Secret. Same namespace as the Gateway when unset (a cross-namespace ref needs a ReferenceGrant)."
+                            }
+                          }
+                        },
+                        "description": "Secrets holding the serving certificate."
+                      }
+                    }
+                  },
+                  "allowedRoutes": {
+                    "additionalProperties": false,
+                    "type": "object",
+                    "description": "Which routes may attach.",
+                    "properties": {
+                      "namespaces": {
+                        "additionalProperties": false,
+                        "type": "object",
+                        "properties": {
+                          "from": {
+                            "type": "string",
+                            "enum": [
+                              "All",
+                              "Same",
+                              "Selector"
+                            ]
+                          }
+                        }
+                      },
+                      "kinds": {
+                        "type": "array",
+                        "maxItems": 8,
+                        "items": {
+                          "additionalProperties": false,
+                          "type": "object",
+                          "required": [
+                            "kind"
+                          ],
+                          "properties": {
+                            "group": {
+                              "type": "string"
+                            },
+                            "kind": {
+                              "type": "string"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "description": "Additional named listeners appended to the edge Gateway, e.g. the interim https-llm listener that must survive until the LLM route moves to agentgateway-policies' own Gateway. Typed rather than a bare object list: crdgen turns an untyped object into x-kubernetes-preserve-unknown-fields, as unbounded on the live Installer CRD as additionalProperties: true."
+            }
+          }
+        },
         "gatewayMode": {
           "default": "host",
           "description": "host (default): each exposed component gets its own hostname + HTTPRoute on the BYO gatewayRef; frontend peer URLs become https://<host>. path: route the whole portal stack (frontend/authn/snowplow/sse-proxy) through the agentgateway on ONE listener at per-component paths (portal at the origin /, /auth -> authn, /content -> snowplow, /events -> sse-proxy; paths/rewrite/auth are component-pins content), flip those Services to ClusterIP, emit the route table as agentgateway-policies spec.platformRoutes, and compute the frontend peer URLs as http://<gateway-ip>:<platformPort><path>. Only used when type=Gateway; INERT unless set to path.",
