@@ -1821,6 +1821,27 @@ the surgical upgrade patch — so the two paths cannot drift.
 {{- end -}}
 
 
+{{/* inst.reservedNames -- the platform's own component names, for blueprint-rollout's `reservedNames`.
+     args: (list $top)  ->  JSON list of names, sorted.
+
+     WHY DERIVED. blueprint-rollout refuses a blueprint record whose name equals a platform component.
+     The list used to be a literal an operator pasted into their values file; it went stale on every
+     release that added, removed or retired a component, and nothing detected it -- a new component
+     was simply not reserved.
+
+     SOURCE: inst.componentsYaml, the EFFECTIVE component list, which reads files/component-pins.min.yaml
+     (the only pins file in the packaged chart; the annotated one is .helmignore'd) and adds appended
+     entries. EXCLUDED: tier "catalog" (registerOnly blueprints a tenant may legitimately re-name).
+     Tiers present in the pins today: platform, observability. */}}
+{{- define "inst.reservedNames" -}}
+{{- $top := index . 0 -}}
+{{- $names := list -}}
+{{- range $c := (include "inst.componentsYaml" $top | fromYaml).components -}}
+{{- if ne (toString $c.tier) "catalog" -}}{{- $names = append $names (toString $c.name) -}}{{- end -}}
+{{- end -}}
+{{- $names | uniq | sortAlpha | toJson -}}
+{{- end -}}
+
 {{- define "inst.componentValuesResolved" -}}
 {{- $top := . -}}
 {{- $cv := deepCopy (default dict $top.Values.componentValues) -}}
