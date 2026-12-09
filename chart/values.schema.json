@@ -17929,6 +17929,27 @@
                       "type": "string"
                     }
                   }
+                },
+                "machineIdentities": {
+                  "additionalProperties": false,
+                  "description": "Which tenant identities are machines. They get no tenant role binding.",
+                  "title": "machineIdentities",
+                  "type": "object",
+                  "properties": {
+                    "strategies": {
+                      "description": "Values of authn's annotation authn.krateo.io/strategy on <user>-clientconfig that mean a machine. Empty turns the check off, and every tenant user is bound.",
+                      "items": {
+                        "type": "string"
+                      },
+                      "title": "strategies",
+                      "type": "array"
+                    },
+                    "clientConfigNamespace": {
+                      "description": "Namespace of the <user>-clientconfig Secrets",
+                      "title": "clientConfigNamespace",
+                      "type": "string"
+                    }
+                  }
                 }
               },
               "title": "tenantAdmin",
@@ -26834,6 +26855,125 @@
           },
           "type": "object"
         },
+        "tenant-access": {
+          "additionalProperties": false,
+          "description": "Tenant read access: ONE unbound krateo-capability-roles ClusterRole (krateo-capability-<capability.id>) that joins the listed aggregating roles, so a tenant can read the kinds named in capability.rules. Mirrors the chart's own values.schema.json at 0.2.102, with one deliberate difference: the chart declares `global` as an open object (additionalProperties true), which the installer's no-unknowns gate refuses, so `global` is closed with the same typed keys user-layouts uses. The chart has no top-level `enabled`, no root `required` and 0 `default` at any depth, so nothing is materialised into the Installer CR by crdgen. The chart's own `required` on capability (id, aggregateTo, rules) and on each rule (apiGroups, resources) is deliberately NOT mirrored: componentValues is a partial override merged over the chart defaults, and a nested `required` would reject a CR that sets only one of them; the chart's schema catches a missing value at render. The verbs are fixed by the chart (get, list, watch) and are not expressible here. NO VALUES ARE CHOSEN by the installer for any key here.",
+          "properties": {
+            "capability": {
+              "additionalProperties": false,
+              "description": "A krateo-capability-roles capability: one unbound ClusterRole that joins the listed aggregating roles. The chart's own defaults (id selfservice-resources-read, aggregateTo tenant-reader, and its rules) live in the chart's values.yaml, not here.",
+              "properties": {
+                "aggregateTo": {
+                  "description": "Aggregating roles this capability joins (rbac.krateo.io/aggregate-to-<role>).",
+                  "items": {
+                    "type": "string"
+                  },
+                  "minItems": 1,
+                  "type": "array"
+                },
+                "id": {
+                  "description": "RFC-1123 id; the ClusterRole is krateo-capability-<id>.",
+                  "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+                  "type": "string"
+                },
+                "rules": {
+                  "description": "API groups and plural resources made readable (get, list, watch only; the verbs are fixed by the chart). Neither a wildcard nor secrets (or secrets/*) is accepted.",
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "apiGroups": {
+                        "items": {
+                          "not": {
+                            "const": "*"
+                          },
+                          "type": "string"
+                        },
+                        "minItems": 1,
+                        "type": "array"
+                      },
+                      "resources": {
+                        "items": {
+                          "not": {
+                            "anyOf": [
+                              {
+                                "const": "*"
+                              },
+                              {
+                                "const": "secrets"
+                              },
+                              {
+                                "pattern": "^secrets/"
+                              }
+                            ]
+                          },
+                          "type": "string"
+                        },
+                        "minItems": 1,
+                        "type": "array"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "minItems": 1,
+                  "type": "array"
+                },
+                "title": {
+                  "description": "Human-readable label shown in the capability catalog.",
+                  "type": "string"
+                }
+              },
+              "title": "Tenant read capability",
+              "type": "object"
+            },
+            "global": {
+              "additionalProperties": false,
+              "description": "Context keys the composition-dynamic-controller injects when this chart installs as a component (plumbing InjectGlobalValues), plus the helm-standard imageRegistry override.",
+              "properties": {
+                "compositionApiVersion": {
+                  "type": "string"
+                },
+                "compositionGroup": {
+                  "type": "string"
+                },
+                "compositionId": {
+                  "type": "string"
+                },
+                "compositionInstalledVersion": {
+                  "type": "string"
+                },
+                "compositionKind": {
+                  "type": "string"
+                },
+                "compositionName": {
+                  "type": "string"
+                },
+                "compositionNamespace": {
+                  "type": "string"
+                },
+                "compositionResource": {
+                  "type": "string"
+                },
+                "gracefullyPaused": {
+                  "enum": [
+                    "true",
+                    "false"
+                  ],
+                  "type": "string"
+                },
+                "imageRegistry": {
+                  "type": "string"
+                },
+                "krateoNamespace": {
+                  "type": "string"
+                }
+              },
+              "title": "Global values (injected by the Krateo composition engine)",
+              "type": "object"
+            }
+          },
+          "title": "Tenant access",
+          "type": "object"
+        },
         "tenant-onboarding": {
           "additionalProperties": false,
           "description": "v2 tenant namespace provisioning: one Kyverno GeneratingPolicy plus two aggregation ClusterRoles. Copied VERBATIM from the chart's own values.schema.json at tag 0.2.65 -- nothing stripped, which is why 0.2.65 was pinned rather than 0.2.64. 0.2.64 still carried a ROOT-level `required` of seven keys that would have aborted the WHOLE umbrella render, since componentValues is a PARTIAL override merged over the chart defaults and a CR carries only the keys a cluster sets. Its author's walker could not see it: enumerating paths never yields a property of the root. The array-item `required` on role.rules[] is retained and is safe -- array items may require their own keys. Missing top-level keys are caught by the chart's own named `fail`s in validate.yaml, which is a better error than a schema path. 0 `default` at any depth, so nothing is materialised into the Installer CR by crdgen.",
@@ -28984,6 +29124,11 @@
           "default": false,
           "title": "Tag governance",
           "description": "Opt-in. Installs krateo-tag-governance 0.7.3 (oci://ghcr.io/krateo-platformops/krateo-saas): the portal mechanism that creates Kyverno ValidatingPolicy tag policies and lists and remediates their violations. OFF by default, so the pin is inert until enabled. REQUIRES KYVERNO 1.19 or later and the Alert CRD: the pin declares requiresApiGroups observability.krateo.io and policies.kyverno.io, so the component is withheld (reported in withheld-components) until the cluster serves both. Policies authored through the form must start in Audit: Enforce maps to Deny and blocks non-conforming resources cluster-wide, tenant namespaces included.",
+          "type": "boolean"
+        },
+        "tenantAccess": {
+          "description": "Opt-in. Installs tenant-access: one unbound krateo-capability-roles ClusterRole that lets tenants read the self-service kinds listed in componentValues.tenant-access.capability.rules, aggregated into the roles named in aggregateTo (default tenant-reader). The chart renders a single core rbac ClusterRole, so the pin carries no requiresApiGroups. No default here, so an unset flag stays off.",
+          "title": "Tenant access",
           "type": "boolean"
         },
         "tenantOnboarding": {
