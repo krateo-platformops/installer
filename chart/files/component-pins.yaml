@@ -4808,8 +4808,33 @@ components:
 # `sources:` for check-pin-ci. One template: restaction.yaml, api entry named `portal`, so status
 # expressions read `.api.portal` (core-provider keys results by call name under `.api`).
 - name: selfservice-status
+  # 0.2.56 -> 0.2.102 (0.2.101 was never published). values.yaml and values.schema.json are IDENTICAL (the chart
+  # takes no settings; its schema declares only `global`), so no schema widening is needed.
+  #
+  # WHAT CHANGED: templates/restaction.yaml gains two api stages after `portal`, both continueOnError, so a
+  # failure there leaves the portal URL, plan and deadline intact (child readiness, acmp #8):
+  #   vcluster   GET composition.krateo.io/v0-36-0 vclusters in the composition's namespace, by
+  #              krateo.io/composition-id, reduced to the vcluster's release name.
+  #   childPods  GET core pods in that namespace labelled vcluster.loft.sh/managed-by=<name>, reduced to
+  #              {ready, components{frontend, authn, snowplow}, message}.
+  # Rendered at defaults: ONE RESTAction templates.krateo.io/v1, exactly as at 0.2.56. No new rendered kind,
+  # apiVersion or group, hence no requiresApiGroups change. No krateo.io/requires-* floor annotations before or
+  # after (Chart.yaml gained OCI annotations only).
+  #
+  # CAVEATS, not covered by any check or gate:
+  #  - the vcluster path HARD-CODES the composition apiVersion v0-36-0. If the vcluster composition serves a
+  #    different version on a cluster, the vcluster stage fails (continueOnError), childPods gets no name, and
+  #    child readiness reports nothing useful, silently.
+  #    acmp measured that demo serves vclusters.composition.krateo.io at v0-36-0 today, so the value matches there;
+  #    acmp tracks the brittleness as a chart fix in its own repo.
+  #  - the two new reads are RUNTIME reads (composition.krateo.io vclusters, core pods, both namespaced to the
+  #    composition's namespace); they are not rendered kinds, so no gate expresses them. The chart's comment says
+  #    core-provider grants them from the action's read set as a Role and RoleBinding in that namespace; not
+  #    verified here against the core-provider this installer pins. acmp will verify the RBAC for the new
+  #    runtime reads on demo before the roll. The SNOWPLOW FLOOR above (>= 1.12.38) is
+  #    unchanged and not re-derived for the new stages.
   kind: SelfserviceStatus
-  version: 0.2.56
+  version: 0.2.102
   repo: oci://ghcr.io/krateo-blueprints/charts
   deps:
     - snowplow
@@ -11009,20 +11034,29 @@ components:
   # Published under a NON-DEFAULT OCI base: krateo-saas/, not charts/. The component name is not a
   # chart path here, so `repo` is mandatory.
   #
-  # CONDITIONAL KYVERNO DEPENDENCY — the reason there is no `requiresApiGroups` on this entry.
-  # templates/tenant-reader-policies.yaml renders ValidatingPolicy + GeneratingPolicy on
-  # policies.kyverno.io/v1, and it is gated on `tenantReader.enabled` (line 32). Measured offline:
-  #   tenantReader.enabled=true  -> 14 objects, 6 policies.kyverno.io refs
-  #   tenantReader.enabled=false -> 11 objects, 0 kyverno refs
-  # So kyverno is required only when that value is on. `requiresApiGroups: [policies.kyverno.io]`
-  # would HARD-block every cluster that does not need the policies, which is most of them — 057 has
-  # 0 kyverno CRDs. Instead the dependency is expressed as a componentValues knob, and a cluster
-  # that enables tenantReader without kyverno fails loudly at render, which is the right failure.
+  # KYVERNO IS NEEDED AT THE CHART DEFAULTS, so this entry DECLARES `requiresApiGroups: [policies.kyverno.io]`
+  # (Diego's decision, in the same PR as the 0.7.4 bump so no window leaves Kyverno kinds rendering unguarded).
+  # Re-measured at 0.7.4, helm template, policies.kyverno.io/v1 objects:
+  #   defaults (tenantReader.enabled=true, tenantAdmin.enabled=true)  -> 5
+  #   tenantReader.enabled=false (tenantAdmin still true)             -> 3
+  #   tenantAdmin.enabled=false  (tenantReader still true)            -> 2
+  #   both false                                                      -> 0 (11 objects total)
+  # Both switches default to true: values.yaml:126-132 (tenantReader, enabled at :132) and :168-174
+  # (tenantAdmin, enabled at :174); the templates gate on them at templates/tenant-reader-policies.yaml:40
+  # and templates/tenant-admin-policies.yaml:49.
   #
-  # demo runs CHART DEFAULTS (helm get values returns null), and the default is
-  # tenantReader.enabled=true — which works there only because kyverno is hand-installed (20 CRDs).
-  # Enabling this feature on 057 therefore requires componentValues tenantReader.enabled=false until
-  # kyverno serves policies.kyverno.io there.
+  # BOTH EARLIER REASONS FOR NOT DECLARING IT ARE NOW FALSE:
+  #  (a) "057 has 0 Kyverno CRDs": 057 serves 11 policies.kyverno.io CRDs as of 2026-12-08 (installer's measurement).
+  #  (b) "Kyverno is required only if tenantReader.enabled": that held at 0.6.2. At 0.7.4 tenantReader.enabled=false
+  #      still renders 3 policies.kyverno.io/v1 objects through tenantAdmin, so tenantAdmin alone needs Kyverno.
+  #
+  # COST, accepted knowingly by Diego: requiresApiGroups is ANDed outside the $exists escape. On a cluster serving no
+  # policies.kyverno.io CRD the WHOLE component is withheld (its 6 RBAC objects and 5 widgets included, which need no
+  # Kyverno), and the Kyverno-free configuration (tenantReader.enabled=false AND tenantAdmin.enabled=false) becomes
+  # uninstallable. No current cluster uses that configuration.
+  #
+  # demo runs CHART DEFAULTS (helm get values returns null), so it needs Kyverno, which it has (hand-installed,
+  # 20 CRDs at the time; see the correction below).
   #
   # SUPERSEDED 2026-11-16, and the reason is recorded because the sentence it replaces was right
   # when written. This entry used to say "kyverno is deliberately NOT adopted". It IS now: kyverno
@@ -11044,14 +11078,20 @@ components:
   # orphanDownstreamOnPolicyDelete unset, deleting it is expected to delete the RoleBindings it
   # generated in every tenant namespace (acmp's reading, not measured on Kyverno 1.19).
   #
+  # VERSION: moved 0.7.1 -> 0.7.4. 0.7.4 adds ONE values node, tenantAdmin.machineIdentities {strategies,
+  # clientConfigNamespace} (declared in the installer schema by #1517, which must merge before this pin) and
+  # changes templates/tenant-admin-policies.yaml; no key removed, still 5 Kyverno objects at defaults.
+  #
   # CORRECTION: the count above said 20 CRDs. It is 22 -- acmp counted them on demo by
   # meta.helm.sh/release-name, and the 3.9.2 chart renders 22 as templates.
   kind: KrateoCapabilityRoles
   chart: krateo-capability-roles
   repo: oci://ghcr.io/krateo-platformops/krateo-saas
-  version: 0.7.1
+  version: 0.7.4
   deps:
   - portal
+  requiresApiGroups:
+  - policies.kyverno.io
   tier: platform
   feature: capabilityRoles
 - name: krateo-scheduled-export
@@ -11168,6 +11208,45 @@ components:
   - policies.kyverno.io
   tier: platform
   feature: blueprintRollout
+- name: blueprint-contract
+  # NEW COMPONENT, pinned at 0.2.102 (0.2.101 was never published; a first draft pinned 0.2.100).
+  # Chart from oci://ghcr.io/krateo-blueprints/charts (copied shape: tenant-onboarding, plus a
+  # requiresApiGroups gate as on github-provider-kog-config).
+  #
+  # WHAT IT RENDERS (helm template, default values, 0.2.102, 7 objects): 3 ValidatingPolicy
+  # (policies.kyverno.io/v1: the descriptor and registration policies, Audit, plus the new sandbox policy,
+  # Deny, active only in sandbox run namespaces stamped krateo.io/contract-version=v2), 2 ClusterRole
+  # aggregated into Kyverno's controllers (read of compositiondefinitions only; no cluster-wide configmap
+  # read any more) and a Role + RoleBinding for configmaps in the record namespace. No workload, no Secret.
+  # 0.2.102 vs 0.2.100: ONE NEW values key, sandbox.enforce (default true), which the installer schema does
+  # not declare yet (see the PR body); record.enabled=false now removes the registration policy altogether.
+  #
+  # OFF BY DEFAULT. features.blueprintContract has no schema default, so this pin is inert until enabled.
+  #
+  # HARD GATE: requiresApiGroups [policies.kyverno.io], derived from the RENDERED apiVersions of the
+  # pulled 0.2.102 chart (only non-core, non-rbac group; identical to 0.2.100).
+  # `deps` cannot express it (ordering only; inst.depsReady skips a dep whose feature is off), so a
+  # cluster without the group WITHHOLDS this component instead of failing the apply on a missing CRD.
+  # `deps: [blueprint-rollout]` is ORDERING only: the registration policy reads the records that
+  # blueprint-rollout creates (its record namespace), and with descriptorNamespaces set the Role in
+  # that namespace fails to apply if the namespace does not exist yet.
+  #
+  # The chart declares NO krateo.io/requires-* floor annotations (Chart.yaml annotations are the OCI
+  # labels only; grep of the whole pulled chart finds none).
+  #
+  # Schema: features.blueprintContract and componentValues.blueprint-contract were declared by #1490;
+  # this PR changes neither. record.namespace / record.prefix must equal blueprint-rollout's
+  # recordNamespace / recordPrefix (both default, no cross-check exists in either chart).
+  kind: BlueprintContract
+  chart: blueprint-contract
+  repo: oci://ghcr.io/krateo-blueprints/charts
+  version: 0.2.102
+  deps:
+  - blueprint-rollout
+  requiresApiGroups:
+  - policies.kyverno.io
+  tier: platform
+  feature: blueprintContract
 - name: zendesk-kog
 # ciRepo, added 2026-11-21: check-pin-ci asserts THIS repo's CI and does not consult `sources`.
 #
@@ -11409,3 +11488,166 @@ components:
   version: 0.2.100
   tier: platform
   feature: trialReaper
+# user-layouts 0.2.102: per-person dashboard layouts. A NEW COMPONENT, behind features.userLayouts (off
+# unless the CR sets it). THE FEATURE IS THE ONLY GATE: from the chart's 0.2.102 it defaults `enabled: true`
+# and its template FAILS the render on `enabled: false`, so the schema does not declare `enabled`.
+# (0.2.101 was tagged but never published and is permanently skipped.)
+#
+# ROLL-TIME REQUIREMENT: the chart installs IMMEDIATELY when the feature is on, at its defaults. Its two
+# kyvernoRbac switches default TRUE and each renders a ClusterRole granting a Kyverno controller
+# cluster-wide Secret get/list/watch. So the cluster's roll values (externally supplied, never
+# chart/values.yaml or a CR patch) must set componentValues.user-layouts.kyvernoRbac.
+# reportsControllerSecretRead and .backgroundControllerSecretRead on the FIRST roll that turns
+# features.userLayouts on. The demo sets both false (its Kyverno already grants Secret read);
+# a cluster whose Kyverno lacks the grant must set them true or the GeneratingPolicy never goes Ready.
+# No value is set in chart/values.yaml on purpose.
+#
+# requiresApiGroups: [policies.kyverno.io]: derived from the RENDERED apiVersions (helm template of the
+# pulled 0.2.102 archive at its defaults): v1 (Namespace), rbac.authorization.k8s.io/v1 (ClusterRole x2,
+# Role, RoleBinding), policies.kyverno.io/v1 (GeneratingPolicy). The only non-core, non-built-in group is
+# policies.kyverno.io. Not `deps`: deps is ordering only and depsReady skips a dep whose feature is
+# disabled. The chart declares no krateo.io/requires-* floor annotations (Chart.yaml carries only the
+# four org.opencontainers.image.* keys). Kyverno is pinned here only under identityLifecycle.
+# Shape copied from tenant-onboarding (same registry repo, explicit `chart:`).
+- name: user-layouts
+  kind: UserLayouts
+  chart: user-layouts
+  repo: oci://ghcr.io/krateo-blueprints/charts
+  requiresApiGroups:
+  - policies.kyverno.io
+  version: 0.2.102
+  tier: platform
+  feature: userLayouts
+- name: tenant-access
+  kind: TenantAccess
+  # NEW COMPONENT, 0.2.102, behind features.tenantAccess (schema declared first in #1523: a CR key absent from
+  # the schema is pruned silently). Chart from oci://ghcr.io/krateo-blueprints/charts (copied shape: user-layouts,
+  # same base and fields; kind checked by check-pin-kinds).
+  # WHAT IT RENDERS (helm template, defaults): ONE rbac.authorization.k8s.io/v1 ClusterRole, an unbound
+  # krateo-capability-roles capability that aggregates into tenant-reader (read-only get/list/watch on the
+  # kinds in capability.rules). requiresApiGroups: NONE, because rbac.authorization.k8s.io is a built-in
+  # group and the only object at defaults is a core rbac ClusterRole; this differs from user-layouts, which
+  # renders a Kyverno GeneratingPolicy. The chart declares no krateo.io/requires-* floor annotations, has no
+  # top-level `enabled` and no root `required`.
+  # Registry probes (helm show chart, exit status): 0.2.102 rc 0, 0.2.65 rc 0 (control), 9.9.999 rc 1.
+  version: 0.2.102
+  chart: tenant-access
+  repo: oci://ghcr.io/krateo-blueprints/charts
+  tier: platform
+  feature: tenantAccess
+- name: tenant-capacity
+  kind: TenantCapacity
+  # NEW COMPONENT, 0.2.102, behind features.tenantCapacity (schema declared first: a CR key absent from the schema is
+  # pruned silently). Chart from oci://ghcr.io/krateo-blueprints/charts (copied shape: user-layouts).
+  # WHAT IT RENDERS (helm template, defaults): 2 policies.kyverno.io/v1 ValidatingPolicy (the capacity cap and
+  # instanceNameUnique) and 1 rbac.authorization.k8s.io/v1 ClusterRole. requiresApiGroups: [policies.kyverno.io],
+  # the only non-core, non-rbac group. The chart declares no krateo.io/requires-* annotations, has no top-level
+  # `enabled`, and its root `required` (platformConfig) is deliberately not mirrored in the installer schema.
+  # THE CAP IS NOT A CHART VALUE: the chart reads data key `max-children` of ConfigMap
+  # krateo-system/selfservice-platform (templates/policy.yaml, resource.Get at the platformConfig defaults); the installer
+  # writes that ConfigMap from selfservicePlatform (chart/templates/selfservice-platform.yaml), so the roll must carry
+  # selfservicePlatform.max-children. With the key absent there is NO cap; present but not a positive integer refuses
+  # every new SelfserviceKrateo.
+  # Registry probes (helm show chart, exit status): 0.2.102 rc 0, 0.2.65 rc 0 (control), 9.9.999 rc 1.
+  chart: tenant-capacity
+  repo: oci://ghcr.io/krateo-blueprints/charts
+  requiresApiGroups:
+  - policies.kyverno.io
+  version: 0.2.102
+  tier: platform
+  feature: tenantCapacity
+- name: blueprint-sandbox
+  # NEW COMPONENT, 0.2.102 (0.2.101 was never published). Chart from oci://ghcr.io/krateo-blueprints/charts
+  # (copied shape: blueprint-rollout, same base and fields).
+  #
+  # WHAT IT RENDERS (helm template, defaults, runner.mode stub, 16 objects): 3 ValidatingPolicy, 2 MutatingPolicy,
+  # 2 DeletingPolicy, 1 GeneratingPolicy (all policies.kyverno.io/v1), 3 ClusterRole, 2 Role, 2 RoleBinding,
+  # 2 ConfigMap, 1 Namespace (krateo-sandbox), 1 ServiceAccount. No workload at install: a request ConfigMap makes
+  # the policies start a run in its own stamped, confined namespace. No Secret.
+  #
+  # OFF BY DEFAULT. features.blueprintSandbox has no schema default, so this pin is inert until enabled.
+  # There is NO top-level `enabled` in the chart (its schema is closed), so none is declared.
+  #
+  # runner.mode: `stub` is the chart DEFAULT (a script that sleeps and returns a stubbed verdict). `real` is a
+  # PER-CLUSTER choice and must come from that cluster's externally supplied roll values, never chart/values.yaml
+  # or a CR patch.
+  # DEMO RUNS runner.mode real (acmp: requirement S10 counts only when verified on demo), so this pin's chart default (stub)
+  # is NOT what demo needs: the demo roll must carry mode real and the values below. They come in the ROLL, not in this
+  # pin; acmp supplies demo's values from read-only measurement when asked. None are invented or defaulted here. With `real` the render FAILS (not degrades) unless all of these are set:
+  #   networkPolicy.apiServerCIDRs, networkPolicy.egressDenyCIDRs,
+  #   verdict.clickhouse.namespaceSelector, verdict.clickhouse.podSelector, verdict.clickhouse.port
+  # and the ClickHouse login Secret clickhouse-sandbox-endpoint (keys server-url, username, password) must exist in
+  # verdict.namespace (krateo-sandbox-verdict), provisioned by the krateo-observability chart (not this one).
+  #
+  # HARD GATE: requiresApiGroups [policies.kyverno.io], derived from the RENDERED apiVersions of the pulled
+  # 0.2.102 chart (the only non-core, non-rbac group; real mode adds networking.k8s.io, a built-in group).
+  # UNSURE: the chart renders Validating, Mutating, Deleting and Generating policies and the gate is group-level, so
+  # a cluster serving only some of those kinds passes the gate; which Kyverno version first serves each was not
+  # checked. `deps` cannot express a gate (ordering only).
+  #
+  # deps [blueprint-rollout]: ORDERING. The sandbox writes its result to the blueprint-rollout ConfigMap and reads
+  # the blueprint records in the rollout's record namespace (config.*, recordPrefix, recordNamespace,
+  # approverGroups and backgroundController must equal blueprint-rollout's; no cross-check exists in either
+  # chart). blueprint-contract is NOT a dep: the sandbox only stamps krateo.io/contract-version on a run
+  # namespace from the record, and it is the contract chart's sandbox policy that reads that stamp.
+  #
+  # The chart declares NO krateo.io/requires-* floor annotations. Its Chart.yaml carries krateo.io/images (the
+  # runner image, ghcr.io/krateo-blueprints/blueprint-sandbox-runner:0.2.102, tag = chart version).
+  #
+  # Schema: features.blueprintSandbox and componentValues.blueprint-sandbox were declared by #1490 and cover every
+  # key of 0.2.102 (compared path by path); this PR changes neither.
+  kind: BlueprintSandbox
+  chart: blueprint-sandbox
+  repo: oci://ghcr.io/krateo-blueprints/charts
+  version: 0.2.102
+  deps:
+  - blueprint-rollout
+  requiresApiGroups:
+  - policies.kyverno.io
+  tier: platform
+  feature: blueprintSandbox
+# tenant-placement 0.2.102: NEW COMPONENT behind features.tenantPlacement (off unless the CR sets it). Chart from
+# oci://ghcr.io/krateo-blueprints/charts with explicit `chart:` (copied shape: user-layouts, #1519).
+# The schema landed first (#1526: features.tenantPlacement, componentValues.tenant-placement); this change adds neither.
+# tenant-admission 0.2.102: NEW COMPONENT behind features.tenantAdmission (off unless the CR sets it). Chart from
+# oci://ghcr.io/krateo-blueprints/charts with explicit `chart:` (copied shape: user-layouts, #1519).
+# The schema landed first (#1525: features.tenantAdmission, componentValues.tenant-admission); this change adds neither.
+#
+# NO requiresApiGroups, deliberately. helm template of the pulled 0.2.102 archive at its defaults renders only
+# admissionregistration.k8s.io objects. ValidatingAdmissionPolicy/MutatingAdmissionPolicy are built-in
+# (admissionregistration.k8s.io); requiresApiGroups can only express CRD-backed groups (inst.requiresApiGroups
+# passes only when a served CRD of the group exists, and this group has 0 CRDs), so declaring it would withhold
+# the component forever. The dependency on the cluster serving these kinds is a Kubernetes-version requirement
+# that is not gated. Needs MutatingAdmissionPolicy and ValidatingAdmissionPolicy served. The chart renders
+# admissionregistration.k8s.io/v1 for all four objects (templates/policies.yaml:18,51,77,111), which matches
+# what acmp reports demo serves for MAP (v1, Kubernetes v1.36.4); not independently measured by me. A cluster serving MAP
+# only as v1alpha1/v1beta1 would reject this chart.
+# Measured by helm template at 0.2.102 defaults: MutatingAdmissionPolicy, MutatingAdmissionPolicyBinding, ValidatingAdmissionPolicy and
+# ValidatingAdmissionPolicyBinding, ALL admissionregistration.k8s.io/v1; none v1alpha1/v1beta1. Installer measured demo serving all three
+# kinds at v1 (not re-measured here), so the endpoints match; failurePolicy is Fail, so a version mismatch would half-apply the pair.
+# The chart declares no krateo.io/requires-* floor annotations (Chart.yaml carries only the four
+# org.opencontainers.image.* keys) and no top-level `enabled` (its schema refuses one).
+# kind TenantPlacement is core-provider's crdgen derivation from the chart name (Chart.yaml name: tenant-placement;
+# check-pin-kinds.py enforces it). Not measured on a live cluster: the chart is not deployed yet.
+- name: tenant-placement
+  kind: TenantPlacement
+  chart: tenant-placement
+  repo: oci://ghcr.io/krateo-blueprints/charts
+  version: 0.2.102
+  tier: platform
+  feature: tenantPlacement
+# that is not gated. Needs ValidatingAdmissionPolicy (GA in Kubernetes 1.30; acmp measured demo at v1.36.4). The chart renders
+# admissionregistration.k8s.io/v1 for both kinds (templates/hostpath.yaml:20,40).
+# Measured by helm template at 0.2.102 defaults: ValidatingAdmissionPolicy and ValidatingAdmissionPolicyBinding, both admissionregistration.k8s.io/v1.
+# Installer measured demo serving that kind at v1 (not re-measured here). No v1alpha1/v1beta1.
+# The chart declares no krateo.io/requires-* floor annotations (Chart.yaml carries only the four
+# org.opencontainers.image.* keys) and no top-level `enabled` (its schema refuses one).
+# kind TenantAdmission is core-provider's crdgen derivation from the chart name (Chart.yaml name: tenant-admission;
+# check-pin-kinds.py enforces it). Not measured on a live cluster: the chart is not deployed yet.
+- name: tenant-admission
+  kind: TenantAdmission
+  chart: tenant-admission
+  repo: oci://ghcr.io/krateo-blueprints/charts
+  version: 0.2.102
+  tier: platform
+  feature: tenantAdmission
