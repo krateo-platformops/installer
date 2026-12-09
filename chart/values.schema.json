@@ -26827,10 +26827,6 @@
           "additionalProperties": false,
           "description": "v2 tenant namespace provisioning: one Kyverno GeneratingPolicy plus two aggregation ClusterRoles. Copied VERBATIM from the chart's own values.schema.json at tag 0.2.65 -- nothing stripped, which is why 0.2.65 was pinned rather than 0.2.64. 0.2.64 still carried a ROOT-level `required` of seven keys that would have aborted the WHOLE umbrella render, since componentValues is a PARTIAL override merged over the chart defaults and a CR carries only the keys a cluster sets. Its author's walker could not see it: enumerating paths never yields a property of the root. The array-item `required` on role.rules[] is retained and is safe -- array items may require their own keys. Missing top-level keys are caught by the chart's own named `fail`s in validate.yaml, which is a better error than a schema path. 0 `default` at any depth, so nothing is materialised into the Installer CR by crdgen.",
           "properties": {
-            "enabled": {
-              "description": "Render the policy and its Kyverno grants. Off until the handover in docs/tenant-onboarding.md.",
-              "type": "boolean"
-            },
             "global": {
               "additionalProperties": false,
               "description": "Context keys the composition-dynamic-controller injects when this chart installs as a component (plumbing InjectGlobalValues), plus the helm-standard imageRegistry override.",
@@ -26900,6 +26896,31 @@
             "resourceQuota": {
               "additionalProperties": false,
               "properties": {
+                "etcdSurge": {
+                  "additionalProperties": false,
+                  "description": "Room in the quota for the surge pod of an etcd child's control-plane rollout (tenant-onboarding 0.2.100). Declared here so a CR can carry it before the chart is pinned. The chart's own `required` on max (cpu, memory) is deliberately NOT mirrored: componentValues is a partial override merged over the chart defaults, and a nested `required` would reject a CR that sets only one of them; the chart's own `required` in the template catches a missing value at render. No `default`.",
+                  "properties": {
+                    "enabled": {
+                      "type": "boolean"
+                    },
+                    "max": {
+                      "additionalProperties": false,
+                      "description": "The most one etcd child adds to the quota.",
+                      "properties": {
+                        "cpu": {
+                          "pattern": "^[0-9]+m?$",
+                          "type": "string"
+                        },
+                        "memory": {
+                          "pattern": "^[0-9]+(Ki|Mi|Gi)?$",
+                          "type": "string"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  },
+                  "type": "object"
+                },
                 "hard": {
                   "additionalProperties": {
                     "type": "string"
@@ -26972,6 +26993,167 @@
           },
           "title": "Tenant onboarding",
           "type": "object"
+        },
+        "trial-reaper": {
+          "type": "object",
+          "additionalProperties": false,
+          "title": "trial-reaper values",
+          "description": "Overrides for trial-reaper 0.2.100 (oci://ghcr.io/krateo-blueprints/charts): the platform reconciler that tears down expired Self-Service Krateo trials, revoking the LLM key first. Typed from the chart's own values.schema.json with every `default` omitted (crdgen would copy a default here into the Installer CR) and with the chart's open `global` replaced by the typed engine-injected block and its open `resources` closed to cpu/memory. The chart has no root `required`. SAFETY: the chart default dryRun is true (report only, delete nothing); credits.enabled stays off unless showback lists the reaper ServiceAccount under auth.readers.",
+          "properties": {
+            "global": {
+              "additionalProperties": false,
+              "description": "Context keys the composition-dynamic-controller injects when this chart installs as a component (plumbing InjectGlobalValues), plus the helm-standard imageRegistry override.",
+              "properties": {
+                "compositionApiVersion": {
+                  "type": "string"
+                },
+                "compositionGroup": {
+                  "type": "string"
+                },
+                "compositionId": {
+                  "type": "string"
+                },
+                "compositionInstalledVersion": {
+                  "type": "string"
+                },
+                "compositionKind": {
+                  "type": "string"
+                },
+                "compositionName": {
+                  "type": "string"
+                },
+                "compositionNamespace": {
+                  "type": "string"
+                },
+                "compositionResource": {
+                  "type": "string"
+                },
+                "gracefullyPaused": {
+                  "enum": [
+                    "true",
+                    "false"
+                  ],
+                  "type": "string"
+                },
+                "imageRegistry": {
+                  "type": "string"
+                },
+                "krateoNamespace": {
+                  "type": "string"
+                }
+              },
+              "title": "Global values (injected by the Krateo composition engine)",
+              "type": "object"
+            },
+            "image": {
+              "type": "string",
+              "pattern": ":[0-9A-Za-z._-]+$",
+              "not": {
+                "pattern": ":latest$"
+              },
+              "description": "Image with bash, kubectl and python3. Pinned tag, never :latest."
+            },
+            "intervalSeconds": {
+              "type": "integer",
+              "minimum": 10,
+              "description": "Seconds between reconcile passes."
+            },
+            "dryRun": {
+              "type": "boolean",
+              "description": "Report only; delete nothing."
+            },
+            "tenantLabel": {
+              "type": "string",
+              "pattern": "^[^=]+=[^=]*$",
+              "description": "key=value label marking tenant namespaces."
+            },
+            "tenantNamespacePrefix": {
+              "type": "string",
+              "minLength": 1
+            },
+            "creditNamespace": {
+              "type": "string",
+              "minLength": 1
+            },
+            "credits": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "USD LLM credit state.",
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                },
+                "trialUsd": {
+                  "type": "number",
+                  "exclusiveMinimum": 0,
+                  "description": "Lifetime USD allowance of a trial tenant."
+                },
+                "standardMonthlyUsd": {
+                  "type": "number",
+                  "exclusiveMinimum": 0,
+                  "description": "USD allowance of a standard tenant per anniversary window."
+                },
+                "metricsPort": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 65535
+                },
+                "showback": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "url": {
+                      "type": "string",
+                      "pattern": "^https?://"
+                    },
+                    "metric": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9_.-]+$"
+                    },
+                    "timeoutSeconds": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "source": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9_.-]+$"
+                    }
+                  }
+                }
+              }
+            },
+            "resources": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "Container resources, typed to cpu and memory only (the chart's own schema leaves this an open object; closed here).",
+              "properties": {
+                "limits": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "cpu": {
+                      "type": "string"
+                    },
+                    "memory": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "requests": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "cpu": {
+                      "type": "string"
+                    },
+                    "memory": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
         },
         "zendesk-kog": {
           "additionalProperties": false,
@@ -28708,6 +28890,10 @@
           "default": false,
           "description": "Opt-in. Installs tenant-onboarding: the v2 Kyverno GeneratingPolicy that provisions a tenant's namespace contents (Role, LimitRange, ResourceQuota) plus the two Kyverno aggregation ClusterRoles. OFF by default, and the chart's OWN `enabled` also defaults false, so the component renders ZERO objects until both are on -- that double gate is deliberate: a key that defaults ON in a pinned chart is briefly LIVE during the roll that introduces it even when the CR carries the key to disable it (measured on krateo-057, 2026-11-13: agentgateway-policies' mcpEntry rendered an internet-facing /mcp route for ~43s across helm revisions 160-161 before the CR's enabled:false arrived in 162). REQUIRES KYVERNO, which is NOT an installer component; there is deliberately no requiresApiGroups on the pin for the same reason as krateo-capability-roles. HAND-OVER ORDER: the chart REFUSES to render while the legacy ClusterPolicy tenant-namespace-on-login still exists (refuseWhileLegacyPolicyExists, default true) -- orphan its generate rules and delete it first, or enabling this fails the render with a named message. That refusal is a feature: it makes the ordering structural instead of procedural.",
           "title": "Tenant onboarding",
+          "type": "boolean"
+        },
+        "trialReaper": {
+          "description": "Opt-in trial reaper (chart trial-reaper, from oci://ghcr.io/krateo-blueprints/charts): the platform reconciler that tears down expired Self-Service Krateo trials, revoking the LLM key first. Declared so the key is settable on the Installer CR; its settings are componentValues.trial-reaper. No default here, so an unset flag stays off. The chart's own dryRun defaults true (report only, delete nothing): set componentValues.trial-reaper.dryRun false deliberately.",
           "type": "boolean"
         }
       },
