@@ -11034,25 +11034,29 @@ components:
   # Published under a NON-DEFAULT OCI base: krateo-saas/, not charts/. The component name is not a
   # chart path here, so `repo` is mandatory.
   #
-  # KYVERNO IS NEEDED AT THE CHART DEFAULTS, and this is why there is no `requiresApiGroups` on this entry
-  # (re-measured at 0.7.4, helm template, policies.kyverno.io/v1 objects):
+  # KYVERNO IS NEEDED AT THE CHART DEFAULTS, so this entry DECLARES `requiresApiGroups: [policies.kyverno.io]`
+  # (Diego's decision, in the same PR as the 0.7.4 bump so no window leaves Kyverno kinds rendering unguarded).
+  # Re-measured at 0.7.4, helm template, policies.kyverno.io/v1 objects:
   #   defaults (tenantReader.enabled=true, tenantAdmin.enabled=true)  -> 5
   #   tenantReader.enabled=false (tenantAdmin still true)             -> 3
   #   tenantAdmin.enabled=false  (tenantReader still true)            -> 2
   #   both false                                                      -> 0 (11 objects total)
   # Both switches default to true: values.yaml:126-132 (tenantReader, enabled at :132) and :168-174
   # (tenantAdmin, enabled at :174); the templates gate on them at templates/tenant-reader-policies.yaml:40
-  # and templates/tenant-admin-policies.yaml:49. So tenantAdmin ALONE suffices to need Kyverno: setting only
-  # tenantReader.enabled=false does NOT make the chart Kyverno-free. A Kyverno-free cluster (057 has 0 kyverno
-  # CRDs) must set BOTH to false; a cluster that leaves either on without Kyverno fails loudly at render,
-  # which is the right failure.
-  # `requiresApiGroups: [policies.kyverno.io]` is an OPEN QUESTION with Diego and is NOT declared here: it
-  # would WITHHOLD the whole component, including the RBAC ClusterRoles and widgets that need no Kyverno, on a
-  # Kyverno-free cluster, and would forbid the legitimate both-false configuration.
+  # and templates/tenant-admin-policies.yaml:49.
+  #
+  # BOTH EARLIER REASONS FOR NOT DECLARING IT ARE NOW FALSE:
+  #  (a) "057 has 0 Kyverno CRDs": 057 serves 11 policies.kyverno.io CRDs as of 2026-12-08 (installer's measurement).
+  #  (b) "Kyverno is required only if tenantReader.enabled": that held at 0.6.2. At 0.7.4 tenantReader.enabled=false
+  #      still renders 3 policies.kyverno.io/v1 objects through tenantAdmin, so tenantAdmin alone needs Kyverno.
+  #
+  # COST, accepted knowingly by Diego: requiresApiGroups is ANDed outside the $exists escape. On a cluster serving no
+  # policies.kyverno.io CRD the WHOLE component is withheld (its 6 RBAC objects and 5 widgets included, which need no
+  # Kyverno), and the Kyverno-free configuration (tenantReader.enabled=false AND tenantAdmin.enabled=false) becomes
+  # uninstallable. No current cluster uses that configuration.
   #
   # demo runs CHART DEFAULTS (helm get values returns null), so it needs Kyverno, which it has (hand-installed,
-  # 20 CRDs at the time; see the correction below). Enabling this feature on 057 requires componentValues
-  # tenantReader.enabled=false AND tenantAdmin.enabled=false until kyverno serves policies.kyverno.io there.
+  # 20 CRDs at the time; see the correction below).
   #
   # SUPERSEDED 2026-11-16, and the reason is recorded because the sentence it replaces was right
   # when written. This entry used to say "kyverno is deliberately NOT adopted". It IS now: kyverno
@@ -11086,6 +11090,8 @@ components:
   version: 0.7.4
   deps:
   - portal
+  requiresApiGroups:
+  - policies.kyverno.io
   tier: platform
   feature: capabilityRoles
 - name: krateo-scheduled-export
