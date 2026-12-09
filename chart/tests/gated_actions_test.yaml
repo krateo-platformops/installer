@@ -1,0 +1,458 @@
+suite: step-up gated actions
+templates:
+  - templates/gated-actions.yaml
+tests:
+  - it: "defaults render nothing"
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: "enabled with the list ABSENT renders nothing (reader group set)"
+    set:
+      bootstrap.coreProvider.enabled: false
+      componentValues.gatedActions.enabled: true
+      componentValues.gatedActions.readerGroup: krateo:signed-in
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: "enabled with an EMPTY list renders nothing"
+    set:
+      bootstrap.coreProvider.enabled: false
+      componentValues.gatedActions.enabled: true
+      componentValues.gatedActions.readerGroup: krateo:signed-in
+      componentValues.gatedActions.actions: []
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: "disabled with entries present renders nothing"
+    set:
+      bootstrap.coreProvider.enabled: false
+      componentValues.gatedActions.enabled: false
+      componentValues.gatedActions.readerGroup: krateo:signed-in
+      componentValues.gatedActions.actions:
+        - capability: a.b
+          acr: gold
+          match:
+            group: g.io
+            resource: things
+            verbs:
+              - update
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: "the bootstrap release renders nothing"
+    set:
+      bootstrap.coreProvider.enabled: true
+      componentValues.gatedActions.enabled: true
+      componentValues.gatedActions.readerGroup: krateo:signed-in
+      componentValues.gatedActions.actions:
+        - capability: a.b
+          acr: gold
+          match:
+            group: g.io
+            resource: things
+            verbs:
+              - update
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: "enabled with NO reader group fails loudly"
+    set:
+      bootstrap.coreProvider.enabled: false
+      componentValues.gatedActions.enabled: true
+      componentValues.gatedActions.actions:
+        - capability: a.b
+          acr: gold
+          match:
+            group: g.io
+            resource: things
+            verbs:
+              - update
+    asserts:
+      - failedTemplate:
+          errorPattern: "readerGroup is empty"
+
+  - it: "enabled with NO reader group fails even when the list is empty"
+    set:
+      bootstrap.coreProvider.enabled: false
+      componentValues.gatedActions.enabled: true
+    asserts:
+      - failedTemplate:
+          errorPattern: "readerGroup is empty"
+
+  - it: "an acr with no entry in acrGroups fails the render"
+    set:
+      bootstrap.coreProvider.enabled: false
+      componentValues.gatedActions.enabled: true
+      componentValues.gatedActions.readerGroup: krateo:signed-in
+      componentValues.gatedActions.actions:
+        - capability: a.b
+          acr: platinum
+          match:
+            group: g.io
+            resource: things
+            verbs:
+              - update
+    asserts:
+      - failedTemplate:
+          errorPattern: "platinum"
+
+  - it: "a new level is values only: platinum added to acrGroups renders"
+    set:
+      bootstrap.coreProvider.enabled: false
+      componentValues.gatedActions.enabled: true
+      componentValues.gatedActions.readerGroup: krateo:signed-in
+      componentValues.gatedActions.acrGroups.platinum: krateo:loa:3
+      componentValues.gatedActions.actions:
+        - capability: a.b
+          acr: platinum
+          match:
+            group: g.io
+            resource: things
+            verbs:
+              - delete
+    asserts:
+      - equal:
+          path: spec.validations[0].expression
+          value: "has(request.userInfo.groups) && request.userInfo.groups.exists(g, g == 'krateo:loa:3')"
+        documentSelector:
+          path: kind
+          value: ValidatingAdmissionPolicy
+
+  - it: "a verb an admission policy cannot gate is refused by the schema before the template runs"
+    set:
+      bootstrap.coreProvider.enabled: false
+      componentValues.gatedActions.enabled: true
+      componentValues.gatedActions.readerGroup: krateo:signed-in
+      componentValues.gatedActions.actions:
+        - capability: a.b
+          acr: gold
+          match:
+            group: g.io
+            resource: things
+            verbs:
+              - get
+    asserts:
+      - failedTemplate:
+          errorPattern: "value must be one of 'create', 'update', 'patch', 'delete', 'deletecollection'"
+
+  - it: "a duplicate capability fails the render"
+    set:
+      bootstrap.coreProvider.enabled: false
+      componentValues.gatedActions.enabled: true
+      componentValues.gatedActions.readerGroup: krateo:signed-in
+      componentValues.gatedActions.actions:
+        - capability: a.b
+          acr: gold
+          match:
+            group: g.io
+            resource: things
+            verbs:
+              - update
+        - capability: a.b
+          acr: silver
+          match:
+            group: g.io
+            resource: other
+            verbs:
+              - update
+    asserts:
+      - failedTemplate:
+          errorPattern: "appears twice"
+
+  # ---- the worked example: the access-request decision --------------------------------------
+  - it: "one entry renders policy, binding, ConfigMap, Role and RoleBinding"
+    set: &worked
+      bootstrap.coreProvider.enabled: false
+      componentValues.gatedActions.enabled: true
+      componentValues.gatedActions.readerGroup: krateo:signed-in
+      componentValues.gatedActions.actions:
+        - capability: identity-lifecycle.access-request.decide
+          acr: gold
+          label: Approve or reject an access request
+          match:
+            group: identity.krateo.io
+            resource: accessrequests
+            verbs:
+              - update
+              - patch
+            apiVersions:
+              - v1alpha1
+            namespaces:
+              - krateo-access-requests
+          condition: "request.operation == 'UPDATE' && (has(object.spec.decision) ? string(object.spec.decision) : 'Pending') != (has(oldObject.spec.decision) ? string(oldObject.spec.decision) : 'Pending')"
+    asserts:
+      - hasDocuments:
+          count: 5
+      - isKind:
+          of: ValidatingAdmissionPolicy
+        documentIndex: 0
+      - isKind:
+          of: ValidatingAdmissionPolicyBinding
+        documentIndex: 1
+      - isKind:
+          of: ConfigMap
+        documentIndex: 2
+      - isKind:
+          of: Role
+        documentIndex: 3
+      - isKind:
+          of: RoleBinding
+        documentIndex: 4
+      - equal:
+          path: metadata.name
+          value: krateo-gated-identity-lifecycle.access-request.decide
+        documentIndex: 0
+      - equal:
+          path: spec.policyName
+          value: krateo-gated-identity-lifecycle.access-request.decide
+        documentIndex: 1
+      - equal:
+          path: metadata.namespace
+          value: krateo-system
+        documentIndex: 2
+
+  - it: "the denial message is BYTE-EXACT (the portal pattern-matches its prefix)"
+    set: *worked
+    documentSelector:
+      path: kind
+      value: ValidatingAdmissionPolicy
+    asserts:
+      - equal:
+          path: spec.validations[0].message
+          value: "krateo:step-up-required acr=gold capability=identity-lifecycle.access-request.decide; Approve or reject an access request"
+
+  - it: "the default text is used byte-exact when label is absent"
+    set:
+      bootstrap.coreProvider.enabled: false
+      componentValues.gatedActions.enabled: true
+      componentValues.gatedActions.readerGroup: krateo:signed-in
+      componentValues.gatedActions.actions:
+        - capability: a.b
+          acr: silver
+          match:
+            group: g.io
+            resource: things
+            verbs:
+              - create
+    documentSelector:
+      path: kind
+      value: ValidatingAdmissionPolicy
+    asserts:
+      - equal:
+          path: spec.validations[0].message
+          value: "krateo:step-up-required acr=silver capability=a.b; Step-up authentication is required for this action."
+
+  - it: "the validation requires the mapped LoA group, and denies"
+    set: *worked
+    documentSelector:
+      path: kind
+      value: ValidatingAdmissionPolicy
+    asserts:
+      - equal:
+          path: spec.validations[0].expression
+          value: "has(request.userInfo.groups) && request.userInfo.groups.exists(g, g == 'krateo:loa:2')"
+      - equal:
+          path: spec.failurePolicy
+          value: Fail
+
+  - it: "the match renders as resourceRules + namespaceSelector; patch collapses into UPDATE"
+    set: *worked
+    documentSelector:
+      path: kind
+      value: ValidatingAdmissionPolicy
+    asserts:
+      - equal:
+          path: spec.matchConstraints.resourceRules
+          value:
+            - apiGroups:
+                - identity.krateo.io
+              apiVersions:
+                - v1alpha1
+              operations:
+                - UPDATE
+              resources:
+                - accessrequests
+      - equal:
+          path: spec.matchConstraints.namespaceSelector
+          value:
+            matchExpressions:
+              - key: kubernetes.io/metadata.name
+                operator: In
+                values:
+                  - krateo-access-requests
+
+  - it: "condition present renders exactly one matchCondition carrying it verbatim"
+    set: *worked
+    documentSelector:
+      path: kind
+      value: ValidatingAdmissionPolicy
+    asserts:
+      - lengthEqual:
+          path: spec.matchConditions
+          count: 1
+      - equal:
+          path: spec.matchConditions[0].expression
+          value: "request.operation == 'UPDATE' && (has(object.spec.decision) ? string(object.spec.decision) : 'Pending') != (has(oldObject.spec.decision) ? string(oldObject.spec.decision) : 'Pending')"
+
+  - it: "condition absent renders NO matchConditions; absent apiVersions/namespaces render the wildcard and no selector"
+    set:
+      bootstrap.coreProvider.enabled: false
+      componentValues.gatedActions.enabled: true
+      componentValues.gatedActions.readerGroup: krateo:signed-in
+      componentValues.gatedActions.actions:
+        - capability: a.b
+          acr: gold
+          match:
+            group: g.io
+            resource: things
+            verbs:
+              - create
+              - delete
+    documentSelector:
+      path: kind
+      value: ValidatingAdmissionPolicy
+    asserts:
+      - notExists:
+          path: spec.matchConditions
+      - notExists:
+          path: spec.matchConstraints.namespaceSelector
+      - equal:
+          path: spec.matchConstraints.resourceRules[0].apiVersions
+          value:
+            - "*"
+      - equal:
+          path: spec.matchConstraints.resourceRules[0].operations
+          value:
+            - CREATE
+            - DELETE
+
+  - it: "actions.json is the list, omits condition, and matches the policy's capability/acr"
+    set: *worked
+    documentSelector:
+      path: kind
+      value: ConfigMap
+    asserts:
+      - equal:
+          path: data["actions.json"]
+          value: |-
+            [
+              {
+                "acr": "gold",
+                "capability": "identity-lifecycle.access-request.decide",
+                "label": "Approve or reject an access request",
+                "match": {
+                  "apiVersions": [
+                    "v1alpha1"
+                  ],
+                  "group": "identity.krateo.io",
+                  "namespaces": [
+                    "krateo-access-requests"
+                  ],
+                  "resource": "accessrequests",
+                  "verbs": [
+                    "update",
+                    "patch"
+                  ]
+                }
+              }
+            ]
+      - notMatchRegex:
+          path: data["actions.json"]
+          pattern: "condition"
+
+  - it: "actions.json omits the optional keys that are absent"
+    set:
+      bootstrap.coreProvider.enabled: false
+      componentValues.gatedActions.enabled: true
+      componentValues.gatedActions.readerGroup: krateo:signed-in
+      componentValues.gatedActions.actions:
+        - capability: a.b
+          acr: silver
+          match:
+            group: g.io
+            resource: things
+            verbs:
+              - create
+    documentSelector:
+      path: kind
+      value: ConfigMap
+    asserts:
+      - equal:
+          path: data["actions.json"]
+          value: |-
+            [
+              {
+                "acr": "silver",
+                "capability": "a.b",
+                "match": {
+                  "group": "g.io",
+                  "resource": "things",
+                  "verbs": [
+                    "create"
+                  ]
+                }
+              }
+            ]
+
+  - it: "the Role is namespaced, names the one ConfigMap and grants only get"
+    set: *worked
+    documentSelector:
+      path: kind
+      value: Role
+    asserts:
+      - equal:
+          path: rules
+          value:
+            - apiGroups:
+                - ""
+              resources:
+                - configmaps
+              resourceNames:
+                - krateo-gated-actions
+              verbs:
+                - get
+
+  - it: "the RoleBinding binds the declared group, never system:authenticated by default"
+    set: *worked
+    documentSelector:
+      path: kind
+      value: RoleBinding
+    asserts:
+      - equal:
+          path: subjects
+          value:
+            - apiGroup: rbac.authorization.k8s.io
+              kind: Group
+              name: krateo:signed-in
+      - equal:
+          path: roleRef.name
+          value: krateo-gated-actions-reader
+
+  - it: "two entries render two policy pairs and ONE ConfigMap, Role and RoleBinding"
+    set:
+      bootstrap.coreProvider.enabled: false
+      componentValues.gatedActions.enabled: true
+      componentValues.gatedActions.readerGroup: krateo:signed-in
+      componentValues.gatedActions.actions:
+        - capability: a.b
+          acr: gold
+          match:
+            group: g.io
+            resource: things
+            verbs:
+              - update
+        - capability: c.d
+          acr: silver
+          match:
+            group: g.io
+            resource: others
+            verbs:
+              - delete
+    asserts:
+      - hasDocuments:
+          count: 7
