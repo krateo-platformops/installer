@@ -1,0 +1,63 @@
+# krateo-keycloak-realm stepUpLadder and oidcConfig.stepUp.sendMaxAge must be DECLARED in the
+# installer schema, because the Installer CRD is compiled from it and prunes undeclared keys
+# silently: a CR carrying them loses them with no error.
+#
+# helm validates .Values against values.schema.json before rendering, so a render that succeeds
+# proves the key is declared, and a failed render proves the node is closed / typed. CASE 1 alone
+# would also pass against a schema that accepted anything under componentValues, so the CONTROLS
+# (2-4) are what make it a test: each must fail with exactly the schema's refusal.
+suite: krateo-keycloak-realm stepUpLadder and stepUp.sendMaxAge are declared, closed and typed
+templates:
+  - templates/self-bootstrap.yaml
+tests:
+  - it: "CASE 1 -- both keys are settable"
+    set:
+      bootstrap.coreProvider.enabled: true
+      componentValues:
+        krateo-keycloak-realm:
+          stepUpLadder:
+            enabled: true
+          oidcConfig:
+            stepUp:
+              acrValues:
+                - loa2
+              sendMaxAge: true
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: "CASE 2 CONTROL -- an unknown key inside stepUpLadder is refused (the node is closed)"
+    set:
+      bootstrap.coreProvider.enabled: true
+      componentValues:
+        krateo-keycloak-realm:
+          stepUpLadder:
+            enabled: true
+            junk: 1
+    asserts:
+      - failedTemplate:
+          errorPattern: 'stepUpLadder.*(additional|Additional) propert'
+
+  - it: "CASE 3 CONTROL -- stepUpLadder.enabled must be a boolean"
+    set:
+      bootstrap.coreProvider.enabled: true
+      componentValues:
+        krateo-keycloak-realm:
+          stepUpLadder:
+            enabled: "yes"
+    asserts:
+      - failedTemplate:
+          errorPattern: 'stepUpLadder.*enabled.*(boolean|type)'
+
+  - it: "CASE 4 CONTROL -- oidcConfig.stepUp.sendMaxAge must be a boolean"
+    set:
+      bootstrap.coreProvider.enabled: true
+      componentValues:
+        krateo-keycloak-realm:
+          oidcConfig:
+            stepUp:
+              acrValues:
+                - loa2
+              sendMaxAge: "yes"
+    asserts:
+      - failedTemplate:
+          errorPattern: 'sendMaxAge.*(boolean|type)'
