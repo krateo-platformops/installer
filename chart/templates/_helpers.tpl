@@ -95,6 +95,9 @@ components:
 - name: config-refs-mcp-server
   path:
   - imagePullSecrets
+- name: agentiko-portal-mcp-server
+  path:
+  - imagePullSecrets
 - name: core-provider-agent
   path:
   - mcpServers
