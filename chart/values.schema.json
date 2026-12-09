@@ -10855,6 +10855,17 @@
                   }
                 }
               }
+            },
+            "sandbox": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "The sandbox policy (blueprint-contract 0.2.102): the descriptor check in Deny, only in a run namespace of the blueprint sandbox that carries the contract stamp (label krateo.io/contract-version=v2). No `default`: the chart's own default (true) applies.",
+              "properties": {
+                "enforce": {
+                  "type": "boolean",
+                  "description": "Render the Deny policy krateo-blueprint-descriptor-sandbox (failurePolicy Fail, scoped to labelled ConfigMaps in stamped run namespaces), and make the Audit descriptor policy leave those namespaces to it. When false neither is rendered: stamped sandbox namespaces are then evaluated by the Audit descriptor policy only, and the contract is not enforced in the sandbox run."
+                }
+              }
             }
           },
           "description": "The blueprint-contract chart (0.2.100), from oci://ghcr.io/krateo-blueprints/charts. Declared so these keys are settable from an Installer CR instead of pruned silently by the closed componentValues parent. Every key is an OVERRIDE of the chart's own values.yaml and carries NO `default:` -- crdgen would materialise a schema default into every Installer CR on every cluster, where it would beat the chart's values.yaml. Leave a key UNSET to take the chart's value. Mirrors the chart's values.schema.json type, pattern, enum and bounds."
@@ -27924,6 +27935,95 @@
               }
             }
           }
+        },
+        "user-layouts": {
+          "additionalProperties": false,
+          "description": "Per-person dashboard layouts: a namespace, one Kyverno GeneratingPolicy, a Role and RoleBinding for Kyverno's background controller, and two Kyverno aggregation ClusterRoles that grant Secret read. Mirrors the chart's own values.schema.json at 0.2.102, with two deliberate differences: (1) the chart declares `global` as an open object (additionalProperties true), which the installer's no-unknowns gate refuses, so `global` is closed with the same typed keys tenant-onboarding uses; (2) the chart's top-level `enabled` is NOT declared, on purpose: from user-layouts 0.2.102 the chart defaults it true and FAILS the render on `enabled: false`, and componentValues is a partial override, so a CR setting it false would abort the whole umbrella render instead of disabling the component. features.userLayouts is the only gate. The chart has no root `required` and its schema carries 0 `default` at any depth, so nothing is materialised into the Installer CR by crdgen. NO VALUES ARE CHOSEN by the installer for any key here; see the two kyvernoRbac switches.",
+          "properties": {
+            "global": {
+              "additionalProperties": false,
+              "description": "Context keys the composition-dynamic-controller injects when this chart installs as a component (plumbing InjectGlobalValues), plus the helm-standard imageRegistry override.",
+              "properties": {
+                "compositionApiVersion": {
+                  "type": "string"
+                },
+                "compositionGroup": {
+                  "type": "string"
+                },
+                "compositionId": {
+                  "type": "string"
+                },
+                "compositionInstalledVersion": {
+                  "type": "string"
+                },
+                "compositionKind": {
+                  "type": "string"
+                },
+                "compositionName": {
+                  "type": "string"
+                },
+                "compositionNamespace": {
+                  "type": "string"
+                },
+                "compositionResource": {
+                  "type": "string"
+                },
+                "gracefullyPaused": {
+                  "enum": [
+                    "true",
+                    "false"
+                  ],
+                  "type": "string"
+                },
+                "imageRegistry": {
+                  "type": "string"
+                },
+                "krateoNamespace": {
+                  "type": "string"
+                }
+              },
+              "title": "Global values (injected by the Krateo composition engine)",
+              "type": "object"
+            },
+            "kyvernoRbac": {
+              "additionalProperties": false,
+              "properties": {
+                "backgroundControllerSecretRead": {
+                  "description": "Grants Kyverno's BACKGROUND controller cluster-wide Secret read (the policy trigger). false is correct only where the cluster's Kyverno already grants its controllers Secret read (measured on demo 2026-12-08). A cluster whose Kyverno lacks it must set them true, or the GeneratingPolicy never goes Ready. The chart's default is TRUE and, from 0.2.102, the chart installs as soon as the feature is on, so decide this before the first roll. The default is TRUE, which renders a ClusterRole granting that controller get/list/watch on secrets in all namespaces.",
+                  "type": "boolean"
+                },
+                "backgroundControllerServiceAccount": {
+                  "additionalProperties": false,
+                  "description": "The service account Kyverno's background controller runs as; must match the real Kyverno release.",
+                  "properties": {
+                    "name": {
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "namespace": {
+                      "minLength": 1,
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                },
+                "reportsControllerSecretRead": {
+                  "description": "Grants Kyverno's REPORTS controller Secret read, which Kyverno 1.19.2 needs to report the policy ready. false is correct only where the cluster's Kyverno already grants its controllers Secret read (measured on demo 2026-12-08). A cluster whose Kyverno lacks it must set them true, or the GeneratingPolicy never goes Ready. The chart's default is TRUE and, from 0.2.102, the chart installs as soon as the feature is on, so decide this before the first roll. The default is TRUE, which renders a ClusterRole granting that controller get/list/watch on secrets in all namespaces.",
+                  "type": "boolean"
+                }
+              },
+              "type": "object"
+            },
+            "namespace": {
+              "description": "The namespace holding every person's layout ConfigMap. The chart CREATES it (templates/namespace.yaml, helm.sh/resource-policy: keep). CROSS-COMPONENT TRAP: it must equal componentValues.portal.layout.namespace and componentValues.dashboard-page.layout.namespace, which only READ it. All three default to krateo-user-layouts and agree today only because nobody sets any of them. Set one alone and the chart creates namespace A while the portal and the dashboard read B, with nothing red, and the orphan namespace is kept. Set all three or none. No schema default: the default lives in the chart's values.yaml.",
+              "maxLength": 63,
+              "minLength": 1,
+              "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+              "type": "string"
+            }
+          },
+          "title": "User layouts",
+          "type": "object"
         }
       },
       "title": "Per-component spec overrides",
@@ -28894,6 +28994,11 @@
         },
         "trialReaper": {
           "description": "Opt-in trial reaper (chart trial-reaper, from oci://ghcr.io/krateo-blueprints/charts): the platform reconciler that tears down expired Self-Service Krateo trials, revoking the LLM key first. Declared so the key is settable on the Installer CR; its settings are componentValues.trial-reaper. No default here, so an unset flag stays off. The chart's own dryRun defaults true (report only, delete nothing): set componentValues.trial-reaper.dryRun false deliberately.",
+          "type": "boolean"
+        },
+        "userLayouts": {
+          "description": "Opt-in, and the ONLY gate for user-layouts (the chart's own `enabled` is deliberately not declarable: it fails the render when false). Installs user-layouts: a Kyverno GeneratingPolicy that gives each human sign-in its own dashboard-layout ConfigMap, Role and RoleBinding in one namespace, plus the namespace and two Kyverno aggregation ClusterRoles. From chart 0.2.102 the chart renders at its defaults, so turning this feature on installs it immediately and the componentValues.user-layouts.kyvernoRbac switches must be decided BEFORE the first roll. REQUIRES KYVERNO (policies.kyverno.io/v1, 1.19 or later), which this installer pins only under identityLifecycle; the pin is withheld until policies.kyverno.io is served. The chart's kyvernoRbac switches default to a cluster-wide Secret-read grant for Kyverno's controllers.",
+          "title": "User layouts",
           "type": "boolean"
         }
       },
