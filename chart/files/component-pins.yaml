@@ -11034,20 +11034,25 @@ components:
   # Published under a NON-DEFAULT OCI base: krateo-saas/, not charts/. The component name is not a
   # chart path here, so `repo` is mandatory.
   #
-  # CONDITIONAL KYVERNO DEPENDENCY — the reason there is no `requiresApiGroups` on this entry.
-  # templates/tenant-reader-policies.yaml renders ValidatingPolicy + GeneratingPolicy on
-  # policies.kyverno.io/v1, and it is gated on `tenantReader.enabled` (line 32). Measured offline:
-  #   tenantReader.enabled=true  -> 14 objects, 6 policies.kyverno.io refs
-  #   tenantReader.enabled=false -> 11 objects, 0 kyverno refs
-  # So kyverno is required only when that value is on. `requiresApiGroups: [policies.kyverno.io]`
-  # would HARD-block every cluster that does not need the policies, which is most of them — 057 has
-  # 0 kyverno CRDs. Instead the dependency is expressed as a componentValues knob, and a cluster
-  # that enables tenantReader without kyverno fails loudly at render, which is the right failure.
+  # KYVERNO IS NEEDED AT THE CHART DEFAULTS, and this is why there is no `requiresApiGroups` on this entry
+  # (re-measured at 0.7.4, helm template, policies.kyverno.io/v1 objects):
+  #   defaults (tenantReader.enabled=true, tenantAdmin.enabled=true)  -> 5
+  #   tenantReader.enabled=false (tenantAdmin still true)             -> 3
+  #   tenantAdmin.enabled=false  (tenantReader still true)            -> 2
+  #   both false                                                      -> 0 (11 objects total)
+  # Both switches default to true: values.yaml:126-132 (tenantReader, enabled at :132) and :168-174
+  # (tenantAdmin, enabled at :174); the templates gate on them at templates/tenant-reader-policies.yaml:40
+  # and templates/tenant-admin-policies.yaml:49. So tenantAdmin ALONE suffices to need Kyverno: setting only
+  # tenantReader.enabled=false does NOT make the chart Kyverno-free. A Kyverno-free cluster (057 has 0 kyverno
+  # CRDs) must set BOTH to false; a cluster that leaves either on without Kyverno fails loudly at render,
+  # which is the right failure.
+  # `requiresApiGroups: [policies.kyverno.io]` is an OPEN QUESTION with Diego and is NOT declared here: it
+  # would WITHHOLD the whole component, including the RBAC ClusterRoles and widgets that need no Kyverno, on a
+  # Kyverno-free cluster, and would forbid the legitimate both-false configuration.
   #
-  # demo runs CHART DEFAULTS (helm get values returns null), and the default is
-  # tenantReader.enabled=true — which works there only because kyverno is hand-installed (20 CRDs).
-  # Enabling this feature on 057 therefore requires componentValues tenantReader.enabled=false until
-  # kyverno serves policies.kyverno.io there.
+  # demo runs CHART DEFAULTS (helm get values returns null), so it needs Kyverno, which it has (hand-installed,
+  # 20 CRDs at the time; see the correction below). Enabling this feature on 057 requires componentValues
+  # tenantReader.enabled=false AND tenantAdmin.enabled=false until kyverno serves policies.kyverno.io there.
   #
   # SUPERSEDED 2026-11-16, and the reason is recorded because the sentence it replaces was right
   # when written. This entry used to say "kyverno is deliberately NOT adopted". It IS now: kyverno
@@ -11069,12 +11074,16 @@ components:
   # orphanDownstreamOnPolicyDelete unset, deleting it is expected to delete the RoleBindings it
   # generated in every tenant namespace (acmp's reading, not measured on Kyverno 1.19).
   #
+  # VERSION: moved 0.7.1 -> 0.7.4. 0.7.4 adds ONE values node, tenantAdmin.machineIdentities {strategies,
+  # clientConfigNamespace} (declared in the installer schema by #1517, which must merge before this pin) and
+  # changes templates/tenant-admin-policies.yaml; no key removed, still 5 Kyverno objects at defaults.
+  #
   # CORRECTION: the count above said 20 CRDs. It is 22 -- acmp counted them on demo by
   # meta.helm.sh/release-name, and the 3.9.2 chart renders 22 as templates.
   kind: KrateoCapabilityRoles
   chart: krateo-capability-roles
   repo: oci://ghcr.io/krateo-platformops/krateo-saas
-  version: 0.7.1
+  version: 0.7.4
   deps:
   - portal
   tier: platform
