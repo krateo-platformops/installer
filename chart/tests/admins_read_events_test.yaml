@@ -1,0 +1,57 @@
+suite: admins-read-events ClusterRole and ClusterRoleBinding
+templates:
+  - templates/admins-read-events.yaml
+tests:
+  - it: "CASE 1: ON renders exactly the ClusterRole and the ClusterRoleBinding"
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.adminEventsRead: true
+    asserts:
+      - hasDocuments: {count: 2}
+      - isKind: {of: ClusterRole}
+        documentIndex: 0
+      - isKind: {of: ClusterRoleBinding}
+        documentIndex: 1
+
+  - it: "CASE 2: the rules are exactly list on core events and list on audit auditrecords"
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.adminEventsRead: true
+    documentIndex: 0
+    asserts:
+      - equal:
+          path: rules
+          value:
+            - apiGroups: [""]
+              resources: [events]
+              verbs: [list]
+            - apiGroups: [audit.krateo.io]
+              resources: [auditrecords]
+              verbs: [list]
+
+  - it: "CASE 3: the subject is the Group admins and nothing else"
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.adminEventsRead: true
+    documentIndex: 1
+    asserts:
+      - equal:
+          path: subjects
+          value:
+            - apiGroup: rbac.authorization.k8s.io
+              kind: Group
+              name: admins
+      - equal: {path: roleRef.name, value: admins-read-events}
+
+  - it: "CASE 4 FALSIFIER: OFF (the default) renders nothing, so an upgrade grants nothing"
+    set:
+      bootstrap.coreProvider.enabled: false
+    asserts:
+      - hasDocuments: {count: 0}
+
+  - it: "CASE 5 FALSIFIER: ON in the bootstrap release renders nothing (platform release only)"
+    set:
+      bootstrap.coreProvider.enabled: true
+      features.adminEventsRead: true
+    asserts:
+      - hasDocuments: {count: 0}
