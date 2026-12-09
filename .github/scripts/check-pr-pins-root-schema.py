@@ -133,7 +133,24 @@ def run(base_ref, pins_path, list_only):
         print("check-pr-pins-root-schema: no changed components, so there is nothing to gate. "
               "This is an explicit pass over an empty change set, not a skipped check.")
         return 0
-    return run_gate(load_gate(), pins_path, names)
+    gate = load_gate()
+    real_run = subprocess.run
+
+    def tee_run(cmd, *a, **k):
+        # The gate captures `helm pull` output and prints nothing of it, so a green run carried no
+        # evidence that a chart was pulled. Echo it (stderr included) so the log shows the pull and
+        # its digest, and a pull that failed shows why.
+        r = real_run(cmd, *a, **k)
+        if isinstance(cmd, list) and cmd[:2] == ["helm", "pull"]:
+            for line in ((r.stdout or "") + (r.stderr or "")).strip().splitlines():
+                print(f"  helm pull {cmd[2]}:{cmd[4]} -> exit {r.returncode}: {line}")
+        return r
+
+    subprocess.run = tee_run
+    try:
+        return run_gate(gate, pins_path, names)
+    finally:
+        subprocess.run = real_run
 
 
 # ---------------------------------------------------------------------------------------------
