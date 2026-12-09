@@ -207,3 +207,26 @@ families:
       was written, so it is unverified here and must be re-read when the pin moves.
     keys:
       tenant-onboarding: ["<root>/enabled"]
+
+  - id: user-layouts-enabled-must-not-be-cr-settable
+    verdict: INTENTIONAL
+    reason: >-
+      user-layouts' `enabled` is a render switch the installer must not offer, the same argument as
+      tenant-onboarding-enabled-must-not-be-cr-settable above. From chart 0.2.102 (0.2.101 was tagged
+      but never published) it defaults true and `enabled: false` FAILS the render. componentValues is a
+      partial override merged over the chart's defaults, so a CR that set it false would abort the
+      whole umbrella render, not just this component. `features.userLayouts` is the single gate and has
+      no schema default, so an unset flag stays off. The apiserver pruning an attempt to set `enabled`
+      is the DESIRED outcome. The schema PR (#1505) leaves the key undeclared for this reason.
+    evidence: >-
+      Pinned 0.2.102 (helm pull, oci://ghcr.io/krateo-blueprints/charts/user-layouts, digest
+      sha256:ce200381547313c6734425f6e7bf064965bab25286a89a9ed8c1f9aee9cdba37), re-read for this entry:
+      values.yaml line 5 sets `enabled: true`. templates/_helpers.tpl lines 12-14 (define
+      "user-layouts.validate", included by validate.yaml, namespace.yaml, policy.yaml and rbac.yaml)
+      read `{{- if not .Values.enabled }}` then fail "enabled is false, so user-layouts would install
+      nothing and report success. To turn per-person dashboard layouts off, do not install the chart:
+      disable the feature that installs it, instead of setting enabled to false". Lines 7-11 also
+      require the key to be present. Measured: `helm template x user-layouts --set enabled=false`
+      exits with that error at validate.yaml:6:4.
+    keys:
+      user-layouts: ["<root>/enabled"]
