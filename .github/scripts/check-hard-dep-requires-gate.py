@@ -196,6 +196,33 @@ metadata:
           sorted(shipped), ["vendor.example"])
     check("so the chart is not held to require its own group", sorted(rendered), [])
 
+    # --- a `crds` dir under templates/ is templates, not helm's crds/ convention ---
+    # cloudnative-pg, external-secrets and kyverno keep their CRDs in templates/crds/, wrapped in
+    # template actions. The raw scan used to die on them and withhold the whole fleet.
+    d = tmp / "tmplcrds"
+    (d / "templates" / "crds").mkdir(parents=True)
+    (d / "Chart.yaml").write_text("apiVersion: v2\nname: tmplcrds\nversion: 0.0.1\n")
+    (d / "templates" / "crds" / "c.yaml").write_text("{{- if .Values.installCRDs }}\n" + crdsdir + "{{- end }}\n")
+    sh, un = hdg.shipped_crd_groups(str(d))
+    check("a templated crds/ under templates/ is not raw-parsed (no parse error)", un, [])
+    check("and it contributes no raw group (the rendered output is the authority)", sorted(sh), [])
+
+    # a vendored SUBCHART's crds/ is still applied by helm, so it must still be discovered
+    d = tmp / "subcrds"
+    (d / "charts" / "sub" / "crds").mkdir(parents=True)
+    (d / "Chart.yaml").write_text("apiVersion: v2\nname: subcrds\nversion: 0.0.1\n")
+    (d / "charts" / "sub" / "crds" / "c.yaml").write_text(crdsdir)
+    sh, un = hdg.shipped_crd_groups(str(d))
+    check("a vendored subchart's crds/ is still discovered", sorted(sh), ["vendor.example"])
+
+    # the point of not swallowing errors: a malformed real crds/ file must still be reported
+    d = tmp / "badcrds"
+    (d / "crds").mkdir(parents=True)
+    (d / "Chart.yaml").write_text("apiVersion: v2\nname: badcrds\nversion: 0.0.1\n")
+    (d / "crds" / "c.yaml").write_text("kind: [unclosed\n  spec: {{ nope\n")
+    sh, un = hdg.shipped_crd_groups(str(d))
+    check("a malformed file in a real crds/ is still reported unparsed", len(un), 1)
+
     # --- pull() must honour a full oci:// base (the bug that made it withhold on 9 charts) ---
     check("pull() treats an oci:// repo as a base, not an org",
           hdg.pull.__doc__ is not None and "oci://" in hdg.pull.__doc__, True)
