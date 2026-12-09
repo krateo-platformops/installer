@@ -11280,61 +11280,52 @@ components:
 # legacy ClusterPolicy tenant-namespace-on-login, which is NOT installer-owned (it belongs to the
 # hand-installed kyverno release; grepped: the string appears only in comments in this repo).
 #
-# DOUBLE-GATED ON PURPOSE. features.tenantOnboarding defaults false AND the chart's own `enabled`
-# defaults false, so this renders ZERO objects until both are on. That is not belt-and-braces: a key
-# which defaults ON in a pinned chart is briefly LIVE during the roll that introduces it EVEN WHEN the
-# same roll carries the key to disable it. Measured on krateo-057, 2026-11-13: agentgateway-policies
-# 0.2.32 defaults mcpEntry.enabled true, and helm revisions 160-161 rendered an internet-facing /mcp
-# route for ~43 s before the CR's enabled:false arrived in rev 162 and pruned it. Here the CHART
-# default is off, so no such window exists.
+# 0.2.102 (moved from 0.2.65; 0.2.101 was skipped, its tag exists but nothing was published).
+# What changed in the chart, read from a diff of the two pulled charts:
+#   - The chart's own `enabled` now defaults TRUE and `enabled: false` FAILS the render
+#     (templates/validate.yaml). The old "double gate" (feature off AND chart enabled off) is gone:
+#     features.tenantOnboarding is the ONLY gate, and the top-level `enabled` is deliberately NOT
+#     declared in chart/values.schema.json, because a CR that set it false would abort the whole
+#     umbrella render instead of disabling the component.
+#   - resourceQuota.etcdSurge (default on): the quota grows by one control-plane pod per etcd child
+#     in the tenant namespace (requests.cpu, requests.memory, pods), capped by etcdSurge.max.
+#     Declared in the installer schema by #1506. A tenant namespace with no etcd child gets exactly
+#     resourceQuota.hard.
+#   - The policy now also reads Deployments, StatefulSets and Secret metadata in the tenant namespace.
 #
-# REQUIRES A SERVED KYVERNO CRD (policies.kyverno.io), and this pin carries NO requiresApiGroups. The
-# earlier rationale here -- "Kyverno is NOT an installer component, exactly as for
-# krateo-capability-roles" -- was wrong on both halves. (1) kyverno IS pinned (see the kyverno entry:
-# feature identityLifecycle, tier platform). (2) Pinned/enabled status is irrelevant to the gate:
-# the hard-requirement gate in chart/templates/_helpers.tpl passes when EVERY listed API group has at
-# least one SERVED CRD in the cluster, regardless of who installed it -- it was designed on groups,
-# not components, because krateo-demo runs ingress:false yet serves six cert-manager.io CRDs from a
-# hand-install. So a hand-installed Kyverno satisfies it. Precedent: identity-lifecycle and
-# krateo-tag-governance (declares observability.krateo.io and policies.kyverno.io) both declare
-# policies.kyverno.io.
-# (3) The old claim "krateo-057 serves 0 kyverno CRDs" was also false. MEASURED 2026-12-08, stderr
-# kept: krateo-057 AND krateo-demo each serve 11 CRDs in exactly group policies.kyverno.io
-# (deletingpolicies, generatingpolicies, imagevalidatingpolicies, mutatingpolicies,
-# namespaceddeletingpolicies, namespacedgeneratingpolicies, namespacedimagevalidatingpolicies,
-# namespacedmutatingpolicies, namespacedvalidatingpolicies, policyexceptions, validatingpolicies;
-# 21 CRDs match "kyverno" more broadly on each). MEASURED CONCLUSION: declaring
-# requiresApiGroups: [policies.kyverno.io] would be safe on both of those clusters, because both
-# already serve the group.
-# REASONING, NOT MEASURED (a hypothetical third cluster, not 057 or demo): at 0.2.65 the chart's own
-# `enabled` defaults false, so with the feature on it renders ZERO objects, and a static group gate
-# would withhold the component on a Kyverno-less cluster even though nothing would render. WHETHER THIS PIN SHOULD CARRY
-# requiresApiGroups IS DECIDED BY THE PIN-BUMP PR, not here. (Consistent with the
-# features.tenantOnboarding description in chart/values.schema.json, PR #1510.)
+# REQUIRES A SERVED KYVERNO CRD: requiresApiGroups: [policies.kyverno.io]. The chart renders a
+# GeneratingPolicy (apiVersion policies.kyverno.io/v1) and two rbac.authorization.k8s.io ClusterRoles,
+# nothing else. The hard-requirement gate in chart/templates/_helpers.tpl passes when EVERY listed API
+# group has at least one SERVED CRD in the cluster, regardless of who installed it, so a
+# hand-installed Kyverno satisfies it (kyverno is also pinned, feature identityLifecycle).
+# Precedent: identity-lifecycle and krateo-tag-governance both declare policies.kyverno.io.
+# MEASURED 2026-12-08: krateo-057 AND krateo-demo each serve 11 CRDs in group policies.kyverno.io
+# (including generatingpolicies), so the gate passes on both.
 #
-# HAND-OVER ORDER IS STRUCTURAL, NOT PROCEDURAL. refuseWhileLegacyPolicyExists defaults true and the
-# chart FAILS the render with a named message while tenant-namespace-on-login still exists. So the
-# enable tag cannot land before the legacy policy is orphaned and deleted. That is the guard; the
-# runbook is the convenience.
+# ROLL-TIME FACTS (the pin cannot carry them; they live in the roll's values and the handover):
+#   - krateo-demo carries a TenantOnboarding CR override at 0.2.65. It must come off, or move to
+#     0.2.102, on the roll that takes this pin; otherwise the composition stays on the old chart.
+#   - With etcdSurge defaulting on, the tenant quota grows per etcd child as soon as the component is
+#     enabled. Nothing needs setting for that; expect requests.cpu, requests.memory and pods to move
+#     in namespaces that hold an etcd child.
+#   - krateo-demo's roll values set kyvernoRbac.reportsControllerSecretRead: false on the same roll
+#     that turns features.tenantOnboarding on (the chart defaults it true).
+#   - refuseWhileLegacyPolicyExists defaults true (and stays undeclared in the installer schema,
+#     #1484): the chart FAILS the render with a named message while the legacy ClusterPolicy
+#     tenant-namespace-on-login exists. krateo-demo still has it; the handover deletes it BEFORE the
+#     feature goes on. That is the guard that makes the order structural; the runbook is the convenience.
 #
-# 0.2.65 (#115): pinned INSTEAD OF 0.2.64, and the reason is the whole point. 0.2.64's schema still
-#   carried a ROOT-level `required` of seven keys (enabled, refuseWhileLegacyPolicyExists,
-#   tenantGroups, role, limitRange, resourceQuota, kyvernoRbac) -- #113 removed the four NESTED object
-#   `required`s and moved them into named fails in validate.yaml, but left the root one byte-identical.
-#   componentValues is a PARTIAL override merged over the chart defaults, so a root `required` there
-#   means every Installer CR must set all seven or the WHOLE umbrella render aborts (it froze
-#   krateo-demo twice). Its author's walker could not see it -- enumerating paths never yields a
-#   property of the ROOT -- and the handover said there was nothing to strip. Verified at pin time by a
-#   root-inclusive, key-membership walk with a planted control: 0.2.65 has ONE `required` site, the
-#   array-item one on role.rules[] (safe: array items may require their own keys), and 0 `default` at
-#   any depth. So the componentValues node is copied VERBATIM with nothing stripped, which keeps our
-#   schema and the chart in agreement instead of silently diverging.
-#   Registry probes: 0.2.65 PULLED, 0.2.64 PULLED as a positive control, 0.2.999 absent as a negative.
+# 0.2.65 (#115, kept for the reason): pinned INSTEAD OF 0.2.64 because 0.2.64's schema still carried a
+#   ROOT-level `required` of seven keys, and componentValues is a PARTIAL override merged over the chart
+#   defaults, so a root `required` there means every Installer CR must set all seven or the WHOLE
+#   umbrella render aborts (it froze krateo-demo twice). 0.2.102's root schema has no `required`.
 - name: tenant-onboarding
   kind: TenantOnboarding
   chart: tenant-onboarding
   repo: oci://ghcr.io/krateo-blueprints/charts
-  version: 0.2.65
+  version: 0.2.102
+  requiresApiGroups:
+  - policies.kyverno.io
   tier: platform
   feature: tenantOnboarding
 # NEW COMPONENT, trial-reaper 0.2.100: ADOPTION of the hand-installed release already running in
