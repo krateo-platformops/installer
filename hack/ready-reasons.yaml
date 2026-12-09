@@ -310,8 +310,8 @@ compositionDefinition:
   source:
     repo: krateo-platformops/core-provider
     path: docs/cd-ready-reasons.md
-    checked_against: bbe2cfc35ea4b73da421062aba0ccbc678b8e3b1
-    checked_on: '2026-12-06'
+    checked_against: 35f25fca78353646776b2749a9ffb3ecc01317a5  # tag 2.13.167
+    checked_on: '2026-12-09'
     released_in:
       # All four below land in 2.13.120, which is NOT CUT YET. #602 merged AFTER the 2.13.119 tag
       # (3f0cfe6), so 2.13.119 does NOT contain them. Until 2.13.120 is released AND rolled, a
@@ -467,6 +467,12 @@ compositionDefinition:
       unhealthy:
       - ScaledToZero
       - Unavailable
+      # core-provider 2.13.167 (cdreason.go ControllerChartDigestNotEnforceable, Since 2.13.164),
+      # vendored 2026-12-09. False: core-provider holds the controller at 0 replicas because its image
+      # has not announced that it fetches a pinned chart by digest (also when the definition opted
+      # into scale-to-zero, which never wakes a held controller). Same cause and same reason word as
+      # Ready's ChartDigestNotEnforceable, so the two conditions join; parent verdict `-`.
+      - ChartDigestNotEnforceable
       unevaluated:
       - NotObserved
       note: 'core-provider#595. THREE OF ITS FOUR REASONS ARE ALSO READY REASONS, CLASSIFIED DIFFERENTLY,
@@ -591,6 +597,16 @@ compositionDefinition:
   - UpdateWithheldByPolicy
   - Available
   - ScaledToZero
+  # core-provider 2.13.167, vendored 2026-12-09. Ready=UNKNOWN (not True), writer provider-runtime,
+  # parent verdict HEALTHY. Source: go/core-provider/internal/cdreason/cdreason.go runtimeReadyPausedPending
+  # (Since 2.13.164). krateo.io/paused is set AND the spec changed after the Ready that was kept
+  # (metadata.generation > status.observedGeneration), so the pause is the stated reason nothing moves:
+  # a DELIBERATE operator state that clears when the admin removes the annotation, not a fault. With no
+  # spec change pending Ready is left as it was and this reason is not written.
+  # SAME STRING, DIFFERENT CONDITION: Synced=False/ReconcilePaused stays under condition_types.Synced.unhealthy
+  # and a composition's Ready ReconcilePaused is True and lives in the composition namespace. Never
+  # classify this string without its condition AND status.
+  - ReconcilePaused
   converging:
   - Creating
   - Deleting
@@ -693,6 +709,29 @@ compositionDefinition:
   - ControllerRolloutFailed
   - ControllerNotRunning
   - ServedVersionRefused
+  # core-provider 2.13.167, vendored 2026-12-09. Three Ready=False rows on CompositionDefinition,
+  # parent verdict FAILED, all Clearance "Indefinite": none clears by waiting. Read from
+  # go/core-provider/internal/cdreason/cdreason.go at the 2.13.167 tag, not from the gate's message.
+  #   ChartDigestNotEnforceable (core-provider, Since 2.13.164). The definition pins its chart by
+  #     spec.chart.digest, its controller Deployment has rolled out and passed a short grace, and the
+  #     controller has NOT announced on its ownership Lease that its image fetches a pinned chart by
+  #     digest (no announcement, another image, or no chart-digest capability). Such a controller
+  #     would render by version and IGNORE the pin, so core-provider STOPS it: Update holds it at 0
+  #     replicas. Clears when an announcing image is rolled or the pin is removed. A FOLLOWER pinning a
+  #     different digest than its owner reads it too, without stopping the shared controller. Source:
+  #     chartDigestGate in internal/controllers/compositiondefinitions/cdcannouncement.go. The paired
+  #     ControllerActive reason is under condition_types.ControllerActive.unhealthy.
+  #   ManagementPolicyInvalid / DeletionPolicyInvalid (provider-runtime v1.31.0, Since 2.13.164).
+  #     krateo.io/management-policy does not parse (observe only), or krateo.io/deletion-policy is
+  #     neither delete nor orphan (the external resource would be KEPT on delete). Ready fails on every
+  #     pass while the annotation is bad, a healthy live definition included, so a CD that read
+  #     Available before the annotation was set reads FAILED now. Both clear only when a human fixes
+  #     the annotation. The Synced forms of these two (Since 2.13.120) are unchanged under
+  #     condition_types.Synced.unhealthy.
+  # Mirrored in hack/roll-snapshot.py CD_FAILED_REASONS, which check-roll-snapshot asserts EQUAL to this list.
+  - ChartDigestNotEnforceable
+  - ManagementPolicyInvalid
+  - DeletionPolicyInvalid
   unevaluated: []
 
 # REASONS WRITTEN BY CONTROLLERS OTHER THAN core-provider / the cdc / provider-runtime.
