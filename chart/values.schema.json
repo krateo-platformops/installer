@@ -13910,6 +13910,42 @@
           "title": "external-dns (edge / ingress)",
           "type": "object"
         },
+        "external-secrets": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "external-secrets (ESO) controller values. Only serviceAccount is declared: the chart also offers certController.serviceAccount and webhook.serviceAccount, deliberately left undeclared so that needing one fails loudly here rather than being pruned silently.",
+          "properties": {
+            "serviceAccount": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "The ESO controller's ServiceAccount. Mirrors the chart's own serviceAccount node (5 keys). annotations is where a cloud workload-identity binding goes.",
+              "properties": {
+                "annotations": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "description": "Annotations on the controller ServiceAccount. Values must be strings: Kubernetes rejects a non-string annotation at apply time, so this is stricter than the chart's bare 'type: object' on purpose."
+                },
+                "automount": {
+                  "type": "boolean"
+                },
+                "create": {
+                  "type": "boolean"
+                },
+                "extraLabels": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "string"
+                  }
+                },
+                "name": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
         "frontend": {
           "additionalProperties": false,
           "description": "Krateo Frontend blueprint \u2014 full-coverage schema (chart 1.0.10).",
@@ -22157,6 +22193,47 @@
                   }
                 }
               }
+            },
+            "portal": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "VERBATIM copy of krateo-tag-governance 0.7.9's `portal` node (chart's own values.schema.json), minus its `default` keys (a default here would be written into the Installer CR; the chart default applies when the key is absent). INERT until the krateo-tag-governance pin moves from 0.7.6 to 0.7.9: 0.7.6 has no portal key, so setting it earlier is a silent no-op. On the next bump re-copy from the chart, do not hand-edit. Original: The Tag governance portal page (a sidebar entry under Administration). Needs the frontend widget CRDs, so it is off by default. The page reads policies and reports as the signed-in person, so it appears only for people whose RBAC allows listing the page widgets.",
+              "title": "portal",
+              "properties": {
+                "enabled": {
+                  "type": "boolean",
+                  "description": "Render the page and its widgets, and the read grant for the admin groups"
+                },
+                "nav": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "description": "Sidebar entry, carried as krateo.io/nav-* annotations on the page root Flex",
+                  "properties": {
+                    "path": {
+                      "type": "string",
+                      "pattern": "^/[a-z0-9-]+$",
+                      "description": "Route of the page"
+                    },
+                    "label": {
+                      "type": "string",
+                      "description": "Sidebar label"
+                    },
+                    "group": {
+                      "type": "string",
+                      "description": "Sidebar group"
+                    },
+                    "icon": {
+                      "type": "string",
+                      "description": "Sidebar icon (Font Awesome name)"
+                    },
+                    "order": {
+                      "type": "string",
+                      "pattern": "^[0-9]+$",
+                      "description": "Sidebar order"
+                    }
+                  }
+                }
+              }
             }
           }
         },
@@ -26381,6 +26458,87 @@
                       }
                     }
                   }
+                }
+              }
+            },
+            "portal": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "Portal page set for showback, shipped by the chart behind portal.enabled (chart 0.7.0 and later). Declared ahead of the pin. The chart is the authority for the defaults and for two guards enforced with a loud failure at render time: portal.enabled requires tenantView.enabled, and portal.admin.groups refuses system:* groups and the wildcard group.",
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                },
+                "nav": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "path": {
+                      "type": "string",
+                      "pattern": "^/[a-z0-9/-]*$"
+                    },
+                    "group": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "label": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "icon": {
+                      "type": "string"
+                    },
+                    "order": {
+                      "type": "string",
+                      "pattern": "^[0-9]+$"
+                    }
+                  }
+                },
+                "admin": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "groups": {
+                      "type": "array",
+                      "minItems": 1,
+                      "items": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    }
+                  }
+                },
+                "tenant": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "namespaces": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+                        "maxLength": 63
+                      }
+                    },
+                    "users": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "rbac": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "RBAC the chart ships for Kyverno (chart 0.8.0 and later). aggregateToKyverno (chart default true) renders, only when tenantView.enabled, two ClusterRoles aggregated into Kyverno's background and reports controllers (rbac.kyverno.io/aggregate-to-*), so the tenantView RESTAction generation and the portal page generation work without manual grants. PERMISSION WIDENING: aggregation cannot be namespace-scoped, so when true (and portal.enabled) Kyverno's background controller gains get, list, watch, create, update, patch and delete on Roles and RoleBindings in EVERY namespace, plus the same verbs on RESTActions and the showback page widgets cluster-wide; the reports controller gains get, list and watch on RESTActions. Set false only when the Kyverno install values already carry these grants. The chart is the authority for the default.",
+              "properties": {
+                "aggregateToKyverno": {
+                  "type": "boolean",
+                  "description": "When true, Kyverno's background controller is granted create, update and delete (and get, list, watch, patch) on Roles and RoleBindings in every namespace; this is a cluster-wide permission widening. Chart default is true."
                 }
               }
             }
