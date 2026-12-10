@@ -481,7 +481,15 @@ components:
   # every write is refused (403) until a writer is listed; the chart now renders a ClusterRoleBinding
   # to system:auth-delegator; tenantView.enabled renders Kyverno policies and fails without
   # policies.kyverno.io/v1 (off by default, as are networkPolicy and priceList.load).
-  version: 0.6.0
+  # 0.8.0 (from 0.6.0), pinned NOW at the component owner's request rather than waiting for their next release (a
+  # zero-price rule, expected as 0.9.0 with a new rating.zeroPriceTenants key); this pin is deliberate, not superseded.
+  # componentValues.showback.portal.* and .rbac.aggregateToKyverno are declared (#1589), so no schema node is added here.
+  # Floors from 0.8.0's Chart.yaml: requires-frontend and requires-frontend-crd both >= 1.8.194; main pins 1.8.195 for both.
+  # NEW to know before rolling: rbac.aggregateToKyverno (chart default true, gated on tenantView.enabled) renders two
+  # ClusterRoles aggregated into Kyverno's OWN background and reports controller roles, bound to no person or group; the
+  # background one gets write verbs on restactions and, only with portal.enabled, on ten widgets.templates.krateo.io kinds
+  # and on roles/rolebindings in every namespace (templates/kyverno-rbac.yaml).
+  version: 0.8.0
 - name: snowplow-crd
   # 1.12.70: lockstep with snowplow 1.12.70. CRD payload UNCHANGED -- verified by unpacking all
   # four of .67/.68/.69/.70: 3 files, 19,885 bytes, sha256 4d7c4d5c683fdc95 on every one,
@@ -11227,17 +11235,28 @@ components:
 # failure, not a no-op. The pin itself is inert while the feature is off (default).
 #
 # DO NOT ENABLE THE FEATURE, AND SO DO NOT POPULATE `exports`, ON ANY CLUSTER STILL RUNNING THE LEGACY
-# ClusterPolicy tenant-namespace-on-login (demo, today): each export identity's first login would mint a
+# ClusterPolicy tenant-namespace-on-login: each export identity's first login would mint a
 # spurious `tenant-scheduled-export-<name>` namespace with Role, RoleBinding, LimitRange and
 # ResourceQuota. Enable only after the tenantOnboarding cutover. The pin is safe; enabling it is not.
 # Never edit the legacy policy.
+# Measured on 2026-12-10 (observed state, not the migration itself): krateo-demo has no ClusterPolicy
+# tenant-namespace-on-login; tenant onboarding there is a GeneratingPolicy named krateo-tenant-onboarding.
+# So the prohibition above does not apply to that cluster; it still applies to any cluster that runs the
+# legacy policy.
+#
+# Remaining preconditions to enable it: at least one `exports` entry (the chart fails closed and refuses
+# to render with `exports` empty), and the sink Secret named by sink.secretName, created by an operator or
+# by ESO when sink.externalSecret.enabled is on. Measured on krateo-demo 2026-12-10: external-secrets
+# 2.14.0 is deployed and 25 external-secrets.io CRDs are served, so requiresApiGroups
+# [external-secrets.io] would admit the component there rather than withhold it.
 #
 # An export grants a User identity read access to what it declares. The chart schema forbids `secrets`,
 # `*` and any verb but get/list/watch; the installer node mirrors those restrictions and loosens none.
 # `clusterRead` can still grant cluster-wide list on other kinds: review every entry.
 #
 # Needs Kubernetes 1.35+ (jq is mounted as an image volume), authn >= 0.23, snowplow with GET /export,
-# and an operator-created Secret named by sink.secretName (never carried in installer values).
+# and a Secret named by sink.secretName: operator-created, or created by External Secrets Operator when
+# sink.externalSecret.enabled is on (0.7.9). Its contents are never carried in installer values.
   kind: KrateoScheduledExport
   chart: krateo-scheduled-export
   repo: oci://ghcr.io/krateo-platformops/krateo-saas
@@ -11245,14 +11264,58 @@ components:
   # (authn's mapping). deps is ORDERING ONLY and skips a dep whose feature is disabled (authn and snowplow
   # are both `feature: portal`), so scheduledExport on with portal off would emit a chart that
   # chart-inspector cannot render. snowplow is reached over HTTP, not a CRD: deps is the only mechanism.
-  version: 0.7.4
+  #
+  # external-secrets.io is declared because at 0.7.9 templates/externalsecret.yaml renders an
+  # external-secrets.io/v1 ExternalSecret. It renders ONLY behind sink.externalSecret.enabled, which
+  # defaults to false, so a default render cannot see it: that is why hack/hard-dep-requires-allowlist.yaml
+  # carries a value-conditional entry for it (without one the gate reports it as an over-declaration).
+  # The declaration ships WITH this pin move, not before: a requiresApiGroups entry withholds the component
+  # on every cluster lacking the group. (The opposite of a schema widening, which must ship first.)
+  #
+  # VERSION: moved 0.7.4 -> 0.7.11 (measured at 0.7.9, see below). 0.7.9 adds SIX values paths and removes or retypes none: sink.bucket,
+  # sink.endpoint, sink.region, sink.externalSecret (+ .enabled, .refreshInterval); values paths go 13 -> 19.
+  # It adds one template, externalsecret.yaml (_helpers.tpl is present at both versions): templates go from
+  # 5 files to 6. NO schema widening is needed: componentValues['krateo-scheduled-export'].sink already
+  # declares bucket, endpoint, externalSecret.{enabled,refreshInterval,secretStoreRef}, prefix, region and
+  # secretName, with additionalProperties: false. features.scheduledExport is false on the demo cluster, so
+  # the move is inert there. The measurements in this paragraph were taken at 0.7.9. The chart diff
+  # 0.7.9 -> 0.7.11 is Chart.yaml only (diff -r of the extracted trees: the version stamp, nothing else; no
+  # template, values or schema difference), so every measurement above holds unchanged at 0.7.11.
+  # Chart.yaml at the pinned 0.7.11 stamps version: 0.7.11 (the in-repo 0.1.0 is a placeholder replaced at
+  # release). The 0.7.3/0.7.4 statements above are measurements taken at 0.7.4 and stand as written.
+  version: 0.7.11
   requiresApiGroups:
   - serviceaccount.authn.krateo.io
+  - external-secrets.io
   deps:
   - authn
   - snowplow
   tier: platform
   feature: scheduledExport
+- name: krateo-secret-stores
+  # krateo-secret-stores 0.7.11: NEW component, OFF by default (features.secretStores). Cluster-level
+  # shared infrastructure: ClusterSecretStore objects for the External Secrets Operator. Published under
+  # the krateo-saas OCI base, so `repo` is mandatory; `kind` follows the sibling krateo-saas charts
+  # (krateo-scheduled-export -> KrateoScheduledExport).
+  #
+  # FAILS CLOSED (0.7.10+; 0.7.9 rendered zero objects and exited 0, which check-rendered-names refuses).
+  # With `stores` empty a bare render exits 1 ("stores is empty, so this chart would render NOTHING"),
+  # so no RENDER_VALUES probe entry is needed. Only the gcpsm provider with GKE Workload Identity is
+  # supported; the chart's own schema rejects any other provider.
+  #
+  # requiresApiGroups, not just deps: deps is ORDERING ONLY and skips a dep whose feature is disabled
+  # (external-secrets is `feature: keycloak`), so secretStores on with keycloak off would emit a
+  # ClusterSecretStore that chart-inspector cannot render. This pin does NOT install the operator.
+  kind: KrateoSecretStores
+  chart: krateo-secret-stores
+  repo: oci://ghcr.io/krateo-platformops/krateo-saas
+  version: 0.7.11
+  requiresApiGroups:
+  - external-secrets.io
+  deps:
+  - external-secrets
+  tier: platform
+  feature: secretStores
 - name: krateo-tag-governance
   # NEW COMPONENT, 0.7.3 (the only release of this chart's line that carries the compliance view).
   # Published under the krateo-saas OCI base, not charts/, so `repo` is mandatory; chart version is
