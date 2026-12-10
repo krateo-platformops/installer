@@ -46,12 +46,21 @@ gate refuses to run if that set changes without this file being updated (see cla
   CHECKED against the floor:  portal itself (the floor), the sixteen `*-page` charts, `portal-agents`,
     and three NESTED `portal.readerGroups` sites (NESTED_PAGES): krateo-tag-governance, access-review
     and krateo-capability-roles. These are Administration pages of the same shell, so the same AND
-    applies. UNVERIFIED PREMISE: the chart versions that introduce `portal.readerGroups` were not
-    published when these were classified (pins were tag-governance 0.7.13, capability-roles 0.7.11,
-    access-review 0.2.3), so their consuming templates were NOT read; they are classified on the
-    mechanism (a per-group Role + RoleBinding in the chart's own namespace, like every other page).
-    Re-read the real templates once published. Until the pins move the chart default is absent, so
-    the effective value is empty and nothing is flagged.
+    applies. VERIFIED against the unpublished charts' templates (read at named commits, since the
+    versions introducing `portal.readerGroups` were not yet published; pins were tag-governance
+    0.7.13, capability-roles 0.7.11, access-review 0.2.3). Each chart consumes the key in exactly one
+    template, rendering per group a namespaced Role (get/list on the widget kinds that page renders,
+    get on restactions) and a RoleBinding to that Group, in its own page namespace `portal.namespace`;
+    no ClusterRole, nothing in the portal or release namespace:
+      krateo-tag-governance    saas charts/krateo-tag-governance/templates/portal.namespace.yaml
+                               branch feat/tag-governance-portal-namespace @ 3e8e230 (PR 33)
+      krateo-capability-roles  saas charts/krateo-capability-roles/templates/portal.namespace.yaml
+                               branch feat/capability-roles-portal-namespace-31 @ 20b5312 (PR 34)
+      access-review            access-review helm/access-review/templates/portal.namespace.yaml
+                               branch feat/access-review-portal-namespace @ f7c4825 (PR 15)
+    Pages are Flex/PageHeader roots discovered by the shell sidebar, so the AND applies, unlike the
+    excluded events site. Until the pins move the chart default is absent, so the effective value
+    is empty and nothing is flagged.
   portal-agents WAS READ, not assumed: portal-agents 1.8.284 `templates/rbac.page-readers.yaml`
     renders, per group, a Role `<g>-read-agents-pages` with widgets.templates.krateo.io get/list in
     its own namespace (krateo-agents) -- its header comment says "Same mechanism as every other page
