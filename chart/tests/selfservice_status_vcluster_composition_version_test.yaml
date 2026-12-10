@@ -1,0 +1,52 @@
+# selfservice-status 0.2.112 adds vclusterCompositionVersion, which templates the RESTAction path the
+# status page calls. It must be DECLARED in the installer schema, because the Installer CRD is compiled
+# from it and prunes undeclared keys silently: a CR carrying it loses it with no error.
+#
+# helm validates .Values against values.schema.json before rendering, so a render that succeeds proves
+# the key is declared, and a failed render proves the node is closed / typed / constrained. CASE 1
+# alone would also pass against a schema that accepted anything under componentValues, so the CONTROLS
+# are what make it a test. The key is settable but inert until the selfservice-status pin reaches
+# 0.2.112. No `default` is declared on purpose: an absent key lets the chart's own default apply.
+suite: selfservice-status vclusterCompositionVersion is declared, closed, typed and constrained
+templates:
+  - templates/self-bootstrap.yaml
+tests:
+  - it: "CASE 1 -- vclusterCompositionVersion is settable"
+    set:
+      bootstrap.coreProvider.enabled: true
+      componentValues:
+        selfservice-status:
+          vclusterCompositionVersion: v0-37-0
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: "CASE 2 CONTROL -- an unknown sibling key is refused (the node is still closed)"
+    set:
+      bootstrap.coreProvider.enabled: true
+      componentValues:
+        selfservice-status:
+          vclusterCompositionVersion: v0-37-0
+          junk: 1
+    asserts:
+      - failedTemplate:
+          errorPattern: 'selfservice-status.*(additional|Additional) propert'
+
+  - it: "CASE 3 CONTROL -- vclusterCompositionVersion must be a string"
+    set:
+      bootstrap.coreProvider.enabled: true
+      componentValues:
+        selfservice-status:
+          vclusterCompositionVersion: 5
+    asserts:
+      - failedTemplate:
+          errorPattern: 'vclusterCompositionVersion.*(string|type)'
+
+  - it: "CASE 4 CONTROL -- a value not in the v<major>-<minor>-<patch> form is refused (the pattern constrains)"
+    set:
+      bootstrap.coreProvider.enabled: true
+      componentValues:
+        selfservice-status:
+          vclusterCompositionVersion: "0.36.0"
+    asserts:
+      - failedTemplate:
+          errorPattern: 'vclusterCompositionVersion.*(pattern|match)'
