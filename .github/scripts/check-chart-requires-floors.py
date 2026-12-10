@@ -118,6 +118,9 @@ import sys
 
 import yaml
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, os.pardir, "hack"))
+import versions  # noqa: E402  -- the repo's one version comparator
+
 PINS = "chart/files/component-pins.yaml"
 CHART = "chart/Chart.yaml"
 DEFAULT_REPO = "oci://ghcr.io/krateo-platformops/charts"
@@ -137,32 +140,13 @@ def sh(*argv, timeout=300):
         return "", 124, "timeout"
 
 
-def parse_version(v):
-    """(major, minor, patch, is_prerelease, prerelease) -- enough for the floors in use.
-
-    Pre-release ordering follows semver only to the extent that a pre-release sorts BEFORE its
-    release. That is all that is needed here, and the chart conventions forbid pinning a
-    pre-release anyway, so a finer comparison would be unexercised code."""
-    core, _, rest = v.partition("-")
-    core = core.partition("+")[0]
-    parts = core.split(".")
-    if len(parts) != 3:
-        raise ValueError("not a three-part version: %r" % v)
-    nums = tuple(int(x) for x in parts)
-    pre = rest.partition("+")[0]
-    return nums + (bool(pre), pre)
-
-
 def cmp_version(a, b):
-    av, bv = parse_version(a), parse_version(b)
-    if av[:3] != bv[:3]:
-        return -1 if av[:3] < bv[:3] else 1
-    # same numeric core: a pre-release is LOWER than the release
-    if av[3] != bv[3]:
-        return -1 if av[3] else 1
-    if av[4] == bv[4]:
-        return 0
-    return -1 if av[4] < bv[4] else 1
+    """-1 | 0 | 1. ONE comparator for the repo: hack/versions.py (semver 11 precedence).
+
+    Raises ValueError (versions.BadVersion is one) on a version it cannot order. The local
+    parse_version/cmp_version this replaces compared the pre-release as one opaque string, so
+    `1.0.0-rc.9` read as NEWER than `1.0.0-rc.10`."""
+    return versions.compare(a, b)
 
 
 def satisfies(version, constraint):
@@ -1067,6 +1051,32 @@ def self_test_paths():
     return cases, failures
 
 
+# Version ORDERING, not constraint shape. Each row: (version, constraint, want). The `rc` rows are
+# the ones the pre-hack/versions.py comparator answered WRONGLY: it compared the pre-release as one
+# opaque string, and "rc.9" > "rc.10" as text. The plain-triple rows were always right and stay as a
+# guard that the migration did not move them.
+VERSION_ORDER_TESTS = [
+    ("1.0.0-rc.9",  "< 1.0.0-rc.10",  True),    # OLD: False -- text order, rc.9 > rc.10
+    ("1.0.0-rc.10", ">= 1.0.0-rc.9",  True),    # OLD: False
+    ("1.0.0-rc.10", "< 1.0.0-rc.9",   False),   # OLD: True
+    ("1.8.192-rc.1", "< 1.8.192",     True),    # a pre-release sorts below its release
+    ("1.8.192+b.5", "== 1.8.192",     True),    # build metadata is not precedence
+    ("1.8.195",     ">= 1.8.9",       True),    # numeric, not text (guard)
+    ("0.7.11",      "> 0.7.4",        True),    # real pin pair (guard)
+    ("0.1.9",       "< 0.1.11",       True),    # real pin pair (guard)
+]
+
+
+def self_test_versions():
+    failures = 0
+    for v, c, want in VERSION_ORDER_TESTS:
+        got = satisfies(v, c)
+        ok = got == want
+        failures += not ok
+        print("  %s version order: satisfies(%s, %r) = %s" % ("ok  " if ok else "FAIL", v, c, got))
+    return failures
+
+
 def self_test():
     bad = []
     for label, pins, annot_map, scope, want_fail in SELF_TESTS:
@@ -1102,6 +1112,11 @@ def self_test():
     rf = self_test_reasons()
     if rf:
         print("::error::check-chart-requires-floors --self-test: %d reason case(s) failed" % rf)
+        return 1
+
+    vf = self_test_versions()
+    if vf:
+        print("::error::check-chart-requires-floors --self-test: %d version-order case(s) failed" % vf)
         return 1
 
     pc, pf = self_test_paths()

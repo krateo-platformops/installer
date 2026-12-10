@@ -1,0 +1,40 @@
+# krateo.io/blueprint-contract: "true" on a CompositionDefinition iff components[].blueprintContract
+# is true. The ValidatingPolicy krateo-blueprint-contract-registration selects on that exact key and
+# string; a wrong key/type/case matches nothing and raises no error. false/absent => NO label.
+suite: CompositionDefinition carries the blueprint-contract label only when opted in
+templates:
+  - templates/definitions.yaml
+set:
+  bootstrap.coreProvider.enabled: false
+  installDefinitions: true
+  components:
+    - {name: bc-true, kind: BcTrue, version: 0.1.0, registerOnly: true, tier: catalog, repo: "oci://example.invalid/charts", blueprintContract: true}
+    - {name: bc-false, kind: BcFalse, version: 0.1.0, registerOnly: true, tier: catalog, repo: "oci://example.invalid/charts", blueprintContract: false}
+    - {name: bc-absent, kind: BcAbsent, version: 0.1.0, registerOnly: true, tier: catalog, repo: "oci://example.invalid/charts"}
+tests:
+  - it: "true -> the exact key with the STRING value"
+    asserts:
+      - equal:
+          path: metadata.labels["krateo.io/blueprint-contract"]
+          value: "true"
+        documentSelector: {path: metadata.name, value: bc-true}
+  - it: "false -> no label at all (not \"false\")"
+    asserts:
+      - isKind: {of: CompositionDefinition}
+        documentSelector: {path: metadata.name, value: bc-false}
+      - notExists:
+          path: metadata.labels["krateo.io/blueprint-contract"]
+        documentSelector: {path: metadata.name, value: bc-false}
+  - it: "key omitted -> no label"
+    asserts:
+      - isKind: {of: CompositionDefinition}
+        documentSelector: {path: metadata.name, value: bc-absent}
+      - notExists:
+          path: metadata.labels["krateo.io/blueprint-contract"]
+        documentSelector: {path: metadata.name, value: bc-absent}
+  - it: "an unrelated component keeps its labels untouched"
+    asserts:
+      - equal:
+          path: metadata.labels["krateo.io/tier"]
+          value: catalog
+        documentSelector: {path: metadata.name, value: bc-absent}
