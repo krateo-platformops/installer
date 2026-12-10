@@ -123,10 +123,23 @@ def declared_text():
     return "\n".join(bits).lower()
 
 
+def in_pr_context():
+    """True when running as a pull_request check, where the base MUST be readable."""
+    return os.environ.get("GITHUB_EVENT_NAME", "") in ("pull_request", "pull_request_target")
+
+
 def main():
     base = os.environ.get("BASE_REF", "origin/main")
     if sh("git", "rev-parse", "--verify", base) is None:
-        print(f"check-no-silent-downgrade: SKIPPED (cannot resolve {base})")
+        if in_pr_context():
+            # FAIL CLOSED. In a pull_request run this gate is meant to compare against the merge
+            # target; if that target cannot be resolved nothing was checked, and exiting 0 would
+            # present "I did not look" as a pass -- fatal once this is a required status check.
+            print(f"::error::check-no-silent-downgrade: cannot resolve {base} in a pull_request run "
+                  "-- nothing was compared. FAILING CLOSED deliberately; a green here would mean "
+                  "the gate did not look. Check the base-branch fetch step.")
+            return 1
+        print(f"check-no-silent-downgrade: SKIPPED (cannot resolve {base}; not a pull_request run)")
         return 0
 
     before = {**pins(at(base, PINS)), **{f"dep:{k}": v for k, v in deps(at(base, CHART)).items()}}
