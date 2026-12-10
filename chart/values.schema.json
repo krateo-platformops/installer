@@ -29701,8 +29701,24 @@
         },
         "user-layouts": {
           "additionalProperties": false,
-          "description": "Per-person dashboard layouts: a namespace, one Kyverno GeneratingPolicy, a Role and RoleBinding for Kyverno's background controller, and two Kyverno aggregation ClusterRoles that grant Secret read. Mirrors the chart's own values.schema.json at 0.2.102, with two deliberate differences: (1) the chart declares `global` as an open object (additionalProperties true), which the installer's no-unknowns gate refuses, so `global` is closed with the same typed keys tenant-onboarding uses; (2) the chart's top-level `enabled` is NOT declared, on purpose: from user-layouts 0.2.102 the chart defaults it true and FAILS the render on `enabled: false`, and componentValues is a partial override, so a CR setting it false would abort the whole umbrella render instead of disabling the component. features.userLayouts is the only gate. The chart has no root `required` and its schema carries 0 `default` at any depth, so nothing is materialised into the Installer CR by crdgen. NO VALUES ARE CHOSEN by the installer for any key here; see the two kyvernoRbac switches.",
+          "description": "Per-person dashboard layouts: a namespace, one Kyverno GeneratingPolicy, a Role and RoleBinding for Kyverno's background controller, and two Kyverno aggregation ClusterRoles that grant Secret read. Mirrors the chart's own values.schema.json at 0.2.116, with two deliberate differences: (1) the chart declares `global` as an open object (additionalProperties true), which the installer's no-unknowns gate refuses, so `global` is closed with the same typed keys tenant-onboarding uses; (2) the chart's top-level `enabled` is NOT declared, on purpose: from user-layouts 0.2.102 the chart defaults it true and FAILS the render on `enabled: false`, and componentValues is a partial override, so a CR setting it false would abort the whole umbrella render instead of disabling the component. features.userLayouts is the only gate. The chart has no root `required` and its schema carries 0 `default` at any depth, so nothing is materialised into the Installer CR by crdgen. NO VALUES ARE CHOSEN by the installer for any key here; see the two kyvernoRbac switches.",
           "properties": {
+            "gc": {
+              "additionalProperties": false,
+              "description": "The DeletingPolicy that removes a removed person's layout objects (ConfigMap, Role, RoleBinding). Mirrors the chart's gc node. The defaults (enabled true, schedule every 5 minutes) live in the chart's values.yaml; no schema default here.",
+              "properties": {
+                "enabled": {
+                  "description": "Render the DeletingPolicy that removes a removed person's layout objects.",
+                  "type": "boolean"
+                },
+                "schedule": {
+                  "description": "Cron schedule of the sweep.",
+                  "minLength": 1,
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
             "global": {
               "additionalProperties": false,
               "description": "Context keys the composition-dynamic-controller injects when this chart installs as a component (plumbing InjectGlobalValues), plus the helm-standard imageRegistry override.",
@@ -29751,6 +29767,10 @@
             "kyvernoRbac": {
               "additionalProperties": false,
               "properties": {
+                "backgroundControllerRbacRead": {
+                  "description": "Grants Kyverno's background controller cluster-wide read-only (get, list, watch) of Roles and RoleBindings, which the generate policy's synchronize needs. Chart default true; no schema default here.",
+                  "type": "boolean"
+                },
                 "backgroundControllerSecretRead": {
                   "description": "Grants Kyverno's BACKGROUND controller cluster-wide Secret read (the policy trigger). false is correct only where the cluster's Kyverno already grants its controllers Secret read (measured on demo 2026-12-08). A cluster whose Kyverno lacks it must set them true, or the GeneratingPolicy never goes Ready. The chart's default is TRUE and, from 0.2.102, the chart installs as soon as the feature is on, so decide this before the first roll. The default is TRUE, which renders a ClusterRole granting that controller get/list/watch on secrets in all namespaces.",
                   "type": "boolean"
@@ -29758,6 +29778,21 @@
                 "backgroundControllerServiceAccount": {
                   "additionalProperties": false,
                   "description": "The service account Kyverno's background controller runs as; must match the real Kyverno release.",
+                  "properties": {
+                    "name": {
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "namespace": {
+                      "minLength": 1,
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                },
+                "cleanupControllerServiceAccount": {
+                  "additionalProperties": false,
+                  "description": "The service account Kyverno's cleanup controller runs as (it is granted get on Secrets in one namespace for the DeletingPolicy); must match the real Kyverno release.",
                   "properties": {
                     "name": {
                       "minLength": 1,
