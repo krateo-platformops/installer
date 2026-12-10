@@ -999,6 +999,25 @@ covers the two auto-exposed modes. */}}
 {{- end -}}
 {{- end -}}
 
+{{/* inst.externalDnsEffective — the external-dns settings the component will actually run with, as JSON
+     (policy, domainFilters, txtOwnerId). args: $top. ONE derivation, read by BOTH the passthrough in
+     compositions.yaml and the guard in feature-dependencies.yaml, so the guard judges exactly what is rendered.
+     Precedence mirrors the render: the top-level `externalDns` block is forced onto the component and
+     `merge` keeps the destination, so a NON-EMPTY top-level value wins; an empty one is filled from
+     componentValues['external-dns']['external-dns']. domainFilters, when still empty after both, is derived
+     from exposure.baseDomain (the zone every per-component hostname lives under, see inst.hostname). There is
+     NO fallback past that: an empty result is left empty so the guard can refuse it. */}}
+{{- define "inst.externalDnsEffective" -}}
+{{- $top := . -}}
+{{- $x := $top.Values.externalDns | default dict -}}
+{{- $cv := dig "external-dns" "external-dns" dict ($top.Values.componentValues | default dict) -}}
+{{- $policy := $x.policy | default (get $cv "policy") | default "sync" -}}
+{{- $owner := $x.txtOwnerId | default (get $cv "txtOwnerId") | default "" -}}
+{{- $filters := $x.domainFilters | default (get $cv "domainFilters") | default list -}}
+{{- if and (not $filters) $top.Values.exposure.baseDomain -}}{{- $filters = list $top.Values.exposure.baseDomain -}}{{- end -}}
+{{- dict "policy" $policy "txtOwnerId" $owner "domainFilters" $filters | toJson -}}
+{{- end -}}
+
 {{/* inst.svcname — the EXACT name of the live Service backing a peer, for an HTTPRoute backendRef.
      args: (list $top $svcMatch). Prefers an exact name match, else the first contains-match
      (mirrors inst.peerurl). "" until the Service exists (route emitted next reconcile). Needs the
