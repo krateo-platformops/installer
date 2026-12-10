@@ -385,7 +385,7 @@ def compare(upstream_rows, vendored):
         # The blind spot went unnoticed because the only prior non-Ready entry using `unevaluated`
         # (composition ApiResolved) is an open family and skipped above.
         known = (set(entry.get("healthy") or []) | set(entry.get("unhealthy") or [])
-                 | set(entry.get("unevaluated") or []))
+                 | set(entry.get("unevaluated") or []) | set(entry.get("converging") or []))
         if reason not in known:
             bad.append("MISSING: upstream has %s reason %r and the vendored file does not list it "
                        "under condition_types[%r]." % (cond, reason, cond))
