@@ -5984,6 +5984,20 @@ components:
 #
 # CONTROLS: 0.1.34 resolves; the outgoing 0.1.33 resolves; 9.9.9 does not.
 - name: krateo-observability
+  # 0.1.96 -> 0.1.99 (three charts move together with krateo-audit-worm and krateo-slo-rollup).
+  # THIS UPGRADE RESTARTS CLICKHOUSE ONCE on a cluster running it: the ClickHouseCluster spec changes
+  # (extraConfig.startup_scripts removed, one env var added for the new chart_ddl user's hash), so the
+  # operator rolls the pod. Do not roll it during a ClickHouse-dependent check.
+  # The schema is now applied by a plain Job plus a 15-minute CronJob (templates/clickhouse-schema.yaml, user
+  # chart_ddl): existing views are altered in place, nothing is dropped, and a run against a complete schema
+  # issues SELECTs only.
+  # New values keys, five, all declared in componentValues['krateo-observability'] with NO default: (#1600):
+  # schemaApplier.enabled, schemaApplier.cronjob.enabled, schemaApplier.cronjob.schedule,
+  # defaultAlerts.disabled, defaultAlerts.extraAlerts. The chart's own values.yaml leaf-key diff against 0.1.96
+  # shows exactly those five plus chart_ddl and the removed startup_scripts, both of which sit below
+  # clickstack.clickhouse.cluster.spec, which the published values.schema.json leaves additionalProperties: true.
+  # Floors (Chart.yaml krateo.io/requires-*): alert-provider >= 0.2.90, core-provider >= 2.13.153,
+  # snowplow >= 1.12.91; all met by what this repo pins (evaluated with hack/versions.py satisfies).
   # DEMO IS HELD AT 0.1.42 BY DIEGO'S FILM FREEZE (2026-11-11) -- not a technical hold, and not
   #   something a routine catch-up should lift. It is a `components[]` override in demo's
   #   user-supplied values, so it leaves no trace in this file; recorded here at acmp's request
@@ -6291,7 +6305,7 @@ components:
   # PROBES chart krateo-observability, default registry: 0.1.96 sha256:75bd096c0a68c3a1eff45434921f0bd95dafc80a4bd919f686bfa732738dd0d4;
   #   0.1.91 (outgoing, positive control) sha256:183e04e1090d6cc7da0bccfd3d1e888524a81145ed5035116d6989d42f519226; 0.9.9999 not found.
   # Floors unchanged from 0.1.91 (requires-alert-provider >= 0.2.90, requires-core-provider >= 2.13.153, requires-snowplow >= 1.12.91).
-  version: 0.1.96
+  version: 0.1.99
   deps:
   - clickhouse-operator
   - mongodb-operator
@@ -6426,6 +6440,8 @@ components:
 # explanations instead of one. Flagged when 0.1.0 was wired; closed by its owner, not worked
 # around here. Pulls anonymously.
 - name: krateo-slo-rollup
+  # 0.1.5 -> 0.1.6, no interim build. Same schema-apply change as krateo-audit-worm 0.1.11: it creates only
+  # an object system.tables lacks and sends no DDL otherwise. values.yaml is byte-identical to 0.1.5.
   # NEW COMPONENT, wired 2026-11-05, LANDS DARK (features.sloRollup default false).
   # A CronJob that applies a ClickHouse daily rollup table (krateo_slo_daily) + a refreshable
   # view, so a rolling 28-day SLO survives the otel_* tables' 7-day retention. Published by acmp
@@ -6495,7 +6511,7 @@ components:
   # from 0.1.3 only in the helm.sh/chart label (CronJob and scripts ConfigMap), so nothing restarts and no RBAC, Secret or ClickHouse user is added.
   # PROBES chart krateo-slo-rollup, default registry: 0.1.5 sha256:ccda1189601f0b74a41d9d5de35c48a209252f6b1c034bba5d2a2c7cbb8b4b5a;
   #   0.1.3 (outgoing, positive control) sha256:7f9cb9b17d8ffd86714290788d19bce6a13a3281403692846662819873f5c6b2; 9.9.9 not found.
-  version: 0.1.5
+  version: 0.1.6
   deps:
   - otel-collector-daemonset
   tier: observability
@@ -6838,6 +6854,10 @@ components:
 # worth a composition move -- recorded here so a later reader does not read the gap as an
 # oversight, and so a provenance check flagging them has an explanation.
 - name: krateo-audit-worm
+  # 0.1.9 -> 0.1.11; 0.1.10 added only the krateo.io/images annotation, folded in. 0.1.10 is published and
+  # valid, simply superseded (never pinned here); it is NOT withdrawn and so is not on the retracted list.
+  # 0.1.11 changes only the schema-apply script in its ConfigMap (a create-if-missing step instead of piping
+  # the whole schema.sql). Values and rendered objects are otherwise unchanged; values.yaml is byte-identical.
   # 0.1.0 (observability#82): a tamper-EVIDENT mirror of krateo_audit. The audit table itself is
   # ordinary ClickHouse -- anyone who can write it can rewrite it -- so this chart maintains a
   # separate WORM copy plus a hash-chained seal, and a verifier that goes RED when the chain
@@ -6882,7 +6902,7 @@ components:
   # VERIFY AFTER THE ROLL (its owner's two checks): the scripts ConfigMap contains
   # `HAS_SOURCE=$(has`, and the next seal and verify Jobs exit 0.
   # The seal window skipped at 19:15 is NOT lost -- the next seal covers (last window_end, now-lag].
-  version: 0.1.9
+  version: 0.1.11
   # 0.1.1 (observability#83, repo tag 3.1.27) drops `appVersion`, which 0.1.0 set to 0.1.0. The
   # chart builds NO image -- both CronJobs run upstream clickhouse/clickhouse-server:24.8-alpine --
   # so there is no component repo whose CI check-pin-ci could resolve, and appVersion 0.1.0 matched
