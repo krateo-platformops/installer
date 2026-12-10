@@ -49,12 +49,9 @@ import tempfile
 
 import yaml
 
-try:
-    from packaging.version import InvalidVersion, Version
-except ImportError:  # tuple fallback; ordering is still numeric per component
-    Version = None
-
 _HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, _HERE)
+import versions  # noqa: E402  -- the repo's one version comparator
 _ROOT = os.path.dirname(_HERE)
 _spec = importlib.util.spec_from_file_location(
     "check_chart_requires_floors",
@@ -68,23 +65,22 @@ _spec.loader.exec_module(gate)
 TERM_RE = re.compile(r"^(?P<op>>=|<=|==|!=|~>|>|<|=|~|\^)?\s*v?(?P<ver>\d+(?:\.\d+){0,2}(?:[-+][0-9A-Za-z.-]+)?)$")
 
 
-def vkey(v):
-    """Orderable key. Numeric per dotted component -- never a string compare."""
+def _pad(v):
+    """`1.8` -> `1.8.0`, `1` -> `1.0.0`: a constraint term may name a short floor (`>= 1.8`), and
+    versions.compare orders only full triples. Pre-release and build suffixes are kept."""
     v = str(v).strip().lstrip("v")
-    if Version is not None:
-        try:
-            return (0, Version(v))
-        except InvalidVersion:
-            raise ValueError("unparseable version %r" % v)
-    core = re.split(r"[-+]", v, maxsplit=1)[0].split(".")
-    if not all(p.isdigit() for p in core):
+    core, sep, rest = re.split(r"([-+])", v, maxsplit=1) if re.search(r"[-+]", v) else (v, "", "")
+    parts = core.split(".")
+    if not 1 <= len(parts) <= 3:
         raise ValueError("unparseable version %r" % v)
-    return (1, tuple(int(p) for p in core) + (0,) * (3 - len(core)))
+    return ".".join(parts + ["0"] * (3 - len(parts))) + sep + rest
 
 
 def cmp_v(a, b):
-    ka, kb = vkey(a)[1], vkey(b)[1]
-    return (ka > kb) - (ka < kb)
+    """-1 | 0 | 1 by semver 11 precedence, through hack/versions.py. The comparator this replaces
+    was packaging.Version when installed and a pre-release-blind tuple otherwise, so its verdict
+    depended on the runner and read `+build` as a version ABOVE the release."""
+    return versions.compare(_pad(a), _pad(b))
 
 
 def _core(ver):
@@ -348,6 +344,20 @@ def self_test():
        and not satisfies("2.0.0", "^1.8.2") and not satisfies("0.3.0", "^0.2.3")
        and satisfies("0.2.9", "^0.2.3") and satisfies("1.5.0", ">= 1.0.0, != 1.4.0")
        and not satisfies("1.4.0", ">= 1.0.0, != 1.4.0"))
+    # Ordering the old comparator (packaging.Version, else a tuple that dropped the pre-release)
+    # got WRONG: PEP 440 reads `+build` as a LOCAL version that sorts ABOVE the release, but semver
+    # 11 says build metadata is not precedence; and `-alpha` vs `-1` / `-rc.1` vs `-rc.1.1` are not
+    # PEP 440 shapes at all. Real-pin pairs are guards: they were always right.
+    ok("semver precedence: +build ignored, numeric id < alphanumeric id, longer id list is higher",
+       cmp_v("1.8.192+b.5", "1.8.192") == 0              # OLD: 1
+       and satisfies("1.8.192+b.5", "<= 1.8.192")        # OLD: False
+       and cmp_v("1.0.0-alpha", "1.0.0-1") == 1          # OLD: -1
+       and cmp_v("1.0.0-rc.1", "1.0.0-rc.1.1") == -1     # OLD: raised ValueError
+       and cmp_v("1.0.0-rc.9", "1.0.0-rc.10") == -1
+       and cmp_v("1.8.192-rc.1", "1.8.192") == -1)
+    ok("real pin pairs stay numeric: 0.7.4 < 0.7.11, 0.1.9 < 0.1.11, 1.8.9 < 1.8.195; short floors pad",
+       cmp_v("0.7.4", "0.7.11") < 0 and cmp_v("0.1.9", "0.1.11") < 0 and cmp_v("1.8.9", "1.8.195") < 0
+       and satisfies("1.8.9", ">= 1.8") and satisfies("1.9.0", ">= 1") and not satisfies("0.9.9", ">= 1"))
     try:
         satisfies("1.0.0", "garbage"); unp = False
     except ValueError:

@@ -54,27 +54,24 @@ PINS.yaml    chart/files/component-pins.yaml ({components: [...]})
 """
 import argparse
 import json
+import os
 import re
 import sys
 
 import yaml
 
-_DOT = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$")
-_TAG = re.compile(r"^v(\d+)-(\d+)-(\d+)$")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import versions  # noqa: E402  -- the repo's one version comparator
 
 
-def parse_version(v):
-    """(major, minor, patch, is_release, prerelease) or ValueError. Pre-release sorts below release."""
-    if not isinstance(v, str):
-        raise ValueError("not a string: %r" % (v,))
-    m = _TAG.match(v)
-    if m:
-        return tuple(int(x) for x in m.groups()) + (1, "")
-    m = _DOT.match(v)
-    if not m:
-        raise ValueError("unrecognised version shape: %r" % (v,))
-    pre = m.group(4) or ""
-    return tuple(int(x) for x in m.groups()[:3]) + (0 if pre else 1, pre)
+
+def compare_versions(a, b):
+    """-1 | 0 | 1 through hack/versions.py, the repo's one comparator. Raises ValueError
+    (versions.BadVersion is one) on anything it cannot order: ordering it would be a guess.
+
+    Replaces a local parse_version that compared the pre-release as one opaque string, so a roll
+    from `1.0.0-rc.10` to `1.0.0-rc.9` was reported FORWARD."""
+    return versions.compare(a, b)
 
 
 def _components(doc, label, may_be_absent=False):
@@ -125,12 +122,11 @@ def classify(cr, overrides, pins):
             rows.append((name, "NO-PIN", cur, None, src, ""))
             continue
         try:
-            e = parse_version(eff)
-            c = parse_version(cur)
+            order = compare_versions(eff, cur)
         except ValueError as ex:
             rows.append((name, "UNPARSEABLE", cur, eff, src, str(ex)))
             continue
-        k = "UNCHANGED" if e == c else ("FORWARD" if e > c else "BACKWARD")
+        k = "UNCHANGED" if order == 0 else ("FORWARD" if order > 0 else "BACKWARD")
         rows.append((name, k, cur, eff, src, ""))
     return rows
 
@@ -172,15 +168,18 @@ def _selftest():
         return {r[0]: r[1] for r in classify(cr, ov, pins)}
 
     # parsing
-    check("parse 1.8.281", parse_version("1.8.281")[:3], (1, 8, 281))
-    check("parse 0.2.95", parse_version("0.2.95")[:3], (0, 2, 95))
-    check("parse 2.13.161", parse_version("2.13.161")[:3], (2, 13, 161))
-    check("parse v1-12-90 == 1.12.90", parse_version("v1-12-90")[:3], parse_version("1.12.90")[:3])
-    check("numeric not lexical: 1.8.100 > 1.8.99", parse_version("1.8.100") > parse_version("1.8.99"), True)
-    check("prerelease < release", parse_version("1.0.0-rc1") < parse_version("1.0.0"), True)
+    check("parse 1.8.281", versions.parse("1.8.281")[:3], (1, 8, 281))
+    check("parse 0.2.95", versions.parse("0.2.95")[:3], (0, 2, 95))
+    check("parse 2.13.161", versions.parse("2.13.161")[:3], (2, 13, 161))
+    check("parse v1-12-90 == 1.12.90", versions.parse("v1-12-90")[:3], versions.parse("1.12.90")[:3])
+    check("numeric not lexical: 1.8.100 > 1.8.99", compare_versions("1.8.100", "1.8.99"), 1)
+    check("numeric not lexical: 0.7.11 > 0.7.4", compare_versions("0.7.11", "0.7.4"), 1)
+    check("prerelease < release", compare_versions("1.0.0-rc1", "1.0.0"), -1)
+    check("prerelease ids compare numerically: rc.10 > rc.9", compare_versions("1.0.0-rc.10", "1.0.0-rc.9"), 1)
+    check("+build is not precedence", compare_versions("1.8.192+b.5", "1.8.192"), 0)
     for bad in ("latest", "1.8", "1.8.x", "", "v1-12", None, 1.8, ["1.0.0"]):
         try:
-            parse_version(bad)
+            versions.parse(bad)
             check("unparseable %r raises" % (bad,), "no raise", "raise")
         except ValueError:
             check("unparseable %r raises" % (bad,), "raise", "raise")
@@ -191,6 +190,9 @@ def _selftest():
     check("backward", kinds(cr, {}, P(("a", "1.8.99"))), {"a": "BACKWARD"})
     check("unchanged", kinds(cr, {}, P(("a", "1.8.100"))), {"a": "UNCHANGED"})
     check("tag form vs dotted unchanged", kinds(CR(("a", "v1-12-90")), {}, P(("a", "1.12.90"))), {"a": "UNCHANGED"})
+    # OLD: rc.9 vs rc.10 compared as text, so a roll moving rc.10 -> rc.9 was called FORWARD
+    check("prerelease rc.10 -> rc.9 is BACKWARD", kinds(CR(("a", "1.0.0-rc.10")), {}, P(("a", "1.0.0-rc.9"))), {"a": "BACKWARD"})
+    check("prerelease rc.9 -> rc.10 is FORWARD", kinds(CR(("a", "1.0.0-rc.9")), {}, P(("a", "1.0.0-rc.10"))), {"a": "FORWARD"})
     check("tag form backward", kinds(CR(("a", "v1-12-90")), {}, P(("a", "1.12.89"))), {"a": "BACKWARD"})
 
     # the mechanism: absent from overrides -> baked pin, NOT the CR value
