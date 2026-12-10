@@ -585,6 +585,45 @@
 {{- end -}}
 {{- $custom := default dict (index ($top.Values.componentValues | default dict) $c.name) }}
 {{- $spec = merge $spec (deepCopy $custom) }}
+{{- /* agentgateway-policies mcpServersEnabled: the chart renders a FIXED list of 7 `mcpServers` entries,
+       and some of them front installer components that may be disabled -- a route to a Service that
+       does not exist. The chart's keep-list key says which entries render (absent = all, [] = none).
+       Derived here from the SAME predicate that decides whether the backing component is emitted
+       (inst.compEnabled, and not registerOnly).
+
+       THREE entry names differ from their component name, which is why this is a table and not a
+       loop over components: kagent-tools is the `kagent` release's tools Service (the release name is
+       pinned to the component name by the krateo.io/release-name label), core-provider-chart-gate-mcp-server
+       is core-provider-agent's, config-refs and agentiko-portal are the -mcp-server components.
+       The table is in the chart's own `mcpServers` order, which is the order a filtered list renders in.
+
+       VERSION GATE. agentgateway-policies < 0.8.7 declares no such key and its values schema has
+       additionalProperties:false, so emitting it FAILS THE RENDER. The gate reads $c.version -- the
+       EFFECTIVE version from inst.componentsYaml, i.e. the pin with any spec.components[] override
+       applied -- not the pins file. A cluster on 0.8.6 renders byte-identically.
+
+       AFTER the componentValues merge, and skipped when the key is already present (hasKey): $spec is the
+       merge destination, so a derived value written before the merge would beat the operator's.
+       Emitted only for a STRICT SUBSET: all 7 enabled is what absent already means. */ -}}
+{{- if and (eq $c.name "agentgateway-policies") (semverCompare ">=0.8.7" (toString $c.version)) (not (hasKey $spec "mcpServersEnabled")) }}
+{{- $mcpTable := list
+      (list "kagent-tools" "kagent")
+      (list "repo-mcp-server" "repo-mcp-server")
+      (list "clickhouse-mcp-server" "clickhouse-mcp-server")
+      (list "structure-graph-mcp-server" "structure-graph-mcp-server")
+      (list "core-provider-chart-gate-mcp-server" "core-provider-agent")
+      (list "config-refs" "config-refs-mcp-server")
+      (list "agentiko-portal" "agentiko-portal-mcp-server") }}
+{{- $mcpKeep := list }}
+{{- range $row := $mcpTable }}
+{{- range $m := $components }}
+{{- if and (eq $m.name (index $row 1)) (not $m.registerOnly) (eq (include "inst.compEnabled" (list $top $m)) "true") }}
+{{- $mcpKeep = append $mcpKeep (index $row 0) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- if lt (len $mcpKeep) (len $mcpTable) }}{{- $_ := set $spec "mcpServersEnabled" $mcpKeep }}{{- end }}
+{{- end }}
 {{- /* registryAuth image-pull wiring: the components that ship PRIVATE krateo-agentiko IMAGES
        (autopilot's repo-mcp-server, core-provider-agent's chart-gate-mcp-server) expose an imagePullSecrets
        knob their charts document as "wired from registryAuth". Point them at the derived (or BYO)
