@@ -1,0 +1,156 @@
+# Four componentValues keys the chart offers (and its own values.schema.json declares) that this
+# schema did not, found by `check-componentvalues-coverage.py` in FULL mode (the mode that reads the
+# chart's values.schema.json, not only its values.yaml):
+#
+#   agentgateway-controller   agentgateway.monitoring              (a closed node)
+#   alert-provider            config.defaultAlerts[].runbook        (inside an ARRAY ITEM)
+#   krateo-observability      clickstack.clickstack                 (the upstream chart's own nested key)
+#   oasgen-provider           rdc.debug                             (boolean, no default)
+#
+# WHY A SUITE: every one of these nodes is closed or sits under a closed node, and the Installer CRD
+# is compiled from this schema, so an undeclared key is PRUNED by the apiserver on the way into the CR
+# while the write reports success. The key vanishes and the chart's own default wins.
+#
+# What each case pins: a valid value is accepted, a wrong TYPE is refused, and (where the node is
+# closed, as the chart has it) a junk sibling is refused. No `default:` is declared for any leaf: a
+# default here would be materialised into every Installer CR and would beat the chart's values.yaml.
+suite: componentValues coverage - monitoring, defaultAlerts runbook, clickstack.clickstack, rdc.debug
+templates:
+  - templates/feature-exclusions.yaml
+tests:
+  - it: "agentgateway.monitoring with serviceMonitor and grafanaDashboard is accepted"
+    set:
+      componentValues:
+        agentgateway-controller:
+          agentgateway:
+            monitoring:
+              enabled: true
+              serviceMonitor:
+                enabled: true
+                interval: 30s
+              grafanaDashboard:
+                enabled: false
+    asserts:
+      - notFailedTemplate: {}
+  - it: "agentgateway.monitoring.enabled must be a boolean"
+    set:
+      componentValues:
+        agentgateway-controller:
+          agentgateway:
+            monitoring:
+              enabled: "yes"
+    asserts:
+      - failedTemplate:
+          errorPattern: "monitoring.*(enabled|boolean)"
+  - it: "an unknown key inside agentgateway.monitoring is rejected"
+    set:
+      componentValues:
+        agentgateway-controller:
+          agentgateway:
+            monitoring:
+              bogus: true
+    asserts:
+      - failedTemplate:
+          errorPattern: "monitoring.*(additional properties|bogus)"
+
+  - it: "alert-provider defaultAlerts item with a runbook is accepted"
+    set:
+      componentValues:
+        alert-provider:
+          config:
+            defaultAlerts:
+              - name: a
+                where: "x > 1"
+                runbook: "https://example.invalid/runbook"
+    asserts:
+      - notFailedTemplate: {}
+  - it: "alert-provider defaultAlerts runbook must be a string"
+    set:
+      componentValues:
+        alert-provider:
+          config:
+            defaultAlerts:
+              - name: a
+                runbook: 5
+    asserts:
+      - failedTemplate:
+          errorPattern: "runbook|defaultAlerts"
+  - it: "an unknown key inside a defaultAlerts item is rejected"
+    set:
+      componentValues:
+        alert-provider:
+          config:
+            defaultAlerts:
+              - name: a
+                runbook: r
+                bogus: true
+    asserts:
+      - failedTemplate:
+          errorPattern: "defaultAlerts.*(additional properties|bogus)|bogus"
+
+  - it: "krateo-observability clickstack.clickstack.deployment.readinessProbe is accepted"
+    set:
+      componentValues:
+        krateo-observability:
+          clickstack:
+            clickstack:
+              deployment:
+                readinessProbe:
+                  enabled: true
+                  path: /ready
+                  initialDelaySeconds: 5
+    asserts:
+      - notFailedTemplate: {}
+  - it: "clickstack.clickstack.deployment.readinessProbe.initialDelaySeconds must be an integer"
+    set:
+      componentValues:
+        krateo-observability:
+          clickstack:
+            clickstack:
+              deployment:
+                readinessProbe:
+                  initialDelaySeconds: soon
+    asserts:
+      - failedTemplate:
+          errorPattern: "initialDelaySeconds|integer"
+  - it: "an unknown sibling of clickstack.clickstack under the closed clickstack node is rejected"
+    set:
+      componentValues:
+        krateo-observability:
+          clickstack:
+            clickstack:
+              deployment:
+                readinessProbe:
+                  enabled: true
+            bogus: true
+    asserts:
+      - failedTemplate:
+          errorPattern: "clickstack.*(additional properties|bogus)|bogus"
+
+  - it: "oasgen-provider rdc.debug true is accepted"
+    set:
+      componentValues:
+        oasgen-provider:
+          rdc:
+            debug: true
+    asserts:
+      - notFailedTemplate: {}
+  - it: "oasgen-provider rdc.debug must be a real boolean, not the string true"
+    set:
+      componentValues:
+        oasgen-provider:
+          rdc:
+            debug: "true"
+    asserts:
+      - failedTemplate:
+          errorPattern: "debug|boolean"
+  - it: "an unknown sibling of rdc.debug is rejected"
+    set:
+      componentValues:
+        oasgen-provider:
+          rdc:
+            debug: true
+            bogus: true
+    asserts:
+      - failedTemplate:
+          errorPattern: "rdc.*(additional properties|bogus)|bogus"
