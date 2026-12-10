@@ -35,15 +35,16 @@ What happens (validated live, 0.3.39 → 0.3.40):
 2. The `post-upgrade` self-bootstrap hooks (weights 0/5/10/20) wait for `v<new>` to actually
    be served (a raw discovery GET, cache-proof), then **surgically merge-patch** only the
    chart-managed keys — `components`, `componentValues`, `exposure` — onto the live CR. Your
-   runtime edits (`spec.features`, operator overrides) are preserved.
+   runtime edits (`spec.features` except keys in `valuesOwnedFeatures`, operator overrides) are preserved.
 3. core-provider reconciles the patched CR; each changed component's Composition re-renders
    and its Helm release moves to the new pin.
 
-> **`spec.features` is applied at INSTALL time only — an upgrade never re-applies it.** Because
-> the step-2 merge-patch **excludes `features`**, editing a flag in your values file and running
+> **`spec.features` is applied at INSTALL time only — an upgrade does not re-apply it — except for
+> the keys listed in `valuesOwnedFeatures`.** By default (`valuesOwnedFeatures: []`) the step-2
+> merge-patch **excludes `features`**, so editing an unlisted flag in your values file and running
 > `helm upgrade` has **no effect**: the live `spec.features` (operator runtime state) wins and is
-> preserved. To flip a feature on a running platform, **patch the CR** — the change survives future
-> upgrades:
+> preserved. To flip an unlisted feature on a running platform, **patch the CR** — the change
+> survives future upgrades:
 >
 > ```sh
 > kubectl patch installers.<crVer>.composition.krateo.io installer -n krateo-system \
@@ -51,6 +52,12 @@ What happens (validated live, 0.3.39 → 0.3.40):
 > ```
 >
 > (`<crVer>` is the served version of the running chart, e.g. `v0-3-40`.)
+>
+> A key listed in `valuesOwnedFeatures` **is** carried in the step-2 patch with the value from
+> `features.<key>` (`true` or `false`). It **overrides a runtime toggle**: the next upgrade
+> re-asserts the values value. A feature whose values setting differs from the chart default and is
+> not listed fails the render, naming the key — add it to `valuesOwnedFeatures`. See
+> [`docs/configuration.md`](../configuration.md#features--the-gates-over-the-dag).
 
 **Verified end-to-end:** upgrading 0.3.39 → 0.3.40 (whose only pin change is portal
 `1.6.0 → 1.6.3`) moved the live CR's portal pin to `1.6.3`, regenerated the `portals` CRD to
