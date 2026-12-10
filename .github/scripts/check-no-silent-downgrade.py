@@ -46,6 +46,7 @@ commit message, and the gate accepts it. The point is that a revert must be SAID
 """
 import json
 import os
+import pathlib
 import re
 import subprocess
 import sys
@@ -78,10 +79,27 @@ def deps(doc):
     return {d["name"]: str(d.get("version", "")) for d in (doc.get("dependencies") or [])}
 
 
-def ver_tuple(v):
-    """Compare semver-ish versions numerically; fall back to string order."""
-    parts = re.findall(r"\d+", v or "")
-    return tuple(int(p) for p in parts) if parts else (-1,)
+# Version ordering comes from hack/versions.py, the repo's single implementation.
+#
+# WHAT WAS HERE BEFORE, and why it had to go. This file used:
+#
+#     parts = re.findall(r"\d+", v or "")
+#     return tuple(int(p) for p in parts) if parts else (-1,)
+#
+# which scrapes digits and ignores semver precedence. Measured 2026-12-10 against the repo's
+# other version comparators, it got three things wrong, and the first is this gate's own subject:
+#
+#     '1.8.192-rc.1' vs '1.8.192'  ->  said +1. A pin moving from a release to its own RELEASE
+#                                      CANDIDATE read as an UPGRADE, and this gate passed it.
+#     '1.8.192+b.5'  vs '1.8.192'  ->  said +1. Build metadata is not part of precedence.
+#     ''             vs '1.0.0'    ->  said -1, coercing an ABSENT version to "lowest" rather
+#                                      than refusing to order it.
+#
+# check-pin-version-shape.py forbids pre-releases by shape, so in practice those two gates were
+# covering for each other by accident. That is not a guard: the day the shape gate's pattern
+# changes, this one is wrong on its own.
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "hack"))
+from versions import BadVersion, is_downgrade  # noqa: E402
 
 
 def declared_text():
@@ -122,20 +140,38 @@ def main():
     print(f"  control: {len(before)} pins at {base}, {len(after)} at HEAD")
 
     said = declared_text()
-    lowered, undeclared = [], []
+    lowered, undeclared, unorderable = [], [], []
     for name, old in sorted(before.items()):
         new = after.get(name)
         if new is None or new == old:
             continue
-        if ver_tuple(new) < ver_tuple(old):
-            bare = name[4:] if name.startswith("dep:") else name
+        bare = name[4:] if name.startswith("dep:") else name
+        try:
+            went_back = is_downgrade(old, new)
+        except BadVersion as e:
+            # An unorderable pair is a REFUSAL with its text quoted, never a pass. The previous
+            # comparator silently ordered these, which is how an absent or malformed version
+            # could pass as an ordinary move.
+            unorderable.append((bare, old, new, str(e)))
+            continue
+        if went_back:
             lowered.append((bare, old, new))
             if bare.lower() not in said:
                 undeclared.append((bare, old, new))
 
+    for bare, old, new, why in unorderable:
+        print(f"  FAIL {bare:<28} {old} -> {new}  [UNORDERABLE: {why}]")
+
     for bare, old, new in lowered:
         mark = "UNDECLARED" if (bare, old, new) in undeclared else "declared"
         print(f"  {'FAIL' if mark == 'UNDECLARED' else 'ok  '} {bare:<28} {old} -> {new}  [{mark}]")
+
+    if unorderable:
+        print("::error::check-no-silent-downgrade: %d pin pair(s) have NO establishable ordering: "
+              "%s. This gate refuses rather than guessing -- an unparseable or absent version is a "
+              "missing fact, not a low version."
+              % (len(unorderable), ", ".join("%s %s->%s" % (n, o, v) for n, o, v, _ in unorderable)))
+        return 1
 
     if undeclared:
         print("::error::check-no-silent-downgrade: %d pin(s) are LOWERED but never mentioned by this "
