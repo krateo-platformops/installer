@@ -1,0 +1,168 @@
+# templates/feature-dependencies.yaml -- sink.externalSecret requires features.secretStores and a declared store.
+suite: feature dependencies -- scheduled-export externalSecret needs a secret store
+templates:
+- templates/feature-dependencies.yaml
+tests:
+- it: nothing configured -> renders
+  asserts:
+  - &id001
+    hasDocuments:
+      count: 0
+- it: enabled, features.secretStores false -> FAILS, message names the store
+  set:
+    features.secretStores: false
+    componentValues.krateo-scheduled-export.sink:
+      endpoint: https://s3.example
+      region: r
+      bucket: b
+      externalSecret:
+        enabled: true
+        secretStoreRef:
+          name: gcp-store
+          kind: ClusterSecretStore
+        remoteRefs:
+          accessKey:
+            key: a
+          secretKey:
+            key: s
+  asserts:
+  - failedTemplate:
+      errorPattern: secretStoreRef.name="gcp-store".*features\.secretStores=false.*silent.*Fix it one of two ways
+- it: enabled, feature on, store NOT declared -> FAILS, message lists declared names
+  set:
+    features.secretStores: true
+    componentValues.krateo-secret-stores.stores:
+    - name: other-a
+      provider: gcpsm
+      gcpsm:
+        projectID: p
+        auth:
+          workloadIdentity:
+            serviceAccountRef:
+              name: sa
+              namespace: ns
+            clusterLocation: loc
+            clusterName: c
+    - name: other-b
+      provider: gcpsm
+      gcpsm:
+        projectID: p
+        auth:
+          workloadIdentity:
+            serviceAccountRef:
+              name: sa
+              namespace: ns
+            clusterLocation: loc
+            clusterName: c
+    componentValues.krateo-scheduled-export.sink:
+      endpoint: https://s3.example
+      region: r
+      bucket: b
+      externalSecret:
+        enabled: true
+        secretStoreRef:
+          name: gcp-store
+          kind: ClusterSecretStore
+        remoteRefs:
+          accessKey:
+            key: a
+          secretKey:
+            key: s
+  asserts:
+  - failedTemplate:
+      errorPattern: '"gcp-store".*\[other-a, other-b\]'
+- it: enabled, feature on, store declared -> renders
+  set:
+    features.secretStores: true
+    componentValues.krateo-secret-stores.stores:
+    - name: gcp-store
+      provider: gcpsm
+      gcpsm:
+        projectID: p
+        auth:
+          workloadIdentity:
+            serviceAccountRef:
+              name: sa
+              namespace: ns
+            clusterLocation: loc
+            clusterName: c
+    componentValues.krateo-scheduled-export.sink:
+      endpoint: https://s3.example
+      region: r
+      bucket: b
+      externalSecret:
+        enabled: true
+        secretStoreRef:
+          name: gcp-store
+          kind: ClusterSecretStore
+        remoteRefs:
+          accessKey:
+            key: a
+          secretKey:
+            key: s
+  asserts:
+  - *id001
+- it: kind SecretStore, feature on, name not in stores[] -> renders (check b skipped)
+  set:
+    features.secretStores: true
+    componentValues.krateo-scheduled-export.sink:
+      endpoint: https://s3.example
+      region: r
+      bucket: b
+      externalSecret:
+        enabled: true
+        secretStoreRef:
+          name: ns-store
+          kind: SecretStore
+        remoteRefs:
+          accessKey:
+            key: a
+          secretKey:
+            key: s
+  asserts:
+  - *id001
+- it: kind SecretStore, feature off -> FAILS (check a still applies)
+  set:
+    features.secretStores: false
+    componentValues.krateo-scheduled-export.sink:
+      endpoint: https://s3.example
+      region: r
+      bucket: b
+      externalSecret:
+        enabled: true
+        secretStoreRef:
+          name: ns-store
+          kind: SecretStore
+        remoteRefs:
+          accessKey:
+            key: a
+          secretKey:
+            key: s
+  asserts:
+  - failedTemplate:
+      errorPattern: features\.secretStores=false
+- it: sink present, externalSecret absent -> renders
+  set:
+    componentValues.krateo-scheduled-export.sink:
+      secretName: x
+  asserts:
+  - *id001
+- it: externalSecret present but enabled false -> renders
+  set:
+    features.secretStores: false
+    componentValues.krateo-scheduled-export.sink:
+      endpoint: https://s3.example
+      region: r
+      bucket: b
+      externalSecret:
+        enabled: false
+        secretStoreRef:
+          name: gcp-store
+          kind: ClusterSecretStore
+        remoteRefs:
+          accessKey:
+            key: a
+          secretKey:
+            key: s
+  asserts:
+  - *id001
