@@ -32,6 +32,8 @@ import yaml
 
 SCHEMA = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "chart", "values.schema.json")
 PINS = "chart/files/component-pins.yaml"
+ALLOWLIST = os.path.join(os.path.dirname(os.path.abspath(__file__)), "hard-dep-requires-allowlist.yaml")
+ALLOW_REASONS = {"runtime-created", "value-conditional"}
 DEFAULT_ORG = "krateo-platformops"
 FALLBACK_ORGS = ["krateo-platformops", "krateo-agentiko"]
 # groups every chart may reference without shipping them: core k8s and the installer's own layer
@@ -347,10 +349,73 @@ def cross_feature_findings(rendered, shipped, by_name):
     return findings, satisfied_in_feature
 
 
+def load_allowlist(path):
+    """Returns (entries, problems). Every entry must carry its evidence in the data."""
+    try:
+        doc = yaml.safe_load(open(path)) or {}
+    except (OSError, yaml.YAMLError) as e:
+        return [], [f"cannot read {path}: {e}"]
+    entries = doc.get("allow")
+    if not isinstance(entries, list):
+        return [], [f"{path}: top-level `allow:` must be a list"]
+    problems, seen = [], set()
+    for i, e in enumerate(entries):
+        if not isinstance(e, dict):
+            problems.append(f"entry #{i}: not a mapping")
+            continue
+        tag = f"entry #{i} ({e.get('component')}/{e.get('group')})"
+        for k in ("component", "group", "why"):
+            if not isinstance(e.get(k), str) or not e[k].strip():
+                problems.append(f"{tag}: `{k}` missing or empty")
+        if e.get("reason") not in ALLOW_REASONS:
+            problems.append(f"{tag}: `reason` must be one of {sorted(ALLOW_REASONS)}")
+        cites = e.get("citations")
+        if (not isinstance(cites, list) or not cites
+                or not all(isinstance(c, str) and re.search(r":\d+", c) for c in cites)):
+            problems.append(f"{tag}: `citations` must be a non-empty list of file:line strings")
+        key = (e.get("component"), e.get("group"))
+        if key in seen:
+            problems.append(f"{tag}: duplicate entry")
+        seen.add(key)
+    return entries, problems
+
+
+def apply_allowlist(overdeclared, entries, by_name, rendered, partial=False):
+    """Splits over-declarations into (remaining, acknowledged) and finds STALE entries.
+    An entry is stale unless it still matches a live pin that declares the group AND the chart
+    still does not render it at default values. `partial` (--only) checks only components that
+    were actually rendered, so a debugging run cannot call every other entry stale."""
+    allowed = {(e["component"], e["group"]): e for e in entries}
+    remaining, acknowledged, stale = [], [], []
+    for name, extra in overdeclared:
+        keep = []
+        for g in extra:
+            if (name, g) in allowed:
+                acknowledged.append((name, g))
+            else:
+                keep.append(g)
+        if keep:
+            remaining.append((name, keep))
+    for (n, g), e in sorted(allowed.items()):
+        if partial and n not in rendered:
+            continue
+        if n not in by_name:
+            stale.append((n, g, "component is not in the pins any more"))
+        elif g not in (by_name[n].get("requiresApiGroups") or []):
+            stale.append((n, g, "the pin no longer declares this group"))
+        elif n not in rendered:
+            stale.append((n, g, "the chart was not rendered, so the entry cannot be verified"))
+        elif g in rendered[n]:
+            stale.append((n, g, "the chart now renders this group at default values, so the "
+                                "exclusion is no longer needed"))
+    return remaining, acknowledged, stale
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--self-test", action="store_true")
     ap.add_argument("--only", help="limit to one component (debugging)")
+    ap.add_argument("--allowlist", default=ALLOWLIST, help="override the allowlist file (testing)")
     a = ap.parse_args()
 
     pins = yaml.safe_load(open(PINS))["components"]
@@ -459,6 +524,16 @@ def main():
             if extra:
                 overdeclared.append((name, extra))
 
+        entries, aproblems = load_allowlist(a.allowlist)
+        if aproblems:
+            print(f"::error::WITHHOLDING — allowlist {os.path.relpath(a.allowlist)} is malformed; "
+                  f"an exclusion without its evidence is not accepted:")
+            for p in aproblems:
+                print(f"  {p}")
+            return 2
+        overdeclared, acknowledged, stale_allow = apply_allowlist(
+            overdeclared, entries, by_name, rendered, partial=bool(a.only))
+
         checked = sum(len(v) for v in rendered.values())
         print(f"  scanned {len(rendered)} charts; {checked} rendered non-builtin group refs; "
               f"{sum(1 for v in shipped.values() if v)} charts ship CRDs")
@@ -504,9 +579,44 @@ def main():
                 return 2
             print(f"  self-test OK — dropping {grp} from {probe} is detected, naming {probe} and "
                   f"{grp} (shipped by {hit[0][2]}, feature={hit[0][3]})")
+            # allowlist: the same code must (a) acknowledge a matching pair, (b) NOT hide an
+            # unlisted pair, (c) call a pair that matches nothing stale.
+            ent = {"component": "zz-probe", "group": "zz.example.io", "reason": "runtime-created",
+                   "why": "x", "citations": ["f.yaml:1"]}
+            fake_by = {"zz-probe": {"name": "zz-probe", "requiresApiGroups": ["zz.example.io", "yy.example.io"]}}
+            rem, ack, st = apply_allowlist([("zz-probe", ["yy.example.io", "zz.example.io"])],
+                                           [ent], fake_by, {"zz-probe": set()})
+            ok = (rem == [("zz-probe", ["yy.example.io"])] and ack == [("zz-probe", "zz.example.io")]
+                  and not st)
+            _, _, st2 = apply_allowlist([], [dict(ent, group="gone.example.io")], fake_by,
+                                        {"zz-probe": set()})
+            _, _, st3 = apply_allowlist([], [dict(ent, component="gone")], fake_by, {"zz-probe": set()})
+            _, _, st4 = apply_allowlist([], [ent], fake_by, {"zz-probe": {"zz.example.io"}})
+            if not (ok and len(st2) == 1 and len(st3) == 1 and len(st4) == 1):
+                print(f"::error::SELF-TEST FAILED — allowlist logic: split={rem, ack, st} "
+                      f"stale-group={st2} stale-component={st3} now-rendered={st4}")
+                return 2
+            print("  self-test OK — allowlist acknowledges a listed pair, keeps an unlisted one, and "
+                  "flags a group/component/now-rendered mismatch as stale")
             # --self-test verifies the DETECTOR, not the pins: real findings in the pins are the
             # plain run's business, so they must not turn a healthy self-test red.
             return 0
+
+        if acknowledged:
+            print(f"  ACKNOWLEDGED over-declarations ({len(acknowledged)}), confirmed real but invisible "
+                  f"to a default render; NOT counted below:")
+            by_pair = {(e["component"], e["group"]): e for e in entries}
+            for n, g in acknowledged:
+                e = by_pair[(n, g)]
+                print(f"    {n} / {g} [{e['reason']}] {' '.join(e['why'].split())}")
+                for c in e["citations"]:
+                    print(f"      - {c}")
+        if stale_allow:
+            print(f"::error::{len(stale_allow)} STALE allowlist entr(ies) in "
+                  f"{os.path.relpath(a.allowlist)}. An exclusion that matches nothing is how the list "
+                  f"rots; fix or remove it:")
+            for n, g, why in stale_allow:
+                print(f"  STALE ALLOWLIST ENTRY {n} / {g}: {why}")
 
         if overdeclared:
             print(f"::error::{len(overdeclared)} component(s) DECLARE a `requiresApiGroups` group "
@@ -533,6 +643,8 @@ def main():
                 print(f"    -> with {af} ON and {bf} OFF, chart-inspector cannot render {an} and "
                       f"the composition 500s forever. Add these to its pin's "
                       f"`requiresApiGroups`: {', '.join(groups)}")
+            return 1
+        if stale_allow:
             return 1
         declared = sum(len(c.get("requiresApiGroups") or []) for c in pins)
         print(f"hard-dep-requires: OK — every cross-feature CRD dependency is declared in "
