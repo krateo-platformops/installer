@@ -17299,6 +17299,24 @@
                   "title": "Client enablement",
                   "type": "object"
                 },
+                "clientflowbinding": {
+                  "type": "object",
+                  "title": "Client flow binding",
+                  "description": "KeycloakClientFlowBinding RestDefinition: one authentication flow, named by alias, bound to one client as its browser or direct_grant override. Lifecycle verbs are delegated to Snowplow RESTActions because the client and the flow are addressed by server UUIDs that a custom resource cannot reference.",
+                  "properties": {
+                    "enabled": {
+                      "type": "boolean",
+                      "title": "Enabled",
+                      "description": "Emit the KeycloakClientFlowBinding RestDefinition plus its backing RESTActions."
+                    },
+                    "kind": {
+                      "type": "string",
+                      "title": "Kind",
+                      "description": "Kubernetes kind for the generated CRD."
+                    }
+                  },
+                  "additionalProperties": false
+                },
                 "clientoptionalclientscope": {
                   "type": "object",
                   "title": "Client optional client scope",
@@ -18478,6 +18496,23 @@
               },
               "title": "authn OIDCConfig emitted by the realm chart",
               "type": "object"
+            },
+            "stepUpLadder": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "Step-up ladder settings for the realm. Declared in the installer schema AHEAD of the pinned chart (krateo-keycloak-realm 0.7.6 declares neither key): the Installer CRD must offer a key before any CR can carry it, or the CRD prunes it silently. Both keys are settable but inert until a later component pin lands. NO DEFAULT HERE on purpose: a `default:` in this schema is written into every existing Installer CR on its next roll.",
+              "properties": {
+                "enabled": {
+                  "type": "boolean",
+                  "description": "Boolean switch for the step-up ladder. NO DEFAULT."
+                },
+                "flowAlias": {
+                  "type": "string",
+                  "pattern": "^[a-z0-9][a-z0-9-]*$",
+                  "maxLength": 63,
+                  "description": "Alias of the step-up authentication flow. The pattern and maxLength mirror the component chart's own values.schema.json and must stay in agreement with it. NO DEFAULT."
+                }
+              }
             },
             "parentClient": {
               "additionalProperties": false,
@@ -20931,6 +20966,141 @@
                 },
                 "prefix": {
                   "type": "string"
+                },
+                "endpoint": {
+                  "type": "string",
+                  "description": "S3 endpoint URL (not a secret); used only with externalSecret"
+                },
+                "region": {
+                  "type": "string",
+                  "description": "S3 signing region (not a secret); used only with externalSecret"
+                },
+                "bucket": {
+                  "type": "string",
+                  "description": "Bucket name (not a secret); used only with externalSecret"
+                },
+                "externalSecret": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "enabled": {
+                      "type": "boolean"
+                    },
+                    "refreshInterval": {
+                      "type": "string",
+                      "pattern": "^[0-9]+(ns|us|ms|s|m|h)([0-9]+(ns|us|ms|s|m|h))*$"
+                    },
+                    "secretStoreRef": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "name",
+                        "kind"
+                      ],
+                      "properties": {
+                        "name": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "kind": {
+                          "enum": [
+                            "ClusterSecretStore",
+                            "SecretStore"
+                          ]
+                        }
+                      }
+                    },
+                    "remoteRefs": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "accessKey",
+                        "secretKey"
+                      ],
+                      "properties": {
+                        "accessKey": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "required": [
+                            "key"
+                          ],
+                          "properties": {
+                            "key": {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            "version": {
+                              "type": "string"
+                            },
+                            "property": {
+                              "type": "string"
+                            }
+                          }
+                        },
+                        "secretKey": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "required": [
+                            "key"
+                          ],
+                          "properties": {
+                            "key": {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            "version": {
+                              "type": "string"
+                            },
+                            "property": {
+                              "type": "string"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "if": {
+                "required": [
+                  "externalSecret"
+                ],
+                "properties": {
+                  "externalSecret": {
+                    "required": [
+                      "enabled"
+                    ],
+                    "properties": {
+                      "enabled": {
+                        "const": true
+                      }
+                    }
+                  }
+                }
+              },
+              "then": {
+                "required": [
+                  "endpoint",
+                  "region",
+                  "bucket",
+                  "externalSecret"
+                ],
+                "properties": {
+                  "endpoint": {
+                    "minLength": 1
+                  },
+                  "region": {
+                    "minLength": 1
+                  },
+                  "bucket": {
+                    "minLength": 1
+                  },
+                  "externalSecret": {
+                    "required": [
+                      "secretStoreRef",
+                      "remoteRefs"
+                    ]
+                  }
                 }
               }
             },
@@ -25209,7 +25379,7 @@
         },
         "selfservice-status": {
           "additionalProperties": false,
-          "description": "selfservice-status: the RESTAction giving a SelfserviceKrateo composition its portal URL, plan and trial deadline. Its chart's own values.schema.json declares exactly one property, `global`, so this override surface is the engine block and nothing else.",
+          "description": "selfservice-status: the RESTAction giving a SelfserviceKrateo composition its portal URL, plan and trial deadline. Its chart's own values.schema.json (0.2.112) declares two properties: `global` (the engine block) and `vclusterCompositionVersion`. The latter is settable here but inert until the selfservice-status pin reaches 0.2.112; deliberately no default is declared, so an unset key lets the chart's own default apply.",
           "properties": {
             "global": {
               "additionalProperties": false,
@@ -25255,6 +25425,11 @@
               },
               "title": "Global values (injected by the Krateo composition engine)",
               "type": "object"
+            },
+            "vclusterCompositionVersion": {
+              "description": "Served version of the Vcluster composition, in the form v0-36-0. Static because core-provider enumerates the read set before any composition exists.",
+              "pattern": "^v[0-9]+-[0-9]+-[0-9]+$",
+              "type": "string"
             }
           },
           "type": "object"
@@ -28748,6 +28923,223 @@
               }
             }
           }
+        },
+        "krateo-secret-stores": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "global": {
+              "additionalProperties": false,
+              "description": "Context keys the composition-dynamic-controller injects when this chart installs as a component (plumbing InjectGlobalValues), plus the helm-standard imageRegistry override.",
+              "properties": {
+                "compositionApiVersion": {
+                  "type": "string"
+                },
+                "compositionGroup": {
+                  "type": "string"
+                },
+                "compositionId": {
+                  "type": "string"
+                },
+                "compositionInstalledVersion": {
+                  "type": "string"
+                },
+                "compositionKind": {
+                  "type": "string"
+                },
+                "compositionName": {
+                  "type": "string"
+                },
+                "compositionNamespace": {
+                  "type": "string"
+                },
+                "compositionResource": {
+                  "type": "string"
+                },
+                "gracefullyPaused": {
+                  "enum": [
+                    "true",
+                    "false"
+                  ],
+                  "type": "string"
+                },
+                "imageRegistry": {
+                  "type": "string"
+                },
+                "krateoNamespace": {
+                  "type": "string"
+                }
+              },
+              "title": "Global values (injected by the Krateo composition engine)",
+              "type": "object"
+            },
+            "stores": {
+              "type": "array",
+              "description": "ClusterSecretStores to render. Empty renders nothing. Each entry is selected by `provider`; add a new provider as another oneOf branch.",
+              "items": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "name",
+                      "provider",
+                      "gcpsm"
+                    ],
+                    "properties": {
+                      "name": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 253,
+                        "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$"
+                      },
+                      "provider": {
+                        "const": "gcpsm"
+                      },
+                      "conditions": {
+                        "type": "array",
+                        "description": "Limit the store to namespaces (ClusterSecretStore spec.conditions)",
+                        "items": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "properties": {
+                            "namespaces": {
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 63,
+                                "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
+                              }
+                            },
+                            "namespaceRegexes": {
+                              "type": "array",
+                              "items": {
+                                "type": "string"
+                              }
+                            },
+                            "namespaceSelector": {
+                              "type": "object",
+                              "additionalProperties": false,
+                              "properties": {
+                                "matchLabels": {
+                                  "type": "object",
+                                  "additionalProperties": {
+                                    "type": "string"
+                                  }
+                                },
+                                "matchExpressions": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "object",
+                                    "additionalProperties": false,
+                                    "required": [
+                                      "key",
+                                      "operator"
+                                    ],
+                                    "properties": {
+                                      "key": {
+                                        "type": "string"
+                                      },
+                                      "operator": {
+                                        "enum": [
+                                          "In",
+                                          "NotIn",
+                                          "Exists",
+                                          "DoesNotExist"
+                                        ]
+                                      },
+                                      "values": {
+                                        "type": "array",
+                                        "items": {
+                                          "type": "string"
+                                        }
+                                      }
+                                    }
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        }
+                      },
+                      "gcpsm": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "projectID",
+                          "auth"
+                        ],
+                        "properties": {
+                          "projectID": {
+                            "type": "string",
+                            "minLength": 1,
+                            "description": "Google Cloud project that holds the secrets"
+                          },
+                          "auth": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": [
+                              "workloadIdentity"
+                            ],
+                            "properties": {
+                              "workloadIdentity": {
+                                "type": "object",
+                                "additionalProperties": false,
+                                "required": [
+                                  "serviceAccountRef",
+                                  "clusterLocation",
+                                  "clusterName"
+                                ],
+                                "properties": {
+                                  "serviceAccountRef": {
+                                    "type": "object",
+                                    "additionalProperties": false,
+                                    "required": [
+                                      "name",
+                                      "namespace"
+                                    ],
+                                    "properties": {
+                                      "name": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "maxLength": 253,
+                                        "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$"
+                                      },
+                                      "namespace": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "maxLength": 63,
+                                        "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
+                                      }
+                                    }
+                                  },
+                                  "clusterLocation": {
+                                    "type": "string",
+                                    "minLength": 1
+                                  },
+                                  "clusterName": {
+                                    "type": "string",
+                                    "minLength": 1
+                                  },
+                                  "clusterProjectID": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "description": "Project of the GKE cluster; read from the metadata server when unset"
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          },
+          "description": "Values for krateo-secret-stores. Renders nothing by default; closed schema, so an undeclared key is pruned. Requires external-secrets to be installed first."
         }
       },
       "title": "Per-component spec overrides",
@@ -29498,8 +29890,7 @@
                             "type": "string",
                             "enum": [
                               "All",
-                              "Same",
-                              "Selector"
+                              "Same"
                             ]
                           }
                         }
