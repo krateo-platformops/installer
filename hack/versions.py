@@ -49,11 +49,12 @@ CLI:
     hack/versions.py cmp A B                        -> prints -1 | 0 | 1 ; exit 0
     hack/versions.py diff REF_A REF_B               -> pin + chart-dep difference set
         [--kind pins|deps|both] [--expect a,b,c] [--allow-downgrade]
+        Either ref may be `.` (or WORKTREE) to mean the files on disk rather than a git ref.
     hack/versions.py min-in-sync [REF]              -> full vs .min version maps must match
     hack/versions.py --self-test
 
 Exit codes: 0 = as expected. 1 = a difference the caller did not declare, or a downgrade.
-2 = usage error or an unparseable version (never confused with "no differences").
+2 = usage error or an unorderable version (never confused with "no differences").
 """
 import argparse
 import re
@@ -70,7 +71,7 @@ _TAGFORM = re.compile(r"^v(?P<maj>\d+)-(?P<min>\d+)-(?P<pat>\d+)$")
 
 
 class BadVersion(ValueError):
-    """An unparseable version. Raised, never coerced -- see rule 5 in the module docstring."""
+    """An unorderable version. Raised, never coerced -- see rule 5 in the module docstring."""
 
 
 def parse(v):
@@ -164,8 +165,14 @@ PINS_MIN = "chart/files/component-pins.min.yaml"
 CHART = "chart/Chart.yaml"
 
 
+# Spellings that mean "the files on disk right now" rather than a git ref. `.` is here because
+# it is the first thing a person types, and `git show .:path` fails with a confusing
+# "invalid object name" -- a loud failure, but about the wrong thing.
+WORKTREE_REFS = (None, "", ".", "WORKTREE", "worktree", "WORKING", "disk")
+
+
 def _read(ref, path):
-    if ref in (None, "", "WORKTREE"):
+    if ref in WORKTREE_REFS:
         with open(path, encoding="utf-8") as fh:
             return fh.read()
     r = subprocess.run(["git", "show", "%s:%s" % (ref, path)],
@@ -232,7 +239,7 @@ def difference_set(ref_a, ref_b, kind="both"):
 
 def downgrades(diff):
     """-> [(name, old, new)] for entries that move backwards. Unparseable sides are reported
-    separately by `unparseable`, never silently skipped."""
+    separately by `unorderable`, never silently skipped."""
     out = []
     for name, (old, new) in sorted(diff.items()):
         try:
@@ -243,8 +250,14 @@ def downgrades(diff):
     return out
 
 
-def unparseable(diff):
-    """-> [(name, old, new, reason)] where an ordering could NOT be established."""
+def unorderable(diff):
+    """-> [(name, old, new, reason)] where an ordering could NOT be established.
+
+    Named for the CONDITION, not the cause: an entry lands here either because a version does not
+    parse, or because the component is present on one side only -- in which case both sides may
+    parse perfectly and there is still nothing to compare. Callers must decide what a one-sided
+    entry means; it must never be folded into an ordering.
+    """
     out = []
     for name, (old, new) in sorted(diff.items()):
         if old is None or new is None:
@@ -324,7 +337,7 @@ def self_test():
             got, ok = "RAISE(%s)" % e, False
         check(ok, "%-16s vs %-14s want %+d got %s" % (a, b, want, got), why)
 
-    print("-- an unparseable or empty version must RAISE, never be coerced to lowest")
+    print("-- an unorderable or empty version must RAISE, never be coerced to lowest")
     for v in MUST_RAISE:
         try:
             compare(v, "1.0.0")
@@ -417,9 +430,25 @@ def self_test():
         ma, mb = pins(None, pa), pins(None, pb)
         diff = {n: (ma.get(n), mb.get(n)) for n in set(ma) | set(mb) if ma.get(n) != mb.get(n)}
         check(set(diff) == {"b"}, "reordered + one removed -> difference set == {'b'}, got %s" % sorted(diff))
-        check(unparseable(diff) and unparseable(diff)[0][3] == "present on one side only",
+        check(unorderable(diff) and unorderable(diff)[0][3] == "present on one side only",
               "a removed component is reported as one-sided, not as a downgrade")
         check(downgrades(diff) == [], "a removed component is NOT counted as a downgrade")
+
+    print("-- the worktree spellings are honoured, so `diff origin/main .` does not exit 2")
+    for spelling in WORKTREE_REFS:
+        try:
+            # reading the real pins file off disk must succeed and be non-empty
+            got = pins(spelling)
+            check(isinstance(got, dict) and len(got) > 0,
+                  "ref %r reads the worktree (%d entries)" % (spelling, len(got)))
+        except BadVersion as e:
+            check(False, "ref %r reads the worktree" % (spelling,), str(e))
+    # and a ref that is NOT a worktree spelling and NOT a valid git ref must still fail loudly
+    try:
+        pins("definitely-not-a-ref-" + "x" * 8)
+        check(False, "a bogus ref must raise", "it returned a pin map instead")
+    except BadVersion:
+        check(True, "a bogus ref raises rather than reading the worktree")
 
     print("self-test: %d failure(s)" % bad)
     return 1 if bad else 0
@@ -478,7 +507,7 @@ def main(argv=None):
             for n, (o, v) in sorted(diff.items()):
                 print("  %-30s %s -> %s" % (n, o, v))
             rc = 0
-            un = unparseable(diff)
+            un = unorderable(diff)
             if un:
                 print("\n::warning::%d entry/entries have no establishable ordering:" % len(un))
                 for n, o, v, why in un:
