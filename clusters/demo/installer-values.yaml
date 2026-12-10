@@ -1,0 +1,43 @@
+# componentValues that the krateo-demo cluster runs and the installer chart does NOT default.
+#
+# WHY THIS FILE EXISTS. "Patch B" turned on step-up gated actions for the access-request decision.
+# It was applied as an edit to the live Installer CR and was never recorded in the cluster's
+# release values. The release values still say gatedActions.enabled: false and carry an older
+# capability name (access-request-decide) than the CR (identity-lifecycle.access-request.decide).
+# The next `helm upgrade` of the installer release would therefore revert patch B. This file is the
+# durable record of it. It changes nothing on the cluster by itself: it only takes effect when a
+# roll is given these values.
+#
+# SCOPE. Deliberately minimal, and NOT a complete values file for demo. Everything listed here is
+# asserted on every roll, so a leaf belongs here only where the live value DIFFERS from the chart
+# default. Considered and left out as echoes of the chart default: gatedActions.acrGroups
+# (silver krateo:loa:1, gold krateo:loa:2 are exactly the chart's own defaults); recording them
+# would freeze them against a later default change.
+#
+# NOT RECORDED ON PURPOSE. demo's release values additionally carry a krateo-observability
+# ClickHouse user block. It is not recorded here because it carries a credential; it lives only in
+# the cluster's own release values.
+#
+# readerGroup has no chart default (the render fails when gatedActions is enabled without it).
+# The chart default for `enabled` is false and for `actions` is absent.
+componentValues:
+  gatedActions:
+    enabled: true
+    readerGroup: admins
+    actions:
+      - capability: identity-lifecycle.access-request.decide
+        acr: gold
+        label: Approving or rejecting an access request
+        # Fires only when the decision changes; without a condition the policy would also refuse the
+        # resource's own controller.
+        condition: object.spec.decision != oldObject.spec.decision
+        match:
+          group: identity.krateo.io
+          resource: accessrequests
+          verbs:
+            - update
+            - patch
+          apiVersions:
+            - v1alpha1
+          namespaces:
+            - krateo-access-requests
