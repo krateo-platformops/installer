@@ -278,6 +278,19 @@
                   "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
                   "title": "storageNamespace",
                   "description": "Namespace the snapshot and evidence ConfigMaps live in."
+                },
+                "namespace": {
+                  "type": "string",
+                  "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+                  "description": "Namespace the page chart creates and renders the page objects into; the RBAC boundary for page visibility."
+                },
+                "readerGroups": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "Groups granted read of the page in `namespace`. Must hold at least one entry; an array, so a merge patch replaces it wholesale."
                 }
               }
             },
@@ -18476,6 +18489,17 @@
                   },
                   "title": "extraBindableRoles",
                   "type": "array"
+                },
+                "manage": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "description": "Write grants for the capability catalog page's manage actions.",
+                  "properties": {
+                    "enabled": {
+                      "type": "boolean",
+                      "description": "Render the catalog manage grants"
+                    }
+                  }
                 }
               },
               "title": "catalog",
@@ -18531,6 +18555,70 @@
               },
               "title": "composer",
               "type": "object"
+            },
+            "customRoles": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "Custom-role composer: lets administrators compose ClusterRoles from capabilities at runtime, with a scheduled garbage collection of unused ones.",
+              "properties": {
+                "enabled": {
+                  "type": "boolean",
+                  "description": "Render the custom-role composer"
+                },
+                "namespace": {
+                  "type": "string",
+                  "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+                  "description": "Namespace the composer objects live in"
+                },
+                "namePrefix": {
+                  "type": "string",
+                  "description": "Prefix for composed ClusterRole names"
+                },
+                "gcSchedule": {
+                  "type": "string",
+                  "description": "Cron schedule of the garbage-collection job"
+                },
+                "kyverno": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "description": "Kyverno hooks the composer relies on.",
+                  "properties": {
+                    "namespace": {
+                      "type": "string",
+                      "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+                      "description": "Namespace Kyverno runs in"
+                    },
+                    "backgroundServiceAccount": {
+                      "type": "string",
+                      "description": "Kyverno background controller ServiceAccount name"
+                    },
+                    "cleanupServiceAccount": {
+                      "type": "string",
+                      "description": "Kyverno cleanup controller ServiceAccount name"
+                    }
+                  }
+                }
+              }
+            },
+            "portal": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "Placement of the capability catalog portal pages.",
+              "properties": {
+                "namespace": {
+                  "type": "string",
+                  "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+                  "description": "Namespace the page chart creates and renders the page objects into; the RBAC boundary for page visibility."
+                },
+                "readerGroups": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "Groups granted read of the page in `namespace`. Must hold at least one entry; an array, so a merge patch replaces it wholesale."
+                }
+              }
             },
             "tenantAdmin": {
               "additionalProperties": false,
@@ -22637,6 +22725,19 @@
                       "description": "Sidebar order"
                     }
                   }
+                },
+                "namespace": {
+                  "type": "string",
+                  "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+                  "description": "Namespace the page chart creates and renders the page objects into; the RBAC boundary for page visibility."
+                },
+                "readerGroups": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "Groups granted read of the page in `namespace`. Must hold at least one entry; an array, so a merge patch replaces it wholesale."
                 }
               }
             }
@@ -30942,7 +31043,7 @@
       "description": "#115: passthrough to the external-dns blueprint's curated surface, applied when features.externalDns is on. The platform gateway is annotated with exposure.tls.host automatically (compositions.yaml forcePaths gateway.platformHostname), so external-dns keeps the portal's DNS record following the LoadBalancer IP.",
       "properties": {
         "domainFilters": {
-          "description": "Zones external-dns may manage, e.g. [\"krateo.dev\"]. Empty => none; scope it to your zone.",
+          "description": "Zones external-dns may manage, e.g. [\"krateo.dev\"]. Empty => derived from exposure.baseDomain; still empty => the render fails under policy sync.",
           "items": {
             "type": "string"
           },
@@ -30995,7 +31096,7 @@
           "type": "array"
         },
         "policy": {
-          "description": "upsert-only (SAFE: create/update, never delete) | sync (also deletes records external-dns owns) | create-only.",
+          "description": "sync (default: also deletes the records external-dns owns; the render refuses it with an empty txtOwnerId or empty effective domainFilters, #729) | upsert-only (create/update, never delete) | create-only.",
           "enum": [
             "upsert-only",
             "sync",
@@ -31021,7 +31122,7 @@
           "type": "array"
         },
         "txtOwnerId": {
-          "description": "Ownership id for the TXT registry so external-dns only touches records it created.",
+          "description": "Ownership id for the TXT registry so external-dns only touches records it created. Must be non-empty when features.externalDns is on and policy is sync.",
           "type": "string"
         }
       },
@@ -31431,6 +31532,59 @@
       },
       "title": "Private registry credentials",
       "type": "object"
+    },
+    "valuesOwnedFeatures": {
+      "default": [],
+      "description": "Feature flags whose VALUE values owns. On `helm upgrade` the self-bootstrap patch carries features.<key> (true OR false) for every listed key, so a values change reaches an existing cluster; unlisted flags are never touched and stay the installer-agent's runtime state. Default [] leaves the patch byte-identical to a chart without this key. Listing a flag whose value equals the chart default is legal and still carried. WARNING: a listed flag OVERRIDES the installer-agent. If the agent toggles a listed flag at runtime, the next upgrade re-asserts the values value and silently reverts it. The render FAILS (a) for a listed key with no value under features, and (b) for an UNLISTED feature whose value differs from this chart version's default, because that would apply on a fresh install but never reach an existing cluster. (b) is evaluated against the defaults of THIS chart version: a later version that changes a feature default can newly require a previously-unlisted key to be listed. Listing every feature your values set, whether or not it currently differs from the default, makes a values file immune to that. Items must be keys of `features`; .github/scripts/check-values-owned-features.py asserts this enum equals the features key set.",
+      "items": {
+        "enum": [
+          "accessReview",
+          "adminAuditRead",
+          "agentGateway",
+          "auditWorm",
+          "blueprintContract",
+          "blueprintRollout",
+          "blueprintSandbox",
+          "capabilityRoles",
+          "cloudnativePg",
+          "codegenAgents",
+          "configConnector",
+          "coreAgents",
+          "coreProvider",
+          "externalDns",
+          "githubProviderKogConfig",
+          "identityLifecycle",
+          "ingress",
+          "internalTls",
+          "keycloak",
+          "oasgenProvider",
+          "openstack",
+          "otelGateway",
+          "portal",
+          "portalRollup",
+          "publicPages",
+          "repoGraph",
+          "scheduledExport",
+          "secretStores",
+          "selfservice",
+          "serviceDesk",
+          "showback",
+          "sloRollup",
+          "specialistAgents",
+          "structureGraph",
+          "tagGovernance",
+          "tenantAccess",
+          "tenantAdmission",
+          "tenantCapacity",
+          "tenantOnboarding",
+          "tenantPlacement",
+          "trialReaper",
+          "userLayouts"
+        ],
+        "type": "string"
+      },
+      "type": "array",
+      "uniqueItems": true
     },
     "vertexAI": {
       "additionalProperties": false,

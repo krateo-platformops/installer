@@ -214,12 +214,15 @@ exposure:
 
 # Feature flags (carried over from the installer chart).
 #
-# INSTALL-TIME ONLY: spec.features is applied when the platform is first installed. Editing a feature
-# here and running `helm upgrade` has NO effect — the self-bootstrap upgrade merge-patch deliberately
-# EXCLUDES features, preserving spec.features as live runtime state so an operator toggle isn't clobbered
-# on every chart bump. To change a feature on a running platform, patch the CR (survives future upgrades):
+# INSTALL-TIME ONLY, except for the keys listed in `valuesOwnedFeatures` below: spec.features is applied
+# when the platform is first installed. Editing an UNLISTED feature here and running `helm upgrade` has NO
+# effect — the self-bootstrap upgrade merge-patch EXCLUDES features, preserving spec.features as live
+# runtime state so an operator toggle isn't clobbered on every chart bump. To change an unlisted feature
+# on a running platform, patch the CR (survives future upgrades):
 #   kubectl patch installers.v<ver>.composition.krateo.io installer -n krateo-system \
 #     --type merge -p '{"spec":{"features":{"<key>":true}}}'
+# A feature whose value here DIFFERS from the shipped default and is not listed in `valuesOwnedFeatures`
+# FAILS the render: it would apply on a fresh install and silently never reach an existing one.
 features:
   coreProvider: true              # engine-present MARKER: core-provider is always-on via bootstrap (gates no component here)
   adminAuditRead: false            # OPT-IN read-only cluster-wide grant: Group `admins` may `list` audit.krateo.io auditrecords (admins-read-auditrecords ClusterRole/Binding); platform release only
@@ -320,6 +323,13 @@ features:
                                   #   ClickHouse instance exists. Enabling it early is safe; the seal Job fails
                                   #   loudly and its next schedule retries until the table appears.
 
+# Feature flags that VALUES owns: the upgrade patch carries `features.<key>` (true OR false) for each
+# listed key, so a values change reaches an existing cluster. Unlisted flags stay out of the patch and
+# remain the installer-agent's runtime state. Default [] => the patch is byte-identical to before.
+# Listing a flag whose value equals the shipped default is legal and still carried. A listed flag
+# overrides the agent: the next upgrade re-asserts the values value over any runtime toggle.
+valuesOwnedFeatures: []
+
 # external-dns configuration (#115), applied when features.externalDns is on. A straight passthrough
 # to the external-dns blueprint's curated surface. The platform gateway is annotated with
 # exposure.tls.host automatically (compositions.yaml forcePaths gateway.platformHostname), so external-dns
@@ -387,12 +397,16 @@ internalTls:
 externalDns:
   provider:
     name: cloudflare              # cloudflare | aws | google | azure | ... (whatever the upstream chart supports)
-  domainFilters: []               # zones external-dns may manage, e.g. [krateo.dev]. Empty => none (scope it).
-  policy: upsert-only             # upsert-only (SAFE: never deletes records) | sync
+  domainFilters: []               # zones external-dns may manage, e.g. [krateo.dev]. Empty => DERIVED from exposure.baseDomain;
+                                  #   still empty => the render FAILS under policy sync (feature-dependencies.yaml).
+  policy: sync                    # sync (also deletes the records external-dns owns, so a torn-down tenant's DNS goes
+                                  #   with it) | upsert-only (never deletes) | create-only. Under sync the render REFUSES an
+                                  #   empty txtOwnerId or an empty effective domainFilters (#729).
   sources:                        # what external-dns watches for hostnames
     - service
     - gateway-httproute
-  txtOwnerId: ""                  # ownership id for the TXT registry (records external-dns manages)
+  txtOwnerId: ""                  # ownership id for the TXT registry (records external-dns manages). REQUIRED non-empty when
+                                  #   features.externalDns is on and policy is sync; keep an existing installation's value.
   env: []                         # provider credentials + tuning, e.g.:
                                   #   - name: CF_API_TOKEN
                                   #     valueFrom:

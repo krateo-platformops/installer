@@ -1,0 +1,46 @@
+# features.externalDns policy sync (#729): the guard in templates/feature-dependencies.yaml (the
+# values the ExternalDNS component receives are in external_dns_sync_policy_test.yaml).
+#
+# EVERY failure case below asserts on the message text, not just failure: a render that fails for an
+# unrelated reason (a missing fixture, a schema error) would otherwise pass as "the guard fired".
+# The guard cases are paired with a positive case that differs by exactly the one thing under test.
+suite: external-dns policy sync - the render guard
+templates:
+  - templates/feature-dependencies.yaml
+tests:
+  - it: "feature OFF (the demo case): renders, guard silent, even with no owner id and no baseDomain"
+    set:
+      features.externalDns: false
+      bootstrap.coreProvider.enabled: false
+    asserts:
+      - notFailedTemplate: {}
+
+
+  - it: "feature ON, txtOwnerId empty (baseDomain set, so ONLY the owner id is missing) -> FAILS naming txtOwnerId"
+    set:
+      features.externalDns: true
+      exposure.baseDomain: cmp.krateo.dev
+      bootstrap.coreProvider.enabled: false
+    asserts:
+      - failedTemplate:
+          errorPattern: 'features\.externalDns is true with policy sync, but txtOwnerId="" and the effective domainFilters=\[cmp\.krateo\.dev\]'
+
+
+  - it: "feature ON, owner id set but no baseDomain and no domainFilters (the 057 case) -> FAILS, names the fix"
+    set:
+      features.externalDns: true
+      externalDns.txtOwnerId: owner-057
+      bootstrap.coreProvider.enabled: false
+    asserts:
+      - failedTemplate:
+          errorPattern: 'txtOwnerId="owner-057" and the effective domainFilters=\[\].*exposure\.baseDomain.*externalDns\.domainFilters'
+
+
+  - it: "policy upsert-only: the guard does not arm (it protects sync only)"
+    set:
+      features.externalDns: true
+      externalDns.policy: upsert-only
+      bootstrap.coreProvider.enabled: false
+    asserts:
+      - notFailedTemplate: {}
+

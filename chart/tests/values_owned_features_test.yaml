@@ -1,0 +1,168 @@
+# valuesOwnedFeatures: the self-bootstrap upgrade patch excludes `features` (the installer-agent toggles
+# them at runtime), so a features change in values never reached an existing cluster. Keys listed in
+# valuesOwnedFeatures are carried in the patch, true OR false. Everything else stays out.
+#
+# THE MOST IMPORTANT CASE is 1: with the default [] the patch must be what it was before this key
+# existed. These suites assert it by shape (no features object at all); the whole self-bootstrap.yaml
+# render was ALSO compared byte-for-byte against origin/main for the shipped defaults (see the PR).
+#
+# CASE 5 is the control that makes the divergence rule mean something: with the shipped defaults the
+# install CR still carries ALL of .Values.features. Without it a chart that restricted install to the
+# listed keys (a catastrophic regression: no fresh install configures any feature) would pass.
+#
+# Defaults used below, from chart/files/feature-defaults.yaml: serviceDesk=false, portal=true.
+# Note helm-unittest fakes the cluster for lookup(); nothing here reads one.
+suite: valuesOwnedFeatures -- values-owned features ride the upgrade patch
+templates:
+  - templates/self-bootstrap.yaml
+tests:
+  - it: "CASE 1 -- default [] : the upgrade patch carries no features object at all"
+    set:
+      bootstrap.coreProvider.enabled: true
+    asserts:
+      - notMatchRegex:
+          path: data["components-patch.json"]
+          pattern: '"features":'
+        documentSelector: {path: metadata.name, value: installer-self-cr}
+      - matchRegex:
+          path: data["components-patch.json"]
+          pattern: '^\{"spec":\{"componentValues":'
+        documentSelector: {path: metadata.name, value: installer-self-cr}
+
+  - it: "CASE 2 -- a listed flag set true is carried as true"
+    set:
+      bootstrap.coreProvider.enabled: true
+      valuesOwnedFeatures: [serviceDesk]
+      features.serviceDesk: true
+    asserts:
+      - matchRegex:
+          path: data["components-patch.json"]
+          pattern: '"features":\{"serviceDesk":true\}'
+        documentSelector: {path: metadata.name, value: installer-self-cr}
+
+  - it: "CASE 3 -- a listed flag set false is carried as false, NOT omitted (turning a feature off works)"
+    set:
+      bootstrap.coreProvider.enabled: true
+      valuesOwnedFeatures: [portal]
+      features.portal: false
+    asserts:
+      - matchRegex:
+          path: data["components-patch.json"]
+          pattern: '"features":\{"portal":false\}'
+        documentSelector: {path: metadata.name, value: installer-self-cr}
+
+  - it: "CASE 4 -- an unlisted flag is absent from the patch even when another is listed"
+    set:
+      bootstrap.coreProvider.enabled: true
+      valuesOwnedFeatures: [serviceDesk]
+      features.serviceDesk: true
+    asserts:
+      # the features object is EXACTLY the one listed key: closed with `}` right after it
+      - matchRegex:
+          path: data["components-patch.json"]
+          pattern: '"features":\{"serviceDesk":true\}'
+        documentSelector: {path: metadata.name, value: installer-self-cr}
+      - notMatchRegex:
+          path: data["components-patch.json"]
+          pattern: '"features":\{[^}]*"(portal|coreProvider|oasgenProvider|coreAgents)"'
+        documentSelector: {path: metadata.name, value: installer-self-cr}
+
+  - it: "CASE 5 (control) -- shipped defaults: the INSTALL CR still carries all of .Values.features and the render passes"
+    set:
+      bootstrap.coreProvider.enabled: true
+    asserts:
+      - matchRegex:
+          path: data["installer.yaml"]
+          pattern: '(?s)features:.*coreProvider: true.*'
+        documentSelector: {path: metadata.name, value: installer-self-cr}
+      - matchRegex:
+          path: data["installer.yaml"]
+          pattern: '(?s)features:.*oasgenProvider: true.*'
+        documentSelector: {path: metadata.name, value: installer-self-cr}
+      - matchRegex:
+          path: data["installer.yaml"]
+          pattern: '(?s)features:.*portal: true.*'
+        documentSelector: {path: metadata.name, value: installer-self-cr}
+
+  - it: "CASE 5b -- with a flag listed, the install CR still carries ALL features, not only the listed one"
+    set:
+      bootstrap.coreProvider.enabled: true
+      valuesOwnedFeatures: [serviceDesk]
+      features.serviceDesk: true
+    asserts:
+      - matchRegex:
+          path: data["installer.yaml"]
+          pattern: '(?s)features:.*serviceDesk: true.*'
+        documentSelector: {path: metadata.name, value: installer-self-cr}
+      - matchRegex:
+          path: data["installer.yaml"]
+          pattern: '(?s)features:.*coreProvider: true.*'
+        documentSelector: {path: metadata.name, value: installer-self-cr}
+
+  - it: "CASE 6 -- a non-default feature that is NOT listed FAILS the render, naming the key, value and default"
+    set:
+      bootstrap.coreProvider.enabled: true
+      features.serviceDesk: true
+    asserts:
+      - failedTemplate:
+          errorPattern: 'features\.serviceDesk is set to true in values but the chart default is false.*Add "serviceDesk" to valuesOwnedFeatures'
+
+  # serviceDesk ships no default in values.yaml, so listing it without setting it leaves NO value under
+  # .Values.features. (An explicit null never reaches the template: the features schema rejects it.)
+  - it: "CASE 7 -- a listed key with NO value FAILS the render (carrying it would write null and prune the flag)"
+    set:
+      bootstrap.coreProvider.enabled: true
+      valuesOwnedFeatures: [serviceDesk]
+    asserts:
+      - failedTemplate:
+          errorPattern: 'valuesOwnedFeatures lists "serviceDesk" but \.Values\.features\.serviceDesk has no value'
+
+  - it: "CASE 8 -- a listed flag EQUAL to the chart default is legal and still carried (no 'must differ' rule)"
+    set:
+      bootstrap.coreProvider.enabled: true
+      valuesOwnedFeatures: [portal]
+      features.portal: true
+    asserts:
+      - matchRegex:
+          path: data["components-patch.json"]
+          pattern: '"features":\{"portal":true\}'
+        documentSelector: {path: metadata.name, value: installer-self-cr}
+
+  - it: "CASE 9a -- DEFAULT DRIFT: an unlisted feature equal to the default passes"
+    set:
+      bootstrap.coreProvider.enabled: true
+      features.portal: true
+    asserts:
+      - notMatchRegex:
+          path: data["components-patch.json"]
+          pattern: '"features":'
+        documentSelector: {path: metadata.name, value: installer-self-cr}
+
+  - it: "CASE 9b -- DEFAULT DRIFT: the same key once the default has moved (value differs, still unlisted) FAILS and explains the drift"
+    # portal's default is true; false here is exactly what a consumer sees after a later chart
+    # version flips the default while their unchanged values say otherwise.
+    set:
+      bootstrap.coreProvider.enabled: true
+      features.portal: false
+    asserts:
+      - failedTemplate:
+          errorPattern: 'features\.portal is set to false in values but the chart default is true.*Add "portal" to valuesOwnedFeatures.*defaults of THIS chart version'
+
+  - it: "CASE 10 -- listing every set feature is immune to the same drift"
+    set:
+      bootstrap.coreProvider.enabled: true
+      valuesOwnedFeatures: [portal]
+      features.portal: false
+    asserts:
+      - matchRegex:
+          path: data["components-patch.json"]
+          pattern: '"features":\{"portal":false\}'
+        documentSelector: {path: metadata.name, value: installer-self-cr}
+
+  - it: "CASE 11 -- a name that is not a feature is refused by the schema enum"
+    set:
+      bootstrap.coreProvider.enabled: true
+      valuesOwnedFeatures: [notAFeature]
+    asserts:
+      - failedTemplate:
+          errorPattern: 'valuesOwnedFeatures/0'

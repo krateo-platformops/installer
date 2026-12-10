@@ -55,6 +55,11 @@ def render(chart_dir, features):
     args = ["helm", "template", "ci", chart_dir, "--kube-version", KUBE_VERSION]
     for k, v in sorted(features.items()):
         args += ["--set", f"features.{k}={'true' if v else 'false'}"]
+    # features.externalDns ships policy sync, and the chart REFUSES that render without an owner id and a
+    # zone (templates/feature-dependencies.yaml, #729). These are not features, so they cannot come from the
+    # sweep; supply them for every render so the ON half of the externalDns case is still producible. They
+    # change nothing the sweep compares: they only fill values the external-dns component already carries.
+    args += ["--set", "externalDns.txtOwnerId=ci-render", "--set", "externalDns.domainFilters[0]=ci.example.test"]
     p = subprocess.run(args, capture_output=True, text=True)
     if p.returncode != 0:
         print(f"::error::render failed for features={features}")

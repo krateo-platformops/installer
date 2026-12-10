@@ -43,7 +43,24 @@ works.
 
 WHICH `readerGroups` ARE IN SCOPE. chart/values.schema.json declares 18 under componentValues; the
 gate refuses to run if that set changes without this file being updated (see classify()).
-  CHECKED against the floor:  portal itself (the floor), the sixteen `*-page` charts, `portal-agents`.
+  CHECKED against the floor:  portal itself (the floor), the sixteen `*-page` charts, `portal-agents`,
+    and three NESTED `portal.readerGroups` sites (NESTED_PAGES): krateo-tag-governance, access-review
+    and krateo-capability-roles. These are Administration pages of the same shell, so the same AND
+    applies. VERIFIED against the unpublished charts' templates (read at named commits, since the
+    versions introducing `portal.readerGroups` were not yet published; pins were tag-governance
+    0.7.13, capability-roles 0.7.11, access-review 0.2.3). Each chart consumes the key in exactly one
+    template, rendering per group a namespaced Role (get/list on the widget kinds that page renders,
+    get on restactions) and a RoleBinding to that Group, in its own page namespace `portal.namespace`;
+    no ClusterRole, nothing in the portal or release namespace:
+      krateo-tag-governance    saas charts/krateo-tag-governance/templates/portal.namespace.yaml
+                               branch feat/tag-governance-portal-namespace @ 3e8e230 (PR 33)
+      krateo-capability-roles  saas charts/krateo-capability-roles/templates/portal.namespace.yaml
+                               branch feat/capability-roles-portal-namespace-31 @ 20b5312 (PR 34)
+      access-review            access-review helm/access-review/templates/portal.namespace.yaml
+                               branch feat/access-review-portal-namespace @ f7c4825 (PR 15)
+    Pages are Flex/PageHeader roots discovered by the shell sidebar, so the AND applies, unlike the
+    excluded events site. Until the pins move the chart default is absent, so the effective value
+    is empty and nothing is flagged.
   portal-agents WAS READ, not assumed: portal-agents 1.8.284 `templates/rbac.page-readers.yaml`
     renders, per group, a Role `<g>-read-agents-pages` with widgets.templates.krateo.io get/list in
     its own namespace (krateo-agents) -- its header comment says "Same mechanism as every other page
@@ -139,6 +156,13 @@ PINS = "chart/files/component-pins.yaml"
 DEFAULT_REPO = "oci://ghcr.io/krateo-platformops/charts"
 SHELL = "portal"
 EXTRA_PAGES = ("portal-agents",)  # a page chart whose name does not end in -page
+# page sites NESTED under componentValues.<chart>.portal rather than at the chart's top level. Listed
+# explicitly (not by name pattern) so a new nested site is still refused until someone classifies it.
+NESTED_PAGES = (
+    ("krateo-tag-governance", "portal"),
+    ("access-review", "portal"),
+    ("krateo-capability-roles", "portal"),
+)
 # sites that are NOT shell-floor-AND, by path under componentValues; see "EXCLUDED, named" above.
 EXCLUDED = {
     ("agentiko-mcp-server", "events"): (
@@ -162,6 +186,22 @@ def is_page(name):
 
 def load_schema(schema_path=SCHEMA):
     return json.load(open(schema_path, encoding="utf-8"))["properties"]["componentValues"]["properties"]
+
+
+def page_id(path):
+    return ".".join(path)
+
+
+def chart_of(page):
+    return page.split(".")[0]
+
+
+def dig(node, parts):
+    for k in parts:
+        if not isinstance(node, dict) or k not in node:
+            return None
+        node = node[k]
+    return node
 
 
 def schema_sites(cvschema):
@@ -193,6 +233,8 @@ def classify(sites):
             continue
         if len(p) == 1 and is_page(p[0]):
             pages.append(p[0])
+        elif p in NESTED_PAGES:
+            pages.append(page_id(p))
         elif p in EXCLUDED:
             continue
         else:
@@ -204,6 +246,9 @@ def classify(sites):
     for p in EXCLUDED:
         if p not in sites:
             problems.append("EXCLUDED entry %s no longer matches a schema site; remove it" % ".".join(p))
+    for p in NESTED_PAGES:
+        if p not in sites:
+            problems.append("NESTED_PAGES entry %s no longer matches a schema site; remove it" % ".".join(p))
     return sorted(pages), problems
 
 
@@ -229,15 +274,20 @@ class Resolver:
         self.chart = chart_defaults
 
     def get(self, comp, key):
+        """`comp` may be dotted (`access-review.portal`) for a nested page site."""
+        parts = comp.split(".")
         for src, cv in self.layers:
-            node = cv.get(comp)
+            node = dig(cv, parts)
             if isinstance(node, dict) and key in node:
                 return node[key], src
-        node = (self.schema.get(comp) or {}).get("properties", {}).get(key)
+        node = self.schema.get(parts[0])
+        for k in parts[1:]:
+            node = ((node or {}).get("properties") or {}).get(k)
+        node = ((node or {}).get("properties") or {}).get(key)
         if isinstance(node, dict) and "default" in node:
             return node["default"], SRC_SCHEMA
-        ver, vals = self.chart[comp]
-        return (vals or {}).get(key), "chart default %s@%s" % (comp, ver)
+        ver, vals = self.chart[parts[0]]
+        return dig(vals or {}, parts[1:] + [key]), "chart default %s@%s" % (comp, ver)
 
     def groups(self, comp):
         v, src = self.get(comp, "readerGroups")
@@ -385,7 +435,12 @@ DEVS6 = ("dashboard-page", "compositions-page", "blueprints-page", "resources-pa
 
 
 def fake_charts(pages):
-    out = {p: ("1.8.284", {"readerGroups": ["admins", "devs"] if p in DEVS6 else ["admins"]}) for p in pages}
+    out = {p: ("1.8.284", {"readerGroups": ["admins", "devs"] if p in DEVS6 else ["admins"]})
+           for p in pages if "." not in p}
+    # nested page sites: modelled as the post-bump chart default ([admins]) under `portal`
+    for p in pages:
+        if "." in p:
+            out[chart_of(p)] = ("9.9.9", {"portal": {"readerGroups": ["admins"]}})
     out[SHELL] = ("1.8.284", {"readerGroups": [], "enableCyberjokerUser": False,
                               "enableIncidentResponse": False, "enableAdminUser": True})
     return out
@@ -421,16 +476,17 @@ def self_test(pages, cvschema):
            {(p, "devs", "chart default %s@1.8.284" % p) for p in ("audit-page", "resources-page", "search-page")}
     if set(res["bad"]) != want:
         fails.append("demo: expected %s, got %s" % (sorted(want), sorted(res["bad"])))
-    if res["n"] != len(pages) or res["n"] != 16:
-        fails.append("demo: all 16 pages must be checked on effective values, got %d" % res["n"])
+    if res["n"] != len(pages) or res["n"] != 19:
+        fails.append("demo: all 19 pages (16 page charts incl. portal-agents, plus 3 nested) "
+                     "must be checked on effective values, got %d" % res["n"])
     # a values-only reading would see only the CR's three: prove the chart-default half is what's extra
     only_cr = check(Resolver(DEMO, {}, cvschema, {p: ("x", {"readerGroups": []}) for p in ch}), pages)
     if len(only_cr["bad"]) != 3:
         fails.append("control: CR-only reading must find 3, got %d" % len(only_cr["bad"]))
     # 057: devs is floor through the flag, so the chart-default devs grants are NOT dead
     res = run(C057)
-    if res["bad"] or res["n"] != 16 or res["floor"].get("devs") is None:
-        fails.append("057: want 0 violations over 16 pages with devs in the floor, got %s" % res["bad"])
+    if res["bad"] or res["n"] != 19 or res["floor"].get("devs") is None:
+        fails.append("057: want 0 violations over 19 pages with devs in the floor, got %s" % res["bad"])
     # the same page values with the flag off must fail, or the flag test proves nothing
     if not run(dict(C057, portal=dict(C057["portal"], enableCyberjokerUser=False)))["bad"]:
         fails.append("057 with enableCyberjokerUser=false must fail on the devs defaults")
@@ -452,6 +508,22 @@ def self_test(pages, cvschema):
         fails.append("classify must refuse an unclassified readerGroups site")
     if not classify([("portal",)])[1]:
         fails.append("classify must refuse a stale EXCLUDED entry")
+    # nested page sites: accepted when listed, refused when not, and checked against the floor
+    nested = [("access-review", "portal"), ("krateo-tag-governance", "portal"),
+              ("krateo-capability-roles", "portal")]
+    if classify([("portal",), ("agentiko-mcp-server", "events")] + nested)[0] != sorted(page_id(n) for n in nested):
+        fails.append("classify must return the three nested pages as checked pages")
+    if not any("UNCLASSIFIED" in x for x in classify([("portal",), ("some-chart", "portal")])[1]):
+        fails.append("classify must refuse a nested portal site that is not in NESTED_PAGES")
+    # a nested page granting a group the floor lacks IS a violation, from the cluster and from a chart default
+    dead = dict(DEMO, **{"access-review": {"portal": {"readerGroups": ["admins", "ghosts"]}}})
+    bad = [b for b in run(dead)["bad"] if b[0] == "access-review.portal"]
+    if bad != [("access-review.portal", "ghosts", SRC_CLUSTER)]:
+        fails.append("nested page with a group outside the floor must be a violation, got %s" % bad)
+    ch_dead = dict(ch, **{"krateo-tag-governance": ("9.9.9", {"portal": {"readerGroups": ["admins", "devs"]}})})
+    bad = [b for b in check(Resolver({}, {}, cvschema, ch_dead), pages)["bad"] if b[0] == "krateo-tag-governance.portal"]
+    if bad != [("krateo-tag-governance.portal", "devs", "chart default krateo-tag-governance.portal@9.9.9")]:
+        fails.append("nested chart-default dead grant must be a violation, got %s" % bad)
     # RATCHET: the three transitions, each on the installer-defaults state (6 chart-default devs)
     defaults = run({})
     six = {vkey(*b) for b in defaults["bad"]}
@@ -564,7 +636,7 @@ def main(argv):
             raw = json.load(open(cfile, encoding="utf-8"))
             ch = {k: (v[0], v[1]) for k, v in raw.items()}
         else:
-            ch = pull_defaults(pages + [SHELL])
+            ch = pull_defaults(sorted({chart_of(p) for p in pages} | {SHELL}))
     except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError, yaml.YAMLError) as e:
         print("REFUSED: cannot resolve chart defaults (no values-only fallback): %s" % e)
         return 2
