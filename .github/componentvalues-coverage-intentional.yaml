@@ -410,3 +410,30 @@ families:
         - "<root>/topologySpreadConstraints"
         - "<root>/vault"
         - "<root>/webhook"
+
+  - id: showback-clickhouse-credentials-must-not-be-cr-settable
+    verdict: INTENTIONAL
+    reason: >-
+      showback's `clickhouse.username` and `clickhouse.password` are deliberately not declarable, so a
+      ClickHouse credential cannot be written into the Installer CR. That object is read by many
+      sessions, printed by `helm get values`, and its values get copied into roll values files, PR
+      bodies and tag messages; a password-shaped key there puts the secret in all of them by
+      construction. The supported path is already declared and unaffected: `existingSecret` plus
+      `existingSecretKey` (the chart defaults the key name to `password`). The apiserver pruning an
+      attempt to set either key is the DESIRED outcome, unlike a silently pruned ordinary key, because
+      nobody should be supplying them through the CR at all. Consequence to accept knowingly: with
+      `username` undeclarable the CR cannot change the chart's default user `default`.
+    evidence: >-
+      showback 0.8.0 (helm pull oci://ghcr.io/krateo-platformops/charts/showback --version 0.8.0,
+      read for this entry): values.yaml `clickhouse` offers address, database, username (default
+      `default`), password (default empty), existingSecret (empty) and existingSecretKey (`password`).
+      templates/deployment.yaml feeds `username` to CLICKHOUSE_USERNAME and, via _helpers.tpl
+      `showback.clickhouseSecretName`, takes the password Secret from existingSecret, else renders one
+      from `password` (secret.yaml). Live krateo-demo Installer CR, read-only: componentValues.showback
+      key set is exactly ['clickhouse'] with only address and database beneath it, and
+      features.showback is false, so nothing is pruned by this ruling. Neither key is set anywhere in
+      this repo (clusters/, chart/values.yaml, chart/tests/); every username/password hit there is
+      registry-auth passwordRef or a comment. krateo-057 was NOT checked: it is down (billing
+      disabled).
+    keys:
+      showback: ["clickhouse/password", "clickhouse/username"]
