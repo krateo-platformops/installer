@@ -15,8 +15,8 @@ to the PR branch to re-trigger it. See issue #1535 (the class) and PR #1501 (per
 TWO ARMS, both must pass:
 
   1. PARSED PINS. chart/files/component-pins.yaml on the PR branch vs the merge target, both
-     PARSED, per-component versions ordered with backward-moves.py's own parse_version (loaded via
-     importlib: the repo's rule is to use the tool's helper, never reimplement it). Exit 1 on any
+     PARSED, per-component versions ordered with backward-moves.py's compare_versions (loaded via
+     importlib; it is hack/versions.py's comparator, the repo's one, never reimplemented). Exit 1 on any
      revert, any deletion, or a change set that differs from the components named in --expect.
   2. FRESHNESS. `git rev-list --count origin/<head>..<base>` != 0 means every check-run on the PR
      predates commits now on the base, so green proves nothing about the merge. Exit 1 even if
@@ -47,7 +47,7 @@ def _pv():
         spec.loader.exec_module(m)
     except SystemExit:
         pass
-    return m.parse_version
+    return m.compare_versions
 
 def pins(ref, pv):
     import yaml
@@ -73,11 +73,11 @@ def compare(a, b, expect, pv):
         if a[k] == b[k]:
             continue
         try:
-            va, vb = pv(a[k]), pv(b[k])
+            order = pv(a[k], b[k])   # a vs b, via hack/versions.py: > 0 means the branch went DOWN
         except Exception as e:
             bad.append((k, a[k], b[k], str(e)))
             continue
-        (rev if vb < va else fwd).append((k, a[k], b[k]))
+        (rev if order > 0 else fwd).append((k, a[k], b[k]))
     return rev, fwd, sorted(set(a) - set(b)), sorted(set(b) - set(a)), bad
 
 def main():
@@ -164,6 +164,8 @@ def self_test(pv):
         ({'a': '1.0.0', 'b': '1.0.0'}, {'a': '1.0.1', 'b': '1.0.1'}, {'a'}, 1, 'extra forward move'),
         ({'a': '1.0.0'}, {'a': 'latest'}, {'a'}, 3, 'unparseable version'),
         ({'a': '1.8.284'}, {'a': '1.8.288'}, {'a'}, 0, 'portal-line shape, forward'),
+        ({'a': '0.7.11'}, {'a': '0.7.4'}, {'a'}, 1, 'real pair: 0.7.4 < 0.7.11 is a revert'),
+        ({'a': '1.0.0-rc.10'}, {'a': '1.0.0-rc.9'}, {'a'}, 1, 'prerelease ids numeric: rc.9 < rc.10'),
     ]
     fails = 0
     for main, branch, expect, want, label in cases:
