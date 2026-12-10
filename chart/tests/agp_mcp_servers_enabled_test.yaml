@@ -1,0 +1,385 @@
+# agentgateway-policies mcpServersEnabled: derived from which backing components are enabled, and ONLY
+# when the effective agentgateway-policies version is >= 0.8.7 (the first that declares the key; older
+# charts have additionalProperties:false and reject it, failing the render).
+#
+# compositions.yaml is lookup-gated and renders ZERO composition objects under `helm template`, so the
+# fixture below (the one agp_external_mcp_server_test.yaml uses, plus a served v0-8-7 tag) makes the
+# component emitted; every case asserts metadata.name as the control, so none can pass on an empty render.
+# Components are taken out one at a time with a spec.components override (registerOnly), which is the
+# same enabled-or-not decision the template reads; one case per feature covers the feature path.
+suite: agentgateway-policies mcpServersEnabled - derived keep-list, version-gated
+templates:
+  - templates/compositions.yaml
+tests:
+  - it: "VERSION GATE: pin 0.8.6 -> the key is NOT emitted even with a component disabled"
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.agentGateway: true
+      features.coreAgents: true
+      features.specialistAgents: true
+      features.structureGraph: true
+      components: [{"name": "repo-mcp-server", "registerOnly": true}]
+    kubernetesProvider: &kp
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v0-8-6/AgentgatewayPolicies":
+          gvr: {group: composition.krateo.io, version: v0-8-6, resource: agentgatewaypolicieses}
+          namespaced: true
+        "composition.krateo.io/v0-8-4/AgentgatewayController":
+          gvr: {group: composition.krateo.io, version: v0-8-4, resource: agentgatewaycontrollers}
+          namespaced: true
+      objects:
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: agentgatewaypolicieses.composition.krateo.io}
+          spec:
+            group: composition.krateo.io
+            names: {kind: AgentgatewayPolicies}
+            versions:
+              - {name: v0-8-6, served: true}
+              - {name: v0-8-7, served: true}
+              - {name: v0-8-10, served: true}
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: agentgatewaycontrollers.composition.krateo.io}
+          spec:
+            group: composition.krateo.io
+            names: {kind: AgentgatewayController}
+            versions:
+              - {name: v0-8-4, served: true}
+        - apiVersion: composition.krateo.io/v0-8-4
+          kind: AgentgatewayController
+          metadata: {name: agentgateway-controller, namespace: krateo-system}
+          status:
+            conditions:
+              - {type: Ready, status: "True"}
+              - {type: Synced, status: "True"}
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: agentgatewaybackends.agentgateway.dev}
+          spec:
+            group: agentgateway.dev
+            names: {kind: AgentgatewayBackend}
+            versions:
+              - {name: v1alpha1, served: true}
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: serviceaccounts.serviceaccount.authn.krateo.io}
+          spec:
+            group: serviceaccount.authn.krateo.io
+            names: {kind: ServiceAccount}
+            versions:
+              - {name: v1alpha1, served: true}
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: alerts.observability.krateo.io}
+          spec:
+            group: observability.krateo.io
+            names: {kind: Alert}
+            versions:
+              - {name: v1alpha1, served: true}
+    asserts:
+      - equal:
+          path: metadata.name
+          value: agentgateway-policies
+        documentSelector: &agp
+          path: metadata.name
+          value: agentgateway-policies
+      - notExists:
+          path: spec.mcpServersEnabled
+        documentSelector: *agp
+
+  - it: "VERSION GATE: effective version 0.8.7 (CR override) with a component disabled -> the key IS emitted"
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.agentGateway: true
+      features.coreAgents: true
+      features.specialistAgents: true
+      features.structureGraph: true
+      components: [{"name": "agentgateway-policies", "version": "0.8.7"}, {"name": "repo-mcp-server", "registerOnly": true}]
+    kubernetesProvider: *kp
+    asserts:
+      - equal:
+          path: metadata.name
+          value: agentgateway-policies
+        documentSelector: *agp
+      - equal:
+          path: spec.mcpServersEnabled
+          value: ["kagent-tools", "clickhouse-mcp-server", "structure-graph-mcp-server", "core-provider-chart-gate-mcp-server", "config-refs", "agentiko-portal"]
+        documentSelector: *agp
+
+  - it: "VERSION GATE: effective version 0.8.10 compares numerically (not lexically) -> emitted"
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.agentGateway: true
+      features.coreAgents: true
+      features.specialistAgents: true
+      features.structureGraph: true
+      components: [{"name": "agentgateway-policies", "version": "0.8.10"}, {"name": "repo-mcp-server", "registerOnly": true}]
+    kubernetesProvider: *kp
+    asserts:
+      - equal:
+          path: metadata.name
+          value: agentgateway-policies
+        documentSelector: *agp
+      - equal:
+          path: spec.mcpServersEnabled
+          value: ["kagent-tools", "clickhouse-mcp-server", "structure-graph-mcp-server", "core-provider-chart-gate-mcp-server", "config-refs", "agentiko-portal"]
+        documentSelector: *agp
+
+  - it: "all 7 backing components enabled at 0.8.7 -> nothing emitted (absent already means all)"
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.agentGateway: true
+      features.coreAgents: true
+      features.specialistAgents: true
+      features.structureGraph: true
+      components: [{"name": "agentgateway-policies", "version": "0.8.7"}]
+    kubernetesProvider: *kp
+    asserts:
+      - equal:
+          path: metadata.name
+          value: agentgateway-policies
+        documentSelector: *agp
+      - notExists:
+          path: spec.mcpServersEnabled
+        documentSelector: *agp
+
+  - it: "disabling kagent removes exactly kagent-tools"
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.agentGateway: true
+      features.coreAgents: true
+      features.specialistAgents: true
+      features.structureGraph: true
+      components: [{"name": "agentgateway-policies", "version": "0.8.7"}, {"name": "kagent", "registerOnly": true}]
+    kubernetesProvider: *kp
+    asserts:
+      - equal:
+          path: metadata.name
+          value: agentgateway-policies
+        documentSelector: *agp
+      - equal:
+          path: spec.mcpServersEnabled
+          value: ["repo-mcp-server", "clickhouse-mcp-server", "structure-graph-mcp-server", "core-provider-chart-gate-mcp-server", "config-refs", "agentiko-portal"]
+        documentSelector: *agp
+
+  - it: "disabling repo-mcp-server removes exactly repo-mcp-server"
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.agentGateway: true
+      features.coreAgents: true
+      features.specialistAgents: true
+      features.structureGraph: true
+      components: [{"name": "agentgateway-policies", "version": "0.8.7"}, {"name": "repo-mcp-server", "registerOnly": true}]
+    kubernetesProvider: *kp
+    asserts:
+      - equal:
+          path: metadata.name
+          value: agentgateway-policies
+        documentSelector: *agp
+      - equal:
+          path: spec.mcpServersEnabled
+          value: ["kagent-tools", "clickhouse-mcp-server", "structure-graph-mcp-server", "core-provider-chart-gate-mcp-server", "config-refs", "agentiko-portal"]
+        documentSelector: *agp
+
+  - it: "disabling clickhouse-mcp-server removes exactly clickhouse-mcp-server"
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.agentGateway: true
+      features.coreAgents: true
+      features.specialistAgents: true
+      features.structureGraph: true
+      components: [{"name": "agentgateway-policies", "version": "0.8.7"}, {"name": "clickhouse-mcp-server", "registerOnly": true}]
+    kubernetesProvider: *kp
+    asserts:
+      - equal:
+          path: metadata.name
+          value: agentgateway-policies
+        documentSelector: *agp
+      - equal:
+          path: spec.mcpServersEnabled
+          value: ["kagent-tools", "repo-mcp-server", "structure-graph-mcp-server", "core-provider-chart-gate-mcp-server", "config-refs", "agentiko-portal"]
+        documentSelector: *agp
+
+  - it: "disabling structure-graph-mcp-server removes exactly structure-graph-mcp-server"
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.agentGateway: true
+      features.coreAgents: true
+      features.specialistAgents: true
+      features.structureGraph: true
+      components: [{"name": "agentgateway-policies", "version": "0.8.7"}, {"name": "structure-graph-mcp-server", "registerOnly": true}]
+    kubernetesProvider: *kp
+    asserts:
+      - equal:
+          path: metadata.name
+          value: agentgateway-policies
+        documentSelector: *agp
+      - equal:
+          path: spec.mcpServersEnabled
+          value: ["kagent-tools", "repo-mcp-server", "clickhouse-mcp-server", "core-provider-chart-gate-mcp-server", "config-refs", "agentiko-portal"]
+        documentSelector: *agp
+
+  - it: "disabling core-provider-agent removes exactly core-provider-chart-gate-mcp-server"
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.agentGateway: true
+      features.coreAgents: true
+      features.specialistAgents: true
+      features.structureGraph: true
+      components: [{"name": "agentgateway-policies", "version": "0.8.7"}, {"name": "core-provider-agent", "registerOnly": true}]
+    kubernetesProvider: *kp
+    asserts:
+      - equal:
+          path: metadata.name
+          value: agentgateway-policies
+        documentSelector: *agp
+      - equal:
+          path: spec.mcpServersEnabled
+          value: ["kagent-tools", "repo-mcp-server", "clickhouse-mcp-server", "structure-graph-mcp-server", "config-refs", "agentiko-portal"]
+        documentSelector: *agp
+
+  - it: "disabling config-refs-mcp-server removes exactly config-refs"
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.agentGateway: true
+      features.coreAgents: true
+      features.specialistAgents: true
+      features.structureGraph: true
+      components: [{"name": "agentgateway-policies", "version": "0.8.7"}, {"name": "config-refs-mcp-server", "registerOnly": true}]
+    kubernetesProvider: *kp
+    asserts:
+      - equal:
+          path: metadata.name
+          value: agentgateway-policies
+        documentSelector: *agp
+      - equal:
+          path: spec.mcpServersEnabled
+          value: ["kagent-tools", "repo-mcp-server", "clickhouse-mcp-server", "structure-graph-mcp-server", "core-provider-chart-gate-mcp-server", "agentiko-portal"]
+        documentSelector: *agp
+
+  - it: "disabling agentiko-portal-mcp-server removes exactly agentiko-portal"
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.agentGateway: true
+      features.coreAgents: true
+      features.specialistAgents: true
+      features.structureGraph: true
+      components: [{"name": "agentgateway-policies", "version": "0.8.7"}, {"name": "agentiko-portal-mcp-server", "registerOnly": true}]
+    kubernetesProvider: *kp
+    asserts:
+      - equal:
+          path: metadata.name
+          value: agentgateway-policies
+        documentSelector: *agp
+      - equal:
+          path: spec.mcpServersEnabled
+          value: ["kagent-tools", "repo-mcp-server", "clickhouse-mcp-server", "structure-graph-mcp-server", "core-provider-chart-gate-mcp-server", "config-refs"]
+        documentSelector: *agp
+
+  - it: "features.specialistAgents=false removes clickhouse-mcp-server only (feature path)"
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.agentGateway: true
+      features.coreAgents: true
+      features.structureGraph: true
+      components: [{"name": "agentgateway-policies", "version": "0.8.7"}]
+      features.specialistAgents: false
+    kubernetesProvider: *kp
+    asserts:
+      - equal:
+          path: metadata.name
+          value: agentgateway-policies
+        documentSelector: *agp
+      - notContains:
+          path: spec.mcpServersEnabled
+          content: clickhouse-mcp-server
+        documentSelector: *agp
+      - contains:
+          path: spec.mcpServersEnabled
+          content: repo-mcp-server
+        documentSelector: *agp
+
+  - it: "features.structureGraph=false removes structure-graph-mcp-server only (feature path)"
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.agentGateway: true
+      features.coreAgents: true
+      features.specialistAgents: true
+      components: [{"name": "agentgateway-policies", "version": "0.8.7"}]
+      features.structureGraph: false
+    kubernetesProvider: *kp
+    asserts:
+      - equal:
+          path: metadata.name
+          value: agentgateway-policies
+        documentSelector: *agp
+      - notContains:
+          path: spec.mcpServersEnabled
+          content: structure-graph-mcp-server
+        documentSelector: *agp
+      - contains:
+          path: spec.mcpServersEnabled
+          content: repo-mcp-server
+        documentSelector: *agp
+
+  - it: "ORDER: several disabled -> survivors keep agentgateway-policies' mcpServers order"
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.agentGateway: true
+      features.coreAgents: true
+      features.specialistAgents: true
+      features.structureGraph: true
+      components: [{"name": "agentgateway-policies", "version": "0.8.7"}, {"name": "repo-mcp-server", "registerOnly": true}, {"name": "config-refs-mcp-server", "registerOnly": true}]
+    kubernetesProvider: *kp
+    asserts:
+      - equal:
+          path: metadata.name
+          value: agentgateway-policies
+        documentSelector: *agp
+      - equal:
+          path: spec.mcpServersEnabled
+          value: ["kagent-tools", "clickhouse-mcp-server", "structure-graph-mcp-server", "core-provider-chart-gate-mcp-server", "agentiko-portal"]
+        documentSelector: *agp
+
+  - it: "an explicit componentValues value is NOT overwritten"
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.agentGateway: true
+      features.coreAgents: true
+      features.specialistAgents: true
+      features.structureGraph: true
+      components: [{"name": "agentgateway-policies", "version": "0.8.7"}, {"name": "repo-mcp-server", "registerOnly": true}]
+      componentValues.agentgateway-policies.mcpServersEnabled: ["config-refs"]
+    kubernetesProvider: *kp
+    asserts:
+      - equal:
+          path: metadata.name
+          value: agentgateway-policies
+        documentSelector: *agp
+      - equal:
+          path: spec.mcpServersEnabled
+          value: ["config-refs"]
+        documentSelector: *agp
+
+  - it: "an explicit EMPTY componentValues list is NOT overwritten either"
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.agentGateway: true
+      features.coreAgents: true
+      features.specialistAgents: true
+      features.structureGraph: true
+      components: [{"name": "agentgateway-policies", "version": "0.8.7"}, {"name": "repo-mcp-server", "registerOnly": true}]
+      componentValues.agentgateway-policies.mcpServersEnabled: []
+    kubernetesProvider: *kp
+    asserts:
+      - equal:
+          path: metadata.name
+          value: agentgateway-policies
+        documentSelector: *agp
+      - equal:
+          path: spec.mcpServersEnabled
+          value: []
+        documentSelector: *agp
