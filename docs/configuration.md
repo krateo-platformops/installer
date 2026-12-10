@@ -41,16 +41,41 @@ a `feature`; Pass A/B gate on it via `inst.featureEnabled`. No feature is
 force-enabled, so a minimal install can disable everything and let an agent enable it
 later on the CR.
 
-> **`features` is applied at INSTALL time only.** Editing a flag in a values file and running
-> `helm upgrade` has **no effect** — the self-bootstrap upgrade merge-patch deliberately
-> **excludes** `features`, preserving `spec.features` as live runtime state so an operator toggle
-> is never clobbered on a chart bump. To change a feature on a running platform, **patch the CR**
+> **`features` is applied at INSTALL time only, unless you list the flag in `valuesOwnedFeatures`.**
+> By default (`valuesOwnedFeatures: []`) editing a flag in a values file and running
+> `helm upgrade` has **no effect** — the self-bootstrap upgrade merge-patch **excludes**
+> `features`, preserving `spec.features` as live runtime state so an operator toggle is never
+> clobbered on a chart bump. To change an unlisted feature on a running platform, **patch the CR**
 > (the change is preserved by future upgrades):
 >
 > ```bash
 > kubectl patch installers.v<ver>.composition.krateo.io installer -n krateo-system \
 >   --type merge -p '{"spec":{"features":{"<key>":true}}}'
 > ```
+>
+> ### `valuesOwnedFeatures` — let values own named flags
+>
+> ```yaml
+> valuesOwnedFeatures: [serviceDesk, portal]
+> features:
+>   serviceDesk: true
+>   portal: false
+> ```
+>
+> - Each listed key is carried in the upgrade patch with its value from `features.<key>`, `true`
+>   **or `false`**, so a values change (including turning a feature off) reaches an existing
+>   cluster. Unlisted flags are never touched.
+> - **A listed flag overrides the installer-agent.** If the agent toggles a listed flag at runtime,
+>   the next upgrade re-asserts the values value and reverts it.
+> - Listing a flag whose value equals the chart default is legal and still carried.
+> - A listed key with no value under `features` **fails the render** (it would write `null`).
+> - A feature whose value **differs from the chart default** and is **not listed fails the
+>   render**, naming the key: a fresh install would apply it but an upgrade never would. The
+>   comparison is against the defaults of **this chart version**, so a later version that changes
+>   a default can newly require a previously-unlisted key to be listed. **List every feature your
+>   values set, whether or not it currently differs from the default**, and a values file is
+>   immune to that.
+> - The fresh-install CR still applies all of `features`; only the upgrade patch is selective.
 
 | Flag | Default | Gates |
 |---|---|---|
