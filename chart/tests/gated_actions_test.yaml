@@ -7,14 +7,50 @@ tests:
       - hasDocuments:
           count: 0
 
-  - it: "enabled with the list ABSENT renders nothing (reader group set)"
+  # The chart now SHIPS one default entry (the access-request decision), so "the list absent" no
+  # longer means "nothing": it means that entry. Off by default still holds -- see "defaults render
+  # nothing" above, which rests on enabled:false.
+  - it: "enabled with the list ABSENT renders the chart's default access-request decision entry"
     set:
       bootstrap.coreProvider.enabled: false
       componentValues.gatedActions.enabled: true
       componentValues.gatedActions.readerGroup: krateo:signed-in
     asserts:
       - hasDocuments:
-          count: 0
+          count: 5
+      - equal:
+          path: metadata.name
+          value: krateo-gated-identity-lifecycle.access-request.decide
+        documentIndex: 0
+      - equal:
+          path: spec.policyName
+          value: krateo-gated-identity-lifecycle.access-request.decide
+        documentIndex: 1
+      - equal:
+          path: spec.validations[0].message
+          value: "krateo:step-up-required acr=gold capability=identity-lifecycle.access-request.decide; Approving or rejecting an access request"
+        documentIndex: 0
+      - equal:
+          path: spec.matchConditions[0].expression
+          value: "object.spec.decision != oldObject.spec.decision"
+        documentIndex: 0
+      - equal:
+          path: spec.matchConstraints.resourceRules[0].operations
+          value:
+            - UPDATE
+        documentIndex: 0
+      # match.namespaces is ABSENT, so there is no namespaceSelector: all namespaces, fail-closed
+      - notExists:
+          path: spec.matchConstraints.namespaceSelector
+        documentIndex: 0
+      - matchRegex:
+          path: data["actions.json"]
+          pattern: "identity-lifecycle.access-request.decide"
+        documentIndex: 2
+      - notMatchRegex:
+          path: data["actions.json"]
+          pattern: "namespaces"
+        documentIndex: 2
 
   - it: "enabled with an EMPTY list renders nothing"
     set:

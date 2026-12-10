@@ -488,6 +488,38 @@ componentValues:
     acrGroups:
       silver: krateo:loa:1
       gold: krateo:loa:2
+    # The access-request decision gate, recorded here so its shape survives a roll. It is inert until
+    #   `enabled` is set and `readerGroup` is named.
+    #
+    #   NO `match.namespaces`, deliberately ABSENT (not an empty list). Absent means "all namespaces",
+    #   so the gate follows the decide ACTION wherever identity-lifecycle's accessRequest.namespace
+    #   puts the objects. A literal namespace here would FAIL OPEN: a cluster that moves the
+    #   AccessRequests elsewhere would keep a policy guarding the old namespace and the step-up
+    #   check would silently stop applying. (It cannot be templated from that key either: values
+    #   are not templates, and the schema caps a namespace item at 63 characters.)
+    #
+    #   `condition` is LOAD-BEARING, keep it verbatim. Without it a policy on update/patch of
+    #   accessrequests also refuses identity-lifecycle's own reconciler, which adds a finalizer with
+    #   a plain UPDATE, and every access request stalls. With it a label-only update and a
+    #   same-value decision write are ALLOWED (measured on the demo cluster).
+    actions:
+      - capability: identity-lifecycle.access-request.decide
+        acr: gold
+        # The label is a GERUND on purpose; do not "fix" it to the imperative. The portal uses it as
+        #   the SUBJECT of a sentence in the step-up dialog ("{label} needs a stronger sign-in than
+        #   this session has..."), which is shown to users, and its 403 fallback takes the label from
+        #   the text after `capability=...;` in the policy's denial message. "Approve or reject an
+        #   access request" reads ungrammatically there. Display wording, not a style choice.
+        label: Approving or rejecting an access request
+        condition: object.spec.decision != oldObject.spec.decision
+        match:
+          group: identity.krateo.io
+          resource: accessrequests
+          apiVersions:
+            - v1alpha1
+          verbs:
+            - update
+            - patch
   # incident-provider: NO retention override. Diego decided 2026-11-16 (installer#1006) to use the
   #   chart's own default of 720h (30 days), so the key is absent here DELIBERATELY rather than set
   #   to 720h -- setting a value equal to the default adds a second place to maintain it.
