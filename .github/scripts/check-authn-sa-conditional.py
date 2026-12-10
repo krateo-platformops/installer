@@ -53,7 +53,7 @@ CASES = [
     ({"create": True}, True, "CONTROL: create true needs no name"),
     ({"create": True, "name": ""}, True, "CONTROL: the rule must not fire when create is true"),
 ]
-EXPECTED_CONDITIONALS = 2  # Changing this is a DECISION. Each entry below is one admission rule.
+EXPECTED_CONDITIONALS = 3  # Changing this is a DECISION. Each entry below is one admission rule.
 #   1. componentValues.authn.serviceAccount
 #        if create is false then name is required (minLength 1). Mirrored from authn's own schema
 #        (#170); the chart has enforced it with a template `fail` since 0.53.0.
@@ -75,6 +75,33 @@ EXPECTED_CONDITIONALS = 2  # Changing this is a DECISION. Each entry below is on
 #          - `required` and `minLength` do different work on the two sides: Helm validates MERGED
 #            values and the owner's values.yaml defaults several of these to "", so `required` alone
 #            always passes there; this schema has no defaults, so `required` is what bites here.
+
+#   3. componentValues.krateo-scheduled-export.sink                  ADDED 2026-12-09
+#        if sink.externalSecret.enabled is true then endpoint, region and bucket are required
+#        with minLength 1, and externalSecret additionally requires secretStoreRef and remoteRefs.
+#        Mirrored from krateo-scheduled-export's OWN values.schema.json (saas#23, 80b2e7f) -- the
+#        ExternalSecret sink cannot function without all five, and the previous installer schema
+#        could not express ANY of them.
+#        WHY IT IS SAFE TO ADD, measured rather than assumed:
+#          - NO live CR can be carrying a violating value, and this does not depend on reaching
+#            any cluster. On main, componentValues.krateo-scheduled-export.sink is a CLOSED node
+#            (additionalProperties: false) declaring exactly ['prefix', 'secretName']. endpoint,
+#            region, bucket and externalSecret were therefore PRUNED at write time on every
+#            cluster, so no CR anywhere can hold them. Confirmed on krateo-demo directly
+#            (2026-12-09 23:2xZ: 1 Installer CR, the krateo-scheduled-export node ABSENT
+#            entirely). krateo-057 was unreachable at the time -- billing is disabled on project
+#            operations-dev-krateo-io -- but the pruning argument covers it without a read.
+#          - it is NOT under an unbounded collection: componentValues -> krateo-scheduled-export
+#            -> sink is three object hops with no array and no map above it, so the CEL cost
+#            reasoning that keeps check-cel-cost-shape silent for authn.serviceAccount applies
+#            unchanged.
+#          - the rule was exercised on BOTH sides before this constant moved, with the valid
+#            shape BUILT FROM the schema's own required/type/enum rather than typed by hand (an
+#            earlier hand-typed "complete" shape was itself malformed and read as a schema
+#            defect): 8 cases, 0 failures -- the complete form accepted; enabled-true-alone,
+#            refs-without-endpoint/region/bucket, endpoint/region/bucket-without-refs and an
+#            EMPTY endpoint all refused; enabled:false, the secretName form, and the empty node
+#            all accepted.
 
 
 def node_at(schema, path):
