@@ -11223,7 +11223,8 @@ components:
 # `clusterRead` can still grant cluster-wide list on other kinds: review every entry.
 #
 # Needs Kubernetes 1.35+ (jq is mounted as an image volume), authn >= 0.23, snowplow with GET /export,
-# and an operator-created Secret named by sink.secretName (never carried in installer values).
+# and a Secret named by sink.secretName: operator-created, or created by External Secrets Operator when
+# sink.externalSecret.enabled is on (0.7.9). Its contents are never carried in installer values.
   kind: KrateoScheduledExport
   chart: krateo-scheduled-export
   repo: oci://ghcr.io/krateo-platformops/krateo-saas
@@ -11231,6 +11232,22 @@ components:
   # (authn's mapping). deps is ORDERING ONLY and skips a dep whose feature is disabled (authn and snowplow
   # are both `feature: portal`), so scheduledExport on with portal off would emit a chart that
   # chart-inspector cannot render. snowplow is reached over HTTP, not a CRD: deps is the only mechanism.
+  #
+  # external-secrets.io is declared because at 0.7.9 templates/externalsecret.yaml renders an
+  # external-secrets.io/v1 ExternalSecret. It renders ONLY behind sink.externalSecret.enabled, which
+  # defaults to false, so a default render cannot see it: that is why hack/hard-dep-requires-allowlist.yaml
+  # carries a value-conditional entry for it (without one the gate reports it as an over-declaration).
+  # The declaration ships WITH this pin move, not before: a requiresApiGroups entry withholds the component
+  # on every cluster lacking the group. (The opposite of a schema widening, which must ship first.)
+  #
+  # VERSION: moved 0.7.4 -> 0.7.9. 0.7.9 adds SIX values paths and removes or retypes none: sink.bucket,
+  # sink.endpoint, sink.region, sink.externalSecret (+ .enabled, .refreshInterval); values paths go 13 -> 19.
+  # It adds one template, externalsecret.yaml (_helpers.tpl is present at both versions): templates go from
+  # 5 files to 6. NO schema widening is needed: componentValues['krateo-scheduled-export'].sink already
+  # declares bucket, endpoint, externalSecret.{enabled,refreshInterval,secretStoreRef}, prefix, region and
+  # secretName, with additionalProperties: false. features.scheduledExport is false on the demo cluster, so
+  # the move is inert there. Chart.yaml at 0.7.9 stamps version: 0.7.9 (the in-repo 0.1.0 is a placeholder
+  # replaced at release). The 0.7.3/0.7.4 statements above are measurements taken at 0.7.4 and stand as written.
   version: 0.7.9
   requiresApiGroups:
   - serviceaccount.authn.krateo.io
