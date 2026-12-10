@@ -204,6 +204,21 @@ def self_test():
                                                      "limits": {"memory": "512Mi"}}),
                nspd[1]]
 
+    # AN INDENTED BLOCK. Measured on tag 0.3.766: the block was generated with hack/tag-delta.py as
+    # required, then indented by two spaces so it would sit inside the tag message under a "Delta
+    # against 0.3.765:" line -- and BLOCK_RE anchored both header lines at column 0, so the gate
+    # reported "declares no PINS-CHANGED block" about a tag whose block was correct and complete.
+    # That is the THIRD time this gate has reported a right claim as absent (the lightweight ref, the
+    # non-scalar dict, now the indent), so the shape is the recurring defect and not three accidents:
+    # a wrong-object read presented as a fact about the tag. Indenting a quoted block in a message is
+    # what a person naturally does, so the parser accommodates it rather than the writer.
+    indented = "header\n\nDelta against 0.3.765:\n\n" + "\n".join(
+        "  " + l for l in td.block(pd, dd).split("\n")) + "\n\ntrailer"
+    tabbed = "header\n\n" + "\n".join("\t" + l for l in td.block(pd, dd).split("\n")) + "\n\ntrailer"
+    # the same indentation with a WRONG row: accepting indentation must not cost the gate its teeth
+    indented_wrong = "header\n\n" + "\n".join(
+        "  " + l for l in td.block(pd[:1], dd).split("\n")) + "\n\ntrailer"
+
     cases = [
         ("an exact generated block is accepted", good, pd, dd, True),
         ("a NON-SCALAR (dict) row round-trips", nsgood, nspd, [], True),
@@ -214,6 +229,9 @@ def self_test():
          [("core-provider", "version", "2.13.82", "2.13.96")], False),
         ("an empty tag is fine when nothing moved", "x\n" + td.block([], []), [], [], True),
         ("an empty block is refused when something moved", "x\n" + td.block([], []), pd, dd, False),
+        ("an INDENTED generated block is accepted", indented, pd, dd, True),
+        ("a TAB-indented generated block is accepted", tabbed, pd, dd, True),
+        ("an indented block missing a carried change is STILL refused", indented_wrong, pd, dd, False),
     ]
     for label, msg, p, d, want_ok in cases:
         bad = errors("T", msg, p, d)

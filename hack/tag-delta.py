@@ -135,9 +135,19 @@ def block(pin_delta, dep_delta):
     return "\n".join(lines)
 
 
+# The two HEADER lines tolerate leading whitespace; the rows always did (they match `\n\s+`).
+# Measured on tag 0.3.766: the block was GENERATED correctly with this tool, then indented by two
+# spaces to sit inside the tag message, and the gate reported "declares no PINS-CHANGED block" --
+# about a tag whose block was right. That is the same wrong-object error check-tag-delta.py already
+# documents for the lightweight-ref case: reporting "the claim is absent" when the truth is "I could
+# not find the claim" sends the reader to rewrite a message that is already correct.
+# This does NOT loosen the check. The claimed rows are still compared row-for-row against the
+# derived delta, and the count must still match the rows. An indented block that disagrees with what
+# the tag carries fails exactly as loudly as it did before -- it is only the "I see no block at all"
+# verdict that stops being wrong.
 BLOCK_RE = re.compile(
-    r"^PINS-CHANGED:\s*(\d+)\s*$(?P<pins>(?:\n\s+\S+ \S+ \S* -> \S*)*)"
-    r"\nCHART-DEPS-CHANGED:\s*(\d+)\s*$(?P<deps>(?:\n\s+\S+ \S+ \S* -> \S*)*)",
+    r"^[ \t]*PINS-CHANGED:\s*(\d+)[ \t]*$(?P<pins>(?:\n\s+\S+ \S+ \S* -> \S*)*)"
+    r"\n[ \t]*CHART-DEPS-CHANGED:\s*(\d+)[ \t]*$(?P<deps>(?:\n\s+\S+ \S+ \S* -> \S*)*)",
     re.M)
 LINE_RE = re.compile(r"^\s+(\S+) (\S+) (\S*) -> (\S*)$")
 
@@ -270,6 +280,26 @@ def self_test():
     else:
         print("ok    round trip: a generated block parses back to the same delta")
 
+    # INDENTED ROUND TRIPS. A tag message usually quotes the block under a line of prose, and a
+    # person indents what they quote. Tag 0.3.766 did exactly that and the gate read a correct block
+    # as absent, because BLOCK_RE anchored its two header lines at column 0 while the ROWS already
+    # matched `\n\s+`. The parser's own format was therefore inconsistent: indent the rows, fine;
+    # indent the headers with them, invisible.
+    for label, pad in (("two spaces", "  "), ("four spaces", "    "), ("a tab", "\t")):
+        text = "header\n\nDelta against the previous tag:\n\n" + "\n".join(
+            pad + l for l in block(pd, dd).split("\n")) + "\n\ntrailer"
+        got = parse_block(text)
+        if got != (pd, dd):
+            print("FAIL  round trip indented by %s: %r" % (label, got)); fails += 1
+        else:
+            print("ok    round trip: a block indented by %-12s parses to the same delta" % label)
+    # and indentation must not make a WRONG block look right: the count check still applies
+    badind = "  PINS-CHANGED: 5\n    a version 1 -> 2\n  CHART-DEPS-CHANGED: 0"
+    if parse_block(badind) != "COUNT_MISMATCH":
+        print("FAIL  falsifier: an INDENTED block with a bad count was accepted"); fails += 1
+    else:
+        print("ok    falsifier: an indented block whose count disagrees is still refused")
+
     # FALSIFIERS -- the parser must refuse what it must not accept
     for label, text in [
         ("prose instead of a block", "THIS TAG CARRIES THE TWO PAIRS AND NOTHING ELSE."),
@@ -329,7 +359,7 @@ def self_test():
     else:
         print("FAIL  a non-tag ref did not error"); fails += 1
 
-    print("tag-delta: %s" % ("OK -- %d field-level delta cases, 1 round trip, 4 falsifiers, "
+    print("tag-delta: %s" % ("OK -- %d field-level delta cases, 4 round trips, 5 falsifiers, "
                              "%d walk cases + 2 floor falsifiers" % (len(cases), len(walk_cases))
                              if not fails else "%d FAILURE(S)" % fails))
     return 1 if fails else 0
