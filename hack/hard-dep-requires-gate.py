@@ -50,6 +50,39 @@ API_RE = re.compile(r"^apiVersion:\s*[\"']?([A-Za-z0-9./-]+)[\"']?\s*$", re.M)
 CRD_GROUP_RE = re.compile(r"^\s*group:\s*[\"']?([A-Za-z0-9.-]+)[\"']?\s*$", re.M)
 
 
+# RENDER-ONLY FIXTURES. Five charts fail closed at their own defaults because a required value has
+# no default (a template `fail`, not a schema default, so nothing the umbrella sends can fill it).
+# Their values live ONCE, in RENDER_VALUES of .github/scripts/check-rendered-names.py, which also owns
+# the "renders bare, so the entry is stale" refusal; this gate only IMPORTS them so it can RENDER
+# these charts. They change what is rendered, never what is asserted, and are inert probes (the
+# values are never applied to a cluster; helm template does not dial).
+RENDER_VALUES_SRC = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                                 ".github", "scripts", "check-rendered-names.py")
+
+
+def load_render_values():
+    """Returns (dict, None) or (None, reason). Any failure to load is a WITHHOLD, never a fallback to
+    rendering with no values."""
+    try:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("check_rendered_names", RENDER_VALUES_SRC)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        rv = mod.RENDER_VALUES
+        if not isinstance(rv, dict):
+            return None, f"RENDER_VALUES is a {type(rv).__name__}, not a dict"
+        return rv, None
+    except BaseException as e:  # SystemExit from a broken import must withhold too
+        return None, f"{type(e).__name__}: {str(e)[:200]}"
+
+
+def deep_merge(base, over):
+    out = dict(base)
+    for k, v in over.items():
+        out[k] = deep_merge(out[k], v) if isinstance(out.get(k), dict) and isinstance(v, dict) else v
+    return out
+
+
 def group_of(api_version):
     return api_version.split("/")[0] if "/" in api_version else ""
 
@@ -265,6 +298,55 @@ def scan_rendered(output, chart_dir):
     return rendered - shipped, shipped, errs
 
 
+def cross_feature_findings(rendered, shipped, by_name):
+    """Detection logic, shared by the plain run and --self-test so the self-test exercises the
+    SAME code the gate runs, not a copy of it. Returns (findings, satisfied_in_feature)."""
+    # A group is SATISFIED WITHIN THE FEATURE if any component that is on whenever this one is
+    # also ships it: same `feature`, or no feature at all (always rendered). Only then is there
+    # no cross-feature exposure.
+    #
+    # THE PREVIOUS RULE ASKED THE WRONG QUESTION and it produced nine false positives on the
+    # first honest run. It skipped the same-feature PAIRING (`continue`) and then kept looking,
+    # so finding ANY differently-featured shipper was reported as a missing requirement -- even
+    # when a same-feature component ships the group and the requirement cannot fail. All nine
+    # coreAgents components render kagent.dev; kagent-crds ships kagent.dev and is itself
+    # feature=coreAgents (verified: pulled 0.1.6 from krateo-agentiko, 13 CRD-bearing files,
+    # group kagent.dev present). With coreAgents ON, kagent-crds is ON. portal-agents also
+    # ships the group under feature=portal, and that coincidence is the whole false positive.
+    #
+    # Acting on those nine would have added `requiresApiGroups: [kagent.dev]` to every agent in
+    # the fleet and suppressed all of them on any install with coreAgents ON and portal OFF --
+    # which is the failure this guard exists to prevent, caused by the guard.
+    satisfied_in_feature = {}
+    for a_name in rendered:
+        af = by_name[a_name].get("feature")
+        ok = set()
+        for b_name, b_groups in shipped.items():
+            bf = by_name[b_name].get("feature")
+            if bf == af or bf is None:
+                ok |= b_groups
+        satisfied_in_feature[a_name] = ok
+
+    findings = []
+    for a_name, a_groups in rendered.items():
+        ac = by_name[a_name]
+        for b_name, b_groups in shipped.items():
+            if b_name == a_name:
+                continue
+            overlap = (a_groups & b_groups) - satisfied_in_feature[a_name]
+            if not overlap:
+                continue
+            bc = by_name[b_name]
+            if ac.get("feature") == bc.get("feature"):
+                continue  # same gate: cannot be on without the other
+            declared = set(ac.get("requiresApiGroups") or [])
+            missing = sorted(overlap - declared)
+            if not missing:
+                continue  # every shared group is declared
+            findings.append((a_name, ac.get("feature"), b_name, bc.get("feature"), missing))
+    return findings, satisfied_in_feature
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--self-test", action="store_true")
@@ -275,6 +357,12 @@ def main():
     schema = json.load(open(SCHEMA))
     by_name = {c["name"]: c for c in pins}
 
+    fixtures, why = load_render_values()
+    if fixtures is None:
+        print(f"::error::WITHHOLDING — could not IMPORT RENDER_VALUES from "
+              f"{os.path.relpath(RENDER_VALUES_SRC)}: {why}. Five charts cannot render without it, "
+              f"and rendering them bare would be a verdict about nothing.")
+        return 2
     tmp = tempfile.mkdtemp(prefix="hard-dep-gate-")
     try:
         rendered, shipped, failed, unrendered, stale_input, excluded = {}, {}, [], [], [], []
@@ -291,7 +379,16 @@ def main():
                                   f"untarred chart")
                 continue
             vals = component_values(c["name"], schema)
+            fx = fixtures.get(c.get("chart", c["name"]))
+            if fx:
+                vals = deep_merge(vals, fx)
             out, err = render(c["name"], root, vals)
+            # Judged on the actual render outcome, not on a list of charts that "need" a fixture.
+            if out is None:
+                err = (f"fails even with its RENDER_VALUES fixture: {err}" if fx else
+                       f"no RENDER_VALUES entry for {c.get('chart', c['name'])}: {err}")
+            elif fx and not any(isinstance(d, dict) for d in yaml.safe_load_all(out)):
+                out, err = None, "rendered ZERO objects even with its fixture"
             if c["name"] in UNRENDERABLE_BY_DESIGN:
                 # The exclusion must still be earned. If this chart NOW renders, the entry has
                 # outlived its reason and must go -- an exclusion that excludes nothing reads as
@@ -339,49 +436,7 @@ def main():
             print(f"  EXCLUDED (unrenderable by design, requirements NOT checked): "
                   + ", ".join(f"{n} — {UNRENDERABLE_BY_DESIGN[n]}" for n in excluded))
 
-        # A group is SATISFIED WITHIN THE FEATURE if any component that is on whenever this one is
-        # also ships it: same `feature`, or no feature at all (always rendered). Only then is there
-        # no cross-feature exposure.
-        #
-        # THE PREVIOUS RULE ASKED THE WRONG QUESTION and it produced nine false positives on the
-        # first honest run. It skipped the same-feature PAIRING (`continue`) and then kept looking,
-        # so finding ANY differently-featured shipper was reported as a missing requirement -- even
-        # when a same-feature component ships the group and the requirement cannot fail. All nine
-        # coreAgents components render kagent.dev; kagent-crds ships kagent.dev and is itself
-        # feature=coreAgents (verified: pulled 0.1.6 from krateo-agentiko, 13 CRD-bearing files,
-        # group kagent.dev present). With coreAgents ON, kagent-crds is ON. portal-agents also
-        # ships the group under feature=portal, and that coincidence is the whole false positive.
-        #
-        # Acting on those nine would have added `requiresApiGroups: [kagent.dev]` to every agent in
-        # the fleet and suppressed all of them on any install with coreAgents ON and portal OFF --
-        # which is the failure this guard exists to prevent, caused by the guard.
-        satisfied_in_feature = {}
-        for a_name in rendered:
-            af = by_name[a_name].get("feature")
-            ok = set()
-            for b_name, b_groups in shipped.items():
-                bf = by_name[b_name].get("feature")
-                if bf == af or bf is None:
-                    ok |= b_groups
-            satisfied_in_feature[a_name] = ok
-
-        findings = []
-        for a_name, a_groups in rendered.items():
-            ac = by_name[a_name]
-            for b_name, b_groups in shipped.items():
-                if b_name == a_name:
-                    continue
-                overlap = (a_groups & b_groups) - satisfied_in_feature[a_name]
-                if not overlap:
-                    continue
-                bc = by_name[b_name]
-                if ac.get("feature") == bc.get("feature"):
-                    continue  # same gate: cannot be on without the other
-                declared = set(ac.get("requiresApiGroups") or [])
-                missing = sorted(overlap - declared)
-                if not missing:
-                    continue  # every shared group is declared
-                findings.append((a_name, ac.get("feature"), b_name, bc.get("feature"), missing))
+        findings, satisfied_in_feature = cross_feature_findings(rendered, shipped, by_name)
 
         # THE OTHER DIRECTION: a group DECLARED that the chart does not render. Reported because
         # #614 is this defect, not the missing kind: clickhouse-operator and mongodb-operator both
@@ -408,42 +463,50 @@ def main():
         print(f"  scanned {len(rendered)} charts; {checked} rendered non-builtin group refs; "
               f"{sum(1 for v in shipped.values() if v)} charts ship CRDs")
         if a.self_test:
-            # the known-bad shape: strip a real `requires` and assert it is flagged
-            probe = next((c["name"] for c in pins if c.get("requiresApiGroups")), None)
-            if probe is None:
-                print("::error::SELF-TEST WITHHELD — no pin declares `requiresApiGroups`, so there "
-                      "is no known-good shape to break.")
-                return 2
-            saved = by_name[probe].pop("requiresApiGroups")
-            refound = []
-            for b_name, b_groups in shipped.items():
-                if b_name == probe:
+            # Known-bad shape: take a REAL declaration, remove it, and require the SAME detection
+            # code to flag it, naming the component, the missing group and the shipper. A candidate
+            # must be a declared group the chart renders that a component behind a DIFFERENT feature
+            # ships and nothing in the component's own feature absorbs -- otherwise removing it
+            # cannot produce this finding and the mutation tests nothing.
+            cands = []
+            for c in pins:
+                n = c["name"]
+                if n not in rendered:
                     continue
-                if (rendered[probe] & b_groups) - satisfied_in_feature.get(probe, set()) \
-                        and by_name[b_name].get("feature") != by_name[probe].get("feature"):
-                    refound.append(b_name)
-            by_name[probe]["requiresApiGroups"] = saved
-            if not refound:
-                print(f"::error::SELF-TEST FAILED — removing `requires` from {probe} produced no "
-                      f"finding, so this guard would not have caught the 0.3.474 defect.")
-                # A self-test that only says "failed" sends the next reader to re-derive what it
-                # already knows. Print the evidence: what the probe renders, who ships each of
-                # those groups, under which feature, and whether satisfied_in_feature absorbed it.
-                pf = by_name[probe].get("feature")
-                print(f"  {probe} (feature={pf}) renders: {sorted(rendered[probe])}")
-                sat = satisfied_in_feature.get(probe, set())
-                for g in sorted(rendered[probe]):
-                    shippers = [(b, by_name[b].get("feature")) for b, gs in shipped.items()
-                                if g in gs]
-                    print(f"    {g}: absorbed_by_same_feature={g in sat}")
-                    for b, bf in shippers:
-                        same = "SAME feature" if bf == pf else f"feature={bf}"
-                        print(f"      shipped by {b} ({same})")
-                    if not shippers:
-                        print("      shipped by NOBODY — so no component provides it at all")
+                for g in c.get("requiresApiGroups") or []:
+                    sh = [b for b, gs in shipped.items() if b != n and g in gs
+                          and by_name[b].get("feature") != c.get("feature")]
+                    if g in rendered[n] and sh and g not in satisfied_in_feature.get(n, set()):
+                        cands.append((n, g, sh))
+            if not cands:
+                print("::error::SELF-TEST WITHHELD — no pin declares a requiresApiGroups group that "
+                      "a component behind another feature ships, so there is no known-good shape "
+                      "to break.")
                 return 2
-            print(f"  self-test OK — dropping `requires` from {probe} is detected "
-                  f"(would demand: {', '.join(refound)})")
+            probe, grp, shippers = cands[0]
+            if any(f[0] == probe and grp in f[4] for f in findings):
+                print(f"::error::SELF-TEST FAILED — {probe} already reports {grp} as missing on "
+                      f"the UNMUTATED pins, so the mutation proves nothing.")
+                return 2
+            saved = by_name[probe]["requiresApiGroups"]
+            by_name[probe]["requiresApiGroups"] = [g for g in saved if g != grp]
+            try:
+                mutated, _ = cross_feature_findings(rendered, shipped, by_name)
+            finally:
+                by_name[probe]["requiresApiGroups"] = saved
+            hit = [f for f in mutated if f[0] == probe and grp in f[4] and f[2] in shippers]
+            if not hit:
+                print(f"::error::SELF-TEST FAILED — removing {grp} from {probe}'s requiresApiGroups "
+                      f"produced no finding naming {probe} and {grp}, although {', '.join(shippers)} "
+                      f"(another feature) ships it. The detection logic would not have caught the "
+                      f"0.3.474 defect. Findings after mutation: "
+                      f"{[(f[0], f[2], f[4]) for f in mutated]}")
+                return 2
+            print(f"  self-test OK — dropping {grp} from {probe} is detected, naming {probe} and "
+                  f"{grp} (shipped by {hit[0][2]}, feature={hit[0][3]})")
+            # --self-test verifies the DETECTOR, not the pins: real findings in the pins are the
+            # plain run's business, so they must not turn a healthy self-test red.
+            return 0
 
         if overdeclared:
             print(f"::error::{len(overdeclared)} component(s) DECLARE a `requiresApiGroups` group "
