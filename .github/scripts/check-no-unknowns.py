@@ -68,6 +68,19 @@ DECLARED_OPEN = {
         "componentValues.krateo-autopilot: null, or deleting this entry once no CR carries it). "
         "Delete this entry together with the schema node and the files/retired-components.yaml line; "
         "check-retired-components.py enforces the pairing",
+    "/properties/core-provider/properties/resources":
+        "core-provider CONTROLLER resources -- the subchart's own k8s ResourceRequirements. Open "
+        "so a CHILD Installer CR can carry it: the HOST receives core-provider.* as a Chart.yaml "
+        "dependency key that never passes this CRD, but a child's CR IS validated by it, and an "
+        "undeclared key there is pruned SILENTLY while the write reports success. Listed here "
+        "explicitly even though the `resources` leaf already matches K8S_NATIVE_ARRAYS: that match "
+        "is a NAME COLLISION (that list holds ARRAY names and the membership test does not check "
+        "the node is an array), so it is not a decision about this node. check-required-open.py "
+        "enforces the opposite direction -- that these two stay OPEN",
+    "/properties/core-provider/properties/chartInspector/properties/resources":
+        "core-provider CHART-INSPECTOR resources, same reasoning. This is the one a child needs "
+        "most: chartInspector's CPU request is what blocked tenant scheduling on krateo-demo, and "
+        "a child that cannot set it inherits the chart default",
     "/properties/components/items/properties/statusDataTemplate/items/properties/schema":
         "pass-through of CompositionDefinition spec.statusDataTemplate[].schema, which the live "
         "core.krateo.io/v1alpha1 CRD declares as a free-form object holding an arbitrary JSON Schema "
