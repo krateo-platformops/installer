@@ -1,0 +1,102 @@
+# Asserts that schema paths which MUST stay open are still open.
+#
+# The companion gate check-no-unknowns is a CEILING: it fails when a node is open without
+# permission. It cannot catch the opposite regression, because CLOSING a node always passes a
+# check that only looks for holes. This workflow runs the FLOOR.
+#
+# The regression it guards is silent in the worst way: `core-provider.*` on the HOST installer is a
+# Chart.yaml dependency key that never passes the Installer CRD, so it keeps working after the
+# schema node is closed. Only a CHILD cluster's Installer CR is validated by the CRD, and there an
+# undeclared key is pruned without any error. So the host keeps working while every child silently
+# inherits the component chart's default.
+#
+# TRIGGER SHAPE, deliberate and load-bearing:
+#   * no `branches:` filter on pull_request -- a `branches: [main]` filter SKIPS a stacked PR, and a
+#     skipped job reads as a pass.
+#   * no `paths:` filter -- a path-filtered workflow never STARTS when the paths do not match, so it
+#     produces no check at all and a required context waits on "Expected" forever.
+# Both were measured on this repo; see .github/scripts/check-workflow-shape.py.
+name: check-required-open
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # The gate's own self-test runs FIRST and in the same job. A gate whose self-test lives
+      # nowhere is decoration: measured on #1625, a tool with 68 self-test cases shipped with 62
+      # green checks and not one of them ran the self-test.
+      - name: self-test the gate
+        run: python3 -u .github/scripts/check-required-open.py --self-test
+
+      - name: assert required-open paths are open
+        run: python3 -u .github/scripts/check-required-open.py
+
+      # A gate that cannot fail is worse than no gate. This proves the real file + real list can
+      # produce a FAILURE, by closing one required path in a throwaway copy and requiring exit 1.
+      - name: prove the gate detects a closed node
+        run: |
+          set -u
+          python3 - <<'PY'
+          import json, pathlib, shutil
+          p = pathlib.Path("chart/values.schema.json")
+          shutil.copy(p, "/tmp/schema-orig.json")
+          s = json.loads(p.read_text())
+          n = s["properties"]["core-provider"]["properties"]["resources"]
+          n["additionalProperties"] = False          # close it
+          n["properties"] = {"requests": {"type": "object"}}
+          p.write_text(json.dumps(s, indent=2))
+          PY
+          set +e
+          python3 -u .github/scripts/check-required-open.py
+          rc=$?
+          set -e
+          cp /tmp/schema-orig.json chart/values.schema.json
+          if [ "${rc}" -ne 1 ]; then
+            echo "::error::the gate returned ${rc} for a CLOSED required path; it must return 1. The gate cannot detect the regression it exists for."
+            exit 1
+          fi
+          echo "proved: a closed required path makes the gate exit 1, and the schema was restored"
+
+      # And prove it detects ABSENCE, which is the other way the value silently stops arriving.
+      - name: prove the gate detects an absent node
+        run: |
+          set -u
+          python3 - <<'PY'
+          import json, pathlib, shutil
+          p = pathlib.Path("chart/values.schema.json")
+          shutil.copy(p, "/tmp/schema-orig2.json")
+          s = json.loads(p.read_text())
+          del s["properties"]["core-provider"]["properties"]["chartInspector"]["properties"]["resources"]
+          p.write_text(json.dumps(s, indent=2))
+          PY
+          set +e
+          python3 -u .github/scripts/check-required-open.py
+          rc=$?
+          set -e
+          cp /tmp/schema-orig2.json chart/values.schema.json
+          if [ "${rc}" -ne 1 ]; then
+            echo "::error::the gate returned ${rc} for an ABSENT required path; it must return 1."
+            exit 1
+          fi
+          echo "proved: an absent required path makes the gate exit 1, and the schema was restored"
+
+      - name: assert the schema is unchanged after the proofs
+        run: |
+          if ! git diff --quiet -- chart/values.schema.json; then
+            echo "::error::chart/values.schema.json was left modified by the proof steps"
+            git diff --stat -- chart/values.schema.json
+            exit 1
+          fi
+          echo "schema is byte-identical to the checkout"
