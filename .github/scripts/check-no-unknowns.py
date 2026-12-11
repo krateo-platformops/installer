@@ -68,6 +68,12 @@ DECLARED_OPEN = {
         "componentValues.krateo-autopilot: null, or deleting this entry once no CR carries it). "
         "Delete this entry together with the schema node and the files/retired-components.yaml line; "
         "check-retired-components.py enforces the pairing",
+    "/properties/components/items/properties/statusDataTemplate/items/properties/schema":
+        "pass-through of CompositionDefinition spec.statusDataTemplate[].schema, which the live "
+        "core.krateo.io/v1alpha1 CRD declares as a free-form object holding an arbitrary JSON Schema "
+        "fragment. It MUST be open: a typed or closed node would make the Installer CRD prune the "
+        "fragment's inner content and deliver an empty object while reporting success. crdgen emits "
+        "x-kubernetes-preserve-unknown-fields for it, so the content is preserved",
     "/properties/componentValues/properties/agentgateway-policies/properties/costCatalog/properties/overrides":
         "per-model price overrides; the KEYS are model names, so there is no fixed set to enumerate",
     "/properties/componentValues/properties/agentgateway-policies/properties/gateway/properties/parameters/properties/deployment":
