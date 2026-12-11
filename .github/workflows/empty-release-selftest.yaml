@@ -1,0 +1,59 @@
+name: empty-release-selftest
+
+# hack/empty-release.py retires a Helm release WITHOUT deleting the cluster-scoped objects it
+# created. It is pointed at live releases whose stored manifests list CustomResourceDefinitions that
+# back every Gateway and HTTPRoute on a cluster, so a broken guard in it destroys a cluster's routing
+# rather than returning a wrong number.
+#
+# WHY THIS WORKFLOW EXISTS. The tool ships a 68-case self-test, 50 of them falsifiers, and when the
+# tool was first opened as a pull request NOTHING IN CI RAN IT. That PR showed 62 completed checks,
+# all green, none of which executed a single one of those cases: the chart gates do not read hack/,
+# and `lint` does not run a self-test. A suite that does not fire reads as a pass.
+#
+# The 33 other gates in this repo each run their own script's --self-test inside the workflow that
+# uses that script. This tool has no corresponding gate -- it is operational, not a gate -- so it
+# needs its own workflow or its falsifiers are decoration.
+#
+# NO `branches:` filter: a `branches: [main]` here means the gate does not run on a STACKED pull
+# request, which then shows "all checks passed" with every gate skipped.
+# NO `paths:` filter: a path-filtered workflow never STARTS on a pull request that misses its paths,
+# so it produces no check at all -- not a red tick, not a skipped tick -- and a required context
+# would wait forever on "Expected". This runs on every pull request on purpose; it needs no cluster,
+# no helm and no kubectl, so it costs seconds.
+
+on:
+  pull_request:
+  push:
+    branches: ["main"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  empty-release-selftest:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: Install PyYAML
+        # The tool parses `helm get manifest` output, which is multi-document YAML. It must never be
+        # regexed: a document with no name, a bare-string document and invalid YAML are three
+        # DIFFERENT failures the tool is required to tell apart.
+        run: pip install --quiet pyyaml
+      - name: The tool's own rules hold, including that each guard CAN fire
+        # Exits non-zero if any case fails. The suite includes mutation cases: disabling
+        # guard_all_keep, guard_expect or guard_zero_objects individually must let that guard's
+        # falsifier through, which is what proves the falsifiers are not vacuous.
+        run: python3 -u hack/empty-release.py --self-test
+      - name: The tool cannot reach helm uninstall
+        # Defence in depth over the self-test's own structural assertion. Every exec in the tool
+        # passes one run() allow-list; this fails loudly if a future edit adds a second
+        # process-spawning call site that could bypass it.
+        run: |
+          SITES=$(grep -cE 'subprocess\.(run|Popen|call|check_output)' hack/empty-release.py)
+          echo "process-spawning call sites: ${SITES}"
+          if [ "${SITES}" -ne 1 ]; then
+            echo "::error::hack/empty-release.py must have exactly ONE process-spawning call site so every exec passes the run() allow-list; found ${SITES}"
+            exit 1
+          fi
