@@ -484,6 +484,33 @@ localModel:
 #     snowplow:
 #       replicaCount: 2
 componentValues:
+  # tenant-onboarding generates every tenant namespace's ResourceQuota. The chart's own default is
+  # pods '100'; raised here because a full Autopilot child with the agent stack runs ~105-115 pods
+  # plus CronJob/Job pods (kagent-settle, otel collectors), and a tenant wedged at the cap cannot
+  # start Agentiko or incident-agent at all -- measured on a tenant sitting at pods 101/101 with the
+  # vcluster syncer logging "exceeded quota: tenant-quota, requested: pods=1, used: pods=100".
+  #
+  # '149' IS DELIBERATE AND IS NOT THE EFFECTIVE CAP. The generated policy adds one surge pod PER
+  # ETCD CHILD on top of this literal (`string(int(literal) + variables.etcdChildren)`), because
+  # vcluster rolls the child control plane with maxSurge 1. So a tenant with one etcd child gets
+  # exactly 150, which is the agreed figure. Confirmed against a live quota: literal '100' rendered
+  # as pods '101', requests.cpu '14' as '16', requests.memory 24Gi as 26038239232.
+  #
+  # ONLY `pods` IS SET, ON PURPOSE. `hard` is a map, so Helm deep-merges and persistentvolumeclaims,
+  # requests.cpu and requests.memory keep the component chart's own defaults -- verified by rendering
+  # the pinned chart with only this key set and confirming the other three survive unchanged. CPU was
+  # explicitly to be left alone.
+  #
+  # THE VALUE MUST BE A STRING. Both this schema and the component chart declare `hard` as a map of
+  # strings (additionalProperties type string), so an unquoted 149 fails the render loudly.
+  #
+  # A VALUES CHANGE ALONE DOES NOT RESIZE AN EXISTING NAMESPACE. The policy carries
+  # evaluation.synchronize.enabled false, so Kyverno never pushes a later change onto a quota it has
+  # already generated; an existing tenant-quota must be deleted so generateExisting recreates it.
+  tenant-onboarding:
+    resourceQuota:
+      hard:
+        pods: '149'
   # gatedActions: STEP-UP GATED ACTIONS (templates/gated-actions.yaml). NOT a component: there is no
   #   pin behind this node, so nothing is deep-merged into a Composition. It is read by the
   #   installer's own template, which renders from the ONE `actions` list
