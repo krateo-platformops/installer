@@ -119,6 +119,19 @@ bootstrap:
 core-provider:
   otel:
     endpoint: http://otel-collector-daemonset-local.krateo-system.svc:4318
+  # chart-inspector CPU REQUEST, right-sized 2026-12-11: was 1 CPU per replica, now 500m. Measured use
+  # on the host cluster was ~0.05, but chart-inspector renders the installer umbrella (the heaviest
+  # consumer of it) and 500m is a DELIBERATE FLOOR well above that, not the measurement. Tenant
+  # creation was blocked on unschedulable pods; the scheduler counts requests, not usage.
+  # ONLY requests.cpu is set. The subchart default is {requests: {cpu: 1, memory: 512Mi}, limits:
+  # {cpu: 2, memory: 1Gi}} and helm deep-merges maps, so the cpu limit of 2 and the memory
+  # request/limit are untouched; chartInspector.replicaCount (2) is deliberately not touched either.
+  # One value serves every cluster, the host and the child installs alike -- a child could go lower
+  # (250m) but this surface is a single chart default, so it takes the host's floor.
+  chartInspector:
+    resources:
+      requests:
+        cpu: 500m
 
 # Namespaces the umbrella manages. The observability stack (ClickStack, collectors,
 # MCP, agents) now runs entirely in `krateo` — there is no separate clickhouse
@@ -1160,6 +1173,33 @@ componentValues:
       # needs componentValuesUnset. GOMEMLIMIT is deliberately NOT set: snowplow derives it as
       # 7/8 of the container memory limit, which on 057 (8Gi) reproduces the previous 7GiB.
       GOGC: "50"
+  # CPU-REQUEST RIGHT-SIZING, 2026-12-11 -- measured on a live cluster, requested vs used. Tenant
+  # creation was BLOCKED because pods could not schedule: the scheduler places on REQUESTS, and
+  # these two held cores that were idle. Each number below is a deliberate FLOOR set ABOVE the
+  # measurement, never the measurement itself: an idle sample says the process was idle, not that
+  # it never needs CPU, and an operator can spike while reconciling. Do not "optimise" them
+  # downward toward the observed usage. Only requests.cpu is set; memory request and every limit
+  # stay the chart's own, because helm deep-merges this map over the upstream defaults.
+  # Both paths were ALREADY DECLARED in values.schema.json (a closed node would have pruned them
+  # silently), so no schema change rides with this.
+  krateo-observability:
+    clickstack:
+      clickhouse:
+        cluster:
+          spec:
+            containerTemplate:
+              resources:
+                requests:
+                  # clickhouse-server: was 1 CPU (x3 on the measured cluster); measured 0.17-0.39.
+                  cpu: 400m
+  mongodb-operator:
+    operator:
+      operator:
+        resources:
+          requests:
+            # mongodb-kubernetes-operator: was 500m (x3); measured 0.00 while idle, which is exactly
+            # why this is 100m and not lower -- it reconciles in bursts.
+            cpu: 100m
 # ---------------------------------------------------------------------------
 # Dotted paths under componentValues to REMOVE from the live Installer CR.
 #
