@@ -1,0 +1,183 @@
+{{/* ---------------------------------------------------------------------------------------------
+     Step-up gated actions -- ONE list in values, three renderings.
+
+       componentValues.gatedActions.actions   (the single source of truth)
+         -> a ValidatingAdmissionPolicy + Binding PER ENTRY  denies the listed write unless the
+                                                             caller's groups carry the required
+                                                             level-of-assurance group
+         -> ConfigMap krateo-system/krateo-gated-actions     the portal reads it to know which
+                                                             actions to step up BEFORE attempting
+         -> Role + RoleBinding in krateo-system              lets signed-in people read that one
+                                                             ConfigMap (and nothing else)
+
+     The JSON and the policies are generated from the same $actions list in this one file, so the
+     portal's idea of "gated" and the apiserver's cannot drift.
+
+     OFF BY DEFAULT, and an EMPTY list renders nothing at all (no policy, no ConfigMap, no Role).
+
+     THE DENIAL MESSAGE IS A CONTRACT. The portal pattern-matches its prefix to enter the step-up
+     flow, so it is byte-exact:
+         krateo:step-up-required acr=<acr> capability=<capability>; <label or default text>
+     Do not reword it, re-space it or change its case without changing the portal in the same release.
+
+     `condition` IS LOAD-BEARING. It is rendered into the policy's matchConditions so the policy
+     fires only when the CEL expression is true. Without it, a policy matching update/patch on a
+     resource ALSO refuses that resource's own controller (identity-lifecycle's reconciler adds a
+     finalizer to accessrequests with a plain UPDATE), which stalls every request in the system.
+     The portal ignores `condition` -- it steps up before any write matching group/resource/verbs,
+     and an early step-up is harmless -- so it is deliberately ABSENT from actions.json.
+
+     THE ACR -> GROUP MAP IS VALUES (acrGroups), NOT A TEMPLATE CONDITIONAL, so a new assurance
+     level is a values change. An acr with no entry in the map fails the render: a policy that
+     silently required no group would be worse than no policy.
+
+     THE READER GROUP HAS NO DEFAULT, deliberately. `system:authenticated` includes every
+     ServiceAccount in the cluster, not just signed-in people, so defaulting to it would be broader
+     than it looks. Enabling the feature without naming the group fails the render.
+
+     NAME AND NAMESPACE OF THE CONFIGMAP ARE A CONTRACT (the portal reads exactly
+     krateo-system/krateo-gated-actions), so they are literals, like selfservice-platform.yaml, and
+     do not follow namespaces.krateo. NO LABELS, for the reason installed-versions.yaml records.
+
+     PLATFORM-RELEASE ONLY (`not bootstrap.coreProvider.enabled`), the gate selfservice-platform.yaml
+     uses, so the two installer releases cannot both render the same objects.
+
+     NO .Capabilities GATE: the operator opted in, and a cluster that does not serve
+     admissionregistration.k8s.io/v1 ValidatingAdmissionPolicy (GA in 1.30) should refuse loudly,
+     not render nothing.
+*/}}
+{{- $ga := dig "gatedActions" dict (default dict .Values.componentValues) }}
+{{- if and $ga.enabled (not .Values.bootstrap.coreProvider.enabled) }}
+{{- $group := $ga.readerGroup | default "" }}
+{{- if not $group }}
+{{- fail "componentValues.gatedActions.enabled is true but componentValues.gatedActions.readerGroup is empty. Name the group that authn-issued identities actually carry; it is bound to read krateo-system/krateo-gated-actions. There is deliberately no default: system:authenticated would also include every ServiceAccount in the cluster." }}
+{{- end }}
+{{- $acrGroups := $ga.acrGroups | default dict }}
+{{- $actions := $ga.actions | default list }}
+{{- if $actions }}
+{{- $seen := dict }}
+{{- $json := list }}
+{{- range $a := $actions }}
+{{- $cap := toString $a.capability }}
+{{- if hasKey $seen $cap }}
+{{- fail (printf "componentValues.gatedActions.actions: capability %q appears twice" $cap) }}
+{{- end }}
+{{- $_ := set $seen $cap true }}
+{{- if not (regexMatch "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$" $cap) }}
+{{- fail (printf "componentValues.gatedActions.actions: capability %q must be lowercase alphanumerics, '-' and '.', starting and ending alphanumeric (it names the policy)" $cap) }}
+{{- end }}
+{{- $loa := get $acrGroups (toString $a.acr) }}
+{{- if not $loa }}
+{{- fail (printf "componentValues.gatedActions.actions: capability %q has acr %q, which has no entry in componentValues.gatedActions.acrGroups (known: %s)" $cap (toString $a.acr) (keys $acrGroups | sortAlpha | join ", ")) }}
+{{- end }}
+{{- $m := $a.match | default dict }}
+{{- $ops := list }}
+{{- range $v := $m.verbs }}
+{{- $op := get (dict "create" "CREATE" "update" "UPDATE" "patch" "UPDATE" "delete" "DELETE" "deletecollection" "DELETE") (toString $v) }}
+{{- if not $op }}
+{{- fail (printf "componentValues.gatedActions.actions: capability %q has verb %q; an admission policy can only gate create, update, patch, delete and deletecollection" $cap (toString $v)) }}
+{{- end }}
+{{- $ops = append $ops $op }}
+{{- end }}
+{{- $label := $a.label | default "Step-up authentication is required for this action." }}
+{{- /* the portal's view of the entry: the SAME fields, minus `condition` */}}
+{{- $jm := dict "group" $m.group "resource" $m.resource "verbs" $m.verbs }}
+{{- if $m.apiVersions }}{{- $_ := set $jm "apiVersions" $m.apiVersions }}{{- end }}
+{{- if $m.namespaces }}{{- $_ := set $jm "namespaces" $m.namespaces }}{{- end }}
+{{- $je := dict "capability" $cap "acr" (toString $a.acr) "match" $jm }}
+{{- if $a.label }}{{- $_ := set $je "label" $a.label }}{{- end }}
+{{- $json = append $json $je }}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: krateo-gated-{{ $cap }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    {{- if $m.namespaces }}
+    namespaceSelector:
+      matchExpressions:
+        - key: kubernetes.io/metadata.name
+          operator: In
+          values:
+            {{- range $n := $m.namespaces }}
+            - {{ $n | quote }}
+            {{- end }}
+    {{- end }}
+    resourceRules:
+      - apiGroups:
+          - {{ $m.group | quote }}
+        apiVersions:
+          {{- range $v := ($m.apiVersions | default (list "*")) }}
+          - {{ $v | quote }}
+          {{- end }}
+        operations:
+          {{- range $op := ($ops | uniq | sortAlpha) }}
+          - {{ $op }}
+          {{- end }}
+        resources:
+          - {{ $m.resource | quote }}
+  {{- if $a.condition }}
+  matchConditions:
+    - name: gated-action-condition
+      expression: {{ $a.condition | quote }}
+  {{- end }}
+  validations:
+    - expression: {{ printf "has(request.userInfo.groups) && request.userInfo.groups.exists(g, g == '%s')" $loa | quote }}
+      message: {{ printf "krateo:step-up-required acr=%s capability=%s; %s" (toString $a.acr) $cap $label | quote }}
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: krateo-gated-{{ $cap }}
+spec:
+  policyName: krateo-gated-{{ $cap }}
+  validationActions:
+    - Deny
+{{- end }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: krateo-gated-actions
+  namespace: krateo-system
+  annotations:
+    krateo.io/contract: >-
+      the portal reads this object only at krateo-system/krateo-gated-actions; the name and
+      namespace are fixed on its side and a rename is a breaking change
+data:
+  actions.json: |-
+    {{- $json | toPrettyJson | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: krateo-gated-actions-reader
+  namespace: krateo-system
+rules:
+  - apiGroups:
+      - ""
+    resources:
+      - configmaps
+    resourceNames:
+      - krateo-gated-actions
+    verbs:
+      - get
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: krateo-gated-actions-reader
+  namespace: krateo-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: krateo-gated-actions-reader
+subjects:
+  - apiGroup: rbac.authorization.k8s.io
+    kind: Group
+    name: {{ $group | quote }}
+{{- end }}
+{{- end }}

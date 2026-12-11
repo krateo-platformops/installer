@@ -287,7 +287,44 @@ data:
        umbrella render for every component, not just this one. So the asymmetry is closed in the
        direction that can only add information. Same polarity as the vertexAI.secretName guard
        above: propagate a value, never propagate an absence over a present one. */}}
+  {{- /* valuesOwnedFeatures: the ONLY features that ride the upgrade patch. Each listed key carries its
+       value from .Values.features -- true OR false, so turning a feature off works. Unlisted flags stay
+       out of the patch entirely and remain the installer-agent's runtime state. Default [] adds
+       nothing, so the patch is byte-identical to a chart without this key.
+
+       The FRESH-INSTALL CR above still applies ALL of .Values.features; it is NOT restricted to the
+       listed keys (that would stop every fresh install configuring any feature). The two paths
+       therefore diverge for exactly one combination: a feature whose values setting DIFFERS FROM THE
+       CHART DEFAULT and is NOT listed -- a fresh cluster takes it, an existing one never does. That
+       combination FAILS the render below. Compared against the chart DEFAULT, never against "is it
+       set": values.yaml ships defaults, so every key is set. The defaults come from
+       files/feature-defaults.yaml (helm hides values.yaml from .Files), which CI gates against
+       values.yaml and the schema. The verdict therefore
+       depends on THIS chart version's defaults. The other half of the invariant: a listed key with no
+       value would write null and prune the flag, so it fails too. Listing a flag that equals its
+       default is legal and still carried. This block does not touch the EXISTING= capture below. */ -}}
+  {{- $featVals := default dict .Values.features -}}
+  {{- $featDefaults := default dict (.Files.Get "files/feature-defaults.yaml" | fromYaml) -}}
+  {{- $ownedFeatures := dict -}}
+  {{- range $k := (default list .Values.valuesOwnedFeatures) -}}
+  {{- if kindIs "invalid" (index $featVals $k) -}}
+  {{- fail (printf "valuesOwnedFeatures lists %q but .Values.features.%s has no value; carrying it would write null into the upgrade patch and prune the flag from the live Installer CR. Set features.%s to true or false, or remove it from valuesOwnedFeatures." $k $k $k) -}}
+  {{- end -}}
+  {{- $_ := set $ownedFeatures $k (index $featVals $k) -}}
+  {{- end -}}
+  {{- range $k, $v := $featVals -}}
+  {{- if not (hasKey $ownedFeatures $k) -}}
+  {{- $def := false -}}
+  {{- if hasKey $featDefaults $k -}}{{- $def = index $featDefaults $k -}}{{- end -}}
+  {{- if ne (toJson $v) (toJson $def) -}}
+  {{- fail (printf "features.%s is set to %s in values but the chart default is %s, and %q is not listed in valuesOwnedFeatures. A fresh install would apply it but `helm upgrade` never would (the upgrade patch excludes unlisted features), so the two paths would diverge. Add %q to valuesOwnedFeatures to make values own it. This is evaluated against the defaults of THIS chart version: if the value is unchanged and only the chart default moved, a pin bump has newly exposed the divergence; the fix is the same. Listing every feature your values set makes the file immune to default drift." $k (toJson $v) (toJson $def) $k $k) -}}
+  {{- end -}}
+  {{- end -}}
+  {{- end -}}
   {{- $patchSpec := dict "components" ((include "inst.componentsPatchList" $) | fromJsonArray) "componentValues" ((include "inst.componentValuesPatch" $) | fromJson) "exposure" .Values.exposure "vertexAI" .Values.vertexAI "registryAuth" .Values.registryAuth "hitlApproval" .Values.hitlApproval -}}
+  {{- if $ownedFeatures -}}
+  {{- $_ := set $patchSpec "features" $ownedFeatures -}}
+  {{- end -}}
   {{- if (default dict .Values.internalTls).certManagerNamespace -}}
   {{- $_ := set $patchSpec "internalTls" .Values.internalTls -}}
   {{- end }}

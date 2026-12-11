@@ -95,6 +95,9 @@ components:
 - name: config-refs-mcp-server
   path:
   - imagePullSecrets
+- name: agentiko-portal-mcp-server
+  path:
+  - imagePullSecrets
 - name: core-provider-agent
   path:
   - mcpServers
@@ -1023,6 +1026,25 @@ covers the two auto-exposed modes. */}}
 {{- dict "hosts" $out | toYaml -}}
 {{- end -}}
 
+{{/* inst.externalDnsEffective — the external-dns settings the component will actually run with, as JSON
+     (policy, domainFilters, txtOwnerId). args: $top. ONE derivation, read by BOTH the passthrough in
+     compositions.yaml and the guard in feature-dependencies.yaml, so the guard judges exactly what is rendered.
+     Precedence mirrors the render: the top-level `externalDns` block is forced onto the component and
+     `merge` keeps the destination, so a NON-EMPTY top-level value wins; an empty one is filled from
+     componentValues['external-dns']['external-dns']. domainFilters, when still empty after both, is derived
+     from exposure.baseDomain (the zone every per-component hostname lives under, see inst.hostname). There is
+     NO fallback past that: an empty result is left empty so the guard can refuse it. */}}
+{{- define "inst.externalDnsEffective" -}}
+{{- $top := . -}}
+{{- $x := $top.Values.externalDns | default dict -}}
+{{- $cv := dig "external-dns" "external-dns" dict ($top.Values.componentValues | default dict) -}}
+{{- $policy := $x.policy | default (get $cv "policy") | default "sync" -}}
+{{- $owner := $x.txtOwnerId | default (get $cv "txtOwnerId") | default "" -}}
+{{- $filters := $x.domainFilters | default (get $cv "domainFilters") | default list -}}
+{{- if and (not $filters) $top.Values.exposure.baseDomain -}}{{- $filters = list $top.Values.exposure.baseDomain -}}{{- end -}}
+{{- dict "policy" $policy "txtOwnerId" $owner "domainFilters" $filters | toJson -}}
+{{- end -}}
+
 {{/* inst.svcname — the EXACT name of the live Service backing a peer, for an HTTPRoute backendRef.
      args: (list $top $svcMatch). Prefers an exact name match, else the first contains-match
      (mirrors inst.peerurl). "" until the Service exists (route emitted next reconcile). Needs the
@@ -1847,6 +1869,27 @@ the surgical upgrade patch — so the two paths cannot drift.
    | toJson -}}
 {{- end -}}
 
+
+{{/* inst.reservedNames -- the platform's own component names, for blueprint-rollout's `reservedNames`.
+     args: (list $top)  ->  JSON list of names, sorted.
+
+     WHY DERIVED. blueprint-rollout refuses a blueprint record whose name equals a platform component.
+     The list used to be a literal an operator pasted into their values file; it went stale on every
+     release that added, removed or retired a component, and nothing detected it -- a new component
+     was simply not reserved.
+
+     SOURCE: inst.componentsYaml, the EFFECTIVE component list, which reads files/component-pins.min.yaml
+     (the only pins file in the packaged chart; the annotated one is .helmignore'd) and adds appended
+     entries. EXCLUDED: tier "catalog" (registerOnly blueprints a tenant may legitimately re-name).
+     Tiers present in the pins today: platform, observability. */}}
+{{- define "inst.reservedNames" -}}
+{{- $top := index . 0 -}}
+{{- $names := list -}}
+{{- range $c := (include "inst.componentsYaml" $top | fromYaml).components -}}
+{{- if ne (toString $c.tier) "catalog" -}}{{- $names = append $names (toString $c.name) -}}{{- end -}}
+{{- end -}}
+{{- $names | uniq | sortAlpha | toJson -}}
+{{- end -}}
 
 {{- define "inst.componentValuesResolved" -}}
 {{- $top := . -}}

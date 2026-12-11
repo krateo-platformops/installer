@@ -98,19 +98,36 @@ spec:
         namespaces:
           from: {{ $from }}
 {{- end }}
+{{/* extraListeners entries are rendered FROM THE VALUES, not hardcoded: the schema declares port
+     and protocol as REQUIRED and hostname/tls/allowedRoutes as optional, so hardcoding any of them
+     would silently ignore what the operator set. tls falls back to Terminate against the edge secret
+     only for protocols that terminate TLS; allowedRoutes falls back to the component scope; hostname
+     is optional in Gateway API (unset matches any host). */}}
 {{- range $x := $extra }}
     - name: {{ $x.name }}
-      port: 443
-      protocol: HTTPS
+      port: {{ $x.port }}
+      protocol: {{ $x.protocol }}
+      {{- if $x.hostname }}
       hostname: {{ $x.hostname | quote }}
+      {{- end }}
+      {{- if $x.tls }}
+      tls:
+        {{- toYaml $x.tls | nindent 8 }}
+      {{- else if or (eq $x.protocol "HTTPS") (eq $x.protocol "TLS") }}
       tls:
         mode: Terminate
         certificateRefs:
           - kind: Secret
             name: {{ $secretName }}
+      {{- end }}
+      {{- if $x.allowedRoutes }}
+      allowedRoutes:
+        {{- toYaml $x.allowedRoutes | nindent 8 }}
+      {{- else }}
       allowedRoutes:
         namespaces:
           from: {{ $from }}
+      {{- end }}
 {{- end }}
 {{- end }}
 {{- end }}
@@ -140,7 +157,9 @@ spec:
     - {{ $h.host | quote }}
     {{- end }}
     {{- range $x := $extra }}
+    {{- if $x.hostname }}
     - {{ $x.hostname | quote }}
+    {{- end }}
     {{- end }}
 {{- end }}
 {{- end }}

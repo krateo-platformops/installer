@@ -237,14 +237,18 @@ exposure:
 
 # Feature flags (carried over from the installer chart).
 #
-# INSTALL-TIME ONLY: spec.features is applied when the platform is first installed. Editing a feature
-# here and running `helm upgrade` has NO effect — the self-bootstrap upgrade merge-patch deliberately
-# EXCLUDES features, preserving spec.features as live runtime state so an operator toggle isn't clobbered
-# on every chart bump. To change a feature on a running platform, patch the CR (survives future upgrades):
+# INSTALL-TIME ONLY, except for the keys listed in `valuesOwnedFeatures` below: spec.features is applied
+# when the platform is first installed. Editing an UNLISTED feature here and running `helm upgrade` has NO
+# effect — the self-bootstrap upgrade merge-patch EXCLUDES features, preserving spec.features as live
+# runtime state so an operator toggle isn't clobbered on every chart bump. To change an unlisted feature
+# on a running platform, patch the CR (survives future upgrades):
 #   kubectl patch installers.v<ver>.composition.krateo.io installer -n krateo-system \
 #     --type merge -p '{"spec":{"features":{"<key>":true}}}'
+# A feature whose value here DIFFERS from the shipped default and is not listed in `valuesOwnedFeatures`
+# FAILS the render: it would apply on a fresh install and silently never reach an existing one.
 features:
   coreProvider: true              # engine-present MARKER: core-provider is always-on via bootstrap (gates no component here)
+  adminAuditRead: false            # OPT-IN read-only cluster-wide grant: Group `admins` may `list` audit.krateo.io auditrecords (admins-read-auditrecords ClusterRole/Binding); platform release only
   coreAgents: false                # base agent layer: kagent + model-configs (the fleet's ModelConfigs) + repo-mcp-server (the fleet's grounding server) + installer-agent + krateo-autopilot + incident-agent (alert root-cause analysis) + core-provider-agent (the sole blueprint author)
   specialistAgents: false          # the 4 component specialist agents + clickhouse-mcp + the alert/incident pipeline (alert-provider, incident-controller) + nightly-review (needs coreAgents)
   codegenAgents: false             # LEGACY, KEEP FALSE: the codegen specialists were retired in #144 and krateo-blueprint-agent is DRAINING behind this flag; enabling it redeploys a retired agent nothing routes to
@@ -342,6 +346,13 @@ features:
                                   #   ClickHouse instance exists. Enabling it early is safe; the seal Job fails
                                   #   loudly and its next schedule retries until the table appears.
 
+# Feature flags that VALUES owns: the upgrade patch carries `features.<key>` (true OR false) for each
+# listed key, so a values change reaches an existing cluster. Unlisted flags stay out of the patch and
+# remain the installer-agent's runtime state. Default [] => the patch is byte-identical to before.
+# Listing a flag whose value equals the shipped default is legal and still carried. A listed flag
+# overrides the agent: the next upgrade re-asserts the values value over any runtime toggle.
+valuesOwnedFeatures: []
+
 # external-dns configuration (#115), applied when features.externalDns is on. A straight passthrough
 # to the external-dns blueprint's curated surface. The platform gateway is annotated with
 # exposure.tls.host automatically (compositions.yaml forcePaths gateway.platformHostname), so external-dns
@@ -409,12 +420,16 @@ internalTls:
 externalDns:
   provider:
     name: cloudflare              # cloudflare | aws | google | azure | ... (whatever the upstream chart supports)
-  domainFilters: []               # zones external-dns may manage, e.g. [krateo.dev]. Empty => none (scope it).
-  policy: upsert-only             # upsert-only (SAFE: never deletes records) | sync
+  domainFilters: []               # zones external-dns may manage, e.g. [krateo.dev]. Empty => DERIVED from exposure.baseDomain;
+                                  #   still empty => the render FAILS under policy sync (feature-dependencies.yaml).
+  policy: sync                    # sync (also deletes the records external-dns owns, so a torn-down tenant's DNS goes
+                                  #   with it) | upsert-only (never deletes) | create-only. Under sync the render REFUSES an
+                                  #   empty txtOwnerId or an empty effective domainFilters (#729).
   sources:                        # what external-dns watches for hostnames
     - service
     - gateway-httproute
-  txtOwnerId: ""                  # ownership id for the TXT registry (records external-dns manages)
+  txtOwnerId: ""                  # ownership id for the TXT registry (records external-dns manages). REQUIRED non-empty when
+                                  #   features.externalDns is on and policy is sync; keep an existing installation's value.
   env: []                         # provider credentials + tuning, e.g.:
                                   #   - name: CF_API_TOKEN
                                   #     valueFrom:
@@ -479,6 +494,69 @@ localModel:
 #     snowplow:
 #       replicaCount: 2
 componentValues:
+  # gatedActions: STEP-UP GATED ACTIONS (templates/gated-actions.yaml). NOT a component: there is no
+  #   pin behind this node, so nothing is deep-merged into a Composition. It is read by the
+  #   installer's own template, which renders from the ONE `actions` list
+  #     - a ValidatingAdmissionPolicy + Binding per entry (denies the write unless the caller's groups
+  #       carry the entry's level-of-assurance group),
+  #     - ConfigMap krateo-system/krateo-gated-actions (actions.json, which the portal reads),
+  #     - a namespaced Role + RoleBinding letting `readerGroup` read that one ConfigMap.
+  #   OFF by default. `actions` ships ABSENT (= empty), which renders nothing; an entry looks like:
+  #     actions:
+  #       - capability: identity-lifecycle.access-request.decide
+  #         acr: gold
+  #         label: Approve or reject an access request
+  #         match:
+  #           group: identity.krateo.io
+  #           resource: accessrequests
+  #           verbs:
+  #             - update
+  #             - patch
+  #           apiVersions:
+  #             - v1alpha1
+  #           namespaces:
+  #             - krateo-access-requests
+  #         condition: "<CEL; the policy fires only when it is true>"
+  #   `condition` matters: without it the policy also refuses the resource's own controller.
+  #   `readerGroup` has NO default (system:authenticated includes every ServiceAccount); enabling
+  #   the feature without setting it fails the render.
+  gatedActions:
+    enabled: false
+    acrGroups:
+      silver: krateo:loa:1
+      gold: krateo:loa:2
+    # The access-request decision gate, recorded here so its shape survives a roll. It is inert until
+    #   `enabled` is set and `readerGroup` is named.
+    #
+    #   NO `match.namespaces`, deliberately ABSENT (not an empty list). Absent means "all namespaces",
+    #   so the gate follows the decide ACTION wherever identity-lifecycle's accessRequest.namespace
+    #   puts the objects. A literal namespace here would FAIL OPEN: a cluster that moves the
+    #   AccessRequests elsewhere would keep a policy guarding the old namespace and the step-up
+    #   check would silently stop applying. (It cannot be templated from that key either: values
+    #   are not templates, and the schema caps a namespace item at 63 characters.)
+    #
+    #   `condition` is LOAD-BEARING, keep it verbatim. Without it a policy on update/patch of
+    #   accessrequests also refuses identity-lifecycle's own reconciler, which adds a finalizer with
+    #   a plain UPDATE, and every access request stalls. With it a label-only update and a
+    #   same-value decision write are ALLOWED (measured on the demo cluster).
+    actions:
+      - capability: identity-lifecycle.access-request.decide
+        acr: gold
+        # The label is a GERUND on purpose; do not "fix" it to the imperative. The portal uses it as
+        #   the SUBJECT of a sentence in the step-up dialog ("{label} needs a stronger sign-in than
+        #   this session has..."), which is shown to users, and its 403 fallback takes the label from
+        #   the text after `capability=...;` in the policy's denial message. "Approve or reject an
+        #   access request" reads ungrammatically there. Display wording, not a style choice.
+        label: Approving or rejecting an access request
+        condition: object.spec.decision != oldObject.spec.decision
+        match:
+          group: identity.krateo.io
+          resource: accessrequests
+          apiVersions:
+            - v1alpha1
+          verbs:
+            - update
+            - patch
   # incident-provider: NO retention override. Diego decided 2026-11-16 (installer#1006) to use the
   #   chart's own default of 720h (30 days), so the key is absent here DELIBERATELY rather than set
   #   to 720h -- setting a value equal to the default adds a second place to maintain it.

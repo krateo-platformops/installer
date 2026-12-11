@@ -58,6 +58,29 @@ MERGE_TARGETS = ("origin/main", "main")
 # the entry is stale. Values that silently substitute for a guard are worse than no entry.
 RENDER_VALUES = {
     "internal-ca-bundle": {"target": {"namespaces": ["krateo-system"]}},
+    # krateo-secret-stores 0.7.11. Fails closed: an empty `stores` (the default) fails with ".Values.stores
+    # is empty, so this chart would render NOTHING and report success" (templates/clustersecretstore.yaml:2).
+    # Measured: the bare render of 0.7.9 exited 0 with 0 objects (refused both ways by this gate), 0.7.11
+    # exits 1. So the gate needs one store to render anything, and the without-values pass above still
+    # proves the guard is present. Placeholder values in the chart's documented shape, not a real project.
+    "krateo-secret-stores": {
+        "stores": [
+            {
+                "name": "gcp-secret-manager",
+                "provider": "gcpsm",
+                "gcpsm": {
+                    "projectID": "example-project",
+                    "auth": {
+                        "workloadIdentity": {
+                            "serviceAccountRef": {"name": "external-secrets", "namespace": "krateo-system"},
+                            "clusterLocation": "example-location",
+                            "clusterName": "example-cluster",
+                        }
+                    },
+                },
+            }
+        ]
+    },
     # zendesk-kog and zendesk-organisations 0.3.1, added 2026-11-21. THESE TWO ARE THE REASON THE
     # "must not mask a regression" rule above is written as it is, because at 0.3.0 they did NOT
     # fail -- they rendered ZERO objects and EXITED 0, which is the vacuous pass this gate exists to

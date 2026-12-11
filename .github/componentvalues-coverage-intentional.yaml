@@ -230,3 +230,210 @@ families:
       exits with that error at validate.yaml:6:4.
     keys:
       user-layouts: ["<root>/enabled"]
+
+  - id: otel-gateway-contract-values
+    verdict: INTENTIONAL
+    reason: >-
+      These three keys of otel-collector-gateway's own surface are fixed contracts, not operator knobs.
+      fullnameOverride is krateo-otel-gateway: the Service name that child collectors dial derives from it.
+      config carries the ClickHouse exporter (the headless Service on :9000) and the gateway-writer Secret
+      reference, i.e. the trust and storage wiring. mode is deployment, which is what makes the chart a
+      gateway and not a daemonset. Overriding any of them redirects or breaks telemetry while the Deployment
+      stays Ready, so the installer must not offer them. Only replicaCount, resources and
+      networkPolicy.enabled are declared.
+    evidence: >-
+      otel-collector-gateway 0.1.2 (default registry, digest
+      sha256:73ff7ae7690b470e739cdbf7d372e72355283fc4f91009e8e40353227f85c13b), values.yaml read for this
+      entry: opentelemetry-collector.fullnameOverride is "krateo-otel-gateway", .mode is "deployment", and
+      the CH_ENDPOINT environment value is a tcp:// URL to
+      krateo-clickstack-clickhouse-clickhouse-headless.krateo-system.svc:9000 with credentials from the
+      Secret gateway-writer (keys username and password). The chart's own values.schema.json declares all
+      three, so they are chart-settable; the owner's spec says the Service name, the writer Secret, the
+      ClickHouse endpoint and the pod label are contracts and demo needs nothing set.
+    keys:
+      otel-collector-gateway:
+        - "opentelemetry-collector/fullnameOverride"
+        - "opentelemetry-collector/config"
+        - "opentelemetry-collector/mode"
+
+  - id: otel-gateway-vendored-upstream-knobs
+    verdict: INTENTIONAL
+    reason: >-
+      The wrapper's purpose is to be an opinionated preset of the vendored upstream `opentelemetry-collector`
+      0.170.0 chart: its `values.yaml` sets all fourteen of these keys while its own `values.schema.json` declares
+      none of them, so they are the preset itself rather than a surface offered to operators. Exposing them would
+      let a CR un-make the preset key by key -- a gateway that still reports Ready while no longer collecting,
+      exporting, or being reachable under the name its peers dial. The installer owns *whether* the gateway runs
+      (`features.otelGateway`) and its capacity (`replicaCount`, `resources`); the component owns *what it is*.
+    evidence: >-
+      otel-collector-gateway 0.1.2: Chart.yaml dependencies is [{name: opentelemetry-collector,
+      repository: https://open-telemetry.github.io/opentelemetry-helm-charts, version: 0.170.0}] and the
+      subchart is vendored under charts/opentelemetry-collector. The wrapper's values.schema.json
+      properties under opentelemetry-collector are [config, fullnameOverride, mode, replicaCount,
+      resources]. The wrapper's values.yaml DOES set these fourteen (read for this entry), so they come
+      from its defaults, not from the schema: the schema declares none of them.
+    keys:
+      otel-collector-gateway:
+        - "opentelemetry-collector/clusterRole"
+        - "opentelemetry-collector/command"
+        - "opentelemetry-collector/configMap"
+        - "opentelemetry-collector/enableConfigChecksumAnnotation"
+        - "opentelemetry-collector/extraEnvs"
+        - "opentelemetry-collector/image"
+        - "opentelemetry-collector/livenessProbe"
+        - "opentelemetry-collector/podAnnotations"
+        - "opentelemetry-collector/podLabels"
+        - "opentelemetry-collector/ports"
+        - "opentelemetry-collector/presets"
+        - "opentelemetry-collector/readinessProbe"
+        - "opentelemetry-collector/rewriteDeprecatedComponentNames"
+        - "opentelemetry-collector/service"
+
+  - id: otel-gateway-networkpolicy-peer-set
+    verdict: INTENTIONAL
+    reason: >-
+      networkPolicy.peers and networkPolicy.extraIngress decide WHO may write to the gateway's OTLP ports, a trust
+      decision owned by the component. Its default peer set admits only the platform's collectors (the
+      otel-collector-daemonset instance, with vcluster's managed-by label, from tenant namespaces or sandbox
+      namespaces). extraIngress is appended verbatim as raw NetworkPolicy ingress rules after it, which makes it an
+      unvalidated passthrough into a trust boundary. The installer exposes networkPolicy.enabled so an operator can
+      turn enforcement off wholesale on a CNI that does not enforce it, but the peer set itself is not an
+      installer knob. The chart's networkPolicy node is closed and has exactly enabled, peers and extraIngress.
+    evidence: >-
+      otel-collector-gateway 0.1.2, values.yaml read for this entry: networkPolicy.peers has 3 entries, the
+      first being podSelector matchLabels app.kubernetes.io/instance=otel-collector-daemonset with
+      matchExpressions vcluster.loft.sh/managed-by Exists, namespaceSelector krateo.io/tenant="true".
+      networkPolicy.extraIngress defaults to [] ; templates/networkpolicy.yaml appends it verbatim after the
+      peers rule (`with .Values.networkPolicy.extraIngress` then toYaml), so a non-empty value adds ingress
+      rules. values.schema.json: networkPolicy is additionalProperties false with properties enabled, peers
+      and extraIngress.
+    keys:
+      otel-collector-gateway:
+        - "networkPolicy/peers"
+        - "networkPolicy/extraIngress"
+
+  - id: external-secrets-controller-sa-only
+    verdict: INTENTIONAL
+    reason: >-
+      external-secrets is pinned so that the ESO controller runs; the installer configures exactly one
+      thing about it, the controller ServiceAccount's annotations, which is where a cloud
+      workload-identity binding goes. Every other key at this chart's root stays unsettable through the
+      installer, which is precisely the state the component was already in while it had no
+      componentValues node at all and sat in the baseline's no_node list. Declaring one key did not make
+      the other 75 newly suppressed; it made them newly visible to this gate.
+    evidence: >-
+      helm pull external-secrets 2.14.0 from oci://ghcr.io/external-secrets/charts, the pinned version
+      and registry (the pin's own repo key, not the default charts registry), read 2026-12-10.
+      values.yaml has exactly 76 root keys; this ruling lists 75 and the 76th is serviceAccount, now
+      DECLARED in chart/values.schema.json. The chart's own values.schema.json declares serviceAccount
+      with five properties (annotations, automount, create, extraLabels, name) and does not close it.
+      templates/serviceaccount.yaml line 12 consumes .Values.serviceAccount.annotations via `with`.
+      The chart has THREE distinct serviceAccount nodes -- serviceAccount, certController.serviceAccount
+      and webhook.serviceAccount -- and only the first is declared, so needing either of the other two
+      fails loudly against the closed external-secrets node rather than being pruned. On krateo-demo the
+      live ServiceAccount krateo-system/external-secrets carries only the two meta.helm.sh annotations,
+      so no other root key is being set there today.
+    keys:
+      external-secrets:
+        - "<root>/affinity"
+        - "<root>/bitwarden-sdk-server"
+        - "<root>/certController"
+        - "<root>/commonLabels"
+        - "<root>/concurrent"
+        - "<root>/controllerClass"
+        - "<root>/crds"
+        - "<root>/createOperator"
+        - "<root>/deploymentAnnotations"
+        - "<root>/dnsConfig"
+        - "<root>/dnsPolicy"
+        - "<root>/enableHTTP2"
+        - "<root>/extendedMetricLabels"
+        - "<root>/extraArgs"
+        - "<root>/extraContainers"
+        - "<root>/extraEnv"
+        - "<root>/extraInitContainers"
+        - "<root>/extraObjects"
+        - "<root>/extraVolumeMounts"
+        - "<root>/extraVolumes"
+        - "<root>/fullnameOverride"
+        - "<root>/genericTargets"
+        - "<root>/global"
+        - "<root>/grafanaDashboard"
+        - "<root>/hostAliases"
+        - "<root>/hostNetwork"
+        - "<root>/hostUsers"
+        - "<root>/image"
+        - "<root>/imagePullSecrets"
+        - "<root>/installCRDs"
+        - "<root>/leaderElect"
+        - "<root>/leaderElectionID"
+        - "<root>/leaderElectionLeaseDuration"
+        - "<root>/leaderElectionRenewDeadline"
+        - "<root>/leaderElectionRetryPeriod"
+        - "<root>/livenessProbe"
+        - "<root>/log"
+        - "<root>/metrics"
+        - "<root>/nameOverride"
+        - "<root>/namespaceOverride"
+        - "<root>/networkPolicy"
+        - "<root>/nodeSelector"
+        - "<root>/openshiftFinalizers"
+        - "<root>/podAnnotations"
+        - "<root>/podDisruptionBudget"
+        - "<root>/podLabels"
+        - "<root>/podSecurityContext"
+        - "<root>/podSpecExtra"
+        - "<root>/priorityClassName"
+        - "<root>/processClusterExternalSecret"
+        - "<root>/processClusterGenerator"
+        - "<root>/processClusterPushSecret"
+        - "<root>/processClusterStore"
+        - "<root>/processPushSecret"
+        - "<root>/processSecretStore"
+        - "<root>/rbac"
+        - "<root>/readinessProbe"
+        - "<root>/replicaCount"
+        - "<root>/resources"
+        - "<root>/revisionHistoryLimit"
+        - "<root>/runtimeClassName"
+        - "<root>/schedulerName"
+        - "<root>/scopedNamespace"
+        - "<root>/scopedRBAC"
+        - "<root>/securityContext"
+        - "<root>/service"
+        - "<root>/serviceMonitor"
+        - "<root>/storeRequeueInterval"
+        - "<root>/strategy"
+        - "<root>/systemAuthDelegator"
+        - "<root>/tls"
+        - "<root>/tolerations"
+        - "<root>/topologySpreadConstraints"
+        - "<root>/vault"
+        - "<root>/webhook"
+
+  - id: showback-clickhouse-password-must-not-be-cr-settable
+    verdict: INTENTIONAL
+    reason: >-
+      showback's `clickhouse.password` is deliberately not declarable, so a ClickHouse password
+      cannot be written into the Installer CR. That object is read by many sessions, printed by
+      `helm get values`, and its values get copied into roll values files, PR bodies and tag
+      messages; a password there puts the secret in all of them by construction. The supported path
+      is already declared and unaffected: `existingSecret` plus `existingSecretKey` (the chart
+      defaults the key name to `password`). The apiserver pruning an attempt to set it is the
+      DESIRED outcome, unlike a silently pruned ordinary key, because nobody should be supplying it
+      through the CR at all. `clickhouse.username` is NOT part of this ruling: a username is an
+      identifier, not a secret, and stays declared so the dedicated user from installer#603 remains
+      selectable through the CR.
+    evidence: >-
+      showback 0.8.0 (helm pull oci://ghcr.io/krateo-platformops/charts/showback --version 0.8.0,
+      read for this entry): values.yaml `clickhouse` offers address, database, username (default
+      `default`), password (default empty), existingSecret (empty) and existingSecretKey (`password`).
+      _helpers.tpl `showback.clickhouseSecretName` takes the password Secret from existingSecret,
+      else secret.yaml renders one from `password`. Live krateo-demo Installer CR, read-only:
+      componentValues.showback key set is exactly ['clickhouse'] with only address and database
+      beneath it, and features.showback is false, so nothing is pruned by this ruling. `password` is
+      set nowhere in this repo (clusters/, chart/values.yaml, chart/tests/); every password hit there
+      is registry-auth passwordRef or a comment. krateo-057 was NOT checked: it is down (billing
+      disabled).
+    keys:
+      showback: ["clickhouse/password"]

@@ -72,9 +72,11 @@ MCP_ENTRY = "<mcpEntry.backend>"
 # pin; the pin that carries it is `kagent`.
 # structure-graph-mcp-server is mapped from agp 0.8.2, whose default `mcpServers` carries an entry
 # named exactly `structure-graph-mcp-server` (port 8080, path /mcp, StreamableHTTP).
+# agentiko-portal-mcp-server is mapped from agp 0.8.6, whose default `mcpServers` carries `agentiko-portal`.
 COMPONENT_ENTRY = {
     "repo-mcp-server": "repo-mcp-server",
     "config-refs-mcp-server": "config-refs",
+    "agentiko-portal-mcp-server": "agentiko-portal",
     "clickhouse-mcp-server": "clickhouse-mcp-server",
     "kagent": "kagent-tools",
     "agentiko-mcp-server": MCP_ENTRY,

@@ -1,0 +1,171 @@
+# features.externalDns policy sync (#729): the guard in templates/feature-dependencies.yaml and the
+# values the ExternalDNS component receives (templates/compositions.yaml, inst.externalDnsEffective).
+#
+# The guard cases live in external_dns_sync_guard_test.yaml (failedTemplate is asserted per template).
+suite: external-dns policy sync - values the ExternalDNS component receives
+templates:
+  - templates/compositions.yaml
+tests:
+  - it: "feature ON, baseDomain set, owner id set: policy sync and domainFilters derived from baseDomain"
+    set:
+      features.externalDns: true
+      externalDns.txtOwnerId: cmp-krateo-dev
+      exposure.baseDomain: cmp.krateo.dev
+      bootstrap.coreProvider.enabled: false
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v0-1-9/RepoMcpServer":
+          gvr: {group: composition.krateo.io, version: v0-1-9, resource: repomcpservers}
+          namespaced: true
+        "composition.krateo.io/v0-3-14/IncidentAgent":
+          gvr: {group: composition.krateo.io, version: v0-3-14, resource: incidentagents}
+          namespaced: true
+        "composition.krateo.io/v0-8-4/AgentgatewayController":
+          gvr: {group: composition.krateo.io, version: v0-8-4, resource: agentgatewaycontrollers}
+          namespaced: true
+        "composition.krateo.io/v0-8-11/AgentgatewayPolicies":
+          gvr: {group: composition.krateo.io, version: v0-8-11, resource: agentgatewaypolicieses}
+          namespaced: true
+        "composition.krateo.io/v0-18-0/CertManagerIssuers":
+          gvr: {group: composition.krateo.io, version: v0-18-0, resource: certmanagerissuerses}
+          namespaced: true
+        "composition.krateo.io/v0-10-0/ExternalDNS":
+          gvr: {group: composition.krateo.io, version: v0-10-0, resource: externaldnses}
+          namespaced: true
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: repomcpservers.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: RepoMcpServer}, versions: [{name: v0-1-9, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: incidentagents.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: IncidentAgent}, versions: [{name: v0-3-14, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: agentgatewaycontrollers.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: AgentgatewayController}, versions: [{name: v0-8-4, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: agentgatewaypolicieses.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: AgentgatewayPolicies}, versions: [{name: v0-8-11, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: certmanagerissuerses.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: CertManagerIssuers}, versions: [{name: v0-18-0, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: externaldnses.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: ExternalDNS}, versions: [{name: v0-10-0, served: true}]}}
+        # the API groups the pins REQUIRE (inst.requiresApiGroups): one served CRD per group
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: gateways.agentgateway.dev}, spec: {group: agentgateway.dev, names: {kind: Gateway}, versions: [{name: v1, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: serviceaccounts.serviceaccount.authn.krateo.io}, spec: {group: serviceaccount.authn.krateo.io, names: {kind: ServiceAccount}, versions: [{name: v1, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: alerts.observability.krateo.io}, spec: {group: observability.krateo.io, names: {kind: Alert}, versions: [{name: v1, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: issuers.cert-manager.io}, spec: {group: cert-manager.io, names: {kind: Issuer}, versions: [{name: v1, served: true}]}}
+        # the instances, so the component is emitted by the $exists escape
+        - {apiVersion: composition.krateo.io/v0-1-9, kind: RepoMcpServer, metadata: {name: repo-mcp-server, namespace: krateo-system}}
+        - {apiVersion: composition.krateo.io/v0-3-14, kind: IncidentAgent, metadata: {name: incident-agent, namespace: krateo-system}}
+        - {apiVersion: composition.krateo.io/v0-8-4, kind: AgentgatewayController, metadata: {name: agentgateway-controller, namespace: krateo-system}}
+        - {apiVersion: composition.krateo.io/v0-8-11, kind: AgentgatewayPolicies, metadata: {name: agentgateway-policies, namespace: krateo-system}}
+        - {apiVersion: composition.krateo.io/v0-18-0, kind: CertManagerIssuers, metadata: {name: cert-manager-issuers, namespace: krateo-system}}
+        - {apiVersion: composition.krateo.io/v0-10-0, kind: ExternalDNS, metadata: {name: external-dns, namespace: krateo-system}}
+    asserts:
+      - notFailedTemplate: {}
+      - equal: {path: spec.external-dns.policy, value: sync}
+        documentSelector: {path: kind, value: ExternalDNS}
+      - equal: {path: spec.external-dns.domainFilters, value: [cmp.krateo.dev]}
+        documentSelector: {path: kind, value: ExternalDNS}
+      - equal: {path: spec.external-dns.txtOwnerId, value: cmp-krateo-dev}
+        documentSelector: {path: kind, value: ExternalDNS}
+
+
+  - it: "an explicit externalDns.domainFilters overrides the derivation"
+    set:
+      features.externalDns: true
+      externalDns.txtOwnerId: cmp-krateo-dev
+      externalDns.domainFilters: [explicit.example.test]
+      exposure.baseDomain: cmp.krateo.dev
+      bootstrap.coreProvider.enabled: false
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v0-1-9/RepoMcpServer":
+          gvr: {group: composition.krateo.io, version: v0-1-9, resource: repomcpservers}
+          namespaced: true
+        "composition.krateo.io/v0-3-14/IncidentAgent":
+          gvr: {group: composition.krateo.io, version: v0-3-14, resource: incidentagents}
+          namespaced: true
+        "composition.krateo.io/v0-8-4/AgentgatewayController":
+          gvr: {group: composition.krateo.io, version: v0-8-4, resource: agentgatewaycontrollers}
+          namespaced: true
+        "composition.krateo.io/v0-8-11/AgentgatewayPolicies":
+          gvr: {group: composition.krateo.io, version: v0-8-11, resource: agentgatewaypolicieses}
+          namespaced: true
+        "composition.krateo.io/v0-18-0/CertManagerIssuers":
+          gvr: {group: composition.krateo.io, version: v0-18-0, resource: certmanagerissuerses}
+          namespaced: true
+        "composition.krateo.io/v0-10-0/ExternalDNS":
+          gvr: {group: composition.krateo.io, version: v0-10-0, resource: externaldnses}
+          namespaced: true
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: repomcpservers.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: RepoMcpServer}, versions: [{name: v0-1-9, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: incidentagents.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: IncidentAgent}, versions: [{name: v0-3-14, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: agentgatewaycontrollers.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: AgentgatewayController}, versions: [{name: v0-8-4, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: agentgatewaypolicieses.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: AgentgatewayPolicies}, versions: [{name: v0-8-11, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: certmanagerissuerses.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: CertManagerIssuers}, versions: [{name: v0-18-0, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: externaldnses.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: ExternalDNS}, versions: [{name: v0-10-0, served: true}]}}
+        # the API groups the pins REQUIRE (inst.requiresApiGroups): one served CRD per group
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: gateways.agentgateway.dev}, spec: {group: agentgateway.dev, names: {kind: Gateway}, versions: [{name: v1, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: serviceaccounts.serviceaccount.authn.krateo.io}, spec: {group: serviceaccount.authn.krateo.io, names: {kind: ServiceAccount}, versions: [{name: v1, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: alerts.observability.krateo.io}, spec: {group: observability.krateo.io, names: {kind: Alert}, versions: [{name: v1, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: issuers.cert-manager.io}, spec: {group: cert-manager.io, names: {kind: Issuer}, versions: [{name: v1, served: true}]}}
+        # the instances, so the component is emitted by the $exists escape
+        - {apiVersion: composition.krateo.io/v0-1-9, kind: RepoMcpServer, metadata: {name: repo-mcp-server, namespace: krateo-system}}
+        - {apiVersion: composition.krateo.io/v0-3-14, kind: IncidentAgent, metadata: {name: incident-agent, namespace: krateo-system}}
+        - {apiVersion: composition.krateo.io/v0-8-4, kind: AgentgatewayController, metadata: {name: agentgateway-controller, namespace: krateo-system}}
+        - {apiVersion: composition.krateo.io/v0-8-11, kind: AgentgatewayPolicies, metadata: {name: agentgateway-policies, namespace: krateo-system}}
+        - {apiVersion: composition.krateo.io/v0-18-0, kind: CertManagerIssuers, metadata: {name: cert-manager-issuers, namespace: krateo-system}}
+        - {apiVersion: composition.krateo.io/v0-10-0, kind: ExternalDNS, metadata: {name: external-dns, namespace: krateo-system}}
+    asserts:
+      - notFailedTemplate: {}
+      - equal: {path: spec.external-dns.domainFilters, value: [explicit.example.test]}
+        documentSelector: {path: kind, value: ExternalDNS}
+
+
+  - it: "an explicit componentValues domainFilters (no top-level one) overrides the derivation"
+    set:
+      features.externalDns: true
+      externalDns.txtOwnerId: cmp-krateo-dev
+      componentValues.external-dns.external-dns.domainFilters: [cv.example.test]
+      exposure.baseDomain: cmp.krateo.dev
+      bootstrap.coreProvider.enabled: false
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v0-1-9/RepoMcpServer":
+          gvr: {group: composition.krateo.io, version: v0-1-9, resource: repomcpservers}
+          namespaced: true
+        "composition.krateo.io/v0-3-14/IncidentAgent":
+          gvr: {group: composition.krateo.io, version: v0-3-14, resource: incidentagents}
+          namespaced: true
+        "composition.krateo.io/v0-8-4/AgentgatewayController":
+          gvr: {group: composition.krateo.io, version: v0-8-4, resource: agentgatewaycontrollers}
+          namespaced: true
+        "composition.krateo.io/v0-8-11/AgentgatewayPolicies":
+          gvr: {group: composition.krateo.io, version: v0-8-11, resource: agentgatewaypolicieses}
+          namespaced: true
+        "composition.krateo.io/v0-18-0/CertManagerIssuers":
+          gvr: {group: composition.krateo.io, version: v0-18-0, resource: certmanagerissuerses}
+          namespaced: true
+        "composition.krateo.io/v0-10-0/ExternalDNS":
+          gvr: {group: composition.krateo.io, version: v0-10-0, resource: externaldnses}
+          namespaced: true
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: repomcpservers.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: RepoMcpServer}, versions: [{name: v0-1-9, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: incidentagents.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: IncidentAgent}, versions: [{name: v0-3-14, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: agentgatewaycontrollers.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: AgentgatewayController}, versions: [{name: v0-8-4, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: agentgatewaypolicieses.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: AgentgatewayPolicies}, versions: [{name: v0-8-11, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: certmanagerissuerses.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: CertManagerIssuers}, versions: [{name: v0-18-0, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: externaldnses.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: ExternalDNS}, versions: [{name: v0-10-0, served: true}]}}
+        # the API groups the pins REQUIRE (inst.requiresApiGroups): one served CRD per group
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: gateways.agentgateway.dev}, spec: {group: agentgateway.dev, names: {kind: Gateway}, versions: [{name: v1, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: serviceaccounts.serviceaccount.authn.krateo.io}, spec: {group: serviceaccount.authn.krateo.io, names: {kind: ServiceAccount}, versions: [{name: v1, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: alerts.observability.krateo.io}, spec: {group: observability.krateo.io, names: {kind: Alert}, versions: [{name: v1, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: issuers.cert-manager.io}, spec: {group: cert-manager.io, names: {kind: Issuer}, versions: [{name: v1, served: true}]}}
+        # the instances, so the component is emitted by the $exists escape
+        - {apiVersion: composition.krateo.io/v0-1-9, kind: RepoMcpServer, metadata: {name: repo-mcp-server, namespace: krateo-system}}
+        - {apiVersion: composition.krateo.io/v0-3-14, kind: IncidentAgent, metadata: {name: incident-agent, namespace: krateo-system}}
+        - {apiVersion: composition.krateo.io/v0-8-4, kind: AgentgatewayController, metadata: {name: agentgateway-controller, namespace: krateo-system}}
+        - {apiVersion: composition.krateo.io/v0-8-11, kind: AgentgatewayPolicies, metadata: {name: agentgateway-policies, namespace: krateo-system}}
+        - {apiVersion: composition.krateo.io/v0-18-0, kind: CertManagerIssuers, metadata: {name: cert-manager-issuers, namespace: krateo-system}}
+        - {apiVersion: composition.krateo.io/v0-10-0, kind: ExternalDNS, metadata: {name: external-dns, namespace: krateo-system}}
+    asserts:
+      - notFailedTemplate: {}
+      - equal: {path: spec.external-dns.domainFilters, value: [cv.example.test]}
+        documentSelector: {path: kind, value: ExternalDNS}

@@ -1,0 +1,56 @@
+{{/* ---------------------------------------------------------------------------------------------
+     Feature dependencies -- refuse a configuration that REQUIRES another feature which is not on.
+
+     This file holds guards of the form "A requires B". Mutually exclusive features ("A and B cannot
+     both be on") belong in feature-exclusions.yaml. Every guard here must be decidable from .Values
+     alone: no `lookup`, so offline renders (`helm template`, CI gates, chart-inspector) behave the
+     same as an install, and it must be silent when the dependent feature is not configured.
+
+     ---- componentValues['krateo-scheduled-export'].sink.externalSecret -> krateo-secret-stores ----
+     With sink.externalSecret.enabled=true the scheduled-export chart renders an ExternalSecret that
+     points at a (Cluster)SecretStore by name. The chart cannot check that the store exists (`lookup`
+     returns empty under `helm template`), so without this guard the misconfiguration is silent: the
+     ExternalSecret renders fine and only fails later at the external-secrets controller, with the
+     CronJob failing separately on a Secret that never materializes.
+
+     Arms ONLY on enabled=true, and fails when either
+       (a) features.secretStores is not true, or
+       (b) secretStoreRef.name is not among componentValues['krateo-secret-stores'].stores[].name.
+     The installer only declares cluster-scoped stores (ClusterSecretStore), so a namespaced
+     `kind: SecretStore` cannot be checked against stores[].name: for that kind check (b) is skipped
+     and only (a) applies. Every lookup goes through `dig`/`default` so an absent intermediate key
+     (componentValues, the component, sink, externalSecret) leaves the guard silent.
+     ---- features.externalDns with policy sync -> a non-empty txtOwnerId and a non-empty domainFilters ----
+     external-dns under policy sync DELETES the records it considers its own and in scope. With an empty
+     txtOwnerId nothing is "someone else's", and with empty domainFilters the scope is every zone the DNS
+     token can see (#729): the cluster would become authoritative over the whole account. Arms ONLY when
+     features.externalDns is true (a cluster that leaves it off, such as demo today, renders unchanged) and
+     policy is sync. domainFilters is read AFTER the derivation from exposure.baseDomain
+     (inst.externalDnsEffective), so only a cluster with no baseDomain and no explicit filter is refused.
+     There is deliberately no fallback to "every zone".
+*/}}
+{{- $cv := .Values.componentValues | default dict }}
+{{- $se := dig "krateo-scheduled-export" "sink" "externalSecret" dict $cv }}
+{{- if and (kindIs "map" $se) (eq (toString (get $se "enabled")) "true") }}
+{{- $ref := (get $se "secretStoreRef") | default dict }}
+{{- $storeName := toString (get $ref "name" | default "") }}
+{{- $storeKind := toString (get $ref "kind" | default "ClusterSecretStore") }}
+{{- $declared := list }}
+{{- range (dig "krateo-secret-stores" "stores" list $cv) }}
+{{- if kindIs "map" . }}{{- $declared = append $declared (toString (get . "name")) }}{{- end }}
+{{- end }}
+{{- $enabled := eq (toString .Values.features.secretStores) "true" }}
+{{- $missingFeature := not $enabled }}
+{{- $missingStore := and (ne $storeKind "SecretStore") (not (has $storeName $declared)) }}
+{{- if or $missingFeature $missingStore }}
+{{- fail (printf "installer: componentValues['krateo-scheduled-export'].sink.externalSecret.enabled is true with secretStoreRef.name=%q (kind %s), but that store cannot exist: features.secretStores=%v and the stores declared in componentValues['krateo-secret-stores'].stores are [%s]. Without this guard the misconfiguration is silent: the ExternalSecret renders fine and only fails later at the external-secrets controller, with the CronJob failing separately on a Secret that never materializes. Fix it one of two ways: set features.secretStores=true and declare a store named %q under componentValues['krateo-secret-stores'].stores, or set componentValues['krateo-scheduled-export'].sink.externalSecret.enabled=false. (A secretStoreRef.kind of SecretStore is only checked against features.secretStores, because the installer declares cluster-scoped stores only.)" $storeName $storeKind (.Values.features.secretStores | default false) (join ", " $declared) $storeName) }}
+{{- end }}
+{{- end }}
+{{- if eq (toString .Values.features.externalDns) "true" }}
+{{- $ed := include "inst.externalDnsEffective" . | fromJson }}
+{{- if eq $ed.policy "sync" }}
+{{- if or (not $ed.txtOwnerId) (not $ed.domainFilters) }}
+{{- fail (printf "installer: features.externalDns is true with policy sync, but txtOwnerId=%q and the effective domainFilters=%v. external-dns under sync deletes records, so it needs BOTH a non-empty txtOwnerId (ownership: it only touches records it created) and a non-empty domainFilters (scope: not every zone the token can see). Set externalDns.txtOwnerId, and either exposure.baseDomain (domainFilters is derived from it) or an explicit externalDns.domainFilters. See #729." $ed.txtOwnerId $ed.domainFilters) }}
+{{- end }}
+{{- end }}
+{{- end }}

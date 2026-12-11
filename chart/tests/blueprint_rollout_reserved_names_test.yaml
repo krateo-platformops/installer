@@ -1,0 +1,102 @@
+# blueprint-rollout reservedNames -- DERIVED from the pins, not a literal in the operator's values.
+#
+# The platform component names a tenant blueprint may not take used to be a list an operator copied out
+# of files/component-pins.yaml. It went stale on every release that added, removed or retired a
+# component, and nothing detected it. inst.reservedNames now derives it (non-catalog tiers) and
+# compositions.yaml writes it ONLY when componentValues.blueprint-rollout.reservedNames is unset.
+#
+# FIXTURE VERSION IS COUPLED TO THE PIN: blueprint-rollout 0.2.112 -> v0-2-112. When the pin moves,
+# every v0-2-112 below moves with it, or every assert fails with `document not found`.
+suite: blueprint-rollout reservedNames - derived from the pins, an explicit value wins
+templates:
+  - templates/compositions.yaml
+tests:
+  - it: "CASE 1 -- unset: derived from the pins, containing a platform component, excluding the appended catalog one"
+    set:
+      features.blueprintRollout: true
+      bootstrap.coreProvider.enabled: false
+      components:
+        - name: some-catalog-blueprint
+          registerOnly: true
+          kind: SomeCatalogBlueprint
+          tier: catalog
+          repo: oci://ghcr.io/example/charts
+          chart: some-catalog-blueprint
+          version: 0.0.1
+    kubernetesProvider: &fixture
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr:
+            version: v1
+            group: apiextensions.k8s.io
+            resource: customresourcedefinitions
+      objects:
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: blueprintrollouts.composition.krateo.io}
+          spec:
+            group: composition.krateo.io
+            names: {kind: BlueprintRollout}
+            versions: [{name: v0-2-112, served: true}]
+        # requiresApiGroups: policies.kyverno.io is GROUP-level -- any served CRD in the group passes
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: policies.policies.kyverno.io}
+          spec:
+            group: policies.kyverno.io
+            names: {kind: Policy}
+            versions: [{name: v1, served: true}]
+    asserts:
+      - notFailedTemplate: {}
+      - contains:
+          path: spec.reservedNames
+          content: snowplow
+        documentSelector:
+          path: kind
+          value: BlueprintRollout
+      - contains:
+          path: spec.reservedNames
+          content: blueprint-rollout
+        documentSelector:
+          path: kind
+          value: BlueprintRollout
+      - notContains:
+          path: spec.reservedNames
+          content: some-catalog-blueprint
+        documentSelector:
+          path: kind
+          value: BlueprintRollout
+  - it: "CASE 2 -- an explicit operator value WINS and is not merged with the derived list"
+    set:
+      features.blueprintRollout: true
+      bootstrap.coreProvider.enabled: false
+      componentValues:
+        blueprint-rollout:
+          reservedNames:
+            - only-this
+    kubernetesProvider: *fixture
+    asserts:
+      - notFailedTemplate: {}
+      - equal:
+          path: spec.reservedNames
+          value:
+            - only-this
+        documentSelector:
+          path: kind
+          value: BlueprintRollout
+  - it: "CASE 3 -- an explicit EMPTY list also wins (hasKey, not truthiness)"
+    set:
+      features.blueprintRollout: true
+      bootstrap.coreProvider.enabled: false
+      componentValues:
+        blueprint-rollout:
+          reservedNames: []
+    kubernetesProvider: *fixture
+    asserts:
+      - notFailedTemplate: {}
+      - equal:
+          path: spec.reservedNames
+          value: []
+        documentSelector:
+          path: kind
+          value: BlueprintRollout

@@ -55,6 +55,11 @@ PIN = "chart/files/component-pins.min.yaml"
 TARGET = os.environ.get("GITHUB_BASE_REF") or "main"
 
 
+def in_pr_context():
+    """True when running as a pull_request check, where the base and the PR event MUST be readable."""
+    return os.environ.get("GITHUB_EVENT_NAME", "") in ("pull_request", "pull_request_target")
+
+
 def _pins(ref):
     out = subprocess.run(["git", "show", "%s:%s" % (ref, PIN)],
                          capture_output=True, text=True)
@@ -199,7 +204,16 @@ def main():
     base = "origin/%s" % TARGET
     moved = moved_components(base, head)
     if moved is None:
-        print("check-pin-moves-are-declared: SKIP -- cannot read %s at %s" % (PIN, base))
+        if in_pr_context():
+            # FAIL CLOSED: in a pull_request run the base must be readable. Exiting 0 here would
+            # report a pass for a gate that compared nothing, which a required check turns into
+            # enforcement-by-absence.
+            print("::error::check-pin-moves-are-declared: cannot read %s at %s in a pull_request "
+                  "run -- nothing was compared. FAILING CLOSED deliberately; a green here would "
+                  "mean the gate did not look. Check the base-branch fetch step." % (PIN, base))
+            return 1
+        print("check-pin-moves-are-declared: SKIP -- cannot read %s at %s (not a pull_request run)"
+              % (PIN, base))
         return 0
     if not moved:
         print("check-pin-moves-are-declared: OK -- this branch moves no pin entry "
@@ -212,12 +226,21 @@ def main():
     parts = [subprocess.run(["git", "log", "-1", "--format=%B", head],
                             capture_output=True, text=True).stdout]
     ev = os.environ.get("GITHUB_EVENT_PATH")
+    if in_pr_context() and not (ev and os.path.exists(ev)):
+        print("::error::check-pin-moves-are-declared: pull_request run but no readable event "
+              "payload (GITHUB_EVENT_PATH=%r) -- the PR title and body cannot be read. FAILING "
+              "CLOSED deliberately." % ev)
+        return 1
     if ev and os.path.exists(ev):
         try:
             with open(ev, encoding="utf-8") as fh:
                 pr = (json.load(fh) or {}).get("pull_request") or {}
             parts += [pr.get("title") or "", pr.get("body") or ""]
         except Exception as exc:
+            if in_pr_context():
+                print("::error::check-pin-moves-are-declared: could not parse the PR event (%s) -- "
+                      "the PR title and body cannot be read. FAILING CLOSED deliberately." % exc)
+                return 1
             print("check-pin-moves-are-declared: could not read the PR event (%s); "
                   "falling back to the HEAD commit message alone" % exc)
     text = "\n".join(parts)
