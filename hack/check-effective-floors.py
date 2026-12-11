@@ -24,7 +24,7 @@ THREE STATES (and one non-verdict)
                    Does not fail the run unless --strict.
 
 EMITTED mirrors chart/templates/_helpers.tpl inst.compEnabled:
-  (feature OR any alsoFeatures) AND every requiresFeatures,
+  (feature OR any alsoFeatures) AND every requiresFeatures AND NO unlessFeatures,
   featureEnabled(f) = CR spec.features.<f> if set, else values.schema.json default (absent/null = off).
 The component's own feature/alsoFeatures/requiresFeatures come from its CR entry when present, else
 the pin. NOT MODELLED (so a LIVE verdict may overstate): requiresApiGroups withholding and `deps`
@@ -183,7 +183,9 @@ def emitted(entry, features, defaults):
     on = feature_on(entry.get("feature"), features, defaults)
     if not on:
         on = any(feature_on(f, features, defaults) for f in entry.get("alsoFeatures") or [])
-    return on and all(feature_on(f, features, defaults) for f in entry.get("requiresFeatures") or [])
+    return (on
+            and all(feature_on(f, features, defaults) for f in entry.get("requiresFeatures") or [])
+            and not any(feature_on(f, features, defaults) for f in entry.get("unlessFeatures") or []))
 
 
 def read_annotations(entry, cache, offline, runner=None):
