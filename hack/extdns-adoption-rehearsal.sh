@@ -513,9 +513,14 @@ ADOPT_RC_O4=$RC
 # nothing to describe when O4 was refused. Same idiom as O9: N/A, printed, NOT counted, never a pass; the observed value stays visible.
 # (CI run 49034581619: O4 rc=1, immutable Deployment selector embeds the release name; O5-O8 all failed as consequences.)
 cascade_na() { # id desc observed
-  echo "CHECK[PREDICT][$1] N/A   $2: O4 install --take-ownership rc=$ADOPT_RC_O4 (adoption refused), so there is no adopter to measure; NOT counted, NOT a pass. observed: $3"
+  echo "CHECK[PREDICT][$1] N/A   $2: install --take-ownership rc=$ADOPT_RC_O4 (adoption refused, as O4 predicts), so there is no adopter to measure; NOT counted, NOT a pass. observed: $3"
 }
-check PREDICT O4 "install --take-ownership rc" 0 "$RC"
+# O4 PREDICTION CORRECTED: rc 1, with the cause asserted. A DIFFERENT release name can never adopt these objects: the Deployment selector
+# embeds app.kubernetes.io/instance=<release> and spec.selector is immutable in Kubernetes. This is a Kubernetes invariant, not a product
+# defect; do not "fix" it. rc alone is not enough (a bad chart ref or a timeout is also rc 1), so the error text must name the selector.
+# Substrings taken from CI run 49034581619 (helm v3.20.2): `... Deployment.apps "shared-edns" is invalid: spec.selector: Invalid value: {...}: field is immutable`.
+check PREDICT O4 "install --take-ownership by a different release name: rc 1 (immutable selector)" 1 "$RC"
+{ contains "$OUTD/new-adopt.out" "spec.selector" && contains "$OUTD/new-adopt.out" "field is immutable"; }; check PREDICT O4b "...and the error names spec.selector / field is immutable (rc)" 0 $?
 if [ "$ADOPT_RC_O4" != 0 ]; then cascade_na O5 "extdns-new row" "[$(rel_row "$LNS" extdns-new)]"
 else check PREDICT O5 "extdns-new row" "1 external-dns-0.10.0 deployed" "$(rel_row "$LNS" extdns-new)"; fi
 assert_inert legacy-after "$LNS" "app.kubernetes.io/name=external-dns"   # name label, not instance: instance differs between the two releases
