@@ -1,0 +1,54 @@
+# CPU-request right-sizing (2026-12-11): the values the chart carries by default must reach the
+# componentValues merge patch that a `helm upgrade` writes onto the live Installer CR.
+#
+# WHY THIS SUITE EXISTS. Tenant creation was blocked because pods could not schedule: the scheduler
+# places on REQUESTS, and clickhouse-server (1 CPU) and the mongodb operator (500m) held cores they
+# did not use. The fix is a value in values.yaml, and a value in the wrong place fails SILENTLY: an
+# undeclared key on a closed componentValues node is pruned by the Installer CRD and the chart's own
+# default wins, with kubectl reporting success. So each case asserts the RENDERED number, not that
+# a key exists -- the expected string is the literal intended request.
+#
+# WHAT THE NUMBERS ARE. Each is a deliberate FLOOR above a measured idle sample, not the sample
+# (clickhouse-server measured 0.17-0.39 -> 400m; mongodb operator measured 0.00 -> 100m, because an
+# operator idles between reconciles and spikes while reconciling). A later edit that "optimises"
+# one downward toward the measurement fails here on purpose.
+#
+# NOT COVERED HERE: core-provider's chartInspector.resources.requests.cpu (500m). It is a
+# top-level SUBCHART value (`core-provider:` in values.yaml), and the core-provider subchart is not
+# vendored into chart/ in this suite, so nothing renders it. It was verified against the published
+# core-provider 2.13.170 chart instead: requests {cpu: 500m, memory: 512Mi}, limits {cpu: 2,
+# memory: 1Gi}, replicas 2 -- and the same render before the change gave cpu 1.
+suite: CPU-request right-sizing reaches the componentValues patch
+templates:
+  - templates/self-bootstrap.yaml
+tests:
+  - it: "clickhouse-server requests 400m CPU, and only the CPU request is carried"
+    set:
+      bootstrap.coreProvider.enabled: true
+    asserts:
+      - matchRegex:
+          path: data["components-patch.json"]
+          pattern: '"containerTemplate":\{[^{}]*"resources":\{"requests":\{"cpu":"400m"\}\}'
+        documentSelector:
+          path: metadata.name
+          value: installer-self-cr
+      # Memory request and every limit stay the chart's own (2Gi / 4 CPU / 8Gi): this value must
+      # not start carrying them, because componentValues would then own them and a chart bump
+      # would stop moving them.
+      - notMatchRegex:
+          path: data["components-patch.json"]
+          pattern: '"containerTemplate":\{[^{}]*"resources":\{[^{}]*"(limits|memory)"'
+        documentSelector:
+          path: metadata.name
+          value: installer-self-cr
+
+  - it: "mongodb-kubernetes-operator requests 100m CPU, and only the CPU request is carried"
+    set:
+      bootstrap.coreProvider.enabled: true
+    asserts:
+      - matchRegex:
+          path: data["components-patch.json"]
+          pattern: '"mongodb-operator":\{"operator":\{"operator":\{"resources":\{"requests":\{"cpu":"100m"\}\}\}\}\}'
+        documentSelector:
+          path: metadata.name
+          value: installer-self-cr

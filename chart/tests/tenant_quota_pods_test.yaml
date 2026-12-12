@@ -1,0 +1,60 @@
+# The tenant pod quota must reach the CR, and it must NOT drag the CPU quota with it.
+#
+# WHY THIS SUITE EXISTS. A tenant namespace sitting at its pod cap cannot start its agent stack at
+# all: measured at pods 101/101, with the vcluster syncer repeating "exceeded quota: tenant-quota,
+# requested: pods=1, used: pods=100". The fix is one literal in componentValues, and two things about
+# it are easy to get wrong in ways nothing else here would catch.
+#
+# FIRST, '149' IS NOT THE EFFECTIVE CAP. The generated policy adds one surge pod per etcd child on
+# top of this literal, because vcluster rolls the child control plane with maxSurge 1. A tenant with
+# one etcd child therefore gets 150, which is the agreed number. Someone "fixing" this to '150'
+# would quietly ship 151, so CASE 1 pins the literal that reaches the patch rather than the cap.
+#
+# SECOND, AND THIS IS WHAT CASE 3 IS FOR: only `pods` may be set. `hard` is a map, so Helm
+# deep-merges and the component chart keeps its own persistentvolumeclaims, requests.cpu and
+# requests.memory. CPU was explicitly to be left alone. If someone later writes the whole `hard` map
+# here "for clarity", the CR would start carrying a CPU figure that the component chart no longer
+# owns, and it would stop tracking that chart's defaults forever -- silently, because a quota that is
+# merely WRONG still generates and still reports success. Case 3 asserts the patch does NOT mention
+# requests.cpu.
+#
+# CASE 2 IS THE NEGATIVE CONTROL. Case 1 would pass against almost any implementation if the string
+# happened to appear anywhere in the patch; case 2 empties the override and requires it to be gone,
+# so case 1 is known to be capable of failing.
+suite: tenant-onboarding pod quota reaches the CR patch without touching CPU
+templates:
+  - templates/self-bootstrap.yaml
+tests:
+  - it: "CASE 1 -- the patch carries the pods literal 149, which the policy turns into 150 per etcd child"
+    set:
+      bootstrap.coreProvider.enabled: true
+    asserts:
+      - matchRegex:
+          path: data["components-patch.json"]
+          pattern: '"pods":"149"'
+        documentSelector:
+          path: metadata.name
+          value: installer-self-cr
+
+  - it: "CASE 2 -- NEGATIVE CONTROL: with the override emptied the literal is absent, so CASE 1 can fail"
+    set:
+      bootstrap.coreProvider.enabled: true
+      componentValues.tenant-onboarding: null
+    asserts:
+      - notMatchRegex:
+          path: data["components-patch.json"]
+          pattern: '"pods":"149"'
+        documentSelector:
+          path: metadata.name
+          value: installer-self-cr
+
+  - it: "CASE 3 -- THE POINT: the patch does NOT carry requests.cpu, so CPU stays the component chart's"
+    set:
+      bootstrap.coreProvider.enabled: true
+    asserts:
+      - notMatchRegex:
+          path: data["components-patch.json"]
+          pattern: '"tenant-onboarding":\{"resourceQuota":\{"hard":\{[^}]*requests\.cpu'
+        documentSelector:
+          path: metadata.name
+          value: installer-self-cr

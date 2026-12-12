@@ -1,0 +1,111 @@
+# values.schema.json exposes components[].statusDataTemplate[].schema, the CompositionDefinition
+# CRD's free-form JSON Schema fragment that types a projected status field.
+#
+# THE ACCEPTANCE TEST IS SURVIVAL OF THE INNER CONTENT, not acceptance of the key. The key is a
+# free-form object; if it were declared in a way that crdgen compiles to a CLOSED node, the Installer
+# CRD would prune the fragment and deliver an empty object while reporting success. CASE 2 therefore
+# asserts on a NESTED field inside the fragment, which a presence-only check cannot do.
+# The Installer CRD's own pruning cannot be exercised by helm-unittest; the declared-open node is
+# enforced by check-no-unknowns.py (DECLARED_OPEN) and compiled by crdgen to
+# x-kubernetes-preserve-unknown-fields, the same path core-provider and krateo-autopilot rely on.
+suite: components[].statusDataTemplate[].schema is exposed, carried intact, and the node stays closed
+templates:
+  - templates/definitions.yaml
+tests:
+  - it: "CASE 1 -- an entry carrying schema validates and renders"
+    set:
+      components:
+        - name: a-status-thing
+          kind: AStatusThing
+          version: 1.0.0
+          registerOnly: true
+          tier: catalog
+          statusDataTemplate:
+            - forPath: health
+              expression: "${ .status.health }"
+              schema:
+                type: string
+                enum:
+                  - ok
+                  - degraded
+    asserts:
+      - exists:
+          path: spec.statusDataTemplate
+        documentSelector:
+          path: metadata.name
+          value: a-status-thing
+
+  - it: "CASE 2 -- the schema content reaches the CompositionDefinition intact, nested fields included"
+    set:
+      components:
+        - name: a-status-thing
+          kind: AStatusThing
+          version: 1.0.0
+          registerOnly: true
+          tier: catalog
+          statusDataTemplate:
+            - forPath: health
+              expression: "${ .status.health }"
+              schema:
+                type: object
+                properties:
+                  state:
+                    type: string
+                    enum:
+                      - ok
+                      - degraded
+    asserts:
+      - equal:
+          path: spec.statusDataTemplate[0].schema.type
+          value: object
+        documentSelector:
+          path: metadata.name
+          value: a-status-thing
+      - equal:
+          path: spec.statusDataTemplate[0].schema.properties.state.enum[1]
+          value: degraded
+        documentSelector:
+          path: metadata.name
+          value: a-status-thing
+
+  - it: "CASE 3 -- negative control: an undeclared sibling on the entry is still refused"
+    set:
+      components:
+        - name: a-status-thing
+          kind: AStatusThing
+          version: 1.0.0
+          registerOnly: true
+          tier: catalog
+          statusDataTemplate:
+            - forPath: health
+              expression: "${ .status.health }"
+              bogusKey: 1
+    asserts:
+      - failedTemplate:
+          errorPattern: "bogusKey"
+
+  - it: "CASE 4 -- an entry without schema renders exactly as before"
+    set:
+      components:
+        - name: a-status-thing
+          kind: AStatusThing
+          version: 1.0.0
+          registerOnly: true
+          tier: catalog
+          statusDataTemplate:
+            - forPath: url
+              expression: "${ .status.url }"
+    asserts:
+      - equal:
+          path: spec.statusDataTemplate
+          value:
+            - forPath: url
+              expression: "${ .status.url }"
+        documentSelector:
+          path: metadata.name
+          value: a-status-thing
+      - notExists:
+          path: spec.statusDataTemplate[0].schema
+        documentSelector:
+          path: metadata.name
+          value: a-status-thing
