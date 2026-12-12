@@ -1,0 +1,63 @@
+name: extdns-adoption-rehearsal
+
+# Runs hack/extdns-adoption-rehearsal.sh on a throwaway kind cluster on a GitHub-hosted runner.
+# MANUAL TRIGGER ONLY. No push:, no pull_request: (a bare pull_request: key fires on every PR here).
+# The rehearsal pulls public charts only. It needs no secret and references none.
+#
+# The script's local-load gate is skipped here because an isolated runner has no neighbours to
+# starve; it stays armed for any local run (REHEARSAL_SKIP_LOAD_GATE unset).
+# EXTDNS_REHEARSAL_IN_SLOT=1 is the script's own marker for "already inside the heavy.sh slot".
+# heavy.sh is a lock for one shared workstation and does not exist on a runner.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  rehearse:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      REHEARSAL_SKIP_LOAD_GATE: "1"
+      EXTDNS_REHEARSAL_IN_SLOT: "1"
+      REHEARSAL_SCRATCH: ${{ github.workspace }}/rehearsal-out
+      KIND_VERSION: v0.33.0
+    steps:
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: Install kind
+        run: |
+          base="https://github.com/kubernetes-sigs/kind/releases/download/${KIND_VERSION}"
+          curl -fsSL -o kind-linux-amd64 "${base}/kind-linux-amd64"
+          curl -fsSL -o kind-linux-amd64.sha256sum "${base}/kind-linux-amd64.sha256sum"
+          sha256sum --check kind-linux-amd64.sha256sum
+          sudo install -m 0755 kind-linux-amd64 /usr/local/bin/kind
+          kind version
+      - name: Show docker, helm and kubectl
+        run: |
+          docker version
+          helm version
+          kubectl version --client
+      - name: Make PyYAML importable by python3 -I
+        run: |
+          if /usr/bin/python3 -I -c 'import yaml, json'; then
+            echo "PyYAML already importable by python3 -I"
+          else
+            sudo /usr/bin/python3 -m pip install --break-system-packages pyyaml
+            /usr/bin/python3 -I -c 'import yaml, json'
+          fi
+      - name: Run the rehearsal
+        run: |
+          mkdir -p "${REHEARSAL_SCRATCH}"
+          # pipefail is on by default for this shell, so tee cannot mask the script's exit status.
+          set -o pipefail
+          ./hack/extdns-adoption-rehearsal.sh 2>&1 | tee "${REHEARSAL_SCRATCH}/rehearsal.log"
+      - name: Upload the log and per-command outputs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: extdns-adoption-rehearsal
+          path: ${{ github.workspace }}/rehearsal-out
+          if-no-files-found: warn
