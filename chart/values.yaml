@@ -132,6 +132,31 @@ core-provider:
     resources:
       requests:
         cpu: 500m
+  # SIZING of the `pages` cdc pool's Deployment (cdc-pool-pages), for ALL page CompositionDefinitions
+  # that carry `pool: pages` in the pins (16 members: every *-page chart plus public-pages;
+  # service-desk-page is also a page chart but is not pooled). Membership lives on each component,
+  # sizing lives HERE; the two are different knobs. The OVERRIDE merges over core-provider's
+  # cdc.pool.default key by key, so only what differs from the default is stated.
+  # requests.memory IS GOMEMLIMIT for a cdc container, so it is both the eviction floor and the Go
+  # heap ceiling. Memory 896Mi/1472Mi and workers 16 are the values already live on the demo cluster
+  # (the override-only pool shape chosen there); this records them durably, it does not change them.
+  # Measured basis (demo, 2026-12-12): a dedicated page controller idles at 42-56Mi, the 4-member
+  # pool at 95Mi now and p95 142Mi / max 163Mi in the earlier 295 window; solving those two for a
+  # fixed runtime cost plus a per-member cost gives ~50Mi + ~25Mi/member, so ~450-500Mi at 16
+  # members -- 896Mi is ~1.8x that. CPU is NOT shared the way memory is (reconcile work is per
+  # member), so requests.cpu goes from the 100m default to 500m; 12 dedicated controllers stop
+  # reserving 12 x 50m = 600m, so the cluster still reserves less in total. No cpu limit, on purpose.
+  cdc:
+    pool:
+      overrides:
+        pages:
+          workers: 16
+          resources:
+            requests:
+              cpu: 500m
+              memory: 896Mi
+            limits:
+              memory: 1472Mi
 
 # Namespaces the umbrella manages. The observability stack (ClickStack, collectors,
 # MCP, agents) now runs entirely in `krateo` — there is no separate clickhouse
