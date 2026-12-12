@@ -34,9 +34,10 @@ _umb_kind, _umb_name = next(iter(cfr.UMBRELLA))
 CASES = []
 
 
-def case(label, feat, comps, base, off, want_substr):
-    """want_substr: a string the failure must contain, or None for NO failure."""
-    CASES.append((label, feat, comps, base, off, want_substr))
+def case(label, feat, comps, base, off, want_substr, steps_in=frozenset()):
+    """want_substr: a string the failure must contain, or None for NO failure.
+    steps_in: components designed to APPEAR when feat goes off (unlessFeatures)."""
+    CASES.append((label, feat, comps, base, off, want_substr, steps_in))
 
 
 # ---------------------------------------------------------------------------------------------
@@ -150,11 +151,33 @@ case("an unproducible OFF render is a FAILURE, not silence",
      None,
      "could not be produced")
 
+# ---------------------------------------------------------------------------------------------
+# RULE: unlessFeatures (NONE-of, inst.compEnabled) -- a component that steps aside while `agentF` is
+# on INSTALLS when it goes off (installer#1623: gateway-api-crds / agentGateway). Its appearance
+# is exempt from the "OFF ADDED objects" rule, and ONLY its appearance.
+_STEP = [{"name": "crds", "feature": "ingressF", "unlessFeatures": ["agentF"]},
+         {"name": "ctl", "feature": "agentF"}]
+case("unlessFeatures: the stepping-aside component appearing when the feature goes off is NOT a failure",
+     "agentF", cfr.components_by_feature(_STEP)["agentF"],
+     {obj("CompositionDefinition", "ctl")},
+     {obj("CompositionDefinition", "crds")},
+     None, cfr.steps_in_by_feature(_STEP)["agentF"])
+case("unlessFeatures FALSIFIER: without the declaration the same appearance IS an 'ADDED objects' failure",
+     "agentF", cfr.components_by_feature(_STEP)["agentF"],
+     {obj("CompositionDefinition", "ctl")},
+     {obj("CompositionDefinition", "crds")},
+     "turning it OFF ADDED objects")
+case("unlessFeatures: an UNRELATED object appearing is still a failure",
+     "agentF", cfr.components_by_feature(_STEP)["agentF"],
+     {obj("CompositionDefinition", "ctl")},
+     {obj("CompositionDefinition", "crds"), obj("CompositionDefinition", "stray")},
+     "turning it OFF ADDED objects", cfr.steps_in_by_feature(_STEP)["agentF"])
+
 
 def main():
     bad = 0
-    for label, feat, comps, base, off, want in CASES:
-        got = cfr.verdict(feat, comps, base, off)
+    for label, feat, comps, base, off, want, steps_in in CASES:
+        got = cfr.verdict(feat, comps, base, off, steps_in)
         if want is None:
             ok = not got
         else:
