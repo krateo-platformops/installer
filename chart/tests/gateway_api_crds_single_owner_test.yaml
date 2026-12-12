@@ -1,0 +1,85 @@
+# templates/definitions.yaml -- the Gateway API CRDs have exactly ONE owning release at a time.
+#
+# gateway-api-crds (features.ingress) and agentgateway-controller (features.agentGateway) both
+# render the same five Gateway API CRDs: the controller bundles gateway-api-crds as a subchart.
+# Two helm releases cannot own one cluster-scoped CRD set, so the standalone component is gated
+# OFF whenever features.agentGateway is on (pin key `unlessFeatures`), and agentgateway-controller
+# becomes the sole owner. What this suite observes is the CompositionDefinition each owner gets;
+# the CRDs themselves live inside those charts and are not rendered by the installer.
+# No `templates:` filter on purpose: the whole chart renders, so a refusal from ANY template (the
+# old ingress/agentGateway exclusion) fails the arm instead of passing unseen.
+suite: gateway api crds -- single owner across ingress and agentGateway
+tests:
+  - it: "ingress only -> the standalone gateway-api-crds component owns the CRDs"
+    set:
+      features.ingress: true
+      features.agentGateway: false
+    asserts:
+      - documentSelector:
+          path: metadata.name
+          value: gateway-api-crds
+        equal:
+          path: kind
+          value: CompositionDefinition
+      - documentSelector:
+          path: kind
+          value: CompositionDefinition
+          matchMany: true
+        notEqual:
+          path: metadata.name
+          value: agentgateway-controller
+  - it: "agentGateway only -> agentgateway-controller owns the CRDs, the standalone component is NOT installed"
+    set:
+      features.ingress: false
+      features.agentGateway: true
+    asserts:
+      - documentSelector:
+          path: metadata.name
+          value: agentgateway-controller
+        equal:
+          path: kind
+          value: CompositionDefinition
+      - documentSelector:
+          path: kind
+          value: CompositionDefinition
+          matchMany: true
+        notEqual:
+          path: metadata.name
+          value: gateway-api-crds
+  - it: "both true -> renders (it used to refuse), standalone NOT installed, exactly one CRD owner"
+    set:
+      features.ingress: true
+      features.agentGateway: true
+    asserts:
+      - documentSelector:
+          path: metadata.name
+          value: agentgateway-controller
+        equal:
+          path: kind
+          value: CompositionDefinition
+      - documentSelector:
+          path: kind
+          value: CompositionDefinition
+          matchMany: true
+        notEqual:
+          path: metadata.name
+          value: gateway-api-crds
+  - it: "both false -> neither owner of the Gateway API CRDs is installed"
+    set:
+      features.ingress: false
+      features.agentGateway: false
+    asserts:
+      - documentSelector:
+          path: kind
+          value: CompositionDefinition
+          matchMany: true
+        notEqual:
+          path: metadata.name
+          value: gateway-api-crds
+      - documentSelector:
+          path: kind
+          value: CompositionDefinition
+          matchMany: true
+        notEqual:
+          path: metadata.name
+          value: agentgateway-controller

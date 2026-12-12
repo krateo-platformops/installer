@@ -56,7 +56,7 @@ components:
   # oidcconfigs.oidc.authn.krateo.io gains exactly ONE optional property, spec.listed (boolean, default
   # true, no CEL, `required` unchanged), so a stored OIDCConfig keeps its behaviour. Every other CRD file
   # is byte-identical. listed=false only hides a config from GET /strategies; it is not an access control.
-  version: 0.65.0
+  version: 0.67.0
   tier: platform
   feature: portal
 - name: oasgen-provider-crd
@@ -410,7 +410,10 @@ components:
   # 2026-12-10: 1.8.197 -> 1.8.198, the frontend version line (frontend, frontend-crd, builder-gate) moves together; one tag publishes all three.
   # frontend-crds 1.8.198 vs 1.8.197, diffed by unpacking both published charts: Chart.yaml plus 43 of 52 CRD templates differ; purely additive (751 leaves added, 0 removed, 0 changed): new *Params object fields (e.g. descriptionParams, labelParams) beside the existing *Key fields.
   # PROBES chart frontend-crds, default registry: 1.8.198 resolves; 1.8.197 (outgoing, positive control) resolves; 1.8.999 not found.
-  version: 1.8.203
+  # 2026-12-12: 1.8.203 -> 1.8.204, the frontend version line (frontend, frontend-crd, builder-gate) moves together; one tag publishes all three.
+  # frontend-crds 1.8.204 vs 1.8.203, diffed by unpacking both published charts: Chart.yaml alone differs (version and the OCI revision annotations); the CRD templates are byte-identical, so 0 tightenings and no CRD version change (the owner's statement, confirmed by diff -r of the published charts).
+  # PROBES chart frontend-crds, default registry: 1.8.204 resolves; 1.8.203 (outgoing, positive control) resolves; 1.8.99999 not found.
+  version: 1.8.204
   tier: platform
   feature: portal
   # 1.12.15: BYTE-IDENTICAL, verified by diffing the packaged snowplow-crds templates against 1.12.13
@@ -501,6 +504,37 @@ components:
   # is a closed node: the key undeclared would be pruned from the Installer CR with the write reporting success.
   # Floors from 0.9.0's Chart.yaml: UNCHANGED from 0.8.0, requires-frontend and requires-frontend-crd both >= 1.8.194; main pins 1.8.195.
   version: 0.9.0
+- name: krateo-llm-usage-writer
+  # NEW COMPONENT, behind the EXISTING features.showback flag (no new flag). A usage writer with no showback ledger to
+  # write to has no purpose, so a separate flag would only create a state where one is on and the other off.
+  # PIN 0.1.6, NOT YET PUBLISHED when this was written (see PROBES). 0.1.5 was NOT substituted to make a check pass.
+  # WHY THE DECLARATION IS THE DELIVERABLE: the chart defaults `enabled: false` and renders nothing until it is true, and
+  # componentValues is additionalProperties:false, so componentValues['krateo-llm-usage-writer'].enabled with no declared
+  # node is PRUNED by the Installer CRD while kubectl reports success -- no gateway cost would reach the ledger and nothing
+  # would error. The node is declared in this same PR (chart/values.schema.json), mirroring the chart's 20 root keys.
+  # record.blueprint, record.metric and record.unit are const in the chart and must never be set.
+  # VALUES FACTS, measured by the component's owner: every input the writer needs is a chart key whose default is already
+  # correct on demo; nothing is derived or synthesised. clickhouse.host resolves to a Service that exists on demo;
+  # clickhouse.credentialsSecret and ddlCredentialsSecret default to Secrets in krateo-system created by krateo-observability
+  # and read by name. The ONLY non-default value the roll needs is enabled: true.
+  # ROLL NOTE: showback.url defaults to http://showback.krateo-system.svc:8080. The roll should SET it explicitly rather
+  # than rely on the showback release happening to be named `showback`: a default that is only correct because of a name
+  # collision is not a guarantee.
+  # 0.1.6 vs 0.1.5: no values key added or removed; the only values change is gateway.serviceNames gaining krateo-gateway
+  # (2 -> 3 items) as a default.
+  # Floor from Chart.yaml: krateo.io/requires-krateo-observability >= 0.1.100 (llm_usage_ddl needs ScopeName on otel_logs); main
+  # pins krateo-observability 0.1.102. The chart declares no requires-showback floor; its values comment targets showback >= 0.4.0 (pinned 0.9.0).
+  # deps are ORDERING only (inst.depsReady skips a dep whose own feature is disabled): krateo-observability creates the ClickHouse
+  # users and Secrets, showback is the ingest target.
+  # PROBES chart krateo-llm-usage-writer, oci://ghcr.io/krateo-platformops/charts: 0.1.6 NOT YET PUBLISHED at write time (release-candidate gate
+  # still running on merge SHA fa129a4), expected, not missing; 0.1.5 (positive control) found; 0.1.9999 not found.
+  kind: KrateoLlmUsageWriter
+  version: 0.1.6
+  deps:
+  - krateo-observability
+  - showback
+  tier: observability
+  feature: showback
 - name: snowplow-crd
   # 1.12.70: lockstep with snowplow 1.12.70. CRD payload UNCHANGED -- verified by unpacking all
   # four of .67/.68/.69/.70: 3 files, 19,885 bytes, sha256 4d7c4d5c683fdc95 on every one,
@@ -974,7 +1008,7 @@ components:
   # values.schema.json key set (347 paths) are IDENTICAL to 0.62.0, so no installer values key is needed.
   # Reads spec.listed from authn-crd 0.63.0 (same declared line). No krateo.io/requires-* annotations on
   # either chart. Rendered apiVersions unchanged; cert-manager.io/v1 (certificate-internal) is as at 0.62.0.
-  version: 0.65.0
+  version: 0.67.0
   # 0.27.3 -> 0.31.0, SKIPPING SIX RELEASES, all published in the two days before this pin.
   # I first wrote this pin as 0.30.0 -> 0.31.0 and the assertion in my own edit script caught it:
   # 0.30.0 was a0-openstack's per-cluster .Values.components[] override, NOT the fleet pin. The
@@ -3128,7 +3162,10 @@ components:
   # 2026-12-10: 1.8.197 -> 1.8.198, the frontend version line (frontend, frontend-crd, builder-gate) moves together; one tag publishes all three.
   # frontend 1.8.198 vs 1.8.197, diffed by unpacking both published charts: Chart.yaml alone differs (image/appVersion); values.yaml identical. Chart.yaml declares krateo.io/requires-portal '>= 1.8.250'; the pinned portal is 1.8.293.
   # PROBES chart frontend, default registry: 1.8.198 resolves; 1.8.197 (outgoing, positive control) resolves; 1.8.999 not found.
-  version: 1.8.203
+  # 2026-12-12: 1.8.203 -> 1.8.204, the frontend version line (frontend, frontend-crd, builder-gate) moves together; one tag publishes all three.
+  # frontend 1.8.204 vs 1.8.203, diffed by unpacking both published charts: Chart.yaml alone differs (image/appVersion); values.yaml and values.schema.json identical, so no values key-set change. Chart.yaml declares krateo.io/requires-portal '>= 1.8.250'; the pinned portal is unchanged by this PR.
+  # PROBES chart frontend, default registry: 1.8.204 resolves; 1.8.203 (outgoing, positive control) resolves; 1.8.99999 not found.
+  version: 1.8.204
   deps:
   - frontend-crd
   - authn
@@ -7130,6 +7167,14 @@ components:
   repo: oci://ghcr.io/krateo-blueprints/charts
   tier: platform
   feature: ingress
+  # unlessFeatures ADDED (installer#1623): agentgateway-controller (feature agentGateway) bundles this
+  # very chart as a subchart and renders the same five cluster-scoped Gateway API CRDs
+  # (gatewayclasses, gateways, grpcroutes, httproutes, referencegrants). Two helm releases cannot own
+  # one CRD set, so this component steps aside whenever agentGateway is on and the controller is the
+  # sole owner. features.ingress + features.agentGateway therefore render together; the refusal in
+  # feature-exclusions.yaml (#557) is gone. With agentGateway OFF this installs exactly as before.
+  unlessFeatures:
+  - agentGateway
 - name: agentgateway
   kind: Agentgateway
   version: 0.10.0
@@ -7827,7 +7872,10 @@ components:
   # 2026-12-10: 1.8.197 -> 1.8.198, the frontend version line (frontend, frontend-crd, builder-gate) moves together; one tag publishes all three.
   # builder-gate 1.8.198 vs 1.8.197, diffed by unpacking both published charts: Chart.yaml alone differs (image/appVersion).
   # PROBES chart builder-gate, default registry: 1.8.198 resolves; 1.8.197 (outgoing, positive control) resolves; 1.8.999 not found.
-  version: 1.8.203
+  # 2026-12-12: 1.8.203 -> 1.8.204, the frontend version line (frontend, frontend-crd, builder-gate) moves together; one tag publishes all three.
+  # builder-gate 1.8.204 vs 1.8.203, diffed by unpacking both published charts: Chart.yaml and templates/gate.yaml differ; values.yaml and values.schema.json identical. gate.yaml now passes a literal apiVersion to `Has` (and to `lookup`) instead of a variable (owner-reported #1041); rendering is otherwise unchanged.
+  # PROBES chart builder-gate, default registry: 1.8.204 resolves; 1.8.203 (outgoing, positive control) resolves; 1.8.99999 not found.
+  version: 1.8.204
   deps:
     - portal
     - kagent
@@ -9789,7 +9837,11 @@ components:
   # agentgateway-crds v1.8.1, agentgateway v1.8.1) and appVersion stays 1.8.1. Values 6 leaves, 0 added /
   # 0 removed / 0 changed; schema identical. This is the 'version carries no content signal' case
   # described above, moved only because agentgateway-policies 0.8.13 is pinned in the same PR.
-  version: 0.8.13
+  # 0.8.14 (from 0.8.13). FUNCTIONALLY INERT, measured 2026-12-12 by pulling both charts and diffing: 29 files both
+  # sides, none added, none removed, exactly TWO changed -- Chart.yaml (version/sources stamp) and Chart.lock (only the
+  # `generated:` timestamp differs). Same 'version carries no content signal' case as 0.8.13; moved only because
+  # agentgateway-policies 0.8.14 is pinned in the same PR.
+  version: 0.8.14
   # resources: per-Kind override, 2026-11-15. observability's 7-day container
   #   working-set max for this cdc was 185.3 MiB on 60s samples, so treat it as a FLOOR
   #   rather than a peak. 224Mi is that x1.15 rounded up to 16Mi (core-provider's method).
@@ -10188,7 +10240,14 @@ components:
   # set identical (37). The remaining byte diffs are wording only (NOTES.txt, helpers, guards, a schema
   # description, a values.yaml comment: 'prices at 0' -> 'no cost_usd'), plus the version stamps. Nothing to
   # widen in the installer's componentValues schema.
-  version: 0.8.13
+  # 0.8.14 (from 0.8.13): ADDS a top-level `toolWriters.groups` (array, minItems 1, default [krateo-agent-tool-writers]) and
+  # `mcpServers[].toolRules[].subjectsFrom` (enum [toolWriters]; anyOf subjects|subjectsFrom). The chart's own kagent-tools
+  # write rule now reads its subjects from toolWriters.groups, whose default equals the group it hard-coded before, so the
+  # rendered default is unchanged. Rest is wording (Autopilot -> Agentiko in comments/descriptions). Measured 2026-12-12 by
+  # pulling both charts: both keys are ALREADY declared in chart/values.schema.json (probed: toolWriters.groups OK,
+  # subjectsFrom OK, bad enum / zzProbeNotAKey refused), so nothing to widen. Satisfies AGP_FLOOR 0.8.14 of
+  # check-coreagents-agp-floor (features.agentGateway AND features.coreAgents with a gated action).
+  version: 0.8.14
   repo: oci://ghcr.io/krateo-agentiko/charts
   deps:
   - agentgateway-controller

@@ -47,8 +47,6 @@ COMPANIONS = {
 
 # Objects that belong to the umbrella itself rather than to any component, so no feature gates them.
 UMBRELLA = {("Job", "installer-ordered-teardown")}
-# Flags the chart refuses to render together (templates/feature-exclusions.yaml, #557).
-EXCLUSIVE = ("ingress", "agentGateway")
 KUBE_VERSION = "1.36.0"  # the chart declares kubeVersion >= 1.36.0-0; helm's default 1.34 fails
 
 def render(chart_dir, features):
@@ -82,11 +80,16 @@ def render(chart_dir, features):
 #
 # PURE ON PURPOSE: it takes the two rendered object sets rather than calling render() itself, so a
 # test can hand it constructed sets. main() keeps the rendering.
-def verdict(feat, comps, base, off):
+def verdict(feat, comps, base, off, steps_in=frozenset()):
     """Failures for one feature's on/off pair. Object tuples are (kind, namespace, name).
 
     `off` is None when the OFF render could not be produced; that is a failure in itself and
     never a pass.
+
+    `steps_in` names components that are DESIGNED to appear when `feat` goes off: a pin carrying
+    `unlessFeatures: [feat]` is disabled while feat is on and installs when it is off (the
+    standalone gateway-api-crds when agentGateway goes off, installer#1623). Their objects are
+    exempt from the "turning it OFF ADDED objects" rule, and only theirs.
     """
     failures = []
     present = {n for (_k, _ns, n) in base if n in comps}
@@ -100,7 +103,7 @@ def verdict(feat, comps, base, off):
         return failures
 
     removed = base - off
-    added = off - base
+    added = {o for o in (off - base) if o[2] not in steps_in}
     if added:
         failures.append(f"{feat}: turning it OFF ADDED objects: {sorted(added)}")
     if not removed:
@@ -167,12 +170,24 @@ def components_by_feature(pins):
     return by_feature
 
 
+def steps_in_by_feature(pins):
+    """feature -> names of the components that INSTALL when that feature goes off, i.e. the pins
+    naming it in `unlessFeatures` (NONE-of, inst.compEnabled). Pure, like components_by_feature."""
+    out = collections.defaultdict(set)
+    for c in pins:
+        if isinstance(c, dict):
+            for uf in c.get("unlessFeatures") or []:
+                out[uf].add(str(c.get("name")))
+    return out
+
+
 def main():
     schema = json.load(open(f"{CHART}/values.schema.json"))
     declared = sorted(schema["properties"]["features"].get("properties", {}))
     pins = yaml.safe_load(open(f"{CHART}/files/component-pins.yaml"))["components"]
 
     by_feature = components_by_feature(pins)
+    steps_in = steps_in_by_feature(pins)
 
     gating = sorted(f for f in by_feature if f in declared)
     if not gating:
@@ -196,24 +211,16 @@ def main():
             print(dep.stderr.strip()[:2000])
             sys.exit(1)
 
-        # features.ingress and features.agentGateway are MUTUALLY EXCLUSIVE (#557): the chart refuses
-        # to render with both on (templates/feature-exclusions.yaml), so "every feature on" is not a
-        # renderable baseline. There are two, one per side of the exclusion (ingress side first). Each
-        # feature is judged in the FIRST baseline where it is on and its components render; a
-        # feature whose components appear in neither is still the vacuity failure. Not judged in
-        # both: with ingress off, a feature such as internalTls legitimately cascades into
-        # ingress-gated components, which reads as undeclared removals.
+        # features.ingress and features.agentGateway now render together (installer#1623: the
+        # standalone gateway-api-crds component steps aside via `unlessFeatures`), so there is ONE
+        # baseline: every feature on.
         all_on = {f: True for f in declared}
-        baselines = []
-        for dropped in reversed(EXCLUSIVE):
-            if dropped in declared:
-                flags = {**all_on, dropped: False}
-                base = render(staged, flags)
-                print(f"baseline (without {dropped}): {len(base)} objects with {len(flags) - 1} of {len(declared)} features on")
-                if len(base) < 10:
-                    print("::error::baseline render produced too few objects \u2014 this comparison means nothing")
-                    sys.exit(1)
-                baselines.append((flags, base))
+        base = render(staged, all_on)
+        print(f"baseline: {len(base)} objects with {len(declared)} of {len(declared)} features on")
+        if len(base) < 10:
+            print("::error::baseline render produced too few objects \u2014 this comparison means nothing")
+            sys.exit(1)
+        baselines = [(all_on, base)]
 
         failures = []
         for feat in gating:
@@ -229,7 +236,7 @@ def main():
                     continue
                 off = render(staged, {**flags, feat: False})
                 judged = True
-                fs = verdict(feat, comps, base, off)
+                fs = verdict(feat, comps, base, off, steps_in.get(feat, frozenset()))
                 failures.extend(fs)
                 if not fs:
                     removed = base - off

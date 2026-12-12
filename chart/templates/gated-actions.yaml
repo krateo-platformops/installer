@@ -1,7 +1,8 @@
 {{/* ---------------------------------------------------------------------------------------------
      Step-up gated actions -- ONE list in values, three renderings.
 
-       componentValues.gatedActions.actions   (the single source of truth)
+       componentValues.gatedActions.builtinActions + .actions   (the single source of truth: built-ins first,
+                                                                the cluster's list APPENDED, never replacing)
          -> a ValidatingAdmissionPolicy + Binding PER ENTRY  denies the listed write unless the
                                                              caller's groups carry the required
                                                              level-of-assurance group
@@ -60,7 +61,26 @@
 {{- fail "componentValues.gatedActions.enabled is true but componentValues.gatedActions.readerGroup is empty. Name the group that authn-issued identities actually carry; it is bound to read krateo-system/krateo-gated-actions. There is deliberately no default: system:authenticated would also include every ServiceAccount in the cluster." }}
 {{- end }}
 {{- $acrGroups := $ga.acrGroups | default dict }}
-{{- $actions := $ga.actions | default list }}
+{{- /* BUILT-IN entries are always rendered; a cluster's `actions` list can only ADD to them. The key
+         is capability (it names the policy, and the loop below already refuses a repeated one). A CR
+         entry identical to a built-in is dropped (no double render); a DIFFERENT entry under a
+         built-in's capability fails the render rather than silently weakening or being ignored. */}}
+{{- $builtin := $ga.builtinActions | default list }}
+{{- $actions := $builtin }}
+{{- range $u := ($ga.actions | default list) }}
+{{- $dup := false }}
+{{- range $b := $builtin }}
+{{- if eq (toString $b.capability) (toString $u.capability) }}
+{{- if not (deepEqual $b $u) }}
+{{- fail (printf "componentValues.gatedActions.actions: capability %q is a BUILT-IN entry (componentValues.gatedActions.builtinActions) and cannot be redefined; remove it from actions, or use a different capability" (toString $u.capability)) }}
+{{- end }}
+{{- $dup = true }}
+{{- end }}
+{{- end }}
+{{- if not $dup }}
+{{- $actions = append $actions $u }}
+{{- end }}
+{{- end }}
 {{- if $actions }}
 {{- $seen := dict }}
 {{- $json := list }}
@@ -142,7 +162,9 @@ metadata:
 spec:
   policyName: krateo-gated-{{ $cap }}
   validationActions:
-    - Deny
+{{- range $ga.validationActions | default (list "Deny") }}
+    - {{ . }}
+{{- end }}
 {{- end }}
 ---
 apiVersion: v1
