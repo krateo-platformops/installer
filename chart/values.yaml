@@ -119,6 +119,19 @@ bootstrap:
 core-provider:
   otel:
     endpoint: http://otel-collector-daemonset-local.krateo-system.svc:4318
+  # chart-inspector CPU REQUEST, right-sized 2026-12-11: was 1 CPU per replica, now 500m. Measured use
+  # on the host cluster was ~0.05, but chart-inspector renders the installer umbrella (the heaviest
+  # consumer of it) and 500m is a DELIBERATE FLOOR well above that, not the measurement. Tenant
+  # creation was blocked on unschedulable pods; the scheduler counts requests, not usage.
+  # ONLY requests.cpu is set. The subchart default is {requests: {cpu: 1, memory: 512Mi}, limits:
+  # {cpu: 2, memory: 1Gi}} and helm deep-merges maps, so the cpu limit of 2 and the memory
+  # request/limit are untouched; chartInspector.replicaCount (2) is deliberately not touched either.
+  # One value serves every cluster, the host and the child installs alike -- a child could go lower
+  # (250m) but this surface is a single chart default, so it takes the host's floor.
+  chartInspector:
+    resources:
+      requests:
+        cpu: 500m
 
 # Namespaces the umbrella manages. The observability stack (ClickStack, collectors,
 # MCP, agents) now runs entirely in `krateo` — there is no separate clickhouse
@@ -494,6 +507,33 @@ localModel:
 #     snowplow:
 #       replicaCount: 2
 componentValues:
+  # tenant-onboarding generates every tenant namespace's ResourceQuota. The chart's own default is
+  # pods '100'; raised here because a full Autopilot child with the agent stack runs ~105-115 pods
+  # plus CronJob/Job pods (kagent-settle, otel collectors), and a tenant wedged at the cap cannot
+  # start Agentiko or incident-agent at all -- measured on a tenant sitting at pods 101/101 with the
+  # vcluster syncer logging "exceeded quota: tenant-quota, requested: pods=1, used: pods=100".
+  #
+  # '149' IS DELIBERATE AND IS NOT THE EFFECTIVE CAP. The generated policy adds one surge pod PER
+  # ETCD CHILD on top of this literal (`string(int(literal) + variables.etcdChildren)`), because
+  # vcluster rolls the child control plane with maxSurge 1. So a tenant with one etcd child gets
+  # exactly 150, which is the agreed figure. Confirmed against a live quota: literal '100' rendered
+  # as pods '101', requests.cpu '14' as '16', requests.memory 24Gi as 26038239232.
+  #
+  # ONLY `pods` IS SET, ON PURPOSE. `hard` is a map, so Helm deep-merges and persistentvolumeclaims,
+  # requests.cpu and requests.memory keep the component chart's own defaults -- verified by rendering
+  # the pinned chart with only this key set and confirming the other three survive unchanged. CPU was
+  # explicitly to be left alone.
+  #
+  # THE VALUE MUST BE A STRING. Both this schema and the component chart declare `hard` as a map of
+  # strings (additionalProperties type string), so an unquoted 149 fails the render loudly.
+  #
+  # A VALUES CHANGE ALONE DOES NOT RESIZE AN EXISTING NAMESPACE. The policy carries
+  # evaluation.synchronize.enabled false, so Kyverno never pushes a later change onto a quota it has
+  # already generated; an existing tenant-quota must be deleted so generateExisting recreates it.
+  tenant-onboarding:
+    resourceQuota:
+      hard:
+        pods: '149'
   # gatedActions: STEP-UP GATED ACTIONS (templates/gated-actions.yaml). NOT a component: there is no
   #   pin behind this node, so nothing is deep-merged into a Composition. It is read by the
   #   installer's own template, which renders from the ONE `actions` list
@@ -1183,6 +1223,33 @@ componentValues:
       # needs componentValuesUnset. GOMEMLIMIT is deliberately NOT set: snowplow derives it as
       # 7/8 of the container memory limit, which on 057 (8Gi) reproduces the previous 7GiB.
       GOGC: "50"
+  # CPU-REQUEST RIGHT-SIZING, 2026-12-11 -- measured on a live cluster, requested vs used. Tenant
+  # creation was BLOCKED because pods could not schedule: the scheduler places on REQUESTS, and
+  # these two held cores that were idle. Each number below is a deliberate FLOOR set ABOVE the
+  # measurement, never the measurement itself: an idle sample says the process was idle, not that
+  # it never needs CPU, and an operator can spike while reconciling. Do not "optimise" them
+  # downward toward the observed usage. Only requests.cpu is set; memory request and every limit
+  # stay the chart's own, because helm deep-merges this map over the upstream defaults.
+  # Both paths were ALREADY DECLARED in values.schema.json (a closed node would have pruned them
+  # silently), so no schema change rides with this.
+  krateo-observability:
+    clickstack:
+      clickhouse:
+        cluster:
+          spec:
+            containerTemplate:
+              resources:
+                requests:
+                  # clickhouse-server: was 1 CPU (x3 on the measured cluster); measured 0.17-0.39.
+                  cpu: 400m
+  mongodb-operator:
+    operator:
+      operator:
+        resources:
+          requests:
+            # mongodb-kubernetes-operator: was 500m (x3); measured 0.00 while idle, which is exactly
+            # why this is 100m and not lower -- it reconciles in bursts.
+            cpu: 100m
 # ---------------------------------------------------------------------------
 # Dotted paths under componentValues to REMOVE from the live Installer CR.
 #
