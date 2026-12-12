@@ -152,6 +152,22 @@ RENDER_VALUES = {
     },
 }
 
+# OPT-IN CHARTS: a chart that is OFF by default and renders NOTHING (exit 0, zero objects) until a switch is
+# turned on. That is the opposite of RENDER_VALUES above, whose charts fail closed, so the two need opposite
+# controls. For RENDER_VALUES the bare render must FAIL; for an opt-in chart the bare render must SUCCEED WITH
+# ZERO OBJECTS (that is the proof it is off by default, and an entry whose chart now renders objects bare is
+# stale), and the render WITH the values must produce at least one object. Only the switch goes here, plus
+# whatever the render's own error names -- nothing padded.
+#
+# krateo-llm-usage-writer 0.1.6: `enabled` defaults to false and "nothing is rendered until it is true" (its
+# values.yaml). MEASURED on the published 0.1.6 chart: `helm template` bare exits 0 with 0 objects;
+# `--set enabled=true` alone exits 0 with 3 objects (ServiceAccount, ConfigMap, CronJob), so no further key
+# is forced. The chart's own schema requires showback.url/org/audience when enabled, and its defaults
+# already satisfy that, so none is supplied here.
+OPT_IN_RENDER_VALUES = {
+    "krateo-llm-usage-writer": {"enabled": True},
+}
+
 RFC1123_SUBDOMAIN = re.compile(r"^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$")
 MAX_NAME = 253
 
@@ -303,10 +319,24 @@ def rendered_names(repo, chart, version):
                 return None, "unexpected unpack layout: %s" % subdirs
             root = os.path.join(tmp, subdirs[0])
         extra = RENDER_VALUES.get(chart)
+        opt_in = OPT_IN_RENDER_VALUES.get(chart)
+        if extra is None and opt_in is not None:
+            bare = _run(["helm", "template", "t", root, "--kube-version", "1.36.0"])
+            if bare.returncode != 0:
+                return None, ("OPT_IN_RENDER_VALUES has an entry for %r but its bare render FAILS (%s). "
+                              "It is listed as off-by-default, not fail-closed; move it to RENDER_VALUES "
+                              "or fix the entry." % (chart, (bare.stderr or bare.stdout).strip()[:120]))
+            if any(isinstance(d, dict) and d.get("kind") for d in yaml.safe_load_all(bare.stdout)):
+                return None, ("OPT_IN_RENDER_VALUES has an entry for %r but the chart renders objects "
+                              "WITHOUT it, so it is no longer off by default. Remove the entry." % chart)
+            extra = opt_in
+            skip_bare_check = True
+        else:
+            skip_bare_check = False
         vf = None
         if extra is not None:
             bare = _run(["helm", "template", "t", root, "--kube-version", "1.36.0"])
-            if bare.returncode == 0:
+            if bare.returncode == 0 and not skip_bare_check:
                 return None, ("RENDER_VALUES has an entry for %r but the chart renders FINE without "
                               "it. Either its fail-closed guard was removed -- which is a change "
                               "worth failing on -- or the entry is stale. Remove the entry or "

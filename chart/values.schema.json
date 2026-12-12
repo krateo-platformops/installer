@@ -2618,6 +2618,13 @@
                           },
                           "type": "object"
                         },
+                        "subjectsFrom": {
+                          "type": "string",
+                          "enum": [
+                            "toolWriters"
+                          ],
+                          "description": "Take this rule's subjects from the chart-level key instead of listing them: `toolWriters` = the groups in `toolWriters.groups`. Set this OR `subjects`, not both (the render fails). The chart's own kagent-tools write rule uses it."
+                        },
                         "tools": {
                           "items": {
                             "minLength": 1,
@@ -2628,10 +2635,21 @@
                         }
                       },
                       "required": [
-                        "tools",
-                        "subjects"
+                        "tools"
                       ],
-                      "type": "object"
+                      "type": "object",
+                      "anyOf": [
+                        {
+                          "required": [
+                            "subjects"
+                          ]
+                        },
+                        {
+                          "required": [
+                            "subjectsFrom"
+                          ]
+                        }
+                      ]
                     },
                     "type": "array"
                   }
@@ -6907,6 +6925,13 @@
                           },
                           "type": "object"
                         },
+                        "subjectsFrom": {
+                          "type": "string",
+                          "enum": [
+                            "toolWriters"
+                          ],
+                          "description": "Take this rule's subjects from the chart-level key instead of listing them: `toolWriters` = the groups in `toolWriters.groups`. Set this OR `subjects`, not both (the render fails). The chart's own kagent-tools write rule uses it."
+                        },
                         "tools": {
                           "items": {
                             "minLength": 1,
@@ -6917,10 +6942,21 @@
                         }
                       },
                       "required": [
-                        "tools",
-                        "subjects"
+                        "tools"
                       ],
-                      "type": "object"
+                      "type": "object",
+                      "anyOf": [
+                        {
+                          "required": [
+                            "subjects"
+                          ]
+                        },
+                        {
+                          "required": [
+                            "subjectsFrom"
+                          ]
+                        }
+                      ]
                     },
                     "type": "array"
                   }
@@ -8491,6 +8527,22 @@
                 }
               }
             },
+            "toolWriters": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "Who may use the chart's write tools (the kagent-tools mcpServers entry's write rule, which carries `subjectsFrom: toolWriters`). Set the groups here instead of copying the tool list into your own mcpServers: a copied list silently leaves any tool added upstream later OPEN (a tool named in no rule is open). An empty list fails the render; it never means open to all.",
+              "properties": {
+                "groups": {
+                  "type": "array",
+                  "minItems": 1,
+                  "description": "Groups whose members may call the write tools. A child token carries `child:<owner>.<instance>:member`.",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              }
+            },
             "tracing": {
               "additionalProperties": false,
               "description": "OTel trace export for the whole gateway data plane. When enabled, renders the agentgateway-policies-tracing AgentgatewayPolicy (attached to the Gateway, not a single route) so every route's spans - including the /llm/v1 route's gen_ai.* token attributes - are exported to an OTLP collector, making LLM token/cost observable (ClickStack -> ClickHouse). Default off; needs agentgateway-policies >= 0.1.10.",
@@ -9573,6 +9625,17 @@
                 }
               },
               "title": "Autoscaling",
+              "type": "object"
+            },
+            "basic": {
+              "additionalProperties": false,
+              "description": "Basic-auth login provider. Declared here because componentValues.authn is a closed node: an undeclared key is PRUNED by the Installer CRD while kubectl still reports success, so the value would silently vanish and the chart default would win.",
+              "properties": {
+                "listed": {
+                  "description": "Whether the basic-auth provider is OFFERED in the portal's login list. NO schema default is declared on purpose: a schema default is written into the CR by CRD defaulting, which would invent a value with no source and make 'unset' indistinguishable from an explicit choice. Left unset, the chart's own default applies (reported as true for authn 0.66.0 by the authn owner; not yet verified against the published chart, which is still unpublished at the time of writing). Added for authn 0.66.0; the authn pin must not move ahead of this declaration.",
+                  "type": "boolean"
+                }
+              },
               "type": "object"
             },
             "env": {
@@ -15697,6 +15760,24 @@
                   "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
                   "type": "string"
                 },
+                "priorTrial": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "enabled": {
+                      "type": "boolean"
+                    },
+                    "ledgerName": {
+                      "type": "string"
+                    },
+                    "namespace": {
+                      "type": "string"
+                    },
+                    "plansName": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                },
                 "smtp": {
                   "additionalProperties": false,
                   "properties": {
@@ -17725,6 +17806,25 @@
                 },
                 "proxyHeaders": {
                   "type": "string"
+                },
+                "startOptimized": {
+                  "description": "Keycloak spec.startOptimized. Leave the key ABSENT to let the chart decide (true for the Krateo image at the root path, false under http.relativePath, unset otherwise); a null is not valid. true together with http.relativePath is refused by the chart.",
+                  "type": "boolean"
+                },
+                "startupProbe": {
+                  "additionalProperties": false,
+                  "description": "Keycloak spec.startupProbe, e.g. failureThreshold 900 and periodSeconds 1. Empty (the chart default) keeps the operator default. Mirrors the keycloak 0.5.2 chart schema: only these two keys.",
+                  "properties": {
+                    "failureThreshold": {
+                      "minimum": 1,
+                      "type": "integer"
+                    },
+                    "periodSeconds": {
+                      "minimum": 1,
+                      "type": "integer"
+                    }
+                  },
+                  "type": "object"
                 }
               },
               "type": "object"
@@ -18922,6 +19022,33 @@
               ],
               "type": "string"
             },
+            "emailActionsClient": {
+              "type": "object",
+              "title": "Email actions client",
+              "description": "Dedicated public client (every flow off) for email action links; its only redirect URI derives from the parent client.",
+              "properties": {
+                "enabled": {
+                  "type": "boolean",
+                  "title": "Enabled"
+                },
+                "clientId": {
+                  "type": "string",
+                  "title": "Client ID"
+                },
+                "name": {
+                  "type": "string",
+                  "title": "Name"
+                },
+                "redirectUris": {
+                  "type": "array",
+                  "title": "Redirect URIs",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              },
+              "additionalProperties": false
+            },
             "groups": {
               "description": "Top-level realm groups. Membership is managed by the joiner flow, never here. Names are emitted verbatim in the groups claim, so they must not start with \"/\" (that is a group PATH) or \"system:\" (reserved by Kubernetes).",
               "items": {
@@ -19256,6 +19383,10 @@
                 "displayName": {
                   "type": "string"
                 },
+                "emailTheme": {
+                  "description": "Keycloak email theme of the realm (realm.emailTheme). Empty (the chart default) renders nothing. Needs keycloak-config-kog >= 0.20.0, whose KeycloakRealm CRD declares the field (an older one prunes it silently), and the theme must be installed in the Keycloak image.",
+                  "type": "string"
+                },
                 "enabled": {
                   "type": "boolean"
                 },
@@ -19284,6 +19415,10 @@
                     }
                   },
                   "type": "object"
+                },
+                "loginTheme": {
+                  "description": "Keycloak login theme of the realm (realm.loginTheme). Empty (the chart default) renders nothing, so Keycloak keeps its own value. The theme must be installed in the Keycloak image, e.g. krateo, which only the keycloak blueprint image provides: a realm that names a theme the server lacks falls back to the stock theme and logs errors. Move together with the keycloak pin.",
+                  "type": "string"
                 },
                 "loginWithEmailAllowed": {
                   "type": "boolean"
@@ -30261,6 +30396,312 @@
             }
           },
           "description": "Values for krateo-secret-stores. Renders nothing by default; closed schema, so an undeclared key is pruned. Requires external-secrets to be installed first."
+        },
+        "krateo-llm-usage-writer": {
+          "type": "object",
+          "additionalProperties": false,
+          "title": "krateo-llm-usage-writer values",
+          "description": "Mirror of krateo-llm-usage-writer 0.1.6's own values.schema.json (20 root keys; 0.1.5 and 0.1.6 differ in no key, only in the default of gateway.serviceNames). Every key is an OVERRIDE and carries NO `default:` (crdgen would materialise one into every Installer CR): leave a key UNSET to take the chart's value. `enabled` is the one a roll must set: the chart defaults it false and renders nothing until it is true, and an undeclared `enabled` would be PRUNED by the Installer CRD while the write reported success. record.blueprint, record.metric and record.unit are const in the chart and showback's price list matches them exactly; never set them to anything else. NOT MIRRORED: the chart's root allOf (when enabled is true, showback.url must be http(s)://host[:port][/path] with no trailing slash, and showback.org and showback.audience must be present) is an if/then that a structural CRD schema cannot carry; the chart itself enforces it at render. `global` is OPEN in the chart; here it is typed to the composition-engine keys plus imageRegistry, the same node every sibling carries, because check-no-unknowns refuses an open node outside its reviewed lists. resources, podSecurityContext and containerSecurityContext are bare objects in the chart and stay bare (K8S_NATIVE_OPEN).",
+          "properties": {
+            "global": {
+              "additionalProperties": false,
+              "description": "Context keys the composition-dynamic-controller injects when this chart installs as a component (plumbing InjectGlobalValues), plus the helm-standard imageRegistry override.",
+              "properties": {
+                "compositionApiVersion": {
+                  "type": "string"
+                },
+                "compositionGroup": {
+                  "type": "string"
+                },
+                "compositionId": {
+                  "type": "string"
+                },
+                "compositionInstalledVersion": {
+                  "type": "string"
+                },
+                "compositionKind": {
+                  "type": "string"
+                },
+                "compositionName": {
+                  "type": "string"
+                },
+                "compositionNamespace": {
+                  "type": "string"
+                },
+                "compositionResource": {
+                  "type": "string"
+                },
+                "gracefullyPaused": {
+                  "enum": [
+                    "true",
+                    "false"
+                  ],
+                  "type": "string"
+                },
+                "imageRegistry": {
+                  "type": "string"
+                },
+                "krateoNamespace": {
+                  "type": "string"
+                }
+              },
+              "title": "Global values (injected by the Krateo composition engine)",
+              "type": "object"
+            },
+            "enabled": {
+              "type": "boolean",
+              "description": "Off by default: nothing is rendered until it is true. When true, showback.url is required."
+            },
+            "clickhouse": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "host",
+                "port",
+                "credentialsSecret",
+                "ddlCredentialsSecret",
+                "view"
+              ],
+              "properties": {
+                "host": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "port": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 65535
+                },
+                "view": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z_][A-Za-z0-9_]*\\.[A-Za-z_][A-Za-z0-9_]*$",
+                  "description": "<database>.<view>, the view the job reads."
+                },
+                "credentialsSecret": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "name",
+                    "usernameKey",
+                    "passwordKey"
+                  ],
+                  "properties": {
+                    "name": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "usernameKey": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "passwordKey": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  }
+                },
+                "ddlCredentialsSecret": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "name",
+                    "usernameKey",
+                    "passwordKey"
+                  ],
+                  "properties": {
+                    "name": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "usernameKey": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "passwordKey": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  }
+                }
+              }
+            },
+            "gateway": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "serviceNames": {
+                  "type": "array",
+                  "minItems": 1,
+                  "uniqueItems": true,
+                  "items": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+                  },
+                  "description": "The ServiceName values in otel_logs of the gateways whose spend is counted (ServiceName IN (...)); they are written into the view's DDL, so only name characters."
+                }
+              }
+            },
+            "showback": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "url": {
+                  "type": "string",
+                  "description": "showback's base URL; the job posts to <url>/v1/usage. Required (non-empty, http or https, no trailing slash) when enabled."
+                },
+                "org": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "audience": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "tokenExpirationSeconds": {
+                  "type": "integer",
+                  "minimum": 600,
+                  "description": "Projected token lifetime. The kubelet refuses less than 600."
+                }
+              }
+            },
+            "record": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "source",
+                "blueprint",
+                "metric",
+                "unit"
+              ],
+              "properties": {
+                "source": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "blueprint": {
+                  "type": "string",
+                  "const": "_gateway",
+                  "description": "Fixed. showback's price list (gateway-llm-v1) matches the blueprint, metric and unit exactly, so a record with a different value is never rated and the ledger stays at 0. `_gateway` is this job's reserved name."
+                },
+                "metric": {
+                  "type": "string",
+                  "const": "llm_cost_usd",
+                  "description": "Fixed. showback's price list (gateway-llm-v1) matches the blueprint, metric and unit exactly, so a record with a different value is never rated."
+                },
+                "unit": {
+                  "type": "string",
+                  "const": "USD",
+                  "description": "Fixed. showback's price list (gateway-llm-v1) matches the blueprint, metric and unit exactly, so a record with a different value is never rated."
+                }
+              }
+            },
+            "schedule": {
+              "type": "string",
+              "minLength": 1
+            },
+            "lookbackWindows": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 288,
+              "description": "Complete 5-minute windows sent on every pass (6 = 30 minutes; 288 = a day)."
+            },
+            "retry": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "attempts",
+                "initialBackoffSeconds",
+                "maxBackoffSeconds"
+              ],
+              "properties": {
+                "attempts": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 10
+                },
+                "initialBackoffSeconds": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "maxBackoffSeconds": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "requestTimeoutSeconds": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "image": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "repository",
+                "tag"
+              ],
+              "properties": {
+                "repository": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "tag": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "pullPolicy": {
+                  "type": "string",
+                  "enum": [
+                    "Always",
+                    "IfNotPresent",
+                    "Never"
+                  ]
+                }
+              }
+            },
+            "serviceAccount": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "concurrencyPolicy": {
+              "type": "string",
+              "enum": [
+                "Forbid",
+                "Allow",
+                "Replace"
+              ]
+            },
+            "activeDeadlineSeconds": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "successfulJobsHistoryLimit": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "failedJobsHistoryLimit": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "resources": {
+              "type": "object"
+            },
+            "podSecurityContext": {
+              "type": "object"
+            },
+            "containerSecurityContext": {
+              "type": "object"
+            },
+            "nameOverride": {
+              "type": "string"
+            }
+          }
         }
       },
       "title": "Per-component spec overrides",
@@ -31814,11 +32255,13 @@
         },
         "registry-pull-secret": {
           "type": "string",
-          "title": "Name of the Secret holding the agent registry credential"
+          "title": "Name of the Secret holding the agent registry credential",
+          "description": "The NAME of a Secret in the krateo-system namespace whose token is used to pull private charts and images from the agentiko registry. It reaches the consumer through the ConfigMap krateo-system/selfservice-platform, which this chart renders from chart/templates/selfservice-platform.yaml and which renders ONLY from the installer-platform release (gated on not bootstrap.coreProvider.enabled), so setting this key does NOT take effect by rolling the installer release. On the demo cluster it is set to agentiko-tenant-pull."
         },
         "registry-pull-secret-key": {
           "type": "string",
-          "title": "Data key inside that Secret; the chart defaults to `token`"
+          "title": "Data key inside that Secret; the chart defaults to `token`",
+          "description": "The data key inside the Secret named by registry-pull-secret. IT DEFAULTS TO `token` WHEN ABSENT: selfservice's _helpers.tpl resolves agents.registryPull.secretKey as this platform key | default \"token\" (reported by the selfservice owner at _helpers.tpl:140). So leaving it unset is correct for a Secret whose data key is `token`, the common case; set it only for a Secret that uses a different data key name. A MISSING DATA KEY FAILS LOUDLY, NOT SILENTLY: the selfservice vcluster.yaml render fails with `Secret <ns>/<name> has no data key <key>` (reported by the selfservice owner at vcluster.yaml:124), so an absent key is safe to leave absent only when the Secret really carries `token`."
         },
         "pod-security-standard": {
           "type": "string",

@@ -47,6 +47,11 @@ K8S_NATIVE_OPEN = {
     "affinity", "podSecurityContext", "securityContext", "containerSecurityContext",
     "livenessProbe", "readinessProbe", "startupProbe", "nodeSelector",
     "podAnnotations", "podLabels", "annotations", "labels",
+    # A container's `resources` is a k8s ResourceRequirements object, the same kind of thing as
+    # securityContext above. `resources` is ALSO in K8S_NATIVE_ARRAYS (RBAC rules[].resources is a
+    # real array of strings); since #1638 the two uses no longer collide, because the ARRAYS list
+    # only matches a node whose path ends in `/items`.
+    "resources",
 }
 # Open objects that are NOT k8s-native and are deliberate. Each needs a reason, because an entry
 # here is a reviewed decision to accept an unbounded subtree on the live CRD.
@@ -73,9 +78,9 @@ DECLARED_OPEN = {
         "so a CHILD Installer CR can carry it: the HOST receives core-provider.* as a Chart.yaml "
         "dependency key that never passes this CRD, but a child's CR IS validated by it, and an "
         "undeclared key there is pruned SILENTLY while the write reports success. Listed here "
-        "explicitly even though the `resources` leaf already matches K8S_NATIVE_ARRAYS: that match "
-        "is a NAME COLLISION (that list holds ARRAY names and the membership test does not check "
-        "the node is an array), so it is not a decision about this node. check-required-open.py "
+        "explicitly even though the `resources` leaf also matches K8S_NATIVE_OPEN: the per-node "
+        "entry records this node's own decision (an earlier version of this note worked around a "
+        "name collision with K8S_NATIVE_ARRAYS, fixed in #1638). check-required-open.py "
         "enforces the opposite direction -- that these two stay OPEN",
     "/properties/core-provider/properties/chartInspector/properties/resources":
         "core-provider CHART-INSPECTOR resources, same reasoning. This is the one a child needs "
@@ -87,6 +92,12 @@ DECLARED_OPEN = {
         "fragment. It MUST be open: a typed or closed node would make the Installer CRD prune the "
         "fragment's inner content and deliver an empty object while reporting success. crdgen emits "
         "x-kubernetes-preserve-unknown-fields for it, so the content is preserved",
+    "/properties/componentValues/properties/agentgateway-policies/properties/guardrails/properties/bedrockGuardrails/properties/auth/properties/aws/properties/assumeRole":
+        "STS AssumeRole settings, passed through verbatim to the AWS SDK (mutually exclusive with "
+        "secretRef). A vendor passthrough, not a k8s-native structure and not an array: a reviewed "
+        "decision. (It sat in K8S_NATIVE_ARRAYS only through the name collision fixed in #1638.)",
+    "/properties/componentValues/properties/agentgateway-policies/properties/llm/properties/bedrock/properties/auth/properties/aws/properties/assumeRole":
+        "STS AssumeRole settings, same passthrough as guardrails.bedrockGuardrails.auth.aws.assumeRole.",
     "/properties/componentValues/properties/agentgateway-policies/properties/costCatalog/properties/overrides":
         "per-model price overrides; the KEYS are model names, so there is no fixed set to enumerate",
     "/properties/componentValues/properties/agentgateway-policies/properties/gateway/properties/parameters/properties/deployment":
@@ -117,7 +128,7 @@ DECLARED_OPEN = {
 # imagePullSecrets, env, listeners, tls): same reasoning as K8S_NATIVE_OPEN.
 K8S_NATIVE_ARRAYS = {
     "volumes", "volumeMounts", "tolerations", "imagePullSecrets", "env", "listeners", "tls",
-    "extraRequestGuards", "extraResponseGuards", "forwardHeaderMatches", "assumeRole", "resources",
+    "extraRequestGuards", "extraResponseGuards", "forwardHeaderMatches", "resources",
     # cmp-usage-collector `extraEnv`: each element is a Kubernetes core/v1 EnvVar (name plus
     # value or valueFrom), spliced verbatim into the container env by the chart. Typing it here
     # would re-declare a Kubernetes API type and reject valid valueFrom sources; same reasoning
@@ -143,7 +154,14 @@ def walk(node, path):
             # slash-separated path, so every allowlist entry silently missed.
             segs = [s for s in path.split("/") if s and s not in ("properties", "items")]
             leaf = segs[-1] if segs else ""
-            if not (leaf in K8S_NATIVE_OPEN or leaf in K8S_NATIVE_ARRAYS
+            # K8S_NATIVE_ARRAYS holds ARRAY names, so it may only match a node that is really an
+            # array element: the node's own path ends in `/items`. A bare name match (the old
+            # test) allowlisted any open OBJECT that merely shared a name with an array --
+            # e.g. an object called `resources`, `env` or `tls` -- with no reviewer decision
+            # (#1638). Such an object must now be listed in DECLARED_OPEN.
+            is_array_element = path.endswith("/items")
+            if not (leaf in K8S_NATIVE_OPEN
+                    or (is_array_element and leaf in K8S_NATIVE_ARRAYS)
                     or path in DECLARED_OPEN):
                 undeclared_open.append(path or "<root>")
         if node.get("additionalProperties") is True:
