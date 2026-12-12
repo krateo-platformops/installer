@@ -493,6 +493,7 @@ contains "$OUTD/new-noadopt.out" "invalid ownership metadata"; check PREDICT O2 
 check PREDICT O3 "no extdns-new release was recorded" "" "$(rel_row "$LNS" extdns-new)"
 run new-adopt "${HELM[@]}" install extdns-new "$OCI" --version "$V_NEW" -n "$LNS" -f "$WORK/values-demo-shape.yaml" --set "$FN" --set external-dns.txtOwnerId=rehearsal-new --take-ownership
 # NB: the Deployment selector embeds app.kubernetes.io/instance=<release>, which is immutable, so this MAY be refused (selector change). Recorded as measured either way.
+ADOPT_RC_O4=$RC
 check PREDICT O4 "install --take-ownership rc" 0 "$RC"
 check PREDICT O5 "extdns-new row" "1 external-dns-0.10.0 deployed" "$(rel_row "$LNS" extdns-new)"
 assert_inert legacy-after "$LNS" "app.kubernetes.io/name=external-dns"   # name label, not instance: instance differs between the two releases
@@ -501,6 +502,61 @@ check PREDICT O6 "Deployment release-name annotation flipped to the adopter" "ex
 "${KUBE[@]}" -n "$LNS" get -f "$OUTD/lg0.manifest" --no-headers -o custom-columns='K:.kind,N:.metadata.name,UID:.metadata.uid' 2>/dev/null | LC_ALL=C sort > "$OUTD/lg1.objs"
 diff "$OUTD/lg0.objs" "$OUTD/lg1.objs" > /dev/null 2>&1; check PREDICT O7 "adopted objects keep their uid (rc 0 = adopted, not recreated)" 0 $?
 echo "extdns-legacy now: $(rel_row "$LNS" extdns-legacy)   (it still lists these objects in its manifest; DUAL CLAIM; helm uninstall of it would be the hazard and is deliberately NOT run)"
+
+# ---- O8/O9: adopter STATUS and NO DUAL CLAIM. Measured gap (CI run 48991075259): `helm install --take-ownership` exited 1
+# (immutable Deployment selector) AND STILL recorded extdns-new as `failed`, while extdns-legacy (`deployed`) kept the same
+# objects in its manifest: two releases claiming one object. An exit-code check, or an objects-still-exist check, passes over that.
+# The classifiers below read FILES, so each arm is driven twice: once on the live cluster, once on a fixture built to be bad.
+rel_status() { # helm-list-json-file release -> deployed | failed | <other helm status> | none (no row at all) | multiple | unreadable
+  local out
+  out=$(jq -r --arg n "$2" '[.[]|select(.name==$n)]|if length==0 then "none" elif length>1 then "multiple" else (.[0].status // "unreadable") end' "$1" 2>/dev/null) || { echo unreadable; return; }
+  echo "${out:-unreadable}"
+}
+manifest_objs() { # helm-manifest-file -> sorted unique "Kind name" lines (top-level kind, metadata.name)
+  awk '/^kind:/{k=$2; m=0} /^metadata:/{m=1; next} m && /^  name:/{n=$2; gsub(/"/,"",n); print k, n; m=0}' "$1" | LC_ALL=C sort -u
+}
+kn_join() { LC_ALL=C sort -u | tr ' ' '/' | paste -sd, -; }   # stdin "Kind name" lines -> Kind/name,Kind/name
+still_listed() { # old-release-manifest-file adopted-objs-file("Kind name Uid" lines) -> "Kind/name,..." still listed in the old manifest, NONE, or UNREADABLE
+  local a b r
+  a=$(mktemp "$WORK/sl.XXXXXX"); b=$(mktemp "$WORK/sl.XXXXXX")
+  manifest_objs "$1" > "$a"; awk '{print $1, $2}' "$2" | LC_ALL=C sort -u > "$b"
+  if [ ! -s "$a" ] || [ ! -s "$b" ]; then rm -f "$a" "$b"; echo "UNREADABLE"; return; fi   # an empty side proves nothing: never NONE
+  r=$(LC_ALL=C comm -12 "$a" "$b" | kn_join); rm -f "$a" "$b"
+  echo "${r:-NONE}"
+}
+say "STEP 5d: O8 adopter release STATUS (read from helm list --all, NOT from the exit code) and O9 NO DUAL CLAIM"
+echo "three outcomes are kept distinct: deployed | failed | none (no release recorded); anything else is printed as itself"
+"${HELM[@]}" list --all -n "$LNS" -o json > "$OUTD/lg-list-new.json" 2>"$OUTD/lg-list-new.err"; LIST_RC=$?
+echo "helm list --all -n $LNS rc=$LIST_RC"; sed 's/^/    | /' "$OUTD/lg-list-new.json"
+[ "$LIST_RC" -eq 0 ] || echo "" > "$OUTD/lg-list-new.json"      # a failed list reads as "unreadable", never as "none"
+ADOPT_STATUS=$(rel_status "$OUTD/lg-list-new.json" extdns-new)
+check PREDICT O8 "adopter extdns-new release status is deployed (deployed | failed | none are three outcomes; got= says which)" "deployed" "$ADOPT_STATUS"
+"${HELM[@]}" get manifest extdns-legacy -n "$LNS" > "$OUTD/lg-old-after.manifest" 2>"$OUTD/lg-old-after.err"; OLDM_RC=$?
+if [ "$ADOPT_RC_O4" != 0 ] || [ "$ADOPT_STATUS" != deployed ]; then
+  # N/A is printed as N/A and is NOT counted in checks/predictions: it can never read as a pass.
+  echo "CHECK[PREDICT][O9] N/A   adoption was not successful (install rc=$ADOPT_RC_O4, adopter status=$ADOPT_STATUS): no dual-claim assertion made, NOT counted, NOT a pass. If status=failed the dual claim is real: see O8."
+else
+  echo "helm get manifest extdns-legacy rc=$OLDM_RC"
+  check PREDICT O9 "after a successful adoption extdns-legacy no longer lists any adopted object (NONE expected; else the Kind/name still listed)" "NONE" "$(still_listed "$OUTD/lg-old-after.manifest" "$OUTD/lg0.objs")"
+fi
+say "STEP 5e: NEGATIVE CONTROLS for O8/O9 (fixtures built to be bad; each classifier must detect them)"
+printf '%s\n' '[{"name":"extdns-new","namespace":"x","revision":"1","status":"failed","chart":"external-dns-0.10.0"}]' > "$WORK/fx-list-failed.json"
+printf '%s\n' '[{"name":"extdns-new","namespace":"x","revision":"1","status":"deployed","chart":"external-dns-0.10.0"}]' > "$WORK/fx-list-deployed.json"
+printf '%s\n' '[{"name":"someone-else","namespace":"x","revision":"1","status":"deployed","chart":"external-dns-0.10.0"}]' > "$WORK/fx-list-none.json"
+printf '[]\n' > "$WORK/fx-list-empty.json"
+printf 'not json\n' > "$WORK/fx-list-bad.json"
+check PREDICT O8c1 "CONTROL: O8 classifier handed a FAILED release says failed (so O8 FAILS on it)" "failed" "$(rel_status "$WORK/fx-list-failed.json" extdns-new)"
+check PREDICT O8c2 "CONTROL: O8 classifier handed no row for the release says none, not deployed (so O8 FAILS on it)" "none" "$(rel_status "$WORK/fx-list-none.json" extdns-new)"
+check PREDICT O8c3 "CONTROL: O8 classifier handed an empty list says none" "none" "$(rel_status "$WORK/fx-list-empty.json" extdns-new)"
+check PREDICT O8c4 "CONTROL: O8 classifier handed unparseable output says unreadable, not none or deployed" "unreadable" "$(rel_status "$WORK/fx-list-bad.json" extdns-new)"
+check PREDICT O8c5 "CONTROL: O8 classifier handed a deployed release says deployed (the arm CAN pass)" "deployed" "$(rel_status "$WORK/fx-list-deployed.json" extdns-new)"
+# O9 control: lg0.manifest is the REAL pre-adoption legacy manifest (snap asserted >=5 objects): exactly an old release that still lists every adopted name.
+LG0_NAMES=$(awk '{print $1, $2}' "$OUTD/lg0.objs" | kn_join)
+check PREDICT O9c1 "CONTROL: O9 handed an old manifest that STILL lists the adopted objects names them all (so O9 FAILS on it)" "$LG0_NAMES" "$(still_listed "$OUTD/lg0.manifest" "$OUTD/lg0.objs")"
+printf '%s\n' '---' 'apiVersion: v1' 'kind: ServiceAccount' 'metadata:' '  name: unrelated' > "$WORK/fx-old-clean.manifest"
+: > "$WORK/fx-old-empty.manifest"
+check PREDICT O9c2 "CONTROL: O9 handed a manifest listing none of the adopted names says NONE (the arm CAN pass)" "NONE" "$(still_listed "$WORK/fx-old-clean.manifest" "$OUTD/lg0.objs")"
+check PREDICT O9c3 "CONTROL: O9 handed an EMPTY old manifest says UNREADABLE, never NONE (no pass by absence)" "UNREADABLE" "$(still_listed "$WORK/fx-old-empty.manifest" "$OUTD/lg0.objs")"
 
 # ---------------------------------------------------------------- summary
 say "SUMMARY (facts, then verdict lines)"
