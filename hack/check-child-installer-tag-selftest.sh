@@ -30,5 +30,10 @@ printf 'components:\n- name: selfservice-krateo\n  version: 0.2.120\n  repo: oci
 arm "--from-pins 0.2.120 vs 0.3.787" 0 --from-pins "$pins" --expect-tag 0.3.787
 arm "--from-pins 0.2.120 vs 0.3.790" 1 --from-pins "$pins" --expect-tag 0.3.790
 arm "no arguments"                   2
+# --from-release arms: need no cluster
+arm "from-release + expect-tag"      2 --blueprint-version 0.2.120 --from-release installer --expect-tag 0.3.787
+arm "from-release + from-pins"       2 --from-release installer --from-pins "$pins"
+arm "from-release unknown release"   2 --blueprint-version 0.2.120 --from-release definitely-not-a-release-xyz --kube-context definitely-not-a-context
+arm "from-release unknown (no ctx)"  2 --blueprint-version 0.2.120 --from-release definitely-not-a-release-xyz
 if [ "$fail" -ne 0 ]; then echo "SELFTEST FAILED" >&2; exit 1; fi
 echo "SELFTEST PASSED (all arms returned the expected code)"
