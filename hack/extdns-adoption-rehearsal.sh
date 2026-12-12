@@ -524,10 +524,14 @@ still_listed() { # old-release-manifest-file adopted-objs-file("Kind name Uid" l
   r=$(LC_ALL=C comm -12 "$a" "$b" | kn_join); rm -f "$a" "$b"
   echo "${r:-NONE}"
 }
-say "STEP 5d: O8 adopter release STATUS (read from helm list --all, NOT from the exit code) and O9 NO DUAL CLAIM"
+say "STEP 5d: O8 adopter release STATUS (read from helm list, NOT from the exit code) and O9 NO DUAL CLAIM"
 echo "three outcomes are kept distinct: deployed | failed | none (no release recorded); anything else is printed as itself"
-"${HELM[@]}" list --all -n "$LNS" -o json > "$OUTD/lg-list-new.json" 2>"$OUTD/lg-list-new.err"; LIST_RC=$?
-echo "helm list --all -n $LNS rc=$LIST_RC"; sed 's/^/    | /' "$OUTD/lg-list-new.json"
+# NO --all: the CI runner's helm v4.3.2 answers `unknown flag: --all` (run 48992360410: rc=1, O8 read `unreadable`). Plain `helm list` is
+# what rel_row uses and it listed this very release as `failed` in the same run (O5), so failed AND deployed releases are both visible.
+# A release in a transient state (pending-*, uninstalling) would read as `none`; none of the rehearsal's paths leaves one.
+"${HELM[@]}" list -n "$LNS" -o json > "$OUTD/lg-list-new.json" 2>"$OUTD/lg-list-new.err"; LIST_RC=$?
+echo "helm list -n $LNS rc=$LIST_RC"; sed 's/^/    | /' "$OUTD/lg-list-new.json"
+[ "$LIST_RC" -eq 0 ] || echo "helm list FAILED rc=$LIST_RC, stderr first line: $(sed -n '1p' "$OUTD/lg-list-new.err")"
 [ "$LIST_RC" -eq 0 ] || echo "" > "$OUTD/lg-list-new.json"      # a failed list reads as "unreadable", never as "none"
 ADOPT_STATUS=$(rel_status "$OUTD/lg-list-new.json" extdns-new)
 check PREDICT O8 "adopter extdns-new release status is deployed (deployed | failed | none are three outcomes; got= says which)" "deployed" "$ADOPT_STATUS"
