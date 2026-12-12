@@ -325,3 +325,336 @@ tests:
     asserts:
       - failedTemplate:
           errorPattern: "will not guess one"
+
+  # ---- OWNERSHIP GUARD (inst.isForeignOwned) -------------------------------------------------
+  # The guard must recognise ownership expressed as an ownerReference or a managed-by label, not
+  # only the Helm release annotation. Exercised on the Certificate: helm-unittest cannot serve a
+  # by-name lookup of the KIND Gateway (see the header), so the Gateway guard, which calls the SAME
+  # helper, cannot be driven here; the helper's logic is identical for both.
+
+  # Regression: a controller-owned object carries no meta.helm.sh annotation.
+  - it: does not emit a Certificate that has an ownerReference and no Helm annotation
+    release:
+      name: installer
+    set:
+      exposure.type: Gateway
+      exposure.baseDomain: cmp.krateo.dev
+      exposure.gatewayRef.name: krateo-gateway
+      exposure.gatewayRef.namespace: krateo-system
+      exposure.edge.enabled: true
+      exposure.edge.gatewayClassName: agentgateway
+      exposure.edge.certificate.issuerRef.name: letsencrypt
+      bootstrap.coreProvider.enabled: false
+    template: templates/edge.yaml
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr:
+            version: v1
+            group: apiextensions.k8s.io
+            resource: customresourcedefinitions
+        "cert-manager.io/v1/Certificate":
+          gvr:
+            version: v1
+            group: cert-manager.io
+            resource: certificates
+          namespaced: true
+        "v1/Service":
+          gvr:
+            version: v1
+            resource: services
+          namespaced: true
+      objects:
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: gateways.gateway.networking.k8s.io
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: httproutes.gateway.networking.k8s.io
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: certificates.cert-manager.io
+        - apiVersion: cert-manager.io/v1
+          kind: Certificate
+          metadata:
+            name: krateo-edge-tls
+            namespace: krateo-system
+            ownerReferences:
+              - apiVersion: gateway.networking.k8s.io/v1
+                kind: Gateway
+                name: krateo-gateway
+                uid: 00000000-0000-0000-0000-000000000001
+                controller: true
+          spec:
+            secretName: krateo-edge-tls
+            issuerRef:
+              name: letsencrypt
+    asserts:
+      - hasDocuments:
+          count: 1
+      - documentIndex: 0
+        isKind:
+          of: Gateway
+
+  # managed-by other than Helm is foreign ownership.
+  - it: does not emit a Certificate labelled managed-by a controller
+    release:
+      name: installer
+    set:
+      exposure.type: Gateway
+      exposure.baseDomain: cmp.krateo.dev
+      exposure.gatewayRef.name: krateo-gateway
+      exposure.gatewayRef.namespace: krateo-system
+      exposure.edge.enabled: true
+      exposure.edge.gatewayClassName: agentgateway
+      exposure.edge.certificate.issuerRef.name: letsencrypt
+      bootstrap.coreProvider.enabled: false
+    template: templates/edge.yaml
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr:
+            version: v1
+            group: apiextensions.k8s.io
+            resource: customresourcedefinitions
+        "cert-manager.io/v1/Certificate":
+          gvr:
+            version: v1
+            group: cert-manager.io
+            resource: certificates
+          namespaced: true
+        "v1/Service":
+          gvr:
+            version: v1
+            resource: services
+          namespaced: true
+      objects:
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: gateways.gateway.networking.k8s.io
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: httproutes.gateway.networking.k8s.io
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: certificates.cert-manager.io
+        - apiVersion: cert-manager.io/v1
+          kind: Certificate
+          metadata:
+            name: krateo-edge-tls
+            namespace: krateo-system
+            labels:
+              app.kubernetes.io/managed-by: some-controller
+          spec:
+            secretName: krateo-edge-tls
+            issuerRef:
+              name: letsencrypt
+    asserts:
+      - hasDocuments:
+          count: 1
+      - documentIndex: 0
+        isKind:
+          of: Gateway
+
+  # The original annotation signal still holds.
+  - it: does not emit a Certificate annotated for a different Helm release
+    release:
+      name: installer
+    set:
+      exposure.type: Gateway
+      exposure.baseDomain: cmp.krateo.dev
+      exposure.gatewayRef.name: krateo-gateway
+      exposure.gatewayRef.namespace: krateo-system
+      exposure.edge.enabled: true
+      exposure.edge.gatewayClassName: agentgateway
+      exposure.edge.certificate.issuerRef.name: letsencrypt
+      bootstrap.coreProvider.enabled: false
+    template: templates/edge.yaml
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr:
+            version: v1
+            group: apiextensions.k8s.io
+            resource: customresourcedefinitions
+        "cert-manager.io/v1/Certificate":
+          gvr:
+            version: v1
+            group: cert-manager.io
+            resource: certificates
+          namespaced: true
+        "v1/Service":
+          gvr:
+            version: v1
+            resource: services
+          namespaced: true
+      objects:
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: gateways.gateway.networking.k8s.io
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: httproutes.gateway.networking.k8s.io
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: certificates.cert-manager.io
+        - apiVersion: cert-manager.io/v1
+          kind: Certificate
+          metadata:
+            name: krateo-edge-tls
+            namespace: krateo-system
+            annotations:
+              meta.helm.sh/release-name: agentgateway
+          spec:
+            secretName: krateo-edge-tls
+            issuerRef:
+              name: letsencrypt
+    asserts:
+      - hasDocuments:
+          count: 1
+      - documentIndex: 0
+        isKind:
+          of: Gateway
+
+  # No regression: our own release is not foreign.
+  - it: still emits a Certificate annotated with this release
+    release:
+      name: installer
+    set:
+      exposure.type: Gateway
+      exposure.baseDomain: cmp.krateo.dev
+      exposure.gatewayRef.name: krateo-gateway
+      exposure.gatewayRef.namespace: krateo-system
+      exposure.edge.enabled: true
+      exposure.edge.gatewayClassName: agentgateway
+      exposure.edge.certificate.issuerRef.name: letsencrypt
+      bootstrap.coreProvider.enabled: false
+    template: templates/edge.yaml
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr:
+            version: v1
+            group: apiextensions.k8s.io
+            resource: customresourcedefinitions
+        "cert-manager.io/v1/Certificate":
+          gvr:
+            version: v1
+            group: cert-manager.io
+            resource: certificates
+          namespaced: true
+        "v1/Service":
+          gvr:
+            version: v1
+            resource: services
+          namespaced: true
+      objects:
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: gateways.gateway.networking.k8s.io
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: httproutes.gateway.networking.k8s.io
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: certificates.cert-manager.io
+        - apiVersion: cert-manager.io/v1
+          kind: Certificate
+          metadata:
+            name: krateo-edge-tls
+            namespace: krateo-system
+            annotations:
+              meta.helm.sh/release-name: installer
+            labels:
+              app.kubernetes.io/managed-by: Helm
+          spec:
+            secretName: krateo-edge-tls
+            issuerRef:
+              name: letsencrypt
+    asserts:
+      - hasDocuments:
+          count: 2
+      - documentIndex: 1
+        isKind:
+          of: Certificate
+      - documentIndex: 1
+        equal:
+          path: metadata.name
+          value: krateo-edge-tls
+
+  # Adoption preserved: no ownership signal at all.
+  - it: still emits (adopts) a completely unannotated Certificate
+    release:
+      name: installer
+    set:
+      exposure.type: Gateway
+      exposure.baseDomain: cmp.krateo.dev
+      exposure.gatewayRef.name: krateo-gateway
+      exposure.gatewayRef.namespace: krateo-system
+      exposure.edge.enabled: true
+      exposure.edge.gatewayClassName: agentgateway
+      exposure.edge.certificate.issuerRef.name: letsencrypt
+      bootstrap.coreProvider.enabled: false
+    template: templates/edge.yaml
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr:
+            version: v1
+            group: apiextensions.k8s.io
+            resource: customresourcedefinitions
+        "cert-manager.io/v1/Certificate":
+          gvr:
+            version: v1
+            group: cert-manager.io
+            resource: certificates
+          namespaced: true
+        "v1/Service":
+          gvr:
+            version: v1
+            resource: services
+          namespaced: true
+      objects:
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: gateways.gateway.networking.k8s.io
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: httproutes.gateway.networking.k8s.io
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: certificates.cert-manager.io
+        - apiVersion: cert-manager.io/v1
+          kind: Certificate
+          metadata:
+            name: krateo-edge-tls
+            namespace: krateo-system
+          spec:
+            secretName: krateo-edge-tls
+            issuerRef:
+              name: letsencrypt
+    asserts:
+      - hasDocuments:
+          count: 2
+      - documentIndex: 1
+        isKind:
+          of: Certificate
+      - documentIndex: 1
+        equal:
+          path: metadata.name
+          value: krateo-edge-tls

@@ -24,8 +24,10 @@
   umbrella with TakeOwnership: true (see the Namespace note in definitions.yaml), so an emitted
   object TAKES OVER an existing unannotated one at the same uid rather than failing helm's
   ownership check. Two refinements, both read from the live object:
-    - an object that already carries meta.helm.sh/release-name for a DIFFERENT release is NOT
-      emitted (never steal from another release, e.g. the agentgateway component);
+    - an object owned by someone ELSE is NOT emitted (never steal from another release, e.g. the
+      agentgateway component, or from a controller): meta.helm.sh/release-name for a DIFFERENT
+      release, a non-empty ownerReferences, or a managed-by label other than Helm. See
+      inst.isForeignOwned; ownership does not always live in the Helm annotation;
     - listener NAMES are reused from the live Gateway by matching hostname (the same rule
       httproutes.yaml uses to find a route's sectionName), so adoption does not rename a listener
       the live HTTPRoutes already reference by sectionName. Otherwise the name is https-<component>.
@@ -56,8 +58,7 @@
 {{- $secretName := $cert.secretName | default (dig "spec" "secretName" "" $liveCert) | default $certName }}
 {{- if lookup "apiextensions.k8s.io/v1" "CustomResourceDefinition" "" "gateways.gateway.networking.k8s.io" }}
 {{- $gw := (lookup "gateway.networking.k8s.io/v1" "Gateway" $gwNs $gwName) | default dict }}
-{{- $gwOwner := dig "metadata" "annotations" "meta.helm.sh/release-name" "" $gw }}
-{{- if or (not $gwOwner) (eq $gwOwner $.Release.Name) }}
+{{- if not (include "inst.isForeignOwned" (dict "obj" $gw "rel" $.Release.Name)) }}
 {{- $class := $edge.gatewayClassName | default (dig "spec" "gatewayClassName" "" $gw) }}
 {{- if not $class }}
 {{- fail "exposure.edge.enabled needs a GatewayClass: set exposure.edge.gatewayClassName (no live Gateway to inherit it from). The installer will not guess one." }}
@@ -132,8 +133,7 @@ spec:
 {{- end }}
 {{- end }}
 {{- if and (or $hosts $extra) (lookup "apiextensions.k8s.io/v1" "CustomResourceDefinition" "" "certificates.cert-manager.io") }}
-{{- $certOwner := dig "metadata" "annotations" "meta.helm.sh/release-name" "" $liveCert }}
-{{- if or (not $certOwner) (eq $certOwner $.Release.Name) }}
+{{- if not (include "inst.isForeignOwned" (dict "obj" $liveCert "rel" $.Release.Name)) }}
 {{- $issuer := $cert.issuerRef | default (dig "spec" "issuerRef" dict $liveCert) }}
 {{- if not $issuer.name }}
 {{- fail "exposure.edge.enabled needs a certificate issuer: set exposure.edge.certificate.issuerRef.name (no live Certificate to inherit it from). The installer will not guess one." }}

@@ -1026,6 +1026,24 @@ covers the two auto-exposed modes. */}}
 {{- dict "hosts" $out | toYaml -}}
 {{- end -}}
 
+{{/* inst.isForeignOwned — "true" when a LIVE object is owned by someone other than this release, else
+     "". args: (dict "obj" <live object or empty dict> "rel" <this release name>). Ownership is read
+     from THREE signals, because it does not always live in the Helm annotation: a controller (e.g.
+     a cert-manager shim) owns its objects through an ownerReference plus a managed-by label and
+     leaves meta.helm.sh/release-name absent.
+       1. meta.helm.sh/release-name present and != this release;
+       2. metadata.ownerReferences non-empty;
+       3. app.kubernetes.io/managed-by present and != Helm.
+     An object with none of these is unowned and stays adoptable (TakeOwnership: true); one carrying
+     only OUR release name is ours. Used by edge.yaml for the Gateway and the Certificate. */}}
+{{- define "inst.isForeignOwned" -}}
+{{- $obj := .obj | default dict -}}
+{{- $rel := dig "metadata" "annotations" "meta.helm.sh/release-name" "" $obj -}}
+{{- $mgr := dig "metadata" "labels" "app.kubernetes.io/managed-by" "" $obj -}}
+{{- $refs := dig "metadata" "ownerReferences" (list) $obj -}}
+{{- if or (and $rel (ne $rel $.rel)) $refs (and $mgr (ne $mgr "Helm")) -}}true{{- end -}}
+{{- end -}}
+
 {{/* inst.externalDnsEffective — the external-dns settings the component will actually run with, as JSON
      (policy, domainFilters, txtOwnerId). args: $top. ONE derivation, read by BOTH the passthrough in
      compositions.yaml and the guard in feature-dependencies.yaml, so the guard judges exactly what is rendered.
