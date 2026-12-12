@@ -96,7 +96,12 @@ def main():
         os.mkdir(ex)
         try:
             with tarfile.open(os.path.join(tmp, tgzs[0])) as t:
-                t.extractall(ex, filter="data")
+                try:
+                    t.extractall(ex, filter="data")  # Python >= 3.12 (and patched 3.9-3.11)
+                except TypeError as te:
+                    if "filter" not in str(te):
+                        raise
+                    t.extractall(ex)  # no `filter` support; ex is a fresh temp dir holding no script
         except (tarfile.TarError, OSError) as e:
             die("cannot extract chart: %s" % e)
         vf = os.path.join(ex, chart, "values.yaml")

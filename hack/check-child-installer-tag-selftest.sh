@@ -6,12 +6,16 @@ tool="$here/check-child-installer-tag.py"
 fail=0
 arm() { # name expected args...
   local name="$1" want="$2"; shift 2
-  python3 -I "$tool" "$@" >/dev/null 2>&1
-  local got=$?
+  # No -I: it drops user site-packages and makes PyYAML unimportable. The tool extracts only into
+  # a fresh temp dir holding no script, never chdirs there, and never touches sys.path.
+  local out got
+  out="$(python3 "$tool" "$@" 2>&1)"
+  got=$?
   if [ "$got" -eq "$want" ]; then
     printf 'ok    %-34s expected=%s actual=%s\n' "$name" "$want" "$got"
   else
     printf 'FAIL  %-34s expected=%s actual=%s\n' "$name" "$want" "$got"
+    printf '%s\n' "$out" | sed 's/^/        | /'
     fail=1
   fi
 }
