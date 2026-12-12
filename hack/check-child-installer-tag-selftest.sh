@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Self-test for check-child-installer-tag.py. Real registry calls. Fails loudly on any unexpected code.
+set -u
+here="$(cd "$(dirname "$0")" && pwd)"
+tool="$here/check-child-installer-tag.py"
+fail=0
+arm() { # name expected args...
+  local name="$1" want="$2"; shift 2
+  python3 -I "$tool" "$@" >/dev/null 2>&1
+  local got=$?
+  if [ "$got" -eq "$want" ]; then
+    printf 'ok    %-34s expected=%s actual=%s\n' "$name" "$want" "$got"
+  else
+    printf 'FAIL  %-34s expected=%s actual=%s\n' "$name" "$want" "$got"
+    fail=1
+  fi
+}
+arm "0.2.120 vs 0.3.787 (match)"     0 --blueprint-version 0.2.120 --expect-tag 0.3.787
+arm "0.2.120 vs 0.3.790 (mismatch)"  1 --blueprint-version 0.2.120 --expect-tag 0.3.790
+arm "0.2.112 vs 0.3.754 (match)"     0 --blueprint-version 0.2.112 --expect-tag 0.3.754
+arm "0.9.9.9 nonexistent"            2 --blueprint-version 0.9.9.9 --expect-tag 0.3.790
+arm "9.9.9 nonexistent (valid semver)" 2 --blueprint-version 9.9.9 --expect-tag 0.3.790
+arm "both version flags (exclusive)" 2 --blueprint-version 0.2.120 --from-pins /dev/null --expect-tag 0.3.787
+pins="$(mktemp)"; trap 'rm -f "$pins"' EXIT
+printf 'components:\n- name: selfservice-krateo\n  version: 0.2.120\n  repo: oci://ghcr.io/krateo-blueprints/charts\n' >"$pins"
+arm "--from-pins 0.2.120 vs 0.3.787" 0 --from-pins "$pins" --expect-tag 0.3.787
+arm "--from-pins 0.2.120 vs 0.3.790" 1 --from-pins "$pins" --expect-tag 0.3.790
+arm "no arguments"                   2
+if [ "$fail" -ne 0 ]; then echo "SELFTEST FAILED" >&2; exit 1; fi
+echo "SELFTEST PASSED (all arms returned the expected code)"
