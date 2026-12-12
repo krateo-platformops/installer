@@ -67,7 +67,9 @@ mkdir -p "$OUTD" "$CHARTS" || { echo "FINAL: ABORTED (cannot create $WORK)"; exi
 : > "$OUTD/commands.txt"
 export KUBECONFIG="$KCFG"          # private file: nothing here can reach any other cluster
 KUBE=(kubectl --kubeconfig "$KCFG" --context "$CTX")
-HELM=(helm --kubeconfig "$KCFG" --kube-context "$CTX")
+# HELM_BIN picks the helm binary (default: helm on PATH). The CI workflow points it at helm 3.20.2, the version core-provider embeds.
+HELM_BIN="${HELM_BIN:-helm}"
+HELM=("$HELM_BIN" --kubeconfig "$KCFG" --kube-context "$CTX")
 
 # ---------------------------------------------------------------- helpers
 say()  { echo; echo "=== $*"; }
@@ -151,7 +153,8 @@ trap 'exit 129' HUP
 # ---------------------------------------------------------------- 1. preflight
 say "PREFLIGHT"
 echo "credential env assertion: passed at top of script (no CF_*/CLOUDFLARE* variable set)"
-for t in kind helm kubectl jq python3 docker diff; do command -v "$t" > /dev/null || die "missing tool: $t"; done
+for t in kind "$HELM_BIN" kubectl jq python3 docker diff; do command -v "$t" > /dev/null || die "missing tool: $t"; done
+echo "helm binary: $(command -v "$HELM_BIN")  $("$HELM_BIN" version --short 2>&1)"
 # PICK AN INTERPRETER WHOSE -I CAN IMPORT yaml.
 # `python3 -I` drops USER site-packages. On this machine /usr/bin/python3 keeps PyYAML in the
 # user site (so -I FAILS) while the Homebrew interpreter has it in the main site (so -I works).
@@ -187,7 +190,7 @@ echo "own cluster: $CL   context: $CTX   kubeconfig: $KCFG   workdir: $WORK"
 # ---------------------------------------------------------------- 2. OFFLINE: chart diff + render matrix (no cluster)
 say "S0 OFFLINE: pull both charts, diff values/schema, render matrix (helm pull/template only; no cluster)"
 for v in $V_OLD $V_NEW; do
-  run "pull-$v" helm pull "$OCI" --version "$v" --untar --untardir "$CHARTS/$v"
+  run "pull-$v" "$HELM_BIN" pull "$OCI" --version "$v" --untar --untardir "$CHARTS/$v"
   [ "$RC" -eq 0 ] || die "helm pull $v failed"
   [ -f "$CHARTS/$v/external-dns/Chart.yaml" ] || die "pulled chart $v has no Chart.yaml"
 done
@@ -287,8 +290,8 @@ echo "values used for the hand install (exact):"; sed 's/^/    | /' "$WORK/value
 
 tmpl() { # name chartver valuesfile|-
   local n=$1 v=$2 f=$3
-  if [ "$f" = "-" ]; then run "$n" helm template "$REL" "$CHARTS/$v/external-dns" -n "$NS"
-  else run "$n" helm template "$REL" "$CHARTS/$v/external-dns" -n "$NS" -f "$f"; fi
+  if [ "$f" = "-" ]; then run "$n" "$HELM_BIN" template "$REL" "$CHARTS/$v/external-dns" -n "$NS"
+  else run "$n" "$HELM_BIN" template "$REL" "$CHARTS/$v/external-dns" -n "$NS" -f "$f"; fi
 }
 say "S0.a full restate: 0.7.0 and 0.10.0 must render identical Deployment args"
 tmpl r-a-old $V_OLD "$WORK/values-demo-shape.yaml"; RA_OLD=$RC

@@ -24,6 +24,10 @@ jobs:
       EXTDNS_REHEARSAL_IN_SLOT: "1"
       REHEARSAL_SCRATCH: ${{ github.workspace }}/rehearsal-out
       KIND_VERSION: v0.33.0
+      # core-provider 2.13.x embeds helm 3.20.2 (plumbing v1.138.1); the runner ships helm v4, which measures the wrong thing.
+      HELM_VERSION: v3.20.2
+      HELM_SHA256: 258e830a9e613c8a7a302d6059b4bb3b9758f2f3e1bb8ea0d707ce10a9a72fea
+      HELM_BIN: ${{ github.workspace }}/helm-bin/helm
     steps:
       - name: Checkout
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -35,10 +39,19 @@ jobs:
           sha256sum --check kind-linux-amd64.sha256sum
           sudo install -m 0755 kind-linux-amd64 /usr/local/bin/kind
           kind version
+      - name: Install pinned helm
+        run: |
+          mkdir -p "${GITHUB_WORKSPACE}/helm-bin" helm-dl
+          curl -fsSL -o helm-dl/helm.tgz "https://get.helm.sh/helm-${HELM_VERSION}-linux-amd64.tar.gz"
+          echo "${HELM_SHA256}  helm-dl/helm.tgz" | sha256sum --check
+          tar -xzf helm-dl/helm.tgz -C helm-dl linux-amd64/helm
+          install -m 0755 helm-dl/linux-amd64/helm "${HELM_BIN}"
+          "${HELM_BIN}" version
       - name: Show docker, helm and kubectl
         run: |
           docker version
-          helm version
+          echo "runner helm (NOT used by the rehearsal):"; helm version --short
+          echo "rehearsal helm (HELM_BIN):"; "${HELM_BIN}" version
           kubectl version --client
       - name: Make PyYAML importable by python3 -I
         run: |
