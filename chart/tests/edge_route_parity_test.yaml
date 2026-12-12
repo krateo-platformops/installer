@@ -1,0 +1,74 @@
+# Companion to edge_test.yaml (a separate suite because helm-unittest renders EVERY template a suite
+# lists, and httproutes.yaml needs Service fixtures the edge cases do not want).
+suite: edge listeners and HTTPRoutes come from one exposed-component set
+templates:
+  - templates/httproutes.yaml
+tests:
+  # PARITY. The HTTPRoute set and the edge set come from one predicate; this renders the routes
+  # under the identical config and asserts the same four hostnames, so a future change that makes
+  # one side diverge fails here. Each listener hostname above has exactly one route hostname below.
+  - it: the HTTPRoutes serve exactly the hostnames the edge Certificate carries
+    set:
+      exposure.type: Gateway
+      exposure.baseDomain: cmp.krateo.dev
+      exposure.hosts.frontend: cmp.krateo.dev
+      exposure.gatewayRef.name: krateo-gateway
+      exposure.gatewayRef.namespace: krateo-system
+      bootstrap.coreProvider.enabled: false
+    template: templates/httproutes.yaml
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr:
+            version: v1
+            group: apiextensions.k8s.io
+            resource: customresourcedefinitions
+        "v1/Service":
+          gvr:
+            version: v1
+            resource: services
+          namespaced: true
+      objects:
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: httproutes.gateway.networking.k8s.io
+        - apiVersion: v1
+          kind: Service
+          metadata:
+            name: authn
+            namespace: krateo-system
+        - apiVersion: v1
+          kind: Service
+          metadata:
+            name: snowplow
+            namespace: krateo-system
+        - apiVersion: v1
+          kind: Service
+          metadata:
+            name: frontend
+            namespace: krateo-system
+        - apiVersion: v1
+          kind: Service
+          metadata:
+            name: krateo-sse-proxy
+            namespace: krateo-system
+    asserts:
+      - hasDocuments:
+          count: 4
+      - documentIndex: 0
+        equal:
+          path: spec.hostnames[0]
+          value: authn.cmp.krateo.dev
+      - documentIndex: 1
+        equal:
+          path: spec.hostnames[0]
+          value: snowplow.cmp.krateo.dev
+      - documentIndex: 2
+        equal:
+          path: spec.hostnames[0]
+          value: cmp.krateo.dev
+      - documentIndex: 3
+        equal:
+          path: spec.hostnames[0]
+          value: krateo-sse-proxy.cmp.krateo.dev

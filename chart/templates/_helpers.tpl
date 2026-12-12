@@ -999,6 +999,51 @@ covers the two auto-exposed modes. */}}
 {{- end -}}
 {{- end -}}
 
+{{/* inst.isExposed — THE single definition of "this component is browser-exposed through the
+     Gateway". args: (list $top $c). "true" or "". Both httproutes.yaml (one HTTPRoute per exposed
+     component) and edge.yaml (one listener + one certificate SAN per exposed component) call it, so
+     the route set and the listener/SAN set cannot drift apart -- a route with no listener is
+     installer#1542. Do NOT restate this predicate anywhere; call it. */}}
+{{- define "inst.isExposed" -}}
+{{- $top := index . 0 -}}{{- $c := index . 1 -}}
+{{- if and $c.expose (not $c.registerOnly) (eq (include "inst.compEnabled" (list $top $c)) "true") -}}true{{- end -}}
+{{- end -}}
+
+{{/* inst.edgeHosts — YAML `hosts:` list of {name, host} for every exposed component that has a
+     hostname (exposure.hosts[name] or <svcMatch>.<baseDomain>). args: $top. Same set and same
+     inst.hostname derivation httproutes.yaml uses. Deliberately does NOT depend on the backend
+     Service existing yet (httproutes skips a route until its Service appears; a listener/SAN that
+     flapped with Service readiness would re-issue the certificate). */}}
+{{- define "inst.edgeHosts" -}}
+{{- $top := . -}}
+{{- $out := list -}}
+{{- range $c := (include "inst.componentsYaml" $top | fromYaml).components -}}
+{{- if eq (include "inst.isExposed" (list $top $c)) "true" -}}
+{{- $host := include "inst.hostname" (list $top $c) -}}
+{{- if $host -}}{{- $out = append $out (dict "name" $c.name "host" $host) -}}{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- dict "hosts" $out | toYaml -}}
+{{- end -}}
+
+{{/* inst.isForeignOwned — "true" when a LIVE object is owned by someone other than this release, else
+     "". args: (dict "obj" <live object or empty dict> "rel" <this release name>). Ownership is read
+     from THREE signals, because it does not always live in the Helm annotation: a controller (e.g.
+     a cert-manager shim) owns its objects through an ownerReference plus a managed-by label and
+     leaves meta.helm.sh/release-name absent.
+       1. meta.helm.sh/release-name present and != this release;
+       2. metadata.ownerReferences non-empty;
+       3. app.kubernetes.io/managed-by present and != Helm.
+     An object with none of these is unowned and stays adoptable (TakeOwnership: true); one carrying
+     only OUR release name is ours. Used by edge.yaml for the Gateway and the Certificate. */}}
+{{- define "inst.isForeignOwned" -}}
+{{- $obj := .obj | default dict -}}
+{{- $rel := dig "metadata" "annotations" "meta.helm.sh/release-name" "" $obj -}}
+{{- $mgr := dig "metadata" "labels" "app.kubernetes.io/managed-by" "" $obj -}}
+{{- $refs := dig "metadata" "ownerReferences" (list) $obj -}}
+{{- if or (and $rel (ne $rel $.rel)) $refs (and $mgr (ne $mgr "Helm")) -}}true{{- end -}}
+{{- end -}}
+
 {{/* inst.externalDnsEffective — the external-dns settings the component will actually run with, as JSON
      (policy, domainFilters, txtOwnerId). args: $top. ONE derivation, read by BOTH the passthrough in
      compositions.yaml and the guard in feature-dependencies.yaml, so the guard judges exactly what is rendered.

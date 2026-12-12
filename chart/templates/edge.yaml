@@ -1,0 +1,168 @@
+{{- /*
+  edge.yaml — the Gateway and the edge Certificate for exposure.type=Gateway (installer#1542).
+
+  WHY THIS EXISTS. httproutes.yaml emits one HTTPRoute per exposed component and attaches it to
+  exposure.gatewayRef. Until this file, nothing rendered the Gateway or the Certificate, so a newly
+  exposed component got an Accepted route with no listener to attach to and no SAN in the served
+  certificate: a TLS failure before any request, reported by nothing (krateo-sse-proxy on demo).
+  Here the listener set and the certificate dnsNames are derived from the SAME helper the routes use
+  (inst.isExposed / inst.hostname, via inst.edgeHosts), so a component cannot have a route without a
+  listener and a SAN.
+
+  OPT-IN: exposure.edge.enabled (default false). Turning it on makes the installer the owner of the
+  Gateway named by gatewayRef and of the Certificate exposure.edge.certificate.name.
+
+  RENDERED ONLY WHEN ALL OF:
+    - composition mode, exposure.type=Gateway, gatewayMode != path (path mode programs its listener
+      from agentgateway-policies' spec.platformRoutes, a different mechanism), gatewayRef.name set;
+    - features.ingress is OFF. With ingress on, the agentgateway component's chart renders the
+      Gateway of the same name; two owners would fight, so this file stays out of the way;
+    - the Gateway CRD is served (and, for the Certificate, the cert-manager Certificate CRD), the
+      same inert-until-served posture as httproutes.yaml.
+
+  ADOPTION. The objects already exist, hand-made, on at least one cluster. core-provider applies the
+  umbrella with TakeOwnership: true (see the Namespace note in definitions.yaml), so an emitted
+  object TAKES OVER an existing unannotated one at the same uid rather than failing helm's
+  ownership check. Two refinements, both read from the live object:
+    - an object owned by someone ELSE is NOT emitted (never steal from another release, e.g. the
+      agentgateway component, or from a controller): meta.helm.sh/release-name for a DIFFERENT
+      release, a non-empty ownerReferences, or a managed-by label other than Helm. See
+      inst.isForeignOwned; ownership does not always live in the Helm annotation;
+    - listener NAMES are reused from the live Gateway by matching hostname (the same rule
+      httproutes.yaml uses to find a route's sectionName), so adoption does not rename a listener
+      the live HTTPRoutes already reference by sectionName. Otherwise the name is https-<component>.
+  The adopted objects carry helm.sh/resource-policy: keep, so uninstalling the installer does not
+  delete the edge (deleting the Certificate would take TLS down).
+
+  WHAT ADOPTION REPLACES. The rendered Gateway's spec.listeners is the exposed set plus the cleartext
+  listener plus exposure.edge.extraListeners. Any other listener on the live Gateway is DROPPED on
+  adoption. List hand-made listeners that must survive (e.g. a non-component host such as an LLM
+  endpoint) in exposure.edge.extraListeners; their hostnames are also added to the certificate.
+*/}}
+{{- if not .Values.bootstrap.coreProvider.enabled }}
+{{- $edge := (.Values.exposure.edge | default dict) }}
+{{- if and (eq .Values.exposure.type "Gateway") $edge.enabled (ne (.Values.exposure.gatewayMode | default "host") "path") (ne (include "inst.featureEnabled" (list . "ingress")) "true") }}
+{{- $top := . }}
+{{- $ns := .Values.namespaces.krateo }}
+{{- $gwName := (.Values.exposure.gatewayRef | default dict).name }}
+{{- $gwNs := (.Values.exposure.gatewayRef | default dict).namespace | default $ns }}
+{{- if $gwName }}
+{{- $hosts := (include "inst.edgeHosts" $ | fromYaml).hosts | default list }}
+{{- $extra := $edge.extraListeners | default list }}
+{{- $cert := $edge.certificate | default dict }}
+{{- $certName := $cert.name | default "krateo-edge-tls" }}
+{{- $liveCert := dict }}
+{{- if lookup "apiextensions.k8s.io/v1" "CustomResourceDefinition" "" "certificates.cert-manager.io" }}
+{{- $liveCert = (lookup "cert-manager.io/v1" "Certificate" $gwNs $certName) | default dict }}
+{{- end }}
+{{- $secretName := $cert.secretName | default (dig "spec" "secretName" "" $liveCert) | default $certName }}
+{{- if lookup "apiextensions.k8s.io/v1" "CustomResourceDefinition" "" "gateways.gateway.networking.k8s.io" }}
+{{- $gw := (lookup "gateway.networking.k8s.io/v1" "Gateway" $gwNs $gwName) | default dict }}
+{{- if not (include "inst.isForeignOwned" (dict "obj" $gw "rel" $.Release.Name)) }}
+{{- $class := $edge.gatewayClassName | default (dig "spec" "gatewayClassName" "" $gw) }}
+{{- if not $class }}
+{{- fail "exposure.edge.enabled needs a GatewayClass: set exposure.edge.gatewayClassName (no live Gateway to inherit it from). The installer will not guess one." }}
+{{- end }}
+{{- $from := ternary "Same" "All" (eq $gwNs $ns) }}
+{{- $live := dict }}
+{{- range $l := (dig "spec" "listeners" (list) $gw) }}
+{{- if $l.hostname }}{{- $_ := set $live ($l.hostname | toString) $l.name }}{{- end }}
+{{- end }}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: {{ $gwName }}
+  namespace: {{ $gwNs }}
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  gatewayClassName: {{ $class }}
+  listeners:
+    - name: http
+      port: 80
+      protocol: HTTP
+      allowedRoutes:
+        namespaces:
+          from: {{ $from }}
+{{- range $h := $hosts }}
+    - name: {{ index $live $h.host | default (printf "https-%s" $h.name) }}
+      port: 443
+      protocol: HTTPS
+      hostname: {{ $h.host | quote }}
+      tls:
+        mode: Terminate
+        certificateRefs:
+          - kind: Secret
+            name: {{ $secretName }}
+      allowedRoutes:
+        namespaces:
+          from: {{ $from }}
+{{- end }}
+{{/* extraListeners entries are rendered FROM THE VALUES, not hardcoded: the schema declares port
+     and protocol as REQUIRED and hostname/tls/allowedRoutes as optional, so hardcoding any of them
+     would silently ignore what the operator set. tls falls back to Terminate against the edge secret
+     only for protocols that terminate TLS; allowedRoutes falls back to the component scope; hostname
+     is optional in Gateway API (unset matches any host). */}}
+{{- range $x := $extra }}
+    - name: {{ $x.name }}
+      port: {{ $x.port }}
+      protocol: {{ $x.protocol }}
+      {{- if $x.hostname }}
+      hostname: {{ $x.hostname | quote }}
+      {{- end }}
+      {{- if $x.tls }}
+      tls:
+        {{- toYaml $x.tls | nindent 8 }}
+      {{- else if or (eq $x.protocol "HTTPS") (eq $x.protocol "TLS") }}
+      tls:
+        mode: Terminate
+        certificateRefs:
+          - kind: Secret
+            name: {{ $secretName }}
+      {{- end }}
+      {{- if $x.allowedRoutes }}
+      allowedRoutes:
+        {{- toYaml $x.allowedRoutes | nindent 8 }}
+      {{- else }}
+      allowedRoutes:
+        namespaces:
+          from: {{ $from }}
+      {{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- if and (or $hosts $extra) (lookup "apiextensions.k8s.io/v1" "CustomResourceDefinition" "" "certificates.cert-manager.io") }}
+{{- if not (include "inst.isForeignOwned" (dict "obj" $liveCert "rel" $.Release.Name)) }}
+{{- $issuer := $cert.issuerRef | default (dig "spec" "issuerRef" dict $liveCert) }}
+{{- if not $issuer.name }}
+{{- fail "exposure.edge.enabled needs a certificate issuer: set exposure.edge.certificate.issuerRef.name (no live Certificate to inherit it from). The installer will not guess one." }}
+{{- end }}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ $certName }}
+  namespace: {{ $gwNs }}
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  secretName: {{ $secretName }}
+  issuerRef:
+    name: {{ $issuer.name }}
+    kind: {{ $issuer.kind | default "ClusterIssuer" }}
+    group: {{ $issuer.group | default "cert-manager.io" }}
+  dnsNames:
+    {{- range $h := $hosts }}
+    - {{ $h.host | quote }}
+    {{- end }}
+    {{- range $x := $extra }}
+    {{- if $x.hostname }}
+    - {{ $x.hostname | quote }}
+    {{- end }}
+    {{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
