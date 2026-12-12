@@ -250,8 +250,18 @@ This answers only "may this component be enabled". What must be HEALTHY before i
 
 WHY `requiresFeatures`. `alsoFeatures` is ANY-of: a component several features need, owned by none.
 `requiresFeatures` is ALL-of: a component that is useless without ANOTHER feature's component.
-Enabled = (`feature` OR any `alsoFeatures`) AND every `requiresFeatures`. Absent or empty is
-vacuously true, so a pin that does not carry it behaves exactly as before.
+Enabled = (`feature` OR any `alsoFeatures`) AND every `requiresFeatures` AND NO `unlessFeatures`.
+Absent or empty is vacuously true, so a pin that does not carry it behaves exactly as before.
+
+WHY `unlessFeatures`. `requiresFeatures` is ALL-of ON; `unlessFeatures` is NONE-of ON: a component
+that must step aside when another feature's component already provides the same thing. The case
+that needed it: gateway-api-crds (feature ingress) renders the five Gateway API CRDs, and
+agentgateway-controller (feature agentGateway) bundles gateway-api-crds as a subchart and renders
+the same five. Two helm releases cannot own one cluster-scoped CRD set, so gateway-api-crds names
+`unlessFeatures: [agentGateway]` and the controller is the sole owner whenever agentGateway is on.
+`feature` cannot say it (it has no negation), and the exclusion that used to refuse the pair at
+render time (feature-exclusions.yaml, #557) was a stopgap for exactly this. Same array-of-string
+shape as `requiresFeatures`, for the same crdgen reason.
 
 Neither existing key can say it. `deps` is an ORDERING constraint only: inst.depsReady SKIPS a dep
 whose own feature is disabled. That is how installer 0.3.474 broke krateo-demo: builder-gate
@@ -270,6 +280,9 @@ component renders none of that group's kinds.
 {{- end -}}
 {{- range $f := (default list $c.requiresFeatures) -}}
 {{- if ne (include "inst.featureEnabled" (list $top $f)) "true" -}}{{- $on = "" -}}{{- end -}}
+{{- end -}}
+{{- range $f := (default list $c.unlessFeatures) -}}
+{{- if eq (include "inst.featureEnabled" (list $top $f)) "true" -}}{{- $on = "" -}}{{- end -}}
 {{- end -}}
 {{- $on -}}
 {{- end -}}
