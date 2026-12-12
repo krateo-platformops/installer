@@ -65,6 +65,18 @@ def load_docs(path):
     return out
 
 
+# One line per FAIL reason saying what it MEANS to the reader. NotApplicableInPool is a resting state
+# that nothing clears (not even cdc.pool.overrides.<pool>; core-provider never compares the two): it
+# is computed on every Observe from spec.controller.pool being set AND the referenced profile setting
+# helm.timeout, helm.maxHistory or runtime.goMemLimit. It is always a misconfiguration, so it FAILS
+# for pooled CDs too; a profile shared by pooled and dedicated CDs should be split into two profiles.
+MEANING = {
+    "NotApplicableInPool": "this CD asks for settings that are silently NOT applied, and nothing "
+                           "clears this on its own: it persists until the profile drops "
+                           "helm.timeout/helm.maxHistory/runtime.goMemLimit or the CD leaves its pool",
+}
+
+
 def judge(obj, vend):
     """-> (rc, line)"""
     if not isinstance(obj, dict) or obj.get("kind") != "CompositionDefinition":
@@ -85,7 +97,9 @@ def judge(obj, vend):
     if status == "True" and reason in vend["healthy"]:
         return 0, "PASS %s: %s=True/%s%s" % (name, COND, reason, tail)
     if status == "False" and reason in vend["unhealthy"]:
-        return 1, "FAIL %s: %s=False reason=%s message=%r%s" % (name, COND, reason, msg, tail)
+        why = MEANING.get(reason)
+        return 1, "FAIL %s: %s=False reason=%s message=%r%s%s" % (
+            name, COND, reason, msg, tail, (" -- " + why) if why else "")
     return 2, ("CANNOT DETERMINE %s: %s=%s/%s is not a (status, reason) pair in the vendored list "
                "(healthy=%s unhealthy=%s); the vendored list has drifted from upstream, or the "
                "status is Unknown. message=%r%s"
