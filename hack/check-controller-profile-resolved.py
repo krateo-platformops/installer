@@ -139,7 +139,7 @@ def self_test():
         ("absent", _cd("a"), 0, "not produced by this core-provider"),
         ("True/Resolved", _cd("b", {"status": "True", "reason": "Resolved"}, {"name": "p"}), 0, "appliedControllerProfile"),
         ("False/NotFound", _cd("c", {"status": "False", "reason": "NotFound", "message": "no profile x"}), 1, "no profile x"),
-        ("False/NotApplicableInPool", _cd("d", {"status": "False", "reason": "NotApplicableInPool", "message": "helm.timeout"}), 1, "NotApplicableInPool"),
+        ("False/NotApplicableInPool", _cd("d", {"status": "False", "reason": "NotApplicableInPool", "message": "helm.timeout"}), 1, "silently NOT applied"),
         ("False/Invalid", _cd("d2", {"status": "False", "reason": "Invalid", "message": "bad"}), 1, "Invalid"),
         ("unknown reason", _cd("e", {"status": "False", "reason": "SomethingNew"}), 2, "drifted"),
         ("known reason wrong status", _cd("f", {"status": "True", "reason": "NotFound"}), 2, "CANNOT DETERMINE"),
