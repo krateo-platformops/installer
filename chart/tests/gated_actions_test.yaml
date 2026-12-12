@@ -174,7 +174,7 @@ tests:
               - get
     asserts:
       - failedTemplate:
-          errorPattern: "value must be one of 'create', 'update', 'patch', 'delete', 'deletecollection'"
+          errorPattern: "value must be one of 'create', 'update', 'patch', 'delete', 'deletecollection', 'connect'"
 
   - it: "a duplicate capability fails the render"
     set:
@@ -502,3 +502,82 @@ tests:
     asserts:
       - hasDocuments:
           count: 7
+
+  # CONNECT (pods/exec, pods/attach). The schema enum and the template's verb map must BOTH carry
+  # `connect`, or a values file is refused before the template runs / the render aborts.
+  - it: "connect on pods/exec renders operations [CONNECT] on the named subresource"
+    set:
+      bootstrap.coreProvider.enabled: false
+      componentValues.gatedActions.enabled: true
+      componentValues.gatedActions.readerGroup: krateo:signed-in
+      componentValues.gatedActions.actions:
+        - capability: pods.exec
+          acr: gold
+          match:
+            group: ""
+            resource: pods/exec
+            verbs:
+              - connect
+    documentSelector:
+      path: kind
+      value: ValidatingAdmissionPolicy
+    asserts:
+      - equal:
+          path: spec.matchConstraints.resourceRules[0].operations
+          value:
+            - CONNECT
+      - equal:
+          path: spec.matchConstraints.resourceRules[0].resources
+          value:
+            - pods/exec
+      # the denial message is a byte-exact contract with the portal; CONNECT must not alter it
+      - equal:
+          path: spec.validations[0].message
+          value: "krateo:step-up-required acr=gold capability=pods.exec; Step-up authentication is required for this action."
+
+  # FALSIFIER: if the map or the dedupe/sort were wrong, one of the two operations would be missing
+  # or the order unstable. "connect" < "delete" alphabetically, so the expected order is also sorted.
+  - it: "connect mixed with delete renders both CONNECT and DELETE, deduplicated and sorted"
+    set:
+      bootstrap.coreProvider.enabled: false
+      componentValues.gatedActions.enabled: true
+      componentValues.gatedActions.readerGroup: krateo:signed-in
+      componentValues.gatedActions.actions:
+        - capability: mixed.ops
+          acr: gold
+          match:
+            group: ""
+            resource: pods/exec
+            verbs:
+              - delete
+              - deletecollection
+              - connect
+    documentSelector:
+      path: kind
+      value: ValidatingAdmissionPolicy
+    asserts:
+      - equal:
+          path: spec.matchConstraints.resourceRules[0].operations
+          value:
+            - CONNECT
+            - DELETE
+
+  # NEGATIVE CONTROL: the change must not have made the verb set permissive. A genuinely unknown
+  # verb is still refused. NOTE: helm validates values.schema.json before the template runs, so it
+  # is the schema enum that refuses it here; the template's own `fail` is a second, unreached guard.
+  - it: "an unknown verb still fails the render"
+    set:
+      bootstrap.coreProvider.enabled: false
+      componentValues.gatedActions.enabled: true
+      componentValues.gatedActions.readerGroup: krateo:signed-in
+      componentValues.gatedActions.actions:
+        - capability: a.b
+          acr: gold
+          match:
+            group: g.io
+            resource: things
+            verbs:
+              - frobnicate
+    asserts:
+      - failedTemplate:
+          errorPattern: "value must be one of"
