@@ -216,6 +216,11 @@ def walk(node, images, other):
                     r = compose(v)
                     if r:
                         images.add(r)
+                    # an image VOLUME (spec.volumes[].image.reference, k8s 1.31+) is neither a container
+                    # nor an initContainer; the walk is recursive, so a CronJob's nested podSpec is covered
+                    ref = v.get("reference")
+                    if isinstance(ref, str) and looks_like_ref(ref):
+                        images.add(ref)
                     walk(v, images, other)
             elif isinstance(k, str) and k.lower().endswith("image") and isinstance(v, str) and looks_like_ref(v):
                 other.add(v)
@@ -430,6 +435,13 @@ def self_test():
           c["c"]["embeddedImageRefs"] == ["ghcr.io/o/embedded:9"] and diffs["c"]["renderOnly"] == ["ghcr.io/o/embedded"])
     imgs, _o, emb, _n = extract_rendered('apiVersion: v1\nkind: ConfigMap\ndata:\n  p: |\n    {"image": "ghcr.io/o/cel:4"}\n')
     check("an image spelled as JSON/CEL inside a string is caught as embedded", emb == {"ghcr.io/o/cel:4"}, str(emb))
+    vol = ("apiVersion: batch/v1\nkind: CronJob\nspec:\n  jobTemplate:\n    spec:\n      template:\n        spec:\n"
+           "          containers:\n          - {name: c, image: 'q/curl:1'}\n          volumes:\n"
+           "          - name: jq\n            image: {reference: 'ghcr.io/jqlang/jq:1.8.1@sha256:abc', pullPolicy: IfNotPresent}\n"
+           "          - {name: w, emptyDir: {}}\n")
+    vi, _o, _e, _n = extract_rendered(vol)
+    check("FALSIFIER: a CronJob's nested image volume yields 2 refs (container + volume), not 1",
+          vi == {"q/curl:1", "ghcr.io/jqlang/jq:1.8.1@sha256:abc"}, str(vi))
     check("pin repo key is the registry authority", c["b"]["registry"] == "oci://example.invalid/x"
           and c["a"]["registry"] == W.DEFAULT_REPO.rstrip("/"))
 
