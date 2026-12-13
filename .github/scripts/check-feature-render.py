@@ -80,7 +80,7 @@ def render(chart_dir, features):
 #
 # PURE ON PURPOSE: it takes the two rendered object sets rather than calling render() itself, so a
 # test can hand it constructed sets. main() keeps the rendering.
-def verdict(feat, comps, base, off, steps_in=frozenset()):
+def verdict(feat, comps, base, off, steps_in=frozenset(), derived=None):
     """Failures for one feature's on/off pair. Object tuples are (kind, namespace, name).
 
     `off` is None when the OFF render could not be produced; that is a failure in itself and
@@ -90,7 +90,12 @@ def verdict(feat, comps, base, off, steps_in=frozenset()):
     `unlessFeatures: [feat]` is disabled while feat is on and installs when it is off (the
     standalone gateway-api-crds when agentGateway goes off, installer#1623). Their objects are
     exempt from the "turning it OFF ADDED objects" rule, and only theirs.
+
+    `derived` maps (kind, name) -> the set of components that DECLARE that object in their own pin
+    (see derived_companions). Unlike COMPANIONS it is not hand-written: the pin is the declaration,
+    so a new `ensureNamespaces` entry needs no second edit here.
     """
+    derived = derived or {}
     failures = []
     present = {n for (_k, _ns, n) in base if n in comps}
     if not present:
@@ -117,6 +122,12 @@ def verdict(feat, comps, base, off, steps_in=frozenset()):
         if n in comps:
             continue
         owner = COMPANIONS.get((k, n))
+        if owner is None and (k, n) in derived:
+            # Removed with its owners: fine. Removed while a component that is NOT being turned off
+            # still declares it: that is a namespace torn out from under a live component.
+            if not derived[(k, n)] <= comps:
+                stray.append((k, ns, n))
+            continue
         if owner is None:
             if (k, n) in UMBRELLA:
                 stray.append((k, ns, n))
@@ -144,12 +155,32 @@ def verdict(feat, comps, base, off, steps_in=frozenset()):
         if owner in present and (k, n) not in removed_kn
         and any(n2 == n for (_k2, _ns2, n2) in base)
     )
+    # The same #526 direction for DERIVED companions: every declaring owner is being turned off and
+    # rendered in the baseline, yet the object survived -- its gate does not follow its component.
+    orphaned += sorted(
+        (k, n) for (k, n), owners in derived.items()
+        if owners <= present and (k, n) not in removed_kn
+        and any(k2 == k and n2 == n for (k2, _ns2, n2) in base)
+    )
     if orphaned:
         failures.append(
             f"{feat}: component(s) removed but their companion object(s) SURVIVED: "
             f"{orphaned} \u2014 the companion's gate does not follow its component "
             f"(this is the installer#526 defect)")
     return failures
+
+
+def derived_companions(pins):
+    """(kind, name) -> set of components that declare the object in their pin. Today: each
+    `ensureNamespaces` entry is a Namespace owned by the component(s) listing it. Derived from the
+    pins rather than listed in COMPANIONS because the pin IS the declaration of the coupling; a
+    second hand-written copy would be the thing that gets forgotten. Pure, like the others."""
+    out = collections.defaultdict(set)
+    for c in pins:
+        if isinstance(c, dict) and not c.get("registerOnly"):
+            for ns in c.get("ensureNamespaces") or []:
+                out[("Namespace", str(ns))].add(str(c.get("name")))
+    return dict(out)
 
 
 def components_by_feature(pins):
@@ -188,6 +219,7 @@ def main():
 
     by_feature = components_by_feature(pins)
     steps_in = steps_in_by_feature(pins)
+    derived = derived_companions(pins)
 
     gating = sorted(f for f in by_feature if f in declared)
     if not gating:
@@ -236,7 +268,7 @@ def main():
                     continue
                 off = render(staged, {**flags, feat: False})
                 judged = True
-                fs = verdict(feat, comps, base, off, steps_in.get(feat, frozenset()))
+                fs = verdict(feat, comps, base, off, steps_in.get(feat, frozenset()), derived)
                 failures.extend(fs)
                 if not fs:
                     removed = base - off
