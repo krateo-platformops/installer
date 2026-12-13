@@ -1,0 +1,198 @@
+# status.platformImages: the RESTAction, its namespaces, its gates and the status contract.
+#
+# WHY A UNITTEST AND NOT `helm template`: the RESTAction is gated on the restactions CRD being served,
+# and `helm template` disables lookup, so the gate always closes and the object renders ZERO times.
+# A check built on it would read "0 RESTActions" and could not tell a working template from a broken
+# one. helm-unittest's kubernetesProvider serves the CRD, which is what makes the positive cases real.
+# Every positive case has a control that flips ONE input and must fail the same assertion.
+#
+# What this suite cannot prove is the jq semantics (sorted, deduplicated, init containers,
+# missingImageID); those are exercised against real pod fixtures by
+# .github/scripts/check-platform-images-filter.py, which extracts the filters from these templates.
+suite: platformImages RESTAction namespaces and gates
+templates:
+  - templates/restaction.platform-images.yaml
+tests:
+  - it: "enabled + CRD served -> one namespaced pod list per configured namespace"
+    set:
+      platformImages.enabled: true
+      platformImages.namespaces:
+        - team-a
+        - team-b
+      installDefinitions: true
+      bootstrap.coreProvider.enabled: false
+    kubernetesProvider: &served
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr:
+            version: v1
+            group: apiextensions.k8s.io
+            resource: customresourcedefinitions
+      objects:
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: restactions.templates.krateo.io
+          spec:
+            group: templates.krateo.io
+            names:
+              kind: RESTAction
+            versions:
+              - name: v1
+                served: true
+    asserts:
+      - hasDocuments:
+          count: 1
+      - isKind:
+          of: RESTAction
+      - lengthEqual:
+          path: spec.api
+          count: 2
+      - equal:
+          path: spec.api[0].path
+          value: /api/v1/namespaces/team-a/pods
+      - equal:
+          path: spec.api[1].path
+          value: /api/v1/namespaces/team-b/pods
+      - equal:
+          path: spec.api[1].name
+          value: ns_1
+
+  - it: "CONTROL: a different configured list yields different paths (the paths come from values)"
+    set:
+      platformImages.enabled: true
+      platformImages.namespaces:
+        - other-ns
+      installDefinitions: true
+      bootstrap.coreProvider.enabled: false
+    kubernetesProvider: *served
+    asserts:
+      - equal:
+          path: spec.api[0].path
+          value: /api/v1/namespaces/other-ns/pods
+      - lengthEqual:
+          path: spec.api
+          count: 1
+
+  - it: "no list configured -> defaults to the installer's own namespace (never a literal)"
+    set:
+      platformImages.enabled: true
+      namespaces.krateo: my-install-ns
+      installDefinitions: true
+      bootstrap.coreProvider.enabled: false
+    kubernetesProvider: *served
+    asserts:
+      - equal:
+          path: spec.api[0].path
+          value: /api/v1/namespaces/my-install-ns/pods
+      - equal:
+          path: metadata.namespace
+          value: my-install-ns
+
+  - it: "a duplicate namespace is refused by the schema (so one namespace cannot be read twice)"
+    set:
+      platformImages.enabled: true
+      platformImages.namespaces:
+        - dup
+        - dup
+      installDefinitions: true
+      bootstrap.coreProvider.enabled: false
+    kubernetesProvider: *served
+    asserts:
+      - failedTemplate:
+          errorPattern: 'items at 0 and 1 are equal'
+
+  - it: "CONTROL: a malformed namespace name is refused too (the same refusal path fires)"
+    set:
+      platformImages.enabled: true
+      platformImages.namespaces:
+        - Not_A_Namespace
+      installDefinitions: true
+      bootstrap.coreProvider.enabled: false
+    kubernetesProvider: *served
+    asserts:
+      - failedTemplate:
+          errorPattern: 'platformImages/namespaces/0'
+
+  - it: "the filter reads BOTH containerStatuses and initContainerStatuses"
+    set:
+      platformImages.enabled: true
+      installDefinitions: true
+      bootstrap.coreProvider.enabled: false
+    kubernetesProvider: *served
+    asserts:
+      - matchRegex:
+          path: spec.api[0].filter
+          pattern: 'status\.containerStatuses'
+      - matchRegex:
+          path: spec.api[0].filter
+          pattern: 'status\.initContainerStatuses'
+
+  - it: "CONTROL: a name nobody asked for is absent from the filter (the matchRegex can fail)"
+    set:
+      platformImages.enabled: true
+      installDefinitions: true
+      bootstrap.coreProvider.enabled: false
+    kubernetesProvider: *served
+    asserts:
+      - notMatchRegex:
+          path: spec.api[0].filter
+          pattern: 'status\.ephemeralContainerStatuses'
+
+  - it: "a digest is only ever taken from imageID (the filter never reads image or name for one)"
+    set:
+      platformImages.enabled: true
+      installDefinitions: true
+      bootstrap.coreProvider.enabled: false
+    kubernetesProvider: *served
+    asserts:
+      - matchRegex:
+          path: spec.api[0].filter
+          pattern: 'imageID'
+      - notMatchRegex:
+          path: spec.api[0].filter
+          pattern: '\.image\b|\.name\b'
+
+  - it: "an unreadable namespace fails the action rather than being tolerated (no continueOnError)"
+    set:
+      platformImages.enabled: true
+      platformImages.namespaces:
+        - a
+        - b
+      installDefinitions: true
+      bootstrap.coreProvider.enabled: false
+    kubernetesProvider: *served
+    asserts:
+      - notExists:
+          path: spec.api[0].continueOnError
+      - notExists:
+          path: spec.api[1].errorKey
+
+  - it: "CONTROL: platformImages.enabled=false renders NOTHING even with the CRD served"
+    set:
+      platformImages.enabled: false
+      installDefinitions: true
+      bootstrap.coreProvider.enabled: false
+    kubernetesProvider: *served
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: "CONTROL: CRD not served renders NOTHING even when enabled"
+    set:
+      platformImages.enabled: true
+      installDefinitions: true
+      bootstrap.coreProvider.enabled: false
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: "CONTROL: bootstrap mode renders NOTHING (the RESTAction belongs to the composition render)"
+    set:
+      platformImages.enabled: true
+      installDefinitions: true
+      bootstrap.coreProvider.enabled: true
+    kubernetesProvider: *served
+    asserts:
+      - hasDocuments:
+          count: 0

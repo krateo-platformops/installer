@@ -45,6 +45,11 @@ rules:
   - apiGroups: ["ogen.krateo.io"]
     resources: ["restdefinitions"]
     verbs: ["get", "list", "watch"]
+  # restactions read: the register hook picks the status variant of the installer CompositionDefinition
+  # only once the platform-images RESTAction exists (see installer-self-register).
+  - apiGroups: ["templates.krateo.io"]
+    resources: ["restactions"]
+    verbs: ["get"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -69,7 +74,7 @@ subjects:
        RoleBinding may reference the SA before it exists; it binds once core-provider creates
        it. SA name is derived from THIS chart's version (e.g. 0.2.31 -> installers-v0-2-31). */}}
 {{- $cdcSA := printf "installers-v%s" (.Chart.Version | toString | replace "." "-") }}
-{{- $crVer := printf "v%s" (.Chart.Version | toString | replace "." "-") }}
+{{- $crVer := include "inst.servedVersion" . }}
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -188,7 +193,7 @@ data:
        components-patch.json + the post-upgrade branch), so chart-side pins reach the cluster
        while spec.features and other runtime edits are preserved (not clobbered by a full
        re-apply). Single-entry in-place CR edits remain safe (whole list shipped). */}}
-{{- $spec := pick .Values "ociRepo" "installDefinitions" "namespaces" "exposure" "features" "vertexAI" "hitlApproval" "componentValues" "registryAuth" "internalTls" }}
+{{- $spec := pick .Values "ociRepo" "installDefinitions" "namespaces" "exposure" "features" "vertexAI" "hitlApproval" "componentValues" "registryAuth" "internalTls" "platformImages" }}
 {{- /* componentValues goes through inst.componentValuesResolved so the FRESH-INSTALL CR carries the
        same derived required keys as the surgical upgrade patch. Without this the two paths differ:
        an upgrade would supply keycloak-config-kog's baseUrl and a fresh install would not, so the
@@ -211,38 +216,13 @@ data:
   # The installer CompositionDefinition — applied by the post-install hook once the
   # compositiondefinitions CRD exists (it can't be a build-time template; see header note).
   compositiondefinition.yaml: |
-    apiVersion: core.krateo.io/v1alpha1
-    kind: CompositionDefinition
-    metadata:
-      name: installer
-      namespace: {{ .Values.namespaces.krateo }}
-      labels:
-        app.kubernetes.io/managed-by: krateo-installer
-    spec:
-      chart:
-        url: {{ .Values.ociRepo }}/installer
-        version: {{ .Chart.Version | quote }}
-{{- include "inst.chartExtras" (list . .Values.ociRepo) | nindent 8 }}
-      # The umbrella's OWN cdc resources. This CD is not a pinned component -- it is built here
-      # and applied by the self-register hook -- so component-pins.yaml cannot reach it, and the
-      # per-Kind override had to be added at this second site.
-      #
-      # 160Mi because observability's 7-day container working-set max for installers v0-3-648 was
-      # 138.1 MiB on 60s samples (a FLOOR, not a peak), x1.15 rounded up to 16Mi. The chart default
-      # request is 128Mi, so this controller was already ABOVE it -- and the request is both the
-      # eviction floor and GOMEMLIMIT, which makes the umbrella's own controller eviction-exposed
-      # in the middle of the helm operation it is running. That is the worst place for it.
-      #
-      # ALL THREE FIELDS, because spec.controller.resources REPLACES cdc.resources rather than
-      # merging. No cpu limit, by core-provider's measurement that 500m throttled ~99.8% of CFS
-      # periods on cold start.
-      controller:
-        resources:
-          requests:
-            cpu: 50m
-            memory: 160Mi
-          limits:
-            memory: 512Mi
+{{ include "inst.installerCD" (list . false) | indent 4 }}
+{{- if (default dict .Values.platformImages).enabled }}
+  # The same CD plus apiRef/statusDataTemplate (platformImages). Applied by the register hook ONLY when
+  # the RESTAction it references exists; see the hook and the note in inst.installerCD.
+  compositiondefinition-status.yaml: |
+{{ include "inst.installerCD" (list . true) | indent 4 }}
+{{- end }}
   installer.yaml: |
     apiVersion: {{ include "inst.apiVersion" (list .Chart.Version) }}
     kind: Installer
@@ -327,6 +307,12 @@ data:
   {{- end -}}
   {{- if (default dict .Values.internalTls).certManagerNamespace -}}
   {{- $_ := set $patchSpec "internalTls" .Values.internalTls -}}
+  {{- end -}}
+  {{- /* platformImages rides the patch ONLY when switched on, same polarity as internalTls above: an
+       upgrade run from a values file that does not mention it must never blank a CR value. Turning it
+       OFF is a CR edit. */ -}}
+  {{- if (default dict .Values.platformImages).enabled -}}
+  {{- $_ := set $patchSpec "platformImages" .Values.platformImages -}}
   {{- end }}
   components-patch.json: {{ dict "spec" $patchSpec | toJson | quote }}
 ---
@@ -383,8 +369,19 @@ spec:
               # engine CRD is present. kubectl apply is idempotent — safe on post-upgrade too.
               echo "waiting for the compositiondefinitions CRD (krateo-core-provider-crd dep)..."
               until kubectl get crd compositiondefinitions.core.krateo.io >/dev/null 2>&1; do sleep 5; done
-              echo "registering the installer CompositionDefinition"
-              kubectl apply -f /cr/compositiondefinition.yaml
+              # The status variant (apiRef + statusDataTemplate) is applied ONLY if the RESTAction it
+              # references already exists. core-provider's Deploy loads that RESTAction before it creates
+              # the controller; a missing one leaves the CD with no controller at all, and on a fresh
+              # install the RESTAction is rendered BY that controller. `--ignore-not-found` keeps absent
+              # (apply the base CD) distinct from unreadable (fail, never guess).
+              CD=/cr/compositiondefinition.yaml
+              if [ -f /cr/compositiondefinition-status.yaml ]; then
+                HAVE=$(kubectl get restactions.templates.krateo.io {{ include "inst.platformImagesName" . }} \
+                  -n {{ .Values.namespaces.krateo }} --ignore-not-found -o name)
+                if [ -n "$HAVE" ]; then CD=/cr/compositiondefinition-status.yaml; fi
+              fi
+              echo "registering the installer CompositionDefinition from $CD"
+              kubectl apply -f "$CD"
 ---
 apiVersion: batch/v1
 kind: Job
@@ -480,6 +477,57 @@ spec:
               # NO Synced-wait here (that is w20's job, and it is optional): the cdc owns convergence
               # on its resync loop; cdc >= 2.12.4 (#67) makes Observe side-effect-free so the runtime
               # self-completes without any external-create annotation surgery.
+{{- if (default dict .Values.platformImages).enabled }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: installer-self-attach-status
+  namespace: {{ .Values.namespaces.krateo }}
+  annotations:
+    "helm.sh/hook": post-install,post-upgrade
+    "helm.sh/hook-weight": "15"
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 660
+  template:
+    spec:
+      serviceAccountName: installer-self-bootstrap
+      restartPolicy: Never
+      volumes:
+        - name: cr
+          configMap:
+            name: installer-self-cr
+      containers:
+        - name: attach
+          image: {{ include "inst.hookImage" . }}
+          volumeMounts:
+            - name: cr
+              mountPath: /cr
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              # Attach the status projection to the installer CompositionDefinition once the RESTAction
+              # it references exists. On a fresh install that object is rendered by the Installer
+              # composition (wave 10 created it), so it appears minutes after this wave starts.
+              # BOUNDED AND NON-FATAL: if it does not appear the install is still correct, only without
+              # status.platformImages until the next `helm upgrade` re-runs the register hook; failing
+              # a whole install over a status field would be the worse trade. The timeout is REPORTED.
+              NS={{ .Values.namespaces.krateo }}
+              i=0
+              while [ "$i" -lt 120 ]; do
+                HAVE=$(kubectl get restactions.templates.krateo.io {{ include "inst.platformImagesName" . }} \
+                  -n "$NS" --ignore-not-found -o name)
+                if [ -n "$HAVE" ]; then
+                  echo "RESTAction present; attaching the status projection"
+                  kubectl apply -f /cr/compositiondefinition-status.yaml
+                  exit 0
+                fi
+                i=$((i+1)); sleep 5
+              done
+              echo "NOT ATTACHED: the platform-images RESTAction did not appear within 600s; status.platformImages stays unset until the next upgrade"
+{{- end }}
 {{- if .Values.bootstrap.waitForSynced }}
 ---
 apiVersion: batch/v1
