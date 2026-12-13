@@ -9,7 +9,7 @@
 # What this suite cannot prove is the jq semantics (sorted, deduplicated, init containers,
 # missingImageID); those are exercised against real pod fixtures by
 # .github/scripts/check-platform-images-filter.py, which extracts the filters from these templates.
-suite: platformImages RESTAction namespaces, gates and attribution
+suite: platformImages RESTAction namespaces and gates
 templates:
   - templates/restaction.platform-images.yaml
 tests:
@@ -139,22 +139,21 @@ tests:
           path: spec.api[0].filter
           pattern: 'status\.ephemeralContainerStatuses'
 
-  - it: "the attribution label key comes from values"
+  - it: "a digest is only ever taken from imageID (the filter never reads image or name for one)"
     set:
       platformImages.enabled: true
-      platformImages.attributionLabel: example.org/part-of
       installDefinitions: true
       bootstrap.coreProvider.enabled: false
     kubernetesProvider: *served
     asserts:
       - matchRegex:
           path: spec.api[0].filter
-          pattern: 'has\("example\.org/part-of"\)'
+          pattern: 'imageID'
       - notMatchRegex:
           path: spec.api[0].filter
-          pattern: 'app\.kubernetes\.io/name'
+          pattern: '\.image\b|\.name\b'
 
-  - it: "every call reports a failure instead of failing the action, under a key the aggregator counts"
+  - it: "an unreadable namespace fails the action rather than being tolerated (no continueOnError)"
     set:
       platformImages.enabled: true
       platformImages.namespaces:
@@ -164,12 +163,10 @@ tests:
       bootstrap.coreProvider.enabled: false
     kubernetesProvider: *served
     asserts:
-      - equal:
+      - notExists:
           path: spec.api[0].continueOnError
-          value: true
-      - equal:
+      - notExists:
           path: spec.api[1].errorKey
-          value: nserr_1
 
   - it: "CONTROL: platformImages.enabled=false renders NOTHING even with the CRD served"
     set:

@@ -3,7 +3,7 @@
 
 helm-unittest can prove the RESTAction and the CompositionDefinition RENDER; it cannot prove that the
 jq programs inside them compute the right thing (sorted, deduplicated, init containers included,
-missingImageID counted per pod, unattributed reported, truncation counted). This renders the two
+missingImageID counted per pod, a malformed digest never published, the bound honoured). This renders the two
 programs EXACTLY as the chart defines them (inst.platformImagesPodFilter, inst.platformImagesAggregate)
 and runs them with jq.
 
@@ -25,13 +25,12 @@ import yaml
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 CHART = ROOT / "chart"
-LABEL = "app.kubernetes.io/name"
 MAX = 3
 
 PROBE = (
     "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: probe\ndata:\n"
-    '  filter: {{ include "inst.platformImagesPodFilter" (list 0 "%s") | toJson }}\n'
-    '  agg: {{ include "inst.platformImagesAggregate" %d | toJson }}\n' % (LABEL, MAX)
+    '  filter: {{ include "inst.platformImagesPodFilter" (list 0) | toJson }}\n'
+    '  agg: {{ include "inst.platformImagesAggregate" %d | toJson }}\n' % MAX
 )
 
 
@@ -76,8 +75,8 @@ def cs(name, n=None, init=False):
     return e
 
 
-def pod(statuses=(), init=(), labelled=True, phase="Running", deleting=False):
-    p = {"metadata": {"labels": {LABEL: "x"} if labelled else {}},
+def pod(statuses=(), init=(), phase="Running", deleting=False):
+    p = {"metadata": {"labels": {}},
          "status": {"phase": phase, "containerStatuses": list(statuses),
                     "initContainerStatuses": list(init)}}
     if deleting:
@@ -89,11 +88,17 @@ def reduce_ns(pod_filter, pods):
     return jq(pod_filter, {"ns_0": {"items": pods}})
 
 
-def aggregate(agg, results, errors=0):
+def aggregate(agg, results):
+    """The aggregate's output: a dict, or None when it writes NOTHING (jq `empty`)."""
     api = {"ns_%d" % i: r for i, r in enumerate(results)}
-    for i in range(errors):
-        api["nserr_%d" % i] = {"message": "forbidden"}
-    return jq(agg, {"api": api})
+    r = subprocess.run(["jq", "-c", agg], input=json.dumps({"api": api}), capture_output=True, text=True)
+    if r.returncode != 0:
+        raise RuntimeError("jq failed: " + r.stderr)
+    return json.loads(r.stdout) if r.stdout.strip() else None
+
+
+import re
+CONSUMER = re.compile(r"^sha256:[a-f0-9]{64}$")
 
 
 def cases(pod_filter, agg):
@@ -101,7 +106,7 @@ def cases(pod_filter, agg):
     out = {}
     # init containers are read, not only containerStatuses
     r = reduce_ns(pod_filter, [pod([cs("a", 1)], init=[cs("i", 2)])])
-    out["init_container_digest_included"] = sorted(x["d"] for x in r["ids"]) == [d(1), d(2)]
+    out["init_container_digest_included"] = sorted(r["ids"]) == [d(1), d(2)]
     # sorted + deduplicated across pods AND namespaces
     r1 = reduce_ns(pod_filter, [pod([cs("a", 9)]), pod([cs("a", 9), cs("b", 3)])])
     r2 = reduce_ns(pod_filter, [pod([cs("c", 3), cs("d", 5)])])
@@ -116,45 +121,58 @@ def cases(pod_filter, agg):
         pod([cs("a", 4)]),                                   # fine
     ])
     out["missing_counts_pods"] = r["missing"] == 3 and r["pods"] == 4
-    # an imageID that carries no sha256 digest counts as missing
-    r = reduce_ns(pod_filter, [pod([{"name": "a", "imageID": "docker://sometag"}])])
-    out["non_digest_imageid_is_missing"] = r["missing"] == 1 and r["ids"] == []
+    # THE FIELD NEVER CARRIES A MALFORMED DIGEST. Each of these has an imageID that LOOKS digest-like.
+    good = d(7)
+    bad = ["x@sha256:" + "A" * 64,            # uppercase hex
+           "x@sha256:" + "a" * 63,            # too short
+           "x@sha256:" + "a" * 65,            # too long: a prefix match would publish 64 of the 65
+           "x@" + good + "-suffix",           # trailing junk
+           "x@sha512:" + "a" * 64,            # other algorithm
+           "docker://sometag", "", "sha256:xyz"]
+    pods = [pod([{"name": "n", "imageID": b}]) for b in bad] + [pod([cs("ok", 7)])]
+    r = reduce_ns(pod_filter, pods)
+    res = aggregate(agg, [r])
+    out["malformed_digest_never_published"] = (res["digests"] == [good] and all(CONSUMER.match(x) for x in res["digests"])
+                                               and res["missingImageID"] == len(bad))
+    # a bare `sha256:<hex>` and a docker-pullable form are both accepted
+    r = reduce_ns(pod_filter, [pod([{"name": "a", "imageID": d(1)}, {"name": "b", "imageID": "docker-pullable://r/x@" + d(2)}])])
+    out["accepted_imageid_forms"] = sorted(r["ids"]) == [d(1), d(2)]
     # terminating and terminal pods are not running
     r = reduce_ns(pod_filter, [pod([cs("a", 1)], deleting=True), pod([cs("a", 2)], phase="Succeeded"),
                                pod([cs("a", 3)], phase="Failed"), pod([cs("a", 4)])])
-    out["only_live_pods"] = r["pods"] == 1 and [x["d"] for x in r["ids"]] == [d(4)]
-    # unattributed: seen ONLY on unlabelled pods; a digest also on a labelled pod is attributed
-    r = reduce_ns(pod_filter, [pod([cs("a", 1)], labelled=False), pod([cs("a", 2)], labelled=False),
-                               pod([cs("a", 2)], labelled=True),
-                               pod([cs("a", 3)])])
-    res = aggregate(agg, [r])
-    out["unattributed_reported"] = res["unattributed"] == 1 and len(res["digests"]) == 3
-    # truncation is bounded AND reported
-    r = reduce_ns(pod_filter, [pod([cs("a", n)]) for n in (7, 1, 5, 3, 9)])
-    res = aggregate(agg, [r])
-    out["bounded_and_truncation_counted"] = (res["digests"] == [d(1), d(3), d(5)]
-                                             and res["truncated"] == 2)
-    # an unreadable namespace is counted, never silently absent
-    res = aggregate(agg, [reduce_ns(pod_filter, [pod([cs("a", 1)])])], errors=2)
-    out["unread_namespaces_counted"] = res["unreadNamespaces"] == 2
-    # nothing configured/readable: zeros, not null
+    out["only_live_pods"] = r["pods"] == 1 and r["ids"] == [d(4)]
+    # the emitted object is EXACTLY {digests, pods, missingImageID}, with the right types
+    res = aggregate(agg, [reduce_ns(pod_filter, [pod([cs("a", 1)])])])
+    out["exact_shape"] = (sorted(res) == ["digests", "missingImageID", "pods"] and isinstance(res["pods"], int)
+                          and isinstance(res["missingImageID"], int) and isinstance(res["digests"], list))
+    # over the bound NOTHING is written (no partial object, no truncated list)
+    r = reduce_ns(pod_filter, [pod([cs("a", n)]) for n in (7, 1, 5, 3)])
+    out["over_bound_writes_nothing"] = aggregate(agg, [r]) is None
+    # at the bound it is written in full
+    r = reduce_ns(pod_filter, [pod([cs("a", n)]) for n in (7, 1, 5)])
+    out["at_bound_is_complete"] = aggregate(agg, [r])["digests"] == [d(1), d(5), d(7)]
+    # nothing readable/configured: zeros and an empty list, still the exact shape
     res = aggregate(agg, [])
-    out["empty_is_zeros"] = (res["digests"] == [] and res["pods"] == 0 and res["missingImageID"] == 0
-                             and res["unattributed"] == 0)
+    out["empty_is_zeros"] = res == {"digests": [], "pods": 0, "missingImageID": 0}
     return out
 
 
-# (mutation of the pod filter or of the aggregate, the case that MUST turn red)
+# (which program, the mutation, the case that MUST turn red)
+ID = lambda x: x
+# (mutation of the pod filter, mutation of the aggregate, the case that MUST turn red). The two programs
+# deduplicate redundantly, so that mutant breaks BOTH.
 MUTANTS = [
-    ("filter", lambda s: s.replace("(.status.containerStatuses // []) + (.status.initContainerStatuses // [])",
-                                   "(.status.containerStatuses // [])"), "init_container_digest_included"),
-    ("agg", lambda s: s.replace("| group_by(.d) | map({ d: .[0].d, a: (map(.a) | any) })", ""),
+    (lambda s: s.replace("(.status.containerStatuses // []) + (.status.initContainerStatuses // [])",
+                         "(.status.containerStatuses // [])"), ID, "init_container_digest_included"),
+    (lambda s: s.replace('{64})$"', '{64})"'), ID, "malformed_digest_never_published"),
+    (lambda s: s.replace("| unique)", ")"), lambda s: s.replace("| unique) as $all", ") as $all"),
      "digests_deduplicated"),
-    ("agg", lambda s: s.replace("| .[:3]", ""), "bounded_and_truncation_counted"),
-    ("filter", lambda s: s.replace("(.d | any(. == null))", "false"), "missing_counts_pods"),
-    ("filter", lambda s: s.replace('.metadata.deletionTimestamp == null', 'true'), "only_live_pods"),
-    ("agg", lambda s: s.replace("select(.a | not)", "select(.a)"), "unattributed_reported"),
-    ("agg", lambda s: s.replace('startswith("nserr_")', 'startswith("zzz")'), "unread_namespaces_counted"),
+    (ID, lambda s: s.replace("then empty", "then {digests: [], pods: 0, missingImageID: 0}"),
+     "over_bound_writes_nothing"),
+    (ID, lambda s: s.replace("missingImageID: (", "unattributed: 0, missingImageID: ("), "exact_shape"),
+    (lambda s: s.replace("(.d | any(. == null))", "false"), ID, "missing_counts_pods"),
+    (lambda s: s.replace('.metadata.deletionTimestamp == null', 'true'), ID, "only_live_pods"),
+    (ID, lambda s: s.replace("> 3", ">= 3"), "at_bound_is_complete"),
 ]
 
 
@@ -167,8 +185,8 @@ def main():
     if failed:
         sys.exit("::error::cases failing on the real programs: %s" % failed)
     bad = []
-    for kind, mut, case in MUTANTS:
-        pf, ag = (mut(pod_filter), agg) if kind == "filter" else (pod_filter, mut(agg))
+    for fmut, amut, case in MUTANTS:
+        pf, ag = fmut(pod_filter), amut(agg)
         if (pf, ag) == (pod_filter, agg):
             bad.append("mutation did not change the program (case %s): the self-test is vacuous" % case)
             continue
@@ -178,9 +196,6 @@ def main():
             continue   # the mutant broke the program outright: caught
         if got.get(case):
             bad.append("mutant survived: case %s still passes against a broken program" % case)
-    # sort_by on its own is redundant with group_by in jq, so it is asserted, not mutated:
-    if " | sort_by(.d)" not in agg:
-        bad.append("the aggregate no longer states sort_by(.d) explicitly")
     if bad:
         sys.exit("::error::self-test failed:\n  " + "\n  ".join(bad))
     print("self-test: every case failed against its mutant (%d mutants)" %

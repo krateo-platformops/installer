@@ -878,28 +878,27 @@ Nine things worth knowing before turning it on:
 
 Off by default. When `platformImages.enabled` is true the Installer composition reports the container
 image digests that are actually running, so usage can be metered from effective images rather than the
-chart's default tags:
+chart's default tags. It is a statement of what the platform runs, nothing more:
 
 ```yaml
 status:
   platformImages:
-    digests: [sha256:...]   # sorted, unique; containerStatuses AND initContainerStatuses imageID
-    pods: 41                # pods considered (terminating and Succeeded/Failed pods are skipped)
-    missingImageID: 0       # pods with a container that reports no sha256 imageID
-    unattributed: 0         # digests seen only on pods without the attribution label
-    truncated: 0            # digests dropped because of maxDigests
-    unreadNamespaces: 0     # configured namespaces that could not be read
+    digests: ["sha256:..."]   # sorted, unique; imageID of containerStatuses AND initContainerStatuses only
+    pods: 41                  # pods considered (terminating and Succeeded/Failed pods are skipped)
+    missingImageID: 0         # pods having a container that reports no sha256 imageID
 ```
 
-`unattributed`, `truncated` and `unreadNamespaces` exist so a partial answer cannot pass for a complete
-one: a number that is silently plausible is the failure this status is built to avoid.
+A digest is taken only from a container's `imageID` and only when it ends in `sha256:<64 lowercase hex>`;
+anything else is not a digest and is never published. If a namespace cannot be read, or the digests
+exceed `maxDigests`, the field is **not written** and the previous value stays: an absent field is clean,
+a partial list that looks complete is not.
 
 | key | meaning |
 |-----|---------|
 | `enabled` | render the RESTAction and attach it to the installer CompositionDefinition. Needs snowplow. |
 | `namespaces` | namespaces whose pods are read. Empty = the installer's own namespace plus the namespace of every enabled component that pins one. Each must exist. |
-| `attributionLabel` | label key marking a pod as attributed (default `app.kubernetes.io/name`). |
 | `maxDigests` | bound on `digests` (the status schema's `maxItems`), default 256. |
+| `installerName` | the Installer CR's name when the engine did not inject it, default `installer`. |
 | `name` | the RESTAction's name. |
 
 The projection is attached only **after** its RESTAction exists. core-provider loads the referenced
@@ -909,6 +908,16 @@ start would leave it without a controller. The register hook therefore applies t
 CompositionDefinition first and a later hook wave attaches the projection; if the RESTAction does not
 appear within the bounded wait the install still succeeds and the status stays unset until the next
 `helm upgrade`. Pods are read one namespaced list per namespace, never cluster-wide.
+
+### Reading it from cmp-usage-collector
+
+The consumer reads `installers.composition.krateo.io` `<namespace>/<name>` at `status.platformImages`.
+The Installer composition is served at `v0-3-<release>`, which changes on every roll, so when
+`componentValues.cmp-usage-collector.hostMeter.indexWriter.platform.enabled` is true the chart sets
+`platform.object.{version,namespace,name}` at render from its own served version (`inst.servedVersion`,
+the same value the bootstrap hooks wait on). It is never stored in the CR and cannot be overridden.
+Nothing is written while `platform.enabled` is false, and this chart does not switch `hostMeter` or
+`indexWriter` on.
 
 ## `hitlApproval`
 

@@ -9,19 +9,16 @@
      /api/v1/pods would need a ClusterRole instead. So the namespace list is expanded here at render
      time from values and is never a literal.
 
-     EACH CALL REDUCES ITS OWN POD LIST to {pods, missing, ids:[{d, a}]}, so no raw pod object reaches
-     the status. The calls are named ns_<i> (and the failure key nserr_<i>); the Installer
-     CompositionDefinition's statusDataTemplate aggregates every `.api` key with the ns_ prefix, so it
-     does not need to know how many namespaces there are or what they are.
-       d  a sha256 digest taken from a container's imageID, containerStatuses AND initContainerStatuses
-       a  true when the pod carries the attribution label (platformImages.attributionLabel)
-     A pod counts toward `missing` when ANY of its containers has no sha256 imageID (not yet pulled, or
-     a runtime that reports no digest). Terminating pods and pods in phase Succeeded/Failed are not
-     running and are skipped.
+     EACH CALL REDUCES ITS OWN POD LIST to {pods, missing, ids}, so no raw pod object reaches the status.
+     The calls are named ns_<i>; the Installer CompositionDefinition's statusDataTemplate aggregates every
+     `.api` key with that prefix, so it does not need to know how many namespaces there are.
+       ids      the sha256 digests of containerStatuses AND initContainerStatuses imageID, nothing else
+       missing  pods with a container that has no sha256 imageID (not yet pulled, or no digest reported)
+     Terminating pods and pods in phase Succeeded/Failed are not running and are skipped.
 
-     continueOnError + errorKey on every call: an unreadable namespace must show as a count
-     (status.platformImages.unreadNamespaces) instead of failing the whole action, because a failed
-     action writes nothing and a stale digest set looks exactly like a fresh one.
+     NO continueOnError: an unreadable namespace FAILS the action, which writes nothing, and a consumer
+     that keeps its previous entry on an absent field is correct. A partial list that looked complete
+     would not be.
 
      No top-level spec.filter, so the resolved status stays keyed by call name (see the internal-ca
      status RESTAction for the measured reason).
@@ -35,7 +32,6 @@
 {{- $hasRestAction := false }}
 {{- range $crd := $crds }}{{- if eq $crd.metadata.name "restactions.templates.krateo.io" }}{{- $hasRestAction = true }}{{- end }}{{- end }}
 {{- if $hasRestAction }}
-{{- $label := $pi.attributionLabel | default "app.kubernetes.io/name" }}
 apiVersion: templates.krateo.io/v1
 kind: RESTAction
 metadata:
@@ -49,10 +45,8 @@ spec:
       path: /api/v1/namespaces/{{ $ns }}/pods
       headers:
         - "Accept: application/json"
-      continueOnError: true
-      errorKey: nserr_{{ $i }}
       filter: >-
-{{ include "inst.platformImagesPodFilter" (list $i $label) | indent 8 }}
+{{ include "inst.platformImagesPodFilter" (list $i) | indent 8 }}
 {{- end }}
 {{- end }}
 {{- end }}

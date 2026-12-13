@@ -49,25 +49,26 @@ spec:
       type: object
       schema:
         type: object
+        required:
+          - digests
+          - pods
+          - missingImageID
+        additionalProperties: false
         properties:
           digests:
             type: array
             maxItems: {{ $max }}
             items:
               type: string
+              pattern: '^sha256:[a-f0-9]{64}$'
           pods:
             type: integer
+            minimum: 0
           missingImageID:
             type: integer
-          unattributed:
-            type: integer
-          truncated:
-            type: integer
-          unreadNamespaces:
-            type: integer
-      # A PLAIN expression, deliberately no `// empty` guard: a guarded form over a missing key writes
-      # NOTHING and the field keeps its previous value (stale, indistinguishable from fresh), while the
-      # bare form lets an unreadable source show as absent. See the internal-ca-status note.
+            minimum: 0
+      # Over the bound the expression yields `empty`, which writes NOTHING and keeps the previous value;
+      # see inst.platformImagesAggregate.
       expression: >-
 {{ include "inst.platformImagesAggregate" $max | indent 8 }}
 {{- end }}
