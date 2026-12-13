@@ -609,6 +609,19 @@ def fetch_snapshot(context, runner=None):
         raise Refuse("kubectl output is not JSON: %s" % e)
 
 
+def fetch_cds(context, runner=None):
+    """READ-ONLY, same shape as fetch_snapshot."""
+    argv = ["kubectl", "--context", context, "get", "compositiondefinitions.core.krateo.io", "-A", "-o", "json"]
+    assert argv[3] == "get"
+    p = (runner or subprocess.run)(argv, capture_output=True, text=True, timeout=600)
+    if p.returncode != 0:
+        raise Refuse("kubectl get compositiondefinitions failed (exit %d): %s" % (p.returncode, " ".join(p.stderr.split())[:300]))
+    try:
+        return json.loads(p.stdout)
+    except ValueError as e:
+        raise Refuse("kubectl output is not JSON: %s" % e)
+
+
 def spec_refs(spec):
     """(ref, field) for every image a pod spec names: containers, initContainers, ephemeralContainers, image volumes."""
     spec = spec or {}
@@ -807,6 +820,63 @@ def report(res, fail_on_unexplained=False):
     return L
 
 
+# ---- recorded inventory (status.chartImages) of CompositionDefinitions: OPTIONAL, informational
+# core-provider >= 2.13.173 adds status.chartImages.capabilities {source, kubeVersion, unavailableGroups}. A failed
+# API discovery leaves the PREVIOUS chartImages in place (well-formed, stale) and sets Synced=False. So a record is
+# usable as coverage evidence only when ALL THREE hold; each arm is evaluated independently and named, so a dead
+# arm is detectable. apiVersionsDigest is deliberately NOT read or computed: reproducing it needs core-provider's
+# exact serialization, and an independently computed digest would manufacture false mismatches.
+CD_TRUSTED = "trusted"
+CD_UNKNOWN = "unknown"            # chartImages absent (ChartImagesRecorded Unknown): never read as "no images"
+CD_NO_CAPABILITIES = "no-capabilities"  # an older core-provider: neither trusted nor a failure, counted separately
+CD_UNTRUSTED = "untrusted"
+
+
+def cond_status(obj, ctype):
+    for c in (obj.get("status") or {}).get("conditions") or []:
+        if c.get("type") == ctype:
+            return c.get("status")
+    return None
+
+
+def classify_cd(cd):
+    """-> (state, arms). `arms` lists EVERY failing arm: synced, source, unavailable-groups (state untrusted)."""
+    ci = (cd.get("status") or {}).get("chartImages")
+    if not isinstance(ci, dict):
+        return CD_UNKNOWN, ["chartImages-absent"]
+    caps = ci.get("capabilities")
+    if not isinstance(caps, dict):
+        return CD_NO_CAPABILITIES, ["capabilities-absent"]
+    arms = []
+    if cond_status(cd, "Synced") != "True":
+        arms.append("synced")
+    if caps.get("source") != "cluster":
+        arms.append("source")
+    if caps.get("unavailableGroups"):
+        arms.append("unavailable-groups")
+    return (CD_UNTRUSTED, arms) if arms else (CD_TRUSTED, [])
+
+
+def cd_inventory(items):
+    out = {"states": {}, "untrusted": [], "trustedRefs": {}, "cds": 0}
+    for cd in items:
+        if cd.get("kind") not in (None, "CompositionDefinition"):
+            continue
+        out["cds"] += 1
+        name = "%s/%s" % ((cd.get("metadata") or {}).get("namespace"), (cd.get("metadata") or {}).get("name"))
+        st, arms = classify_cd(cd)
+        out["states"][st] = out["states"].get(st, 0) + 1
+        if st == CD_UNTRUSTED:
+            out["untrusted"].append({"cd": name, "arms": arms})
+        if st == CD_TRUSTED:
+            for im in cd["status"]["chartImages"].get("images") or []:
+                if isinstance(im, dict) and isinstance(im.get("ref"), str):
+                    out["trustedRefs"].setdefault(canon(im["ref"]), []).append(name)
+    out["states"] = dict(sorted(out["states"].items()))
+    out["untrusted"].sort(key=lambda x: x["cd"])
+    return out
+
+
 def do_cluster(args, runner=None):
     pins = read_pins(args.pins)
     lock = load_yaml(args.lock, "lock")
@@ -832,6 +902,26 @@ def do_cluster(args, runner=None):
         src = "live read (get only)"
     res = compare(snap, lock, chart_lock, pins, args.features_off or ())
     lines = ["cluster-mode source: %s" % src] + report(res, args.fail_on_unexplained)
+    cds = None
+    if getattr(args, "cds_snapshot", None):
+        try:
+            with open(args.cds_snapshot) as f:
+                cds = json.load(f)
+        except (OSError, ValueError) as e:
+            raise Refuse("cannot read CD snapshot %s: %s" % (args.cds_snapshot, e))
+    elif getattr(args, "with_cds", False):
+        cds = fetch_cds(args.context, runner)
+    if cds is not None:
+        inv = cd_inventory(cds.get("items") or [])
+        res["recordedInventory"] = inv
+        lines.append("RECORDED INVENTORY (CompositionDefinition status.chartImages), informational, never changes the verdict: %d CD(s), %s"
+                     % (inv["cds"], inv["states"] or "none"))
+        for u in inv["untrusted"]:
+            lines.append("  NOT usable as coverage evidence: %s (failing arm(s): %s)" % (u["cd"], ", ".join(u["arms"])))
+        recorded_unlocked = [u["ref"] for u in res["unlocked"] if u["ref"] in inv["trustedRefs"]]
+        lines.append("  unlocked refs that a TRUSTED CD records: %d%s" % (len(recorded_unlocked), (" (" + ", ".join(recorded_unlocked) + ")") if recorded_unlocked else ""))
+        if inv["states"].get(CD_NO_CAPABILITIES):
+            lines.append("  %d CD(s) carry no `capabilities` (older core-provider): not trusted, not a failure" % inv["states"][CD_NO_CAPABILITIES])
     failures = list(res["failures"])
     if args.fail_on_unexplained:
         failures += ["chart-locked-but-not-running (unexplained): %s" % x["ref"] for x in res["chartLockedNotRunning"]["unexplained"]]
@@ -1168,6 +1258,43 @@ def self_test():
           refuses(lambda: compare(clean_snapshot(), dict(lock, entries=[e for e in lock["entries"] if e["category"] != "control-plane"]), chart_refs, pins, (), fl), "control-plane")[0])
     check("FLOOR: a snapshot that is not a list is refused", refuses(lambda: run_c({"nope": 1}), "no items")[0])
 
+    # ---- recorded inventory: the three-part predicate, one falsifier per arm
+    def mkcd(name, synced="True", caps="ok", images=("ghcr.io/o/chart-0:1",)):
+        ci = {"images": [{"ref": r} for r in images], "renderedWith": "defaults"}
+        if caps == "ok":
+            ci["capabilities"] = {"source": "cluster", "kubeVersion": "v1.36.0"}
+        elif caps == "default":
+            ci["capabilities"] = {"source": "default", "kubeVersion": "v1.36.0"}
+        elif caps == "unavailable":
+            ci["capabilities"] = {"source": "cluster", "kubeVersion": "v1.36.0", "unavailableGroups": ["x.example/v1"]}
+        st = {"conditions": [{"type": "Synced", "status": synced}]}
+        if caps != "absentci":
+            st["chartImages"] = ci
+        return {"kind": "CompositionDefinition", "metadata": {"namespace": "ns", "name": name}, "status": st}
+
+    check("CD arm: synced+cluster+no unavailableGroups is TRUSTED", classify_cd(mkcd("a")) == (CD_TRUSTED, []))
+    check("FALSIFIER arm SYNCED: well-formed chartImages but Synced=False is NOT covered, rejected by `synced` ALONE",
+          classify_cd(mkcd("a", synced="False")) == (CD_UNTRUSTED, ["synced"]), classify_cd(mkcd("a", synced="False")))
+    check("FALSIFIER arm SOURCE: capabilities.source `default` is NOT covered, rejected by `source` ALONE",
+          classify_cd(mkcd("a", caps="default")) == (CD_UNTRUSTED, ["source"]), classify_cd(mkcd("a", caps="default")))
+    check("FALSIFIER arm UNAVAILABLE: a non-empty unavailableGroups is NOT covered, rejected by `unavailable-groups` ALONE",
+          classify_cd(mkcd("a", caps="unavailable")) == (CD_UNTRUSTED, ["unavailable-groups"]), classify_cd(mkcd("a", caps="unavailable")))
+    check("a record failing two arms names BOTH (arms are evaluated independently, not first-wins)",
+          classify_cd(mkcd("a", synced="False", caps="unavailable")) == (CD_UNTRUSTED, ["synced", "unavailable-groups"]))
+    check("FALSIFIER: an ABSENT chartImages is `unknown`, never `trusted` and never read as zero images",
+          classify_cd(mkcd("a", caps="absentci")) == (CD_UNKNOWN, ["chartImages-absent"]))
+    check("an older core-provider (no capabilities) is its own state: not trusted, not untrusted-by-failure",
+          classify_cd(mkcd("a", caps="none")) == (CD_NO_CAPABILITIES, ["capabilities-absent"]))
+    check("a missing Synced condition is NOT Synced=True (rejected by `synced`)",
+          classify_cd(dict(mkcd("a"), status={"chartImages": {"images": [], "capabilities": {"source": "cluster"}}})) == (CD_UNTRUSTED, ["synced"]))
+    inv = cd_inventory([mkcd("t", images=("ghcr.io/o/only-trusted:1",)), mkcd("s", synced="False", images=("ghcr.io/o/only-stale:1",)),
+                        mkcd("n", caps="none", images=("ghcr.io/o/only-legacy:1",)), mkcd("u", caps="absentci")])
+    check("FALSIFIER: refs recorded ONLY by an untrusted, legacy or unknown CD never enter the trusted set",
+          list(inv["trustedRefs"]) == ["ghcr.io/o/only-trusted:1"] and inv["states"] == {CD_NO_CAPABILITIES: 1, CD_TRUSTED: 1, CD_UNTRUSTED: 1, CD_UNKNOWN: 1}, inv)
+    seen2 = {}
+    fetch_cds("ctx-y", runner=lambda argv, **k: (seen2.update(argv=argv) or type("P", (), {"returncode": 0, "stdout": "{\"items\": []}", "stderr": ""})()))
+    check("READ-ONLY: the CD read is a `get` too", seen2["argv"][3] == "get")
+
     # ---- read-only guarantee
     seen = {}
     fetch_snapshot("ctx-x", runner=lambda argv, **k: (seen.update(argv=argv) or type("P", (), {"returncode": 0, "stdout": "{\"items\": []}", "stderr": ""})()))
@@ -1233,6 +1360,15 @@ def self_test():
                 rc, lines = do_cluster(ns2)
                 check("CONTROL (planted, CLUSTER, run() level): the planted image makes the real entry point exit 1",
                       rc == 1 and any("planted:1" in x for x in lines), lines[-4:])
+                cp_ = w("cds.json", {"items": [mkcd("s", synced="False")]})
+                ns3 = argparse.Namespace(**dict(vars(ns), cds_snapshot=cp_, snapshot=w("snap3.json", clean_snapshot())))
+                rc3, l3 = do_cluster(ns3)
+                check("run() level: a stale CD is REPORTED with its arm, and does NOT change the verdict (exit stays 0)",
+                      rc3 == 0 and any("failing arm(s): synced" in x for x in l3), l3[-4:])
+                ns4 = argparse.Namespace(**dict(vars(ns), cds_snapshot=None, with_cds=False, snapshot=w("snap4.json", clean_snapshot())))
+                rc4, l4 = do_cluster(ns4)
+                check("the CD read being ABSENT neither fails the gate nor adds a coverage claim (no RECORDED INVENTORY line)",
+                      rc4 == 0 and not any("RECORDED INVENTORY" in x for x in l4))
         except Refuse as e:
             check("run() CLUSTER entry point ran", False, e)
 
@@ -1268,6 +1404,8 @@ def main():
     g.add_argument("--snapshot", help="a saved `kubectl get ... -A -o json` instead of a live read")
     k.add_argument("--features-off", action="append", default=[], metavar="FEATURE")
     k.add_argument("--fail-on-unexplained", action="store_true")
+    k.add_argument("--with-cds", action="store_true", help="also read CompositionDefinitions (live) and report how many recorded inventories are usable")
+    k.add_argument("--cds-snapshot", help="a saved `kubectl get compositiondefinitions -A -o json`")
     k.add_argument("--json-out")
     a = ap.parse_args()
     if a.self_test:
