@@ -265,8 +265,13 @@ componentValues:
         it: Acconsento al trattamento dei miei dati per gestire questa richiesta.
 ```
 
-The installer accepts these keys from the release that declares them; they take effect only on a
-`public-pages` chart version that reads them, so do not set one before that chart is pinned.
+> **Do not set a locale map before the `public-pages` chart that reads it is pinned.** The installer
+> declares these keys from the release that introduces them, so the Installer CRD accepts them and
+> the apiserver reports the write as successful. An older `public-pages` chart does not read them:
+> the form keeps showing the plain string (or the chart default) and nothing logs. The keys have no
+> schema default, so leaving them unset changes nothing. If you set a map and see no change, check
+> the pinned `public-pages` version first: the chart that reads the maps ships in the portal release
+> after frontend 1.8.206.
 
 ## The alert and incident pipeline
 
