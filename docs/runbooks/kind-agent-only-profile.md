@@ -116,11 +116,13 @@ vertexAI:
 ```sh
 helm install installer \
   oci://ghcr.io/krateo-platformops/charts/installer \
-  --version 0.3.20 \
+  --version <CHART_VERSION> \
   --namespace krateo-system --create-namespace \
   --set bootstrap.coreProvider.enabled=true \
   -f values-agent-only.yaml
 ```
+
+`<CHART_VERSION>` is deliberately not a number: replace it with the current installer chart version (`helm show chart oci://ghcr.io/krateo-platformops/charts/installer` prints it, and so do the repository's releases). Pasted as-is the command fails, which is intended; a pinned example would install an old chart without saying so.
 
 ## 5. Watch it converge
 

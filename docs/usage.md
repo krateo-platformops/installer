@@ -14,10 +14,12 @@ timestamp: 2026-08-07T00:00:00Z
 ```sh
 helm install installer \
   oci://ghcr.io/krateo-platformops/charts/installer \
-  --version 0.3.20 \
+  --version <CHART_VERSION> \
   --namespace krateo-system --create-namespace \
   --set bootstrap.coreProvider.enabled=true
 ```
+
+`<CHART_VERSION>` is deliberately not a number: replace it with the current installer chart version (`helm show chart oci://ghcr.io/krateo-platformops/charts/installer` prints it, and so do the repository's releases). Pasted as-is the command fails, which is intended; a pinned example would install an old chart without saying so.
 
 For a step-by-step local walkthrough per profile, see the kind runbooks:
 [default (portal)](./runbooks/kind-default-profile.md),
@@ -124,12 +126,14 @@ lets the autopilot install the rest of Krateo later by editing the Installer CR:
 ```sh
 helm install installer \
   oci://ghcr.io/krateo-platformops/charts/installer \
-  --version 0.3.20 \
+  --version <CHART_VERSION> \
   --namespace krateo-system --create-namespace \
   --set bootstrap.coreProvider.enabled=true \
   -f chart/values-agent-only.yaml \
   --set vertexAI.projectID=<your-gcp-project>
 ```
+
+`<CHART_VERSION>`: the current installer chart version, as above.
 
 The agent charts are private (`registryAuth` required — see
 [configuration](./configuration.md#registryauth)); Vertex AI needs a GCP project and

@@ -31,11 +31,13 @@ At install time, add the file to the canonical install:
 ```sh
 helm install installer \
   oci://ghcr.io/krateo-platformops/charts/installer \
-  --version 0.3.20 \
+  --version <CHART_VERSION> \
   --namespace krateo-system --create-namespace \
   --set bootstrap.coreProvider.enabled=true \
   -f values.yaml
 ```
+
+`<CHART_VERSION>` is deliberately not a number: replace it with the current installer chart version (`helm show chart oci://ghcr.io/krateo-platformops/charts/installer` prints it, and so do the repository's releases). Pasted as-is the command fails, which is intended; a pinned example would install an old chart without saying so.
 
 Or on a **running** platform, patch the live Installer CR (spec key
 `componentValues`; the CR's apiVersion is versioned — `v0-3-20` for chart 0.3.20):

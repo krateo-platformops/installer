@@ -21,10 +21,12 @@ Full picture: [docs/index.md](docs/index.md).
 ```sh
 helm install installer \
   oci://ghcr.io/krateo-platformops/charts/installer \
-  --version 0.3.11 \
+  --version <CHART_VERSION> \
   --namespace krateo-system --create-namespace \
   --set bootstrap.coreProvider.enabled=true
 ```
+
+`<CHART_VERSION>` is deliberately not a number: replace it with the current installer chart version (`helm show chart oci://ghcr.io/krateo-platformops/charts/installer` prints it, and so do the repository's releases). Pasted as-is the command fails, which is intended; a pinned example would install an old chart without saying so.
 
 `bootstrap.coreProvider.enabled=true` is required on a bare cluster (Kubernetes
 ≥ 1.36); there is no step 2. Upgrades, uninstall and the agent-only profile:

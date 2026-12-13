@@ -35,7 +35,7 @@ timestamp: 2026-08-07T00:00:00Z
 4. Verify:
 
    ```sh
-   helm show chart oci://ghcr.io/krateo-platformops/charts/installer --version 0.3.12
+   helm show chart oci://ghcr.io/krateo-platformops/charts/installer --version <tag-you-pushed>
    ```
 
 Component version bumps are **not** releases of those components — they are edits to
