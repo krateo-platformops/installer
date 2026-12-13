@@ -34,7 +34,7 @@ spec:
         memory: 512Mi
 {{- if $withStatus }}
 {{- $pi := default dict $top.Values.platformImages }}
-{{- $max := int (default 256 $pi.maxDigests) }}
+{{- $max := int (default 1024 $pi.maxDigests) }}
   # Status projection: the platform's RUNNING image digests, read by the RESTAction below and written
   # to status.platformImages. ONLY in the status variant of this CD -- the register hook applies that
   # variant once the RESTAction exists, because core-provider's Deploy loads the referenced RESTAction

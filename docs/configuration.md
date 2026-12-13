@@ -896,8 +896,8 @@ a partial list that looks complete is not.
 | key | meaning |
 |-----|---------|
 | `enabled` | render the RESTAction and attach it to the installer CompositionDefinition. Needs snowplow. |
-| `namespaces` | namespaces whose pods are read. Empty = the installer's own namespace plus the namespace of every enabled component that pins one. Each must exist. |
-| `maxDigests` | bound on `digests` (the status schema's `maxItems`), default 256. |
+| `namespaces` | namespaces whose pods are read. Empty = the installer's own namespace plus the namespace of every enabled component that pins one. **Each must exist: one that does not disables the whole projection, not just that namespace** (see below). |
+| `maxDigests` | bound on the number of DISTINCT digests (counted after dedupe), also the status schema's `maxItems`. Default 1024. Over it the field is not written and the previous value is kept. |
 | `installerName` | the Installer CR's name when the engine did not inject it, default `installer`. |
 | `name` | the RESTAction's name. |
 
@@ -908,6 +908,21 @@ start would leave it without a controller. The register hook therefore applies t
 CompositionDefinition first and a later hook wave attaches the projection; if the RESTAction does not
 appear within the bounded wait the install still succeeds and the status stays unset until the next
 `helm upgrade`. Pods are read one namespaced list per namespace, never cluster-wide.
+
+### Limits, and how they show
+
+- **Over the bound the field is not written and the consumer keeps its previous value.** This is not
+  silent on the composition: the Installer's `status.unrefreshedFields` lists `platformImages`
+  whenever the field holds a value this pass did not write (the expression produced no output, or the
+  RESTAction failed), and `ApiResolved` reports a failed resolution. A first-ever over-bound pass has no
+  previous value to be stale, so nothing is listed then. Read `unrefreshedFields` next to the field.
+- **A namespace that does not exist, or that core-provider cannot grant, disables the whole
+  projection.** The RESTAction has one call per namespace and no `continueOnError`, so one forbidden
+  list fails the action and nothing is written. core-provider grants each read as a Role in that
+  namespace, only once an Installer composition exists, and a missing namespace fails only its own
+  Role (retried with backoff). A typo in `platformImages.namespaces` therefore looks like the feature
+  not working. The derived default is limited to the installer's namespace and enabled components'
+  pinned namespaces, which the same render creates.
 
 ### Reading it from cmp-usage-collector
 
