@@ -11,11 +11,26 @@ charts create theirs (builders-page ships templates/namespace.yaml); this chart 
 not. The installer is not meant to create namespaces for its components, so the defect belongs to the
 chart and this gate catches the class where it can be seen, before a cluster does.
 
-THE RULE. For each pinned chart, read values.yaml. If it has a top-level string `namespace`, some
-template must contain a `kind: Namespace` document whose metadata.name is that value (the literal
-default) or references `.Values.namespace`. Presence of any Namespace is not enough: a chart creating
-some OTHER namespace leaves its own default missing. Template comments ({{/* ... */}}) are stripped
-first, so a Namespace mentioned only in prose does not count.
+THE RULE. For each pinned chart, read values.yaml. If it has a top-level string `namespace`, then
+EXACTLY ONE of these must hold:
+
+  a. some template contains a `kind: Namespace` document whose metadata.name is that value (the
+     literal default) or references `.Values.namespace` -- the chart owns the namespace; or
+  b. Chart.yaml declares `krateo.io/namespace-owner: <component>` -- another release owns it (a DATA
+     namespace such as the one identity-lifecycle creates and the AccessRequests live in) -- AND that
+     owner is pinned AND the installer co-enables it: the owner's `feature` is this pin's own
+     `feature` or is in this pin's `requiresFeatures` (ALL-of, so the chart is never emitted without
+     its owner).
+
+Both at once is refused: two releases cannot own one namespace, and emitting it from both breaks
+every existing cluster on an ownership mismatch. Presence of any Namespace is not enough: a chart
+creating some OTHER namespace leaves its own default missing. Template comments ({{/* ... */}}) are
+stripped first, so a Namespace mentioned only in prose does not count.
+
+Why (b) exists: on a fresh cluster with features.portal on and features.identityLifecycle off,
+access-requests-page was emitted without the release that owns its namespace (installer#1394). The
+fix was a feature gate in the pins file, `requiresFeatures: [identityLifecycle]`; this gate keeps
+every such chart from being emitted without its owner.
 
 NOT COVERED, stated rather than discovered: a chart that reads another values key for its
 namespace (e.g. `.Values.global.namespace`); a Namespace behind a conditional is counted as present
@@ -39,7 +54,7 @@ NAME_RE = re.compile(r"^\s{2}name:\s*(.+?)\s*$", re.M)
 OK, NA, MISSING = "ok", "n/a", "missing"
 
 
-def judge(chart_dir, exempt=frozenset()):
+def judge(chart_dir, exempt=frozenset(), pin=None, pins=None):
     """(verdict, detail) for one UNTARRED chart directory. Pure over the filesystem.
 
     `exempt` are namespaces the platform itself provides (the release namespace, namespaces.krateo):
@@ -54,6 +69,30 @@ def judge(chart_dir, exempt=frozenset()):
         return NA, "no top-level string `namespace` default"
     if default.strip() in exempt:
         return NA, "defaults the platform's own namespace %r" % default
+    owned = _creates(chart_dir, default)
+    owner = _owner(chart_dir)
+    if owned and owner:
+        return MISSING, ("creates namespace %r AND declares krateo.io/namespace-owner %s: two releases "
+                         "cannot own one namespace" % (default, owner))
+    if owned:
+        return OK, "creates it in templates/%s" % owned
+    if not owner:
+        return MISSING, "defaults namespace %r, ships no template creating it and declares no krateo.io/namespace-owner" % default
+    pins = pins or {}
+    if owner not in pins:
+        return MISSING, "declares namespace-owner %s, which is not a pinned component" % owner
+    want = pins[owner].get("feature")
+    have = {(pin or {}).get("feature")} | set((pin or {}).get("requiresFeatures") or [])
+    if not want or want not in have:
+        return MISSING, ("declares namespace-owner %s (feature %s) but the pins file does not co-enable it: "
+                         "feature=%s requiresFeatures=%s. The chart can be emitted without its owner, and then "
+                         "namespace %r does not exist" % (owner, want, (pin or {}).get("feature"),
+                                                          (pin or {}).get("requiresFeatures") or [], default))
+    return OK, "namespace owned by %s, co-enabled via feature %s" % (owner, want)
+
+
+def _creates(chart_dir, default):
+    """Relative template path that creates `default`, or None."""
     tdir = os.path.join(chart_dir, "templates")
     for root, _d, files in os.walk(tdir):
         for f in sorted(files):
@@ -65,8 +104,17 @@ def judge(chart_dir, exempt=frozenset()):
                     continue
                 m = NAME_RE.search(doc)
                 if m and (".Values.namespace" in m.group(1) or m.group(1).strip("'\"") == default):
-                    return OK, "creates it in templates/%s" % os.path.relpath(os.path.join(root, f), tdir)
-    return MISSING, "defaults namespace %r and ships no template creating it" % default
+                    return os.path.relpath(os.path.join(root, f), tdir)
+    return None
+
+
+def _owner(chart_dir):
+    try:
+        meta = yaml.safe_load(open(os.path.join(chart_dir, "Chart.yaml"), encoding="utf-8")) or {}
+    except (OSError, yaml.YAMLError):
+        return None
+    v = (meta.get("annotations") or {}).get("krateo.io/namespace-owner")
+    return str(v).strip() or None if v else None
 
 
 def pull(pin, dest):
@@ -90,6 +138,9 @@ def _write(root, files):
 
 def self_test():
     """Both controls plus the decoys that would make a weaker rule pass."""
+    owned = {"values.yaml": "namespace: ns-a\n", "templates/role.yaml": "kind: Role\n",
+             "Chart.yaml": "name: page\nversion: 1.0.0\nannotations:\n  krateo.io/namespace-owner: il\n"}
+    OWNER_PINS = {"il": {"name": "il", "feature": "ilF"}}
     cases = [
         ("PLANTED BAD: declares a namespace, ships no Namespace template",
          {"values.yaml": "namespace: ns-a\n", "templates/role.yaml": "kind: Role\n"}, MISSING),
@@ -106,16 +157,32 @@ def self_test():
          {"values.yaml": "namespace: ns-a\n",
           "templates/ns.yaml": "kind: Namespace\nmetadata:\n  name: something-else\n"}, MISSING),
         ("exempt: a chart defaulting to the platform's own namespace has nothing to create",
-         {"values.yaml": "namespace: platform-ns\n", "templates/role.yaml": "kind: Role\n"}, NA, {"platform-ns"}),
+         {"values.yaml": "namespace: platform-ns\n", "templates/role.yaml": "kind: Role\n"}, NA,
+         {"exempt": frozenset({"platform-ns"})}),
         ("not applicable: no namespace default at all",
          {"values.yaml": "replicas: 1\n", "templates/role.yaml": "kind: Role\n"}, NA),
+        # --- namespace-owner (rule b). Synthetic fixtures: no published chart carries the annotation yet.
+        ("OWNER GOOD: no Namespace template, declares an owner the pins file co-enables (requiresFeatures)",
+         owned, OK, {"pin": {"name": "page", "feature": "portal", "requiresFeatures": ["ilF"]}, "pins": OWNER_PINS}),
+        ("OWNER GOOD: the owner's feature is the chart's own feature",
+         owned, OK, {"pin": {"name": "page", "feature": "ilF"}, "pins": OWNER_PINS}),
+        ("OWNER BAD (required): declares an owner the pins file does NOT co-enable",
+         owned, MISSING, {"pin": {"name": "page", "feature": "portal"}, "pins": OWNER_PINS}),
+        ("OWNER BAD: requiresFeatures names some OTHER feature, not the owner's",
+         owned, MISSING, {"pin": {"name": "page", "feature": "portal", "requiresFeatures": ["other"]}, "pins": OWNER_PINS}),
+        ("OWNER BAD: the declared owner is not a pinned component at all",
+         owned, MISSING, {"pin": {"name": "page", "feature": "portal", "requiresFeatures": ["ilF"]}, "pins": {}}),
+        ("OWNER BAD: declares an owner AND ships the Namespace (two releases cannot own one namespace)",
+         dict(owned, **{"templates/ns.yaml": "kind: Namespace\nmetadata:\n  name: {{ .Values.namespace }}\n"}), MISSING,
+         {"pin": {"name": "page", "feature": "portal", "requiresFeatures": ["ilF"]}, "pins": OWNER_PINS}),
     ]
     bad = 0
-    for label, files, want, *ex in cases:
+    for label, files, want, *kw in cases:
+        kw = kw[0] if kw else {}
         d = tempfile.mkdtemp(prefix="ns-selftest-")
         try:
             _write(d, files)
-            got = judge(d, frozenset(ex[0]) if ex else frozenset())[0]
+            got = judge(d, **kw)[0]
         finally:
             shutil.rmtree(d, ignore_errors=True)
         ok = got == want
@@ -134,6 +201,7 @@ def main():
     comps = yaml.safe_load(open(PINS, encoding="utf-8"))["components"]
     exempt = frozenset([str((yaml.safe_load(open("chart/values.yaml")) or {})["namespaces"]["krateo"])])
     print("platform namespace(s) exempt: %s" % ", ".join(sorted(exempt)))
+    pins_by_name = {c["name"]: c for c in comps}
     pins = [c for c in comps if not c.get("registerOnly")]
     print("sweeping %d pinned chart(s) (%d registerOnly skipped)" % (len(pins), len(comps) - len(pins)))
     if len(pins) < 10:
@@ -146,7 +214,7 @@ def main():
             dest = os.path.join(work, pin["name"])
             os.makedirs(dest)
             path, why = pull(pin, dest)
-            return pin, ("unknown", "could not pull: %s" % why) if path is None else judge(path, exempt)
+            return pin, ("unknown", "could not pull: %s" % why) if path is None else judge(path, exempt, pin, pins_by_name)
         with concurrent.futures.ThreadPoolExecutor(max_workers=8) as ex:
             for pin, res in ex.map(one, pins):
                 results[pin["name"]] = (pin, res)

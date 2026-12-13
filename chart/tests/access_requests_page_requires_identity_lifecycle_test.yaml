@@ -1,0 +1,41 @@
+# access-requests-page requires identity-lifecycle (installer#1394). The page installs into a namespace
+# the identity-lifecycle release owns, so with identityLifecycle off it must not be emitted at all.
+#
+# HOW ABSENCE IS ASSERTED. helm-unittest cannot assert that a selector matches nothing (a selector with
+# no match is an error and containsDocument does not discriminate). So the OFF case asserts the exact
+# document count of definitions.yaml in a render where the ONLY difference from the ON case's page
+# is the page: every other identity-lifecycle-gated component is demoted to registerOnly in both
+# cases, and a registerOnly component's CompositionDefinition is emitted regardless of its feature.
+# ON = OFF + 1, and the ON case also finds the page's CompositionDefinition by name. If a component is
+# added to the identityLifecycle feature, list it under `components` in both cases.
+suite: access-requests-page needs identityLifecycle as well as portal
+templates:
+  - templates/definitions.yaml
+set:
+  bootstrap.coreProvider.enabled: false
+  installDefinitions: true
+  features.portal: true
+  components:
+    - {name: identity-lifecycle-crd, registerOnly: true}
+    - {name: kyverno, registerOnly: true}
+    - {name: identity-lifecycle, registerOnly: true}
+tests:
+  - it: "ON -- portal and identityLifecycle both on: the page's CompositionDefinition IS emitted"
+    set:
+      features.identityLifecycle: true
+    asserts:
+      - isKind:
+          of: CompositionDefinition
+        documentSelector:
+          path: metadata.name
+          value: access-requests-page
+      - hasDocuments:
+          count: 46
+
+  - it: "OFF -- identityLifecycle off: the page is NOT emitted (one document fewer than ON)"
+    set:
+      features.identityLifecycle: false
+    asserts:
+      - hasDocuments:
+          count: 45
+
