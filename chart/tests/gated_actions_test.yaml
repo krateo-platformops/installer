@@ -694,6 +694,175 @@ tests:
       - failedTemplate:
           errorPattern: "validationActions"
 
+  # Per-entry validationActions on `actions` items (NOT builtinActions, which is pinned to one exact
+  #   value). Documents: 0 built-in policy, 1 built-in binding, 2 entry policy, 3 entry binding.
+  - it: "a per-entry [Audit, Warn] applies to that entry's binding ONLY; the built-in binding stays [Deny]"
+    set:
+      bootstrap.coreProvider.enabled: false
+      componentValues.gatedActions.enabled: true
+      componentValues.gatedActions.readerGroup: krateo:signed-in
+      componentValues.gatedActions.actions:
+        - capability: pods.exec
+          acr: gold
+          validationActions:
+            - Audit
+            - Warn
+          match:
+            group: ""
+            resource: pods/exec
+            verbs:
+              - connect
+    asserts:
+      - hasDocuments:
+          count: 7
+      - isKind:
+          of: ValidatingAdmissionPolicyBinding
+        documentIndex: 1
+      - equal:
+          path: spec.policyName
+          value: krateo-gated-identity-lifecycle.access-request.decide
+        documentIndex: 1
+      - equal:
+          path: spec.validationActions
+          value:
+            - Deny
+        documentIndex: 1
+      - equal:
+          path: spec.policyName
+          value: krateo-gated-pods.exec
+        documentIndex: 3
+      - equal:
+          path: spec.validationActions
+          value:
+            - Audit
+            - Warn
+        documentIndex: 3
+
+  - it: "no per-entry key anywhere: every binding renders the global default [Deny] (golden, unchanged)"
+    set:
+      bootstrap.coreProvider.enabled: false
+      componentValues.gatedActions.enabled: true
+      componentValues.gatedActions.readerGroup: krateo:signed-in
+      componentValues.gatedActions.actions:
+        - capability: pods.exec
+          acr: gold
+          match:
+            group: ""
+            resource: pods/exec
+            verbs:
+              - connect
+    asserts:
+      - hasDocuments:
+          count: 7
+      - equal:
+          path: spec.validationActions
+          value:
+            - Deny
+        documentIndex: 1
+      - equal:
+          path: spec.validationActions
+          value:
+            - Deny
+        documentIndex: 3
+      - notExists:
+          path: spec.validationActions
+        documentIndex: 2
+      - matchRegex:
+          path: data["actions.json"]
+          pattern: "pods.exec"
+        documentIndex: 4
+      - notMatchRegex:
+          path: data["actions.json"]
+          pattern: "validationActions"
+        documentIndex: 4
+
+  - it: "an entry without validationActions inherits a NON-default global; an overriding entry beats it"
+    set:
+      bootstrap.coreProvider.enabled: false
+      componentValues.gatedActions.enabled: true
+      componentValues.gatedActions.readerGroup: krateo:signed-in
+      componentValues.gatedActions.validationActions:
+        - Audit
+      componentValues.gatedActions.actions:
+        - capability: pods.exec
+          acr: gold
+          match:
+            group: ""
+            resource: pods/exec
+            verbs:
+              - connect
+        - capability: pods.attach
+          acr: gold
+          validationActions:
+            - Deny
+          match:
+            group: ""
+            resource: pods/attach
+            verbs:
+              - connect
+    asserts:
+      - hasDocuments:
+          count: 9
+      - equal:
+          path: spec.validationActions
+          value:
+            - Audit
+        documentIndex: 1
+      - equal:
+          path: spec.validationActions
+          value:
+            - Audit
+        documentIndex: 3
+      - equal:
+          path: spec.policyName
+          value: krateo-gated-pods.attach
+        documentIndex: 5
+      - equal:
+          path: spec.validationActions
+          value:
+            - Deny
+        documentIndex: 5
+
+  - it: "a per-entry validationActions [Warn, Audit] is REFUSED by the schema (order matters)"
+    set:
+      bootstrap.coreProvider.enabled: false
+      componentValues.gatedActions.enabled: true
+      componentValues.gatedActions.readerGroup: krateo:signed-in
+      componentValues.gatedActions.actions:
+        - capability: pods.exec
+          acr: gold
+          validationActions:
+            - Warn
+            - Audit
+          match:
+            group: ""
+            resource: pods/exec
+            verbs:
+              - connect
+    asserts:
+      - failedTemplate:
+          errorPattern: "validationActions"
+
+  - it: "a per-entry validationActions [Deny, Warn] is REFUSED by the schema"
+    set:
+      bootstrap.coreProvider.enabled: false
+      componentValues.gatedActions.enabled: true
+      componentValues.gatedActions.readerGroup: krateo:signed-in
+      componentValues.gatedActions.actions:
+        - capability: pods.exec
+          acr: gold
+          validationActions:
+            - Deny
+            - Warn
+          match:
+            group: ""
+            resource: pods/exec
+            verbs:
+              - connect
+    asserts:
+      - failedTemplate:
+          errorPattern: "validationActions"
+
   # builtinActions: the chart's own entries are ALWAYS rendered and a cluster's `actions` list can
   #   only APPEND. (An array in a CR replaces a chart-default array, so the built-in entry used to
   #   live in `actions` and any cluster supplying its own list silently lost this security control.)
