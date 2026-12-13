@@ -1,0 +1,92 @@
+# krateo-keycloak-realm users[].groups and identityLifecycle.baseURL must be DECLARED in the
+# installer schema, because the Installer CRD is compiled from it and prunes undeclared keys
+# silently. Both exist from realm chart 0.12.0.
+#
+# helm validates .Values against values.schema.json before rendering, so a render that succeeds
+# proves the key is declared, and a failed render proves the node is closed / typed / constrained.
+# CASES 1 and 2 alone would also pass against a schema that accepted anything under componentValues,
+# so the CONTROLS (3 to 7) are what make this a test: they prove both nodes stay closed and that
+# the minLength on a group entry bites.
+suite: krateo-keycloak-realm users[].groups and identityLifecycle.baseURL are declared, closed and constrained
+templates:
+  - templates/self-bootstrap.yaml
+tests:
+  - it: "CASE 1 -- users[].groups is settable"
+    set:
+      bootstrap.coreProvider.enabled: true
+      componentValues:
+        krateo-keycloak-realm:
+          users:
+            - username: persona-film-requester
+              groups:
+                - tenants
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: "CASE 2 -- identityLifecycle.baseURL is settable"
+    set:
+      bootstrap.coreProvider.enabled: true
+      componentValues:
+        krateo-keycloak-realm:
+          identityLifecycle:
+            baseURL: https://example.invalid
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: "CASE 3 CONTROL -- groups stays optional on a user"
+    set:
+      bootstrap.coreProvider.enabled: true
+      componentValues:
+        krateo-keycloak-realm:
+          users:
+            - username: persona-film-requester
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: "CASE 4 CONTROL -- an unknown key on a user is refused (the item stays closed)"
+    set:
+      bootstrap.coreProvider.enabled: true
+      componentValues:
+        krateo-keycloak-realm:
+          users:
+            - username: valid-name
+              totallyNotAKey: 1
+    asserts:
+      - failedTemplate:
+          errorPattern: '(additional|Additional) propert'
+
+  - it: "CASE 5 CONTROL -- an unknown key in identityLifecycle is refused (the node stays closed)"
+    set:
+      bootstrap.coreProvider.enabled: true
+      componentValues:
+        krateo-keycloak-realm:
+          identityLifecycle:
+            notARealKey: x
+    asserts:
+      - failedTemplate:
+          errorPattern: 'identityLifecycle.*(additional|Additional) propert'
+
+  - it: "CASE 6 CONTROL -- an empty group name is refused (minLength bites)"
+    set:
+      bootstrap.coreProvider.enabled: true
+      componentValues:
+        krateo-keycloak-realm:
+          users:
+            - username: valid-name
+              groups:
+                - ""
+    asserts:
+      - failedTemplate:
+          errorPattern: 'groups.*(minLength|length|short)'
+
+  - it: "CASE 7 CONTROL -- groups must be an array of strings"
+    set:
+      bootstrap.coreProvider.enabled: true
+      componentValues:
+        krateo-keycloak-realm:
+          users:
+            - username: valid-name
+              groups: tenants
+    asserts:
+      - failedTemplate:
+          errorPattern: 'groups.*(array|type)'
