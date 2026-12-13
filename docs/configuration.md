@@ -968,7 +968,7 @@ appear within the bounded wait the install still succeeds and the status stays u
 The consumer reads `installers.composition.krateo.io` `<namespace>/<name>` at `status.platformImages`.
 The Installer composition is served at `v0-3-<release>`, which changes on every roll, so when
 `componentValues.cmp-usage-collector.hostMeter.indexWriter.platform.enabled` is true the chart sets
-`platform.object.{version,namespace,name}` at render from its own served version (`inst.servedVersion`,
+`platform.object.{group,version,resource,namespace,name}` at render from its own served version (`inst.servedVersion`,
 the same value the bootstrap hooks wait on). It is never stored in the CR and cannot be overridden.
 Nothing is written while `platform.enabled` is false, and this chart does not switch `hostMeter` or
 `indexWriter` on.
