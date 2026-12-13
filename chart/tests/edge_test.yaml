@@ -1017,3 +1017,123 @@ tests:
       - documentIndex: 0
         notExists:
           path: spec.infrastructure
+
+  # edgeInternalOnly (pin key, read by inst.isExposed). agentgateway-policies carries expose: true
+  # AND edgeInternalOnly: true in the pins, and features.agentGateway turns the component on, so
+  # without the key it would add krateo-agent-gateway.cmp.krateo.dev to the listener and SAN sets.
+  - it: edgeInternalOnly withholds the listener and the SAN and leaves every other one unchanged
+    set:
+      exposure.edge.enabled: true
+      exposure.type: Gateway
+      exposure.baseDomain: cmp.krateo.dev
+      exposure.hosts.frontend: cmp.krateo.dev
+      exposure.gatewayRef.name: krateo-gateway
+      exposure.gatewayRef.namespace: krateo-system
+      exposure.edge.gatewayClassName: agentgateway
+      exposure.edge.certificate.issuerRef.name: letsencrypt
+      features.agentGateway: true
+      bootstrap.coreProvider.enabled: false
+    template: templates/edge.yaml
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr:
+            version: v1
+            group: apiextensions.k8s.io
+            resource: customresourcedefinitions
+        "v1/Service":
+          gvr:
+            version: v1
+            resource: services
+          namespaced: true
+      objects:
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: gateways.gateway.networking.k8s.io
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: httproutes.gateway.networking.k8s.io
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: certificates.cert-manager.io
+    asserts:
+      - equal:
+          path: spec.dnsNames
+          value:
+            - authn.cmp.krateo.dev
+            - snowplow.cmp.krateo.dev
+            - cmp.krateo.dev
+            - krateo-sse-proxy.cmp.krateo.dev
+        documentIndex: 1
+      - equal:
+          path: spec.listeners[0].name
+          value: http
+        documentIndex: 0
+      - equal:
+          path: spec.listeners[1].name
+          value: https-authn
+        documentIndex: 0
+      - equal:
+          path: spec.listeners[2].name
+          value: https-snowplow
+        documentIndex: 0
+      - equal:
+          path: spec.listeners[3].name
+          value: https-frontend
+        documentIndex: 0
+      - equal:
+          path: spec.listeners[4].name
+          value: https-krateo-sse-proxy
+        documentIndex: 0
+      - notExists:
+          path: spec.listeners[5]
+        documentIndex: 0
+      - notContains:
+          path: spec.dnsNames
+          content: krateo-agent-gateway.cmp.krateo.dev
+        documentIndex: 1
+
+  - it: edgeInternalOnly is inert while exposure.edge.enabled is false
+    set:
+      exposure.edge.enabled: false
+      exposure.type: Gateway
+      exposure.baseDomain: cmp.krateo.dev
+      exposure.hosts.frontend: cmp.krateo.dev
+      exposure.gatewayRef.name: krateo-gateway
+      exposure.gatewayRef.namespace: krateo-system
+      exposure.edge.gatewayClassName: agentgateway
+      exposure.edge.certificate.issuerRef.name: letsencrypt
+      features.agentGateway: true
+      bootstrap.coreProvider.enabled: false
+    template: templates/edge.yaml
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr:
+            version: v1
+            group: apiextensions.k8s.io
+            resource: customresourcedefinitions
+        "v1/Service":
+          gvr:
+            version: v1
+            resource: services
+          namespaced: true
+      objects:
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: gateways.gateway.networking.k8s.io
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: httproutes.gateway.networking.k8s.io
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: certificates.cert-manager.io
+    asserts:
+      - hasDocuments:
+          count: 0
