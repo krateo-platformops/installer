@@ -1,0 +1,72 @@
+name: check-chart-owns-namespace
+
+# A pinned chart that defaults a top-level `namespace` must ship a template creating it
+# (installer#1394: access-requests-page did not, and a first install failed with
+# `namespaces "..." not found`). See .github/scripts/check-chart-owns-namespace.py.
+#
+# SWEEPS EVERY PIN on every run, not a delta: the defect lives in a chart the PR did not touch, and
+# the republish of a pinned version is exactly how it would arrive. Reading a chart means pulling it,
+# and private packages answer 401 to an unauthenticated runner, so the registry login is the same one
+# the floors gate uses and FAILS rather than skips when the credential is absent.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "41 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  chart-owns-namespace:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: Set up helm
+        uses: azure/setup-helm@dda3372f752e03dde6b3237bc9431cdc2f7a02a2 # v5.0.0
+        with:
+          version: v3.19.0
+      - name: Install PyYAML
+        run: pip install --quiet pyyaml
+      - name: Registry login
+        run: |
+          if [ -z "${{ secrets.PACKAGES_TOKEN }}" ]; then
+            echo "::error::PAT is not set or not visible to this repository. This gate pulls each"
+            echo "::error::chart to read its values and templates, and private packages"
+            echo "::error::answer 401 to an unauthenticated runner. Failing rather than skipping."
+            exit 1
+          fi
+          echo "${{ secrets.PACKAGES_TOKEN }}" | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
+
+      # POSITIVE CONTROL. A login that SUCCEEDS proves a handshake, not read access -- and without
+      # this, a PAT lacking read:packages on a private org would log in cleanly and then make every
+      # chart in that org report "COULD NOT READ", which reads as a chart problem and is not one.
+      # Three controls because the three private orgs are three separate grants: one passing does
+      # not imply the others.
+      - name: Prove the credential can read each private org
+        run: |
+          set -euo pipefail
+          fail=0
+          probe() {
+            if helm show chart "$1" --version "$2" >/dev/null 2>&1; then
+              echo "  ok   $1 $2"
+            else
+              echo "::error::CANNOT READ $1 $2 -- it is PINNED on main, so it must be readable."
+              echo "::error::PAT lacks read:packages on that org. Every pin there will report"
+              echo "::error::COULD NOT READ, which looks like a chart defect and is not one."
+              fail=1
+            fi
+          }
+          probe oci://ghcr.io/krateo-agentiko/charts/repo-mcp-server 0.1.6
+          probe oci://ghcr.io/krateo-blueprints/charts/internal-ca-bundle 0.16.0
+          probe oci://ghcr.io/krateo-platformops/krateo-saas/krateo-capability-roles 0.7.4
+          [ "$fail" = "0" ] || exit 1
+          echo "positive control OK: a currently-pinned chart in EACH private org is readable"
+      - name: Self-test the rule with no registry
+        run: python3 .github/scripts/check-chart-owns-namespace.py --self-test
+      - name: Check every pinned chart creates the namespace it defaults
+        run: python3 .github/scripts/check-chart-owns-namespace.py
