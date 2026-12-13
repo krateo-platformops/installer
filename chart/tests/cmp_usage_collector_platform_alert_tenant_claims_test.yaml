@@ -1,0 +1,85 @@
+# cmp-usage-collector 0.7.1 adds hostMeter.indexWriter.platform.alert and
+# hostMeter.indexWriter.tenantClaims. Both must be DECLARED here, because the Installer CRD is compiled
+# from this schema and prunes undeclared keys silently. DECLARE-ONLY: both nodes stay closed and no
+# default, enum, minimum or pattern is mirrored from the chart. The negative controls prove the nodes
+# are still closed, i.e. this suite can fail.
+suite: cmp-usage-collector platform.alert and tenantClaims are declared and stay closed
+templates:
+  - templates/appended-entry-guard.yaml
+tests:
+  - it: "platform.alert is settable"
+    set:
+      componentValues:
+        cmp-usage-collector:
+          hostMeter:
+            indexWriter:
+              platform:
+                alert:
+                  enabled: true
+                  interval: 1h
+                  threshold: 3
+    asserts:
+      - hasDocuments:
+          count: 0
+  - it: "tenantClaims is settable"
+    set:
+      componentValues:
+        cmp-usage-collector:
+          hostMeter:
+            indexWriter:
+              tenantClaims:
+                enabled: true
+                imagesField: images
+                interval: 5m
+                projectionGroup: composition.krateo.io
+                projectionKind: Installer
+                projectionResource: installers
+    asserts:
+      - hasDocuments:
+          count: 0
+  - it: "the sibling keys that already existed still validate"
+    set:
+      componentValues:
+        cmp-usage-collector:
+          hostMeter:
+            indexWriter:
+              enabled: true
+              interval: 5m
+              compositionDefinitions: true
+              resources: {}
+              serviceAccount:
+                name: collector
+              platform:
+                enabled: true
+                compositionDefinition:
+                  namespace: krateo-system
+                  name: installer
+                statusPath: status.platformImages
+                object:
+                  name: installer
+    asserts:
+      - hasDocuments:
+          count: 0
+  - it: "negative control: an undeclared key under platform.alert is still rejected"
+    set:
+      componentValues:
+        cmp-usage-collector:
+          hostMeter:
+            indexWriter:
+              platform:
+                alert:
+                  bogusKey: x
+    asserts:
+      - failedTemplate:
+          errorPattern: "bogusKey"
+  - it: "negative control: an undeclared key under tenantClaims is still rejected"
+    set:
+      componentValues:
+        cmp-usage-collector:
+          hostMeter:
+            indexWriter:
+              tenantClaims:
+                bogusKey: x
+    asserts:
+      - failedTemplate:
+          errorPattern: "bogusKey"
