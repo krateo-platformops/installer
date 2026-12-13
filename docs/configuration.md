@@ -234,6 +234,45 @@ feature-enabled `agent` component (excluding the autopilot itself), and
 either way the list is filtered to deployed agents — a reference to an absent Agent
 would fail kagent's compile.
 
+### Request-access consent text, per locale
+
+`componentValues.public-pages.requestAccess` carries the consent wording on the public
+request-access form. Each text key has a plain string and a parallel locale map, so a string set
+today keeps working:
+
+| String key | Locale-map key |
+|---|---|
+| `processingConsent` | `processingConsentI18n` |
+| `newsletterConsent` | `newsletterConsentI18n` |
+| `privacyPolicy.text` | `privacyPolicy.textI18n` |
+
+A locale map is an object from locale code to text, and every value must be a string. Precedence,
+highest first:
+
+1. a **non-empty** locale map;
+2. the plain string;
+3. the chart's generic fallback.
+
+It is a non-empty map that wins, not a present one: `processingConsentI18n: {}` falls through to
+the string rather than blanking the sentence. The map keys have no schema default.
+
+```yaml
+componentValues:
+  public-pages:
+    requestAccess:
+      processingConsentI18n:
+        en: I agree to my details being processed to handle this request.
+        it: Acconsento al trattamento dei miei dati per gestire questa richiesta.
+```
+
+> **Do not set a locale map before the `public-pages` chart that reads it is pinned.** The installer
+> declares these keys from the release that introduces them, so the Installer CRD accepts them and
+> the apiserver reports the write as successful. An older `public-pages` chart does not read them:
+> the form keeps showing the plain string (or the chart default) and nothing logs. The keys have no
+> schema default, so leaving them unset changes nothing. If you set a map and see no change, check
+> the pinned `public-pages` version first: the chart that reads the maps ships in the portal release
+> after frontend 1.8.206.
+
 ## The alert and incident pipeline
 
 Three components under `features.specialistAgents` turn a firing Alert into Incidents and close
@@ -873,6 +912,66 @@ Nine things worth knowing before turning it on:
   direct provider path, so their prompts are unguarded until they are repointed the same way — a
   deliberate first step, since the rail users actually touch is Autopilot's and the blast radius of
   the whole fleet behind one gateway is a fleet-wide outage.
+
+## `platformImages` — the running image digests on the Installer's status
+
+Off by default. When `platformImages.enabled` is true the Installer composition reports the container
+image digests that are actually running, so usage can be metered from effective images rather than the
+chart's default tags. It is a statement of what the platform runs, nothing more:
+
+```yaml
+status:
+  platformImages:
+    digests: ["sha256:..."]   # sorted, unique; imageID of containerStatuses AND initContainerStatuses only
+    pods: 41                  # pods considered (terminating and Succeeded/Failed pods are skipped)
+    missingImageID: 0         # pods having a container that reports no sha256 imageID
+```
+
+A digest is taken only from a container's `imageID` and only when it ends in `sha256:<64 lowercase hex>`;
+anything else is not a digest and is never published. If a namespace cannot be read, or the digests
+exceed `maxDigests`, the field is **not written** and the previous value stays: an absent field is clean,
+a partial list that looks complete is not.
+
+| key | meaning |
+|-----|---------|
+| `enabled` | render the RESTAction and attach it to the installer CompositionDefinition. Needs snowplow. |
+| `namespaces` | namespaces whose pods are read. Empty = the installer's own namespace plus the namespace of every enabled component that pins one. **Each must exist: one that does not disables the whole projection, not just that namespace** (see below). |
+| `maxDigests` | bound on the number of DISTINCT digests (counted after dedupe), also the status schema's `maxItems`. Default 1024. Over it the field is not written and the previous value is kept. |
+| `installerName` | the Installer CR's name when the engine did not inject it, default `installer`. |
+| `name` | the RESTAction's name. |
+
+The projection is attached only **after** its RESTAction exists. core-provider loads the referenced
+RESTAction before it creates the composition controller, and on a fresh install that RESTAction is
+rendered by that very controller, so registering the CompositionDefinition with the reference from the
+start would leave it without a controller. The register hook therefore applies the base
+CompositionDefinition first and a later hook wave attaches the projection; if the RESTAction does not
+appear within the bounded wait the install still succeeds and the status stays unset until the next
+`helm upgrade`. Pods are read one namespaced list per namespace, never cluster-wide.
+
+### Limits, and how they show
+
+- **Over the bound the field is not written and the consumer keeps its previous value.** This is not
+  silent on the composition: the Installer's `status.unrefreshedFields` lists `platformImages`
+  whenever the field holds a value this pass did not write (the expression produced no output, or the
+  RESTAction failed), and `ApiResolved` reports a failed resolution. A first-ever over-bound pass has no
+  previous value to be stale, so nothing is listed then. Read `unrefreshedFields` next to the field.
+- **A namespace that does not exist, or that core-provider cannot grant, disables the whole
+  projection.** The RESTAction has one call per namespace and no `continueOnError`, so one forbidden
+  list fails the action and nothing is written. core-provider grants each read as a Role in that
+  namespace, only once an Installer composition exists, and a missing namespace fails only its own
+  Role (retried with backoff). A typo in `platformImages.namespaces` therefore looks like the feature
+  not working. The derived default is limited to the installer's namespace and enabled components'
+  pinned namespaces, which the same render creates.
+
+### Reading it from cmp-usage-collector
+
+The consumer reads `installers.composition.krateo.io` `<namespace>/<name>` at `status.platformImages`.
+The Installer composition is served at `v0-3-<release>`, which changes on every roll, so when
+`componentValues.cmp-usage-collector.hostMeter.indexWriter.platform.enabled` is true the chart sets
+`platform.object.{version,namespace,name}` at render from its own served version (`inst.servedVersion`,
+the same value the bootstrap hooks wait on). It is never stored in the CR and cannot be overridden.
+Nothing is written while `platform.enabled` is false, and this chart does not switch `hostMeter` or
+`indexWriter` on.
 
 ## `hitlApproval`
 

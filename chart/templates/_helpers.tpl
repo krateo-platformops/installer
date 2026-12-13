@@ -2417,3 +2417,84 @@ routes:
 {{- else }} []
 {{- end }}
 {{- end -}}
+
+{{/* inst.platformImagesName -- the RESTAction's name. ONE definition for the three sites that name it
+     (the RESTAction, the CD's apiRef, the hook probe). arg: (the root context). */}}
+{{- define "inst.platformImagesName" -}}
+{{- (default dict (default dict .Values.platformImages)).name | default "krateo-platform-images" -}}
+{{- end -}}
+
+{{/* inst.platformImagesNamespaces -- the namespaces whose pods are read, one per line, deduplicated.
+     platformImages.namespaces when set; otherwise the installer's own namespace plus the namespace of
+     every component the umbrella would deploy (inst.compEnabled) that pins one. Never a literal.
+     arg: (the root context). */}}
+{{- define "inst.platformImagesNamespaces" -}}
+{{- $top := . -}}
+{{- $pi := default dict $top.Values.platformImages -}}
+{{- $ns := list -}}
+{{- if $pi.namespaces -}}
+{{- $ns = $pi.namespaces -}}
+{{- else -}}
+{{- $ns = append $ns $top.Values.namespaces.krateo -}}
+{{- range $c := (include "inst.componentsYaml" $top | fromYaml).components -}}
+{{- if and $c.namespace (eq (include "inst.compEnabled" (list $top $c)) "true") -}}{{- $ns = append $ns $c.namespace -}}{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- range $n := ($ns | uniq | sortAlpha) }}
+{{ $n }}
+{{- end -}}
+{{- end -}}
+
+{{/* inst.platformImagesPodFilter -- the per-namespace reduction of a pod list to {pods, missing, ids}.
+     A define, not inline text, so a test can render EXACTLY the program the cluster runs and feed it pod
+     fixtures (.github/scripts/check-platform-images-filter.py).
+     A digest comes ONLY from a container's imageID and only when the whole value ends in
+     `sha256:<64 lowercase hex>` (bare or after `@`): nothing else can reach the status, so the consumer's
+     `^sha256:[a-f0-9]{64}$` check can never see a malformed one from here.
+     arg: (list <index>). */}}
+{{- define "inst.platformImagesPodFilter" -}}
+{{- $idx := index . 0 -}}
+(.ns_{{ $idx }}.items // [])
+| map(select(.metadata.deletionTimestamp == null
+             and ((.status.phase // "") | . != "Failed" and . != "Succeeded")))
+| map({ d: (((.status.containerStatuses // []) + (.status.initContainerStatuses // []))
+            | map((.imageID // "")
+                  | ([match("(?:^|@)(sha256:[0-9a-f]{64})$").captures[0].string] | first))) })
+| { pods: length,
+    missing: (map(select((.d | length) == 0 or (.d | any(. == null)))) | length),
+    ids: (map(.d[] | select(. != null)) | unique) }
+{{- end -}}
+
+{{/* inst.platformImagesAggregate -- the statusDataTemplate expression that merges every ns_* result into
+     status.platformImages {digests, pods, missingImageID}. arg: the digest bound (an integer).
+     OVER THE BOUND it writes NOTHING (`empty`): a truncated list would look complete, and a status write
+     over maxItems would be rejected anyway. Writing nothing leaves the previous value, which is also what
+     the consumer does on an absent field. */}}
+{{- define "inst.platformImagesAggregate" -}}
+${ ([.api | to_entries[] | select(.key | startswith("ns_")) | .value]) as $r
+| ($r | map(.ids[]) | unique) as $all
+| if ($all | length) > {{ . }} then empty
+  else { digests: $all,
+         pods: ($r | map(.pods) | add // 0),
+         missingImageID: ($r | map(.missing) | add // 0) } end }
+{{- end -}}
+
+{{/* inst.servedVersion -- the version the Installer's own compositions are SERVED at: v0-3-<release>.
+     It is the chart version with dots turned to dashes, which is how core-provider names the served
+     version of a CompositionDefinition's chart, and it changes with EVERY roll. ONE definition for the
+     bootstrap hooks and for the cmp-usage-collector wiring, so neither can drift from the other.
+     arg: (the root context). */}}
+{{- define "inst.servedVersion" -}}
+{{- printf "v%s" (.Chart.Version | toString | replace "." "-") -}}
+{{- end -}}
+
+{{/* inst.platformIndexObject -- the Installer composition cmp-usage-collector reads
+     status.platformImages from, as JSON {version, namespace, name}. Derived at RENDER, never stored in
+     the CR (a value stored there would freeze at its first install and the version moves every roll).
+     name: the composition's own name when the engine injected it, else platformImages.installerName
+     (default `installer`, the name the bootstrap gives the CR). arg: (the root context). */}}
+{{- define "inst.platformIndexObject" -}}
+{{- $g := default dict .Values.global -}}
+{{- $pi := default dict .Values.platformImages -}}
+{{- dict "version" (include "inst.servedVersion" .) "namespace" (default .Values.namespaces.krateo $g.compositionNamespace) "name" (default (default "installer" $pi.installerName) $g.compositionName) | toJson -}}
+{{- end -}}
