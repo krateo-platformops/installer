@@ -424,9 +424,21 @@ say "STEP 4a: DRY-RUN ONLY (server-side, nothing applied): upgrade to $V_NEW wit
 run dry-nopolicy "${HELM[@]}" upgrade "$REL" "$OCI" --version "$V_NEW" -n "$NS" --dry-run=server -f "$WORK/values-no-policy.yaml"
 check PREDICT P1 "dry-run (policy not restated) rc" 0 "$RC"
 contains "$OUTD/dry-nopolicy.out" "--policy=sync"; check PREDICT P2 "dry-run manifest would deploy --policy=sync (rc) -- the silent flip, if values were not restated" 0 $?
+# P3/P4 CORRECTED (CI run 49034581619 measured RC=0 and "Release ... has been upgraded"; the earlier prediction said "guard refuses").
+# WHY it succeeds: `helm upgrade` with no -f/--set does NOT render against chart defaults. helm v3.20.2 pkg/action/upgrade.go reuseValues():
+#   if !ResetValues && !ReuseValues && !ResetThenReuseValues && len(newVals)==0 && len(current.Config)>0 { newVals = current.Config }
+# i.e. with no values supplied and a previous revision that carries user values, the previous revision's user-supplied values are copied forward.
+# Revision 1 here was installed with -f values-demo-shape.yaml (txtOwnerId, env, domainFilters, policy=upsert-only), so the guards are satisfied.
+# `helm template` (R10-R14) has no previous release, so it really does see chart defaults and the guards do refuse there. Same chart, different values source.
+# Evidence level: the mechanism is READ from the pinned helm source; the manifest assertions P4a/P4b below are what confirm it at run time.
+# The guard-refusal that P3/P4 originally meant to assert is kept as P3r/P4r by asking for chart defaults explicitly with --reset-values.
 run dry-novalues "${HELM[@]}" upgrade "$REL" "$OCI" --version "$V_NEW" -n "$NS" --dry-run=server
-check PREDICT P3 "dry-run with NO values: rc nonzero (guard refuses)" 1 "$RC"
-contains "$OUTD/dry-novalues.out" "external-dns.txtOwnerId is required"; check PREDICT P4 "...and names txtOwnerId (rc)" 0 $?
+check PREDICT P3 "dry-run with NO values: rc 0 (helm copies revision 1's user values forward; guards see them)" 0 "$RC"
+contains "$OUTD/dry-novalues.out" "--txt-owner-id=cmp-krateo-dev"; check PREDICT P4a "...manifest carries revision 1's txtOwnerId (reuse proven, rc)" 0 $?
+contains "$OUTD/dry-novalues.out" "--policy=upsert-only"; check PREDICT P4b "...and revision 1's policy=upsert-only, NOT the 0.10.0 default sync (rc)" 0 $?
+run dry-reset "${HELM[@]}" upgrade "$REL" "$OCI" --version "$V_NEW" -n "$NS" --dry-run=server --reset-values
+check PREDICT P3r "dry-run with --reset-values (chart defaults only): rc nonzero (guard refuses)" 1 "$RC"
+contains "$OUTD/dry-reset.out" "external-dns.txtOwnerId is required"; check PREDICT P4r "...and names txtOwnerId (rc)" 0 $?
 check PREDICT P5 "dry-runs did not create a revision" "1 external-dns-0.7.0 deployed" "$(rel_row "$NS" "$REL")"
 
 # ---------------------------------------------------------------- STEP 4: the adoption measurement
@@ -497,13 +509,29 @@ check PREDICT O3 "no extdns-new release was recorded" "" "$(rel_row "$LNS" extdn
 run new-adopt "${HELM[@]}" install extdns-new "$OCI" --version "$V_NEW" -n "$LNS" -f "$WORK/values-demo-shape.yaml" --set "$FN" --set external-dns.txtOwnerId=rehearsal-new --take-ownership
 # NB: the Deployment selector embeds app.kubernetes.io/instance=<release>, which is immutable, so this MAY be refused (selector change). Recorded as measured either way.
 ADOPT_RC_O4=$RC
-check PREDICT O4 "install --take-ownership rc" 0 "$RC"
-check PREDICT O5 "extdns-new row" "1 external-dns-0.10.0 deployed" "$(rel_row "$LNS" extdns-new)"
+# O4 is the adoption attempt itself. O5-O8 describe the adopter release and what it did to the foreign objects, so they have
+# nothing to describe when O4 was refused. Same idiom as O9: N/A, printed, NOT counted, never a pass; the observed value stays visible.
+# (CI run 49034581619: O4 rc=1, immutable Deployment selector embeds the release name; O5-O8 all failed as consequences.)
+cascade_na() { # id desc observed
+  echo "CHECK[PREDICT][$1] N/A   $2: install --take-ownership rc=$ADOPT_RC_O4 (adoption refused, as O4 predicts), so there is no adopter to measure; NOT counted, NOT a pass. observed: $3"
+}
+# O4 PREDICTION CORRECTED: rc 1, with the cause asserted. A DIFFERENT release name can never adopt these objects: the Deployment selector
+# embeds app.kubernetes.io/instance=<release> and spec.selector is immutable in Kubernetes. This is a Kubernetes invariant, not a product
+# defect; do not "fix" it. rc alone is not enough (a bad chart ref or a timeout is also rc 1), so the error text must name the selector.
+# Substrings taken from CI run 49034581619 (helm v3.20.2): `... Deployment.apps "shared-edns" is invalid: spec.selector: Invalid value: {...}: field is immutable`.
+check PREDICT O4 "install --take-ownership by a different release name: rc 1 (immutable selector)" 1 "$RC"
+{ contains "$OUTD/new-adopt.out" "spec.selector" && contains "$OUTD/new-adopt.out" "field is immutable"; }; check PREDICT O4b "...and the error names spec.selector / field is immutable (rc)" 0 $?
+if [ "$ADOPT_RC_O4" != 0 ]; then cascade_na O5 "extdns-new row" "[$(rel_row "$LNS" extdns-new)]"
+else check PREDICT O5 "extdns-new row" "1 external-dns-0.10.0 deployed" "$(rel_row "$LNS" extdns-new)"; fi
 assert_inert legacy-after "$LNS" "app.kubernetes.io/name=external-dns"   # name label, not instance: instance differs between the two releases
 SHARED_DEP=$("${KUBE[@]}" -n "$LNS" get deploy shared-edns -o json 2>"$OUTD/lg.dep.err")
-check PREDICT O6 "Deployment release-name annotation flipped to the adopter" "extdns-new" "$(printf '%s' "$SHARED_DEP" | jq -r '.metadata.annotations["meta.helm.sh/release-name"]')"
+O6_GOT=$(printf '%s' "$SHARED_DEP" | jq -r '.metadata.annotations["meta.helm.sh/release-name"]')
+if [ "$ADOPT_RC_O4" != 0 ]; then cascade_na O6 "Deployment release-name annotation flipped to the adopter" "[$O6_GOT]"
+else check PREDICT O6 "Deployment release-name annotation flipped to the adopter" "extdns-new" "$O6_GOT"; fi
 "${KUBE[@]}" -n "$LNS" get -f "$OUTD/lg0.manifest" --no-headers -o custom-columns='K:.kind,N:.metadata.name,UID:.metadata.uid' 2>/dev/null | LC_ALL=C sort > "$OUTD/lg1.objs"
-diff "$OUTD/lg0.objs" "$OUTD/lg1.objs" > /dev/null 2>&1; check PREDICT O7 "adopted objects keep their uid (rc 0 = adopted, not recreated)" 0 $?
+diff "$OUTD/lg0.objs" "$OUTD/lg1.objs" > /dev/null 2>&1; O7_RC=$?
+if [ "$ADOPT_RC_O4" != 0 ]; then cascade_na O7 "adopted objects keep their uid" "[diff rc=$O7_RC]"
+else check PREDICT O7 "adopted objects keep their uid (rc 0 = adopted, not recreated)" 0 "$O7_RC"; fi
 echo "extdns-legacy now: $(rel_row "$LNS" extdns-legacy)   (it still lists these objects in its manifest; DUAL CLAIM; helm uninstall of it would be the hazard and is deliberately NOT run)"
 
 # ---- O8/O9: adopter STATUS and NO DUAL CLAIM. Measured gap (CI run 48991075259): `helm install --take-ownership` exited 1
@@ -537,7 +565,9 @@ echo "helm list -n $LNS rc=$LIST_RC"; sed 's/^/    | /' "$OUTD/lg-list-new.json"
 [ "$LIST_RC" -eq 0 ] || echo "helm list FAILED rc=$LIST_RC, stderr first line: $(sed -n '1p' "$OUTD/lg-list-new.err")"
 [ "$LIST_RC" -eq 0 ] || echo "" > "$OUTD/lg-list-new.json"      # a failed list reads as "unreadable", never as "none"
 ADOPT_STATUS=$(rel_status "$OUTD/lg-list-new.json" extdns-new)
-check PREDICT O8 "adopter extdns-new release status is deployed (deployed | failed | none are three outcomes; got= says which)" "deployed" "$ADOPT_STATUS"
+# O8 N/A only when O4 itself was refused. rc=0 with a non-deployed status is NOT a cascade: it must still be counted and can fail.
+if [ "$ADOPT_RC_O4" != 0 ]; then cascade_na O8 "adopter extdns-new release status is deployed" "[$ADOPT_STATUS] (failed here is the dual claim described above)"
+else check PREDICT O8 "adopter extdns-new release status is deployed (deployed | failed | none are three outcomes; got= says which)" "deployed" "$ADOPT_STATUS"; fi
 "${HELM[@]}" get manifest extdns-legacy -n "$LNS" > "$OUTD/lg-old-after.manifest" 2>"$OUTD/lg-old-after.err"; OLDM_RC=$?
 if [ "$ADOPT_RC_O4" != 0 ] || [ "$ADOPT_STATUS" != deployed ]; then
   # N/A is printed as N/A and is NOT counted in checks/predictions: it can never read as a pass.

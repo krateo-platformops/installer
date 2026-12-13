@@ -12646,6 +12646,11 @@
             "image": {
               "type": "object",
               "additionalProperties": false,
+              "default": {
+                "repository": "ghcr.io/krateo-platformops/cmp-usage-collector",
+                "tag": "0.5.0"
+              },
+              "description": "The chart makes `image` root-REQUIRED with repository and tag required inside it, so the DEFAULT IS ON THIS OBJECT (a default on the children alone is never applied while `image` itself is absent). The values equal the chart's own values.yaml at the pinned version. COUPLED TO THE PIN BY HAND (no gate checks it): image.tag follows the chart version, so a pin bump that leaves this default behind keeps the OLD image running under the new chart. Move this tag in the same PR as every cmp-usage-collector pin bump.",
               "properties": {
                 "repository": {
                   "type": "string",
@@ -12662,6 +12667,19 @@
                     "IfNotPresent",
                     "Never"
                   ]
+                }
+              }
+            },
+            "collector": {
+              "type": "object",
+              "additionalProperties": false,
+              "default": {
+                "enabled": true
+              },
+              "description": "NEW in 0.5.0 and root-REQUIRED in the chart, so the default is on this object; the default equals the chart's own (true). false renders none of the OpenStack collector (Deployment, Service, ServiceAccount, RBAC, integrity/health Alerts, child-kubeconfig Kyverno grant). At least one of collector.enabled and hostMeter.enabled must be true or the chart refuses to render.",
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
                 }
               }
             },
@@ -12686,6 +12704,10 @@
             "showback": {
               "type": "object",
               "additionalProperties": false,
+              "default": {
+                "tokenAudience": "showback"
+              },
+              "description": "Root-REQUIRED in the chart, so the default is on this object. url is deliberately NOT defaulted: it is written by the pin's internalPeerUrls (the chart aborts the whole umbrella render when it is empty). tokenAudience equals the chart default and MUST equal showback's own auth.audience; nothing in the platform checks that.",
               "properties": {
                 "url": {
                   "type": "string",
@@ -12702,6 +12724,12 @@
             "record": {
               "type": "object",
               "additionalProperties": false,
+              "default": {
+                "org": "default",
+                "blueprint": "openstack",
+                "source": "cmp-usage-collector"
+              },
+              "description": "Root-REQUIRED in the chart (org, blueprint, source required inside it), so the default is on this object. The values equal the chart's own defaults.",
               "properties": {
                 "org": {
                   "type": "string",
@@ -12720,6 +12748,11 @@
             "collection": {
               "type": "object",
               "additionalProperties": false,
+              "default": {
+                "interval": "5m",
+                "capacity": "tenant"
+              },
+              "description": "Root-REQUIRED in the chart (interval and capacity required inside it), so the default is on this object. The values equal the chart's own defaults. collection.interval MUST equal the OpenStack chart's serviceContract.usage.interval.",
               "properties": {
                 "interval": {
                   "type": "string",
@@ -13098,7 +13131,8 @@
                 },
                 "interval": {
                   "type": "string",
-                  "pattern": "^[0-9]+(ms|s|m|h)$"
+                  "pattern": "^[0-9]+(ms|s|m|h)$",
+                  "description": "MUST equal the price list's window. The price list prices ONE SAMPLE PER WINDOW, so a different window SILENTLY SCALES EVERY COST; nothing in the platform checks it. Agreed window 5m."
                 },
                 "tick": {
                   "type": "string",
@@ -27339,6 +27373,10 @@
                   "title": "JQ Modules Path",
                   "type": "string"
                 },
+                "LOG_LEVEL": {
+                  "type": "string",
+                  "description": "Log level of the snowplow process. Valid values are debug, info, warn and error, matched case-insensitively; an unrecognised value falls back to info. The chart ships warn as its default and the installer sets no value, so an unset key keeps warn. Deliberately NOT an enum: matching is case-insensitive and an unknown value is accepted by the chart, so an enum here would refuse values the chart takes. Rendered into the chart's snowplow ConfigMap like every other componentValues.snowplow.env key."
+                },
                 "OTEL_ENABLED": {
                   "description": "Enable OpenTelemetry instrumentation.",
                   "title": "OTEL Enabled",
@@ -27702,6 +27740,56 @@
                   "type": "boolean",
                   "title": "Enabled",
                   "description": "When true, snowplow serves token-less requests as the public identity and its ClusterRole grants impersonate on users [krateo:public] and groups [system:unauthenticated], restricted by resourceNames. REQUIRES THE CACHE: the chart fails the render unless env.CACHE_ENABLED is \"true\"/\"1\"/\"yes\". krateo-057 already carries env.CACHE_ENABLED=\"true\"; do not remove it when setting this."
+                }
+              }
+            },
+            "rbac": {
+              "type": "object",
+              "additionalProperties": false,
+              "title": "RBAC",
+              "description": "#574 — which cohorts the background refresher may read as. Both lists are EMPTY by default and each renders NO ClusterRole rule when empty: in Kubernetes RBAC an empty resourceNames means EVERY resource of that type, so rendering an empty rule would permit impersonating every group on the cluster. An unlisted cohort is not impersonated: snowplow checks each cohort's principals with a SelfSubjectAccessReview before dialling (#608) and refreshes it over its own ServiceAccount with the re-gate instead.",
+              "properties": {
+                "impersonateGroups": {
+                  "type": "array",
+                  "uniqueItems": true,
+                  "maxItems": 1024,
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 253,
+                    "not": {
+                      "anyOf": [
+                        {
+                          "enum": [
+                            "system:masters",
+                            "*"
+                          ]
+                        },
+                        {
+                          "pattern": "^system:"
+                        }
+                      ]
+                    }
+                  },
+                  "title": "Impersonate groups",
+                  "description": "Groups the background refresher may impersonate. NEVER list a privileged group: impersonating a group DOES grant everything it is bound to. Rejected: * and every built-in system: group (system:masters, system:authenticated, system:unauthenticated, system:serviceaccounts, system:serviceaccounts:<ns>, system:nodes, ...), since each is a cluster-wide population far broader than any cohort (#631). A cohort with any group NOT listed here is refreshed over snowplow's ServiceAccount with the re-gate instead of as the cohort (#608), never left stale. Contrast users, which the ClusterRole grants unconditionally because impersonating a user does not inherit that user's groups."
+                },
+                "impersonateServiceAccounts": {
+                  "type": "array",
+                  "uniqueItems": true,
+                  "maxItems": 1024,
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 253,
+                    "not": {
+                      "enum": [
+                        "*"
+                      ]
+                    }
+                  },
+                  "title": "Impersonate service accounts",
+                  "description": "ServiceAccount NAMES the background refresher may impersonate, for cohorts whose binding subject is a ServiceAccount. A ServiceAccount carries its rights directly, so this escalates exactly as groups do — allowlist it the same way. The rule lives in a ClusterRole, so a listed name matches a ServiceAccount of that name in EVERY namespace."
                 }
               }
             },
@@ -29804,7 +29892,7 @@
                       "description": "Render authn's delegation mapping for this ServiceAccount (exchange mode)."
                     }
                   },
-                  "description": "oidcConfig AND subjectAudiences ARE DELIBERATELY NOT DECLARED HERE, and `mapping` is additionalProperties:false, so setting either is REFUSED by this schema rather than pruned. They are DERIVED by this installer (compositions.yaml, installer#1093) when auth.mode is exchange and create is not false: oidcConfig from componentValues.krateo-keycloak-realm.oidcConfig.name, and subjectAudiences as a list of exactly one string from componentValues.krateo-keycloak-realm.mcp.audience. An unset or empty source leaf REFUSES THE RENDER and names the leaf; there is no fallback default. WHY NO OVERRIDE: the chart requires subjectAudiences[0] to equal that audience byte for byte, no trailing slash, and a mismatch fails sign-in with 401 WHILE EVERYTHING REPORTS READY. A second place to set a value that must agree can only ever disagree, silently."
+                  "description": "oidcConfig AND subjectAudiences ARE DELIBERATELY NOT DECLARED HERE, so a values file REFUSES either key, but a CR patch PRUNES it silently (then the render fails). They are DERIVED by this installer (compositions.yaml, installer#1093) when auth.mode is exchange and create is not false: oidcConfig from componentValues.krateo-keycloak-realm.oidcConfig.name, and subjectAudiences as a list of exactly one string from componentValues.krateo-keycloak-realm.mcp.audience. An unset or empty source leaf REFUSES THE RENDER and names the leaf; there is no fallback default. WHY NO OVERRIDE: the chart requires subjectAudiences[0] to equal that audience byte for byte, no trailing slash, and a mismatch fails sign-in with 401 WHILE EVERYTHING REPORTS READY. A second place to set a value that must agree can only ever disagree, silently."
                 }
               },
               "description": "How the IDE user's token becomes the one Agentiko sees."
@@ -30001,6 +30089,37 @@
               "type": "string",
               "description": "REQUIRED when enabled; there is deliberately NO default. The group bound to read krateo-system/krateo-gated-actions. Use whichever group authn-issued identities actually carry. Do NOT use system:authenticated: it includes every ServiceAccount in the cluster, not just signed-in people, so it is broader than it looks."
             },
+            "validationActions": {
+              "type": "array",
+              "description": "What the cluster does when a gated action is attempted without the required step-up, for EVERY entry (one knob, not per entry). Default [Deny]. Roll out as [Audit] (violations recorded, nothing refused), then [Deny]. Exactly four combinations are accepted: [Deny], [Audit], [Warn], [Audit, Warn]. ORDER MATTERS: [Warn, Audit] is rejected; write [Audit, Warn]. [Deny, Warn] is refused here because the apiserver refuses it at admission time. An array in the CR replaces the default.",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "Deny",
+                  "Audit",
+                  "Warn"
+                ]
+              },
+              "anyOf": [
+                {
+                  "enum": [
+                    [
+                      "Deny"
+                    ],
+                    [
+                      "Audit"
+                    ],
+                    [
+                      "Warn"
+                    ],
+                    [
+                      "Audit",
+                      "Warn"
+                    ]
+                  ]
+                }
+              ]
+            },
             "acrGroups": {
               "type": "object",
               "description": "Maps each acr level to the group a caller must carry to pass the policy. Defaults (values.yaml) are silver -> krateo:loa:1 and gold -> krateo:loa:2. A new assurance level is a new key here, not a template change; an entry whose acr is not a key here fails the render.",
@@ -30009,9 +30128,127 @@
                 "minLength": 1
               }
             },
+            "builtinActions": {
+              "type": "array",
+              "description": "The chart's own gated entries, ALWAYS rendered first. Not a knob: the only value the schema accepts is exactly the chart default (an enum of that one array), so a CR cannot empty it, drop an entry or alter one. Add your own entries under `actions`, which APPENDS after these. An entry in `actions` with the same capability as a built-in is dropped when identical and fails the render when different.",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "capability",
+                  "acr",
+                  "match"
+                ],
+                "properties": {
+                  "capability": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200,
+                    "pattern": "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$",
+                    "description": "Stable identifier of the action, e.g. identity-lifecycle.access-request.decide. Lowercase alphanumerics, '-' and '.'; it names the policy (krateo-gated-<capability>) and appears in the denial message."
+                  },
+                  "acr": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 63,
+                    "description": "Assurance level required; must be a key of acrGroups (silver and gold by default). Not a schema enum, so that adding a level in acrGroups needs no schema change; the render fails on an unknown level."
+                  },
+                  "label": {
+                    "type": "string",
+                    "maxLength": 500,
+                    "description": "Human text appended to the denial message after 'krateo:step-up-required acr=<acr> capability=<capability>; ' and shown by the portal. Optional; a default text is used when absent."
+                  },
+                  "match": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "group",
+                      "resource",
+                      "verbs"
+                    ],
+                    "properties": {
+                      "group": {
+                        "type": "string",
+                        "maxLength": 253,
+                        "description": "API group of the gated resource. The empty string is the core group (pods, pods/exec, pods/attach)."
+                      },
+                      "resource": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 253,
+                        "description": "Plural resource name."
+                      },
+                      "verbs": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 6,
+                        "description": "Verbs to gate. patch maps to the UPDATE admission operation, deletecollection to DELETE, connect to CONNECT (pods/exec, pods/attach: name the subresource in `resource`, since \"*\" does not match subresources).",
+                        "items": {
+                          "type": "string",
+                          "enum": [
+                            "create",
+                            "update",
+                            "patch",
+                            "delete",
+                            "deletecollection",
+                            "connect"
+                          ]
+                        }
+                      },
+                      "apiVersions": {
+                        "type": "array",
+                        "maxItems": 16,
+                        "description": "API versions to match. Optional; all versions when absent.",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 63
+                        }
+                      },
+                      "namespaces": {
+                        "type": "array",
+                        "maxItems": 64,
+                        "description": "Namespaces to match (by kubernetes.io/metadata.name). Optional; all namespaces when absent.",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 63
+                        }
+                      }
+                    }
+                  },
+                  "condition": {
+                    "type": "string",
+                    "maxLength": 4000,
+                    "description": "Optional CEL rendered into the policy's matchConditions: the policy fires only when it is true. LOAD-BEARING: without it a policy on update/patch also refuses the resource's own controller (identity-lifecycle's reconciler adds a finalizer to accessrequests with a plain UPDATE), stalling every request. Not included in actions.json; the portal ignores it."
+                  }
+                }
+              },
+              "enum": [
+                [
+                  {
+                    "capability": "identity-lifecycle.access-request.decide",
+                    "acr": "gold",
+                    "label": "Approving or rejecting an access request",
+                    "condition": "object.spec.decision != oldObject.spec.decision || (has(object.spec.priorTrialChoice) ? object.spec.priorTrialChoice : '') != (has(oldObject.spec.priorTrialChoice) ? oldObject.spec.priorTrialChoice : '')",
+                    "match": {
+                      "group": "identity.krateo.io",
+                      "resource": "accessrequests",
+                      "apiVersions": [
+                        "v1alpha1"
+                      ],
+                      "verbs": [
+                        "update",
+                        "patch"
+                      ]
+                    }
+                  }
+                ]
+              ]
+            },
             "actions": {
               "type": "array",
-              "description": "The single source of truth. Empty or absent renders nothing. Each entry becomes one ValidatingAdmissionPolicy + Binding and one entry of actions.json.",
+              "description": "Cluster-supplied entries. They are APPENDED after `builtinActions` (which are always rendered), so a list here can only add rules, never remove a built-in one. The single source of truth. Empty or absent renders nothing. Each entry becomes one ValidatingAdmissionPolicy + Binding and one entry of actions.json.",
               "maxItems": 64,
               "items": {
                 "type": "object",
@@ -30051,9 +30288,8 @@
                     "properties": {
                       "group": {
                         "type": "string",
-                        "minLength": 1,
                         "maxLength": 253,
-                        "description": "API group of the gated resource."
+                        "description": "API group of the gated resource. The empty string is the core group (pods, pods/exec, pods/attach)."
                       },
                       "resource": {
                         "type": "string",
@@ -30064,8 +30300,8 @@
                       "verbs": {
                         "type": "array",
                         "minItems": 1,
-                        "maxItems": 5,
-                        "description": "Verbs to gate. patch maps to the UPDATE admission operation, deletecollection to DELETE.",
+                        "maxItems": 6,
+                        "description": "Verbs to gate. patch maps to the UPDATE admission operation, deletecollection to DELETE, connect to CONNECT (pods/exec, pods/attach: name the subresource in `resource`, since \"*\" does not match subresources).",
                         "items": {
                           "type": "string",
                           "enum": [
@@ -30073,7 +30309,8 @@
                             "update",
                             "patch",
                             "delete",
-                            "deletecollection"
+                            "deletecollection",
+                            "connect"
                           ]
                         }
                       },
@@ -31517,6 +31754,43 @@
             "gatewayClassName": {
               "type": "string",
               "description": "GatewayClass of the rendered Gateway. Inherited from a live Gateway of the same name when unset; with neither, the render fails rather than guessing one."
+            },
+            "infrastructure": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "The edge Gateway's spec.infrastructure. Only parametersRef is expressible. Deliberately has NO default: absent renders no spec.infrastructure key at all.",
+              "properties": {
+                "parametersRef": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "description": "Gateway API LocalParametersReference (standard channel, v1.3.0): a reference to a resource in the Gateway's own namespace that carries implementation-specific parameters for the generated infrastructure, e.g. group agentgateway.dev, kind AgentgatewayParameters.",
+                  "required": [
+                    "group",
+                    "kind",
+                    "name"
+                  ],
+                  "properties": {
+                    "group": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 253,
+                      "description": "API group of the referenced resource, e.g. agentgateway.dev."
+                    },
+                    "kind": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 63,
+                      "description": "Kind of the referenced resource, e.g. AgentgatewayParameters."
+                    },
+                    "name": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 253,
+                      "description": "Name of the referenced resource, in the Gateway's namespace, e.g. krateo-gateway-params."
+                    }
+                  }
+                }
+              }
             },
             "certificate": {
               "type": "object",
