@@ -39,17 +39,28 @@ tests:
           value:
             - UPDATE
         documentIndex: 0
-      # match.namespaces is ABSENT, so there is no namespaceSelector: all namespaces, fail-closed
-      - notExists:
+      # The built-in carries match.namespaces, so the Fail-mode policy is scoped to the one namespace
+      #   that holds AccessRequests. Without the key it would gate accessrequests UPDATE everywhere.
+      - equal:
           path: spec.matchConstraints.namespaceSelector
+          value:
+            matchExpressions:
+              - key: kubernetes.io/metadata.name
+                operator: In
+                values:
+                  - krateo-access-requests
+        documentIndex: 0
+      - equal:
+          path: spec.failurePolicy
+          value: Fail
         documentIndex: 0
       - matchRegex:
           path: data["actions.json"]
           pattern: "identity-lifecycle.access-request.decide"
         documentIndex: 2
-      - notMatchRegex:
+      - matchRegex:
           path: data["actions.json"]
-          pattern: "namespaces"
+          pattern: "krateo-access-requests"
         documentIndex: 2
 
   - it: "enabled with an EMPTY list renders ONLY the built-in entry (an empty cluster list adds nothing)"
@@ -380,6 +391,9 @@ tests:
                     "v1alpha1"
                   ],
                   "group": "identity.krateo.io",
+                  "namespaces": [
+                    "krateo-access-requests"
+                  ],
                   "resource": "accessrequests",
                   "verbs": [
                     "update",
@@ -441,6 +455,9 @@ tests:
                     "v1alpha1"
                   ],
                   "group": "identity.krateo.io",
+                  "namespaces": [
+                    "krateo-access-requests"
+                  ],
                   "resource": "accessrequests",
                   "verbs": [
                     "update",
@@ -716,6 +733,9 @@ tests:
                     "v1alpha1"
                   ],
                   "group": "identity.krateo.io",
+                  "namespaces": [
+                    "krateo-access-requests"
+                  ],
                   "resource": "accessrequests",
                   "verbs": [
                     "update",
@@ -755,6 +775,9 @@ tests:
                     "v1alpha1"
                   ],
                   "group": "identity.krateo.io",
+                  "namespaces": [
+                    "krateo-access-requests"
+                  ],
                   "resource": "accessrequests",
                   "verbs": [
                     "update",
@@ -806,6 +829,8 @@ tests:
             verbs:
               - update
               - patch
+            namespaces:
+              - krateo-access-requests
     asserts:
       - equal:
           path: data["actions.json"]
@@ -820,6 +845,9 @@ tests:
                     "v1alpha1"
                   ],
                   "group": "identity.krateo.io",
+                  "namespaces": [
+                    "krateo-access-requests"
+                  ],
                   "resource": "accessrequests",
                   "verbs": [
                     "update",
@@ -833,6 +861,82 @@ tests:
           value: ConfigMap
       - hasDocuments:
           count: 5
+
+  # THE REGRESSION THIS PINS (#1653 moved the entry into builtinActions WITHOUT match.namespaces).
+  #   Arm 1: a CR entry that differs from the built-in ONLY by lacking match.namespaces is a
+  #   "different entry" and fails the whole render. Arm 2: the identical entry (with namespaces) is
+  #   dropped, exactly ONE policy for the capability renders, and it keeps its namespaceSelector.
+  - it: "a CR entry identical to the built-in but WITHOUT match.namespaces fails the render"
+    set:
+      bootstrap.coreProvider.enabled: false
+      componentValues.gatedActions.enabled: true
+      componentValues.gatedActions.readerGroup: krateo:signed-in
+      componentValues.gatedActions.actions:
+        - capability: identity-lifecycle.access-request.decide
+          acr: gold
+          label: Approving or rejecting an access request
+          condition: "object.spec.decision != oldObject.spec.decision || (has(object.spec.priorTrialChoice) ? object.spec.priorTrialChoice : '') != (has(oldObject.spec.priorTrialChoice) ? oldObject.spec.priorTrialChoice : '')"
+          match:
+            group: identity.krateo.io
+            resource: accessrequests
+            apiVersions:
+              - v1alpha1
+            verbs:
+              - update
+              - patch
+    asserts:
+      - failedTemplate:
+          errorPattern: "BUILT-IN entry"
+
+  - it: "the live CR entry (with match.namespaces) is dropped as identical: ONE policy, scoped, Fail"
+    set:
+      bootstrap.coreProvider.enabled: false
+      componentValues.gatedActions.enabled: true
+      componentValues.gatedActions.readerGroup: krateo:signed-in
+      componentValues.gatedActions.acrGroups:
+        gold: krateo:loa:2
+      componentValues.gatedActions.actions:
+        - capability: identity-lifecycle.access-request.decide
+          acr: gold
+          label: Approving or rejecting an access request
+          condition: "object.spec.decision != oldObject.spec.decision || (has(object.spec.priorTrialChoice) ? object.spec.priorTrialChoice : '') != (has(oldObject.spec.priorTrialChoice) ? oldObject.spec.priorTrialChoice : '')"
+          match:
+            group: identity.krateo.io
+            resource: accessrequests
+            apiVersions:
+              - v1alpha1
+            verbs:
+              - update
+              - patch
+            namespaces:
+              - krateo-access-requests
+    asserts:
+      - hasDocuments:
+          count: 5
+      # 5 documents = ONE policy, ONE binding, ConfigMap, Role, RoleBinding. A second policy would be 7.
+      - isKind:
+          of: ValidatingAdmissionPolicy
+        documentIndex: 0
+      - equal:
+          path: metadata.name
+          value: krateo-gated-identity-lifecycle.access-request.decide
+        documentIndex: 0
+      - isKind:
+          of: ValidatingAdmissionPolicyBinding
+        documentIndex: 1
+      - equal:
+          path: spec.matchConstraints.namespaceSelector.matchExpressions[0].values
+          value:
+            - krateo-access-requests
+        documentSelector:
+          path: kind
+          value: ValidatingAdmissionPolicy
+      - equal:
+          path: spec.failurePolicy
+          value: Fail
+        documentSelector:
+          path: kind
+          value: ValidatingAdmissionPolicy
 
   - it: "a cluster action reusing a built-in capability with DIFFERENT content fails the render (it must not weaken the built-in)"
     set:
