@@ -30055,6 +30055,37 @@
               "type": "string",
               "description": "REQUIRED when enabled; there is deliberately NO default. The group bound to read krateo-system/krateo-gated-actions. Use whichever group authn-issued identities actually carry. Do NOT use system:authenticated: it includes every ServiceAccount in the cluster, not just signed-in people, so it is broader than it looks."
             },
+            "validationActions": {
+              "type": "array",
+              "description": "What the cluster does when a gated action is attempted without the required step-up, for EVERY entry (one knob, not per entry). Default [Deny]. Roll out as [Audit] (violations recorded, nothing refused), then [Deny]. Exactly four combinations are accepted: [Deny], [Audit], [Warn], [Audit, Warn]. ORDER MATTERS: [Warn, Audit] is rejected; write [Audit, Warn]. [Deny, Warn] is refused here because the apiserver refuses it at admission time. An array in the CR replaces the default.",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "Deny",
+                  "Audit",
+                  "Warn"
+                ]
+              },
+              "anyOf": [
+                {
+                  "enum": [
+                    [
+                      "Deny"
+                    ],
+                    [
+                      "Audit"
+                    ],
+                    [
+                      "Warn"
+                    ],
+                    [
+                      "Audit",
+                      "Warn"
+                    ]
+                  ]
+                }
+              ]
+            },
             "acrGroups": {
               "type": "object",
               "description": "Maps each acr level to the group a caller must carry to pass the policy. Defaults (values.yaml) are silver -> krateo:loa:1 and gold -> krateo:loa:2. A new assurance level is a new key here, not a template change; an entry whose acr is not a key here fails the render.",
@@ -30063,9 +30094,127 @@
                 "minLength": 1
               }
             },
+            "builtinActions": {
+              "type": "array",
+              "description": "The chart's own gated entries, ALWAYS rendered first. Not a knob: the only value the schema accepts is exactly the chart default (an enum of that one array), so a CR cannot empty it, drop an entry or alter one. Add your own entries under `actions`, which APPENDS after these. An entry in `actions` with the same capability as a built-in is dropped when identical and fails the render when different.",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "capability",
+                  "acr",
+                  "match"
+                ],
+                "properties": {
+                  "capability": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200,
+                    "pattern": "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$",
+                    "description": "Stable identifier of the action, e.g. identity-lifecycle.access-request.decide. Lowercase alphanumerics, '-' and '.'; it names the policy (krateo-gated-<capability>) and appears in the denial message."
+                  },
+                  "acr": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 63,
+                    "description": "Assurance level required; must be a key of acrGroups (silver and gold by default). Not a schema enum, so that adding a level in acrGroups needs no schema change; the render fails on an unknown level."
+                  },
+                  "label": {
+                    "type": "string",
+                    "maxLength": 500,
+                    "description": "Human text appended to the denial message after 'krateo:step-up-required acr=<acr> capability=<capability>; ' and shown by the portal. Optional; a default text is used when absent."
+                  },
+                  "match": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "group",
+                      "resource",
+                      "verbs"
+                    ],
+                    "properties": {
+                      "group": {
+                        "type": "string",
+                        "maxLength": 253,
+                        "description": "API group of the gated resource. The empty string is the core group (pods, pods/exec, pods/attach)."
+                      },
+                      "resource": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 253,
+                        "description": "Plural resource name."
+                      },
+                      "verbs": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 6,
+                        "description": "Verbs to gate. patch maps to the UPDATE admission operation, deletecollection to DELETE, connect to CONNECT (pods/exec, pods/attach: name the subresource in `resource`, since \"*\" does not match subresources).",
+                        "items": {
+                          "type": "string",
+                          "enum": [
+                            "create",
+                            "update",
+                            "patch",
+                            "delete",
+                            "deletecollection",
+                            "connect"
+                          ]
+                        }
+                      },
+                      "apiVersions": {
+                        "type": "array",
+                        "maxItems": 16,
+                        "description": "API versions to match. Optional; all versions when absent.",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 63
+                        }
+                      },
+                      "namespaces": {
+                        "type": "array",
+                        "maxItems": 64,
+                        "description": "Namespaces to match (by kubernetes.io/metadata.name). Optional; all namespaces when absent.",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 63
+                        }
+                      }
+                    }
+                  },
+                  "condition": {
+                    "type": "string",
+                    "maxLength": 4000,
+                    "description": "Optional CEL rendered into the policy's matchConditions: the policy fires only when it is true. LOAD-BEARING: without it a policy on update/patch also refuses the resource's own controller (identity-lifecycle's reconciler adds a finalizer to accessrequests with a plain UPDATE), stalling every request. Not included in actions.json; the portal ignores it."
+                  }
+                }
+              },
+              "enum": [
+                [
+                  {
+                    "capability": "identity-lifecycle.access-request.decide",
+                    "acr": "gold",
+                    "label": "Approving or rejecting an access request",
+                    "condition": "object.spec.decision != oldObject.spec.decision || (has(object.spec.priorTrialChoice) ? object.spec.priorTrialChoice : '') != (has(oldObject.spec.priorTrialChoice) ? oldObject.spec.priorTrialChoice : '')",
+                    "match": {
+                      "group": "identity.krateo.io",
+                      "resource": "accessrequests",
+                      "apiVersions": [
+                        "v1alpha1"
+                      ],
+                      "verbs": [
+                        "update",
+                        "patch"
+                      ]
+                    }
+                  }
+                ]
+              ]
+            },
             "actions": {
               "type": "array",
-              "description": "The single source of truth. Empty or absent renders nothing. Each entry becomes one ValidatingAdmissionPolicy + Binding and one entry of actions.json.",
+              "description": "Cluster-supplied entries. They are APPENDED after `builtinActions` (which are always rendered), so a list here can only add rules, never remove a built-in one. The single source of truth. Empty or absent renders nothing. Each entry becomes one ValidatingAdmissionPolicy + Binding and one entry of actions.json.",
               "maxItems": 64,
               "items": {
                 "type": "object",
@@ -30105,9 +30254,8 @@
                     "properties": {
                       "group": {
                         "type": "string",
-                        "minLength": 1,
                         "maxLength": 253,
-                        "description": "API group of the gated resource."
+                        "description": "API group of the gated resource. The empty string is the core group (pods, pods/exec, pods/attach)."
                       },
                       "resource": {
                         "type": "string",
@@ -30118,8 +30266,8 @@
                       "verbs": {
                         "type": "array",
                         "minItems": 1,
-                        "maxItems": 5,
-                        "description": "Verbs to gate. patch maps to the UPDATE admission operation, deletecollection to DELETE.",
+                        "maxItems": 6,
+                        "description": "Verbs to gate. patch maps to the UPDATE admission operation, deletecollection to DELETE, connect to CONNECT (pods/exec, pods/attach: name the subresource in `resource`, since \"*\" does not match subresources).",
                         "items": {
                           "type": "string",
                           "enum": [
@@ -30127,7 +30275,8 @@
                             "update",
                             "patch",
                             "delete",
-                            "deletecollection"
+                            "deletecollection",
+                            "connect"
                           ]
                         }
                       },

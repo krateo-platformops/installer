@@ -52,7 +52,7 @@ tests:
           pattern: "namespaces"
         documentIndex: 2
 
-  - it: "enabled with an EMPTY list renders nothing"
+  - it: "enabled with an EMPTY list renders ONLY the built-in entry (an empty cluster list adds nothing)"
     set:
       bootstrap.coreProvider.enabled: false
       componentValues.gatedActions.enabled: true
@@ -60,7 +60,7 @@ tests:
       componentValues.gatedActions.actions: []
     asserts:
       - hasDocuments:
-          count: 0
+          count: 5
 
   - it: "disabled with entries present renders nothing"
     set:
@@ -155,9 +155,7 @@ tests:
       - equal:
           path: spec.validations[0].expression
           value: "has(request.userInfo.groups) && request.userInfo.groups.exists(g, g == 'krateo:loa:3')"
-        documentSelector:
-          path: kind
-          value: ValidatingAdmissionPolicy
+        documentIndex: 2
 
   - it: "a verb an admission policy cannot gate is refused by the schema before the template runs"
     set:
@@ -174,7 +172,7 @@ tests:
               - get
     asserts:
       - failedTemplate:
-          errorPattern: "value must be one of 'create', 'update', 'patch', 'delete', 'deletecollection'"
+          errorPattern: "value must be one of 'create', 'update', 'patch', 'delete', 'deletecollection', 'connect'"
 
   - it: "a duplicate capability fails the render"
     set:
@@ -201,13 +199,13 @@ tests:
           errorPattern: "appears twice"
 
   # ---- the worked example: the access-request decision --------------------------------------
-  - it: "one entry renders policy, binding, ConfigMap, Role and RoleBinding"
+  - it: "one cluster entry renders (after the built-in pair) policy, binding, ConfigMap, Role and RoleBinding"
     set: &worked
       bootstrap.coreProvider.enabled: false
       componentValues.gatedActions.enabled: true
       componentValues.gatedActions.readerGroup: krateo:signed-in
       componentValues.gatedActions.actions:
-        - capability: identity-lifecycle.access-request.decide
+        - capability: example.access-request.decide
           acr: gold
           label: Approve or reject an access request
           match:
@@ -223,44 +221,42 @@ tests:
           condition: "request.operation == 'UPDATE' && (has(object.spec.decision) ? string(object.spec.decision) : 'Pending') != (has(oldObject.spec.decision) ? string(oldObject.spec.decision) : 'Pending')"
     asserts:
       - hasDocuments:
-          count: 5
+          count: 7
       - isKind:
           of: ValidatingAdmissionPolicy
-        documentIndex: 0
-      - isKind:
-          of: ValidatingAdmissionPolicyBinding
-        documentIndex: 1
-      - isKind:
-          of: ConfigMap
         documentIndex: 2
       - isKind:
-          of: Role
+          of: ValidatingAdmissionPolicyBinding
         documentIndex: 3
       - isKind:
-          of: RoleBinding
+          of: ConfigMap
         documentIndex: 4
+      - isKind:
+          of: Role
+        documentIndex: 5
+      - isKind:
+          of: RoleBinding
+        documentIndex: 6
       - equal:
           path: metadata.name
-          value: krateo-gated-identity-lifecycle.access-request.decide
-        documentIndex: 0
+          value: krateo-gated-example.access-request.decide
+        documentIndex: 2
       - equal:
           path: spec.policyName
-          value: krateo-gated-identity-lifecycle.access-request.decide
-        documentIndex: 1
+          value: krateo-gated-example.access-request.decide
+        documentIndex: 3
       - equal:
           path: metadata.namespace
           value: krateo-system
-        documentIndex: 2
+        documentIndex: 4
 
   - it: "the denial message is BYTE-EXACT (the portal pattern-matches its prefix)"
     set: *worked
-    documentSelector:
-      path: kind
-      value: ValidatingAdmissionPolicy
+    documentIndex: 2
     asserts:
       - equal:
           path: spec.validations[0].message
-          value: "krateo:step-up-required acr=gold capability=identity-lifecycle.access-request.decide; Approve or reject an access request"
+          value: "krateo:step-up-required acr=gold capability=example.access-request.decide; Approve or reject an access request"
 
   - it: "the default text is used byte-exact when label is absent"
     set:
@@ -275,9 +271,7 @@ tests:
             resource: things
             verbs:
               - create
-    documentSelector:
-      path: kind
-      value: ValidatingAdmissionPolicy
+    documentIndex: 2
     asserts:
       - equal:
           path: spec.validations[0].message
@@ -285,9 +279,7 @@ tests:
 
   - it: "the validation denies with reason Forbidden, so the apiserver answers 403 and not 422"
     set: *worked
-    documentSelector:
-      path: kind
-      value: ValidatingAdmissionPolicy
+    documentIndex: 2
     asserts:
       - equal:
           path: spec.validations[0].reason
@@ -295,9 +287,7 @@ tests:
 
   - it: "the validation requires the mapped LoA group, and denies"
     set: *worked
-    documentSelector:
-      path: kind
-      value: ValidatingAdmissionPolicy
+    documentIndex: 2
     asserts:
       - equal:
           path: spec.validations[0].expression
@@ -308,9 +298,7 @@ tests:
 
   - it: "the match renders as resourceRules + namespaceSelector; patch collapses into UPDATE"
     set: *worked
-    documentSelector:
-      path: kind
-      value: ValidatingAdmissionPolicy
+    documentIndex: 2
     asserts:
       - equal:
           path: spec.matchConstraints.resourceRules
@@ -334,9 +322,7 @@ tests:
 
   - it: "condition present renders exactly one matchCondition carrying it verbatim"
     set: *worked
-    documentSelector:
-      path: kind
-      value: ValidatingAdmissionPolicy
+    documentIndex: 2
     asserts:
       - lengthEqual:
           path: spec.matchConditions
@@ -359,9 +345,7 @@ tests:
             verbs:
               - create
               - delete
-    documentSelector:
-      path: kind
-      value: ValidatingAdmissionPolicy
+    documentIndex: 2
     asserts:
       - notExists:
           path: spec.matchConditions
@@ -377,7 +361,7 @@ tests:
             - CREATE
             - DELETE
 
-  - it: "actions.json is the list, omits condition, and matches the policy's capability/acr"
+  - it: "actions.json is built-in + the cluster list, omits condition, and matches the policy's capability/acr"
     set: *worked
     documentSelector:
       path: kind
@@ -390,6 +374,22 @@ tests:
               {
                 "acr": "gold",
                 "capability": "identity-lifecycle.access-request.decide",
+                "label": "Approving or rejecting an access request",
+                "match": {
+                  "apiVersions": [
+                    "v1alpha1"
+                  ],
+                  "group": "identity.krateo.io",
+                  "resource": "accessrequests",
+                  "verbs": [
+                    "update",
+                    "patch"
+                  ]
+                }
+              },
+              {
+                "acr": "gold",
+                "capability": "example.access-request.decide",
                 "label": "Approve or reject an access request",
                 "match": {
                   "apiVersions": [
@@ -432,6 +432,22 @@ tests:
           path: data["actions.json"]
           value: |-
             [
+              {
+                "acr": "gold",
+                "capability": "identity-lifecycle.access-request.decide",
+                "label": "Approving or rejecting an access request",
+                "match": {
+                  "apiVersions": [
+                    "v1alpha1"
+                  ],
+                  "group": "identity.krateo.io",
+                  "resource": "accessrequests",
+                  "verbs": [
+                    "update",
+                    "patch"
+                  ]
+                }
+              },
               {
                 "acr": "silver",
                 "capability": "a.b",
@@ -479,7 +495,7 @@ tests:
           path: roleRef.name
           value: krateo-gated-actions-reader
 
-  - it: "two entries render two policy pairs and ONE ConfigMap, Role and RoleBinding"
+  - it: "two cluster entries render two policy pairs (after the built-in pair) and ONE ConfigMap, Role and RoleBinding"
     set:
       bootstrap.coreProvider.enabled: false
       componentValues.gatedActions.enabled: true
@@ -501,4 +517,399 @@ tests:
               - delete
     asserts:
       - hasDocuments:
+          count: 9
+
+  # CONNECT (pods/exec, pods/attach). The schema enum and the template's verb map must BOTH carry
+  # `connect`, or a values file is refused before the template runs / the render aborts.
+  - it: "connect on pods/exec renders operations [CONNECT] on the named subresource"
+    set:
+      bootstrap.coreProvider.enabled: false
+      componentValues.gatedActions.enabled: true
+      componentValues.gatedActions.readerGroup: krateo:signed-in
+      componentValues.gatedActions.actions:
+        - capability: pods.exec
+          acr: gold
+          match:
+            group: ""
+            resource: pods/exec
+            verbs:
+              - connect
+    documentIndex: 2
+    asserts:
+      - equal:
+          path: spec.matchConstraints.resourceRules[0].operations
+          value:
+            - CONNECT
+      - equal:
+          path: spec.matchConstraints.resourceRules[0].resources
+          value:
+            - pods/exec
+      # the denial message is a byte-exact contract with the portal; CONNECT must not alter it
+      - equal:
+          path: spec.validations[0].message
+          value: "krateo:step-up-required acr=gold capability=pods.exec; Step-up authentication is required for this action."
+
+  # FALSIFIER: if the map or the dedupe/sort were wrong, one of the two operations would be missing
+  # or the order unstable. "connect" < "delete" alphabetically, so the expected order is also sorted.
+  - it: "connect mixed with delete renders both CONNECT and DELETE, deduplicated and sorted"
+    set:
+      bootstrap.coreProvider.enabled: false
+      componentValues.gatedActions.enabled: true
+      componentValues.gatedActions.readerGroup: krateo:signed-in
+      componentValues.gatedActions.actions:
+        - capability: mixed.ops
+          acr: gold
+          match:
+            group: ""
+            resource: pods/exec
+            verbs:
+              - delete
+              - deletecollection
+              - connect
+    documentIndex: 2
+    asserts:
+      - equal:
+          path: spec.matchConstraints.resourceRules[0].operations
+          value:
+            - CONNECT
+            - DELETE
+
+  # NEGATIVE CONTROL: the change must not have made the verb set permissive. A genuinely unknown
+  # verb is still refused. NOTE: helm validates values.schema.json before the template runs, so it
+  # is the schema enum that refuses it here; the template's own `fail` is a second, unreached guard.
+  - it: "an unknown verb still fails the render"
+    set:
+      bootstrap.coreProvider.enabled: false
+      componentValues.gatedActions.enabled: true
+      componentValues.gatedActions.readerGroup: krateo:signed-in
+      componentValues.gatedActions.actions:
+        - capability: a.b
+          acr: gold
+          match:
+            group: g.io
+            resource: things
+            verbs:
+              - frobnicate
+    asserts:
+      - failedTemplate:
+          errorPattern: "value must be one of"
+
+  # validationActions: ONE cluster-wide knob (Audit first, then Deny). The schema permits exactly four
+  #   combinations; [Deny, Warn] is refused by the apiserver, so the schema refuses it too.
+
+  - it: "validationActions absent renders the unchanged default [Deny]"
+    set:
+      bootstrap.coreProvider.enabled: false
+      componentValues.gatedActions.enabled: true
+      componentValues.gatedActions.readerGroup: krateo:signed-in
+    asserts:
+      - isKind:
+          of: ValidatingAdmissionPolicyBinding
+        documentIndex: 1
+      - equal:
+          path: spec.validationActions
+          value:
+            - Deny
+        documentIndex: 1
+
+  - it: "validationActions [Deny] renders [Deny]"
+    set:
+      bootstrap.coreProvider.enabled: false
+      componentValues.gatedActions.enabled: true
+      componentValues.gatedActions.readerGroup: krateo:signed-in
+      componentValues.gatedActions.validationActions:
+        - Deny
+    asserts:
+      - isKind:
+          of: ValidatingAdmissionPolicyBinding
+        documentIndex: 1
+      - equal:
+          path: spec.validationActions
+          value:
+            - Deny
+        documentIndex: 1
+
+  - it: "validationActions [Audit] renders [Audit]"
+    set:
+      bootstrap.coreProvider.enabled: false
+      componentValues.gatedActions.enabled: true
+      componentValues.gatedActions.readerGroup: krateo:signed-in
+      componentValues.gatedActions.validationActions:
+        - Audit
+    asserts:
+      - isKind:
+          of: ValidatingAdmissionPolicyBinding
+        documentIndex: 1
+      - equal:
+          path: spec.validationActions
+          value:
+            - Audit
+        documentIndex: 1
+
+  - it: "validationActions [Warn] renders [Warn]"
+    set:
+      bootstrap.coreProvider.enabled: false
+      componentValues.gatedActions.enabled: true
+      componentValues.gatedActions.readerGroup: krateo:signed-in
+      componentValues.gatedActions.validationActions:
+        - Warn
+    asserts:
+      - isKind:
+          of: ValidatingAdmissionPolicyBinding
+        documentIndex: 1
+      - equal:
+          path: spec.validationActions
+          value:
+            - Warn
+        documentIndex: 1
+
+  - it: "validationActions [Audit, Warn] renders [Audit, Warn]"
+    set:
+      bootstrap.coreProvider.enabled: false
+      componentValues.gatedActions.enabled: true
+      componentValues.gatedActions.readerGroup: krateo:signed-in
+      componentValues.gatedActions.validationActions:
+        - Audit
+        - Warn
+    asserts:
+      - isKind:
+          of: ValidatingAdmissionPolicyBinding
+        documentIndex: 1
+      - equal:
+          path: spec.validationActions
+          value:
+            - Audit
+            - Warn
+        documentIndex: 1
+
+  - it: "validationActions [Deny, Warn] is REFUSED by the schema (the apiserver refuses it too)"
+    set:
+      bootstrap.coreProvider.enabled: false
+      componentValues.gatedActions.enabled: true
+      componentValues.gatedActions.readerGroup: krateo:signed-in
+      componentValues.gatedActions.validationActions:
+        - Deny
+        - Warn
+    asserts:
+      - failedTemplate:
+          errorPattern: "validationActions"
+
+  # builtinActions: the chart's own entries are ALWAYS rendered and a cluster's `actions` list can
+  #   only APPEND. (An array in a CR replaces a chart-default array, so the built-in entry used to
+  #   live in `actions` and any cluster supplying its own list silently lost this security control.)
+  - it: "no values: the built-in entry alone, as the chart has always rendered it"
+    set:
+      bootstrap.coreProvider.enabled: false
+      componentValues.gatedActions.enabled: true
+      componentValues.gatedActions.readerGroup: krateo:signed-in
+    asserts:
+      - equal:
+          path: data["actions.json"]
+          value: |-
+            [
+              {
+                "acr": "gold",
+                "capability": "identity-lifecycle.access-request.decide",
+                "label": "Approving or rejecting an access request",
+                "match": {
+                  "apiVersions": [
+                    "v1alpha1"
+                  ],
+                  "group": "identity.krateo.io",
+                  "resource": "accessrequests",
+                  "verbs": [
+                    "update",
+                    "patch"
+                  ]
+                }
+              }
+            ]
+        documentSelector:
+          path: kind
+          value: ConfigMap
+
+  - it: "one cluster action renders built-in FIRST, then the cluster entry (full list)"
+    set:
+      bootstrap.coreProvider.enabled: false
+      componentValues.gatedActions.enabled: true
+      componentValues.gatedActions.readerGroup: krateo:signed-in
+      componentValues.gatedActions.actions:
+        - capability: pods.exec
+          acr: gold
+          match:
+            group: ""
+            resource: pods/exec
+            verbs:
+              - connect
+    asserts:
+      - equal:
+          path: data["actions.json"]
+          value: |-
+            [
+              {
+                "acr": "gold",
+                "capability": "identity-lifecycle.access-request.decide",
+                "label": "Approving or rejecting an access request",
+                "match": {
+                  "apiVersions": [
+                    "v1alpha1"
+                  ],
+                  "group": "identity.krateo.io",
+                  "resource": "accessrequests",
+                  "verbs": [
+                    "update",
+                    "patch"
+                  ]
+                }
+              },
+              {
+                "acr": "gold",
+                "capability": "pods.exec",
+                "match": {
+                  "group": "",
+                  "resource": "pods/exec",
+                  "verbs": [
+                    "connect"
+                  ]
+                }
+              }
+            ]
+        documentSelector:
+          path: kind
+          value: ConfigMap
+      - hasDocuments:
           count: 7
+      - equal:
+          path: metadata.name
+          value: krateo-gated-identity-lifecycle.access-request.decide
+        documentIndex: 0
+      - equal:
+          path: metadata.name
+          value: krateo-gated-pods.exec
+        documentIndex: 2
+
+  - it: "a cluster action identical to a built-in is rendered ONCE"
+    set:
+      bootstrap.coreProvider.enabled: false
+      componentValues.gatedActions.enabled: true
+      componentValues.gatedActions.readerGroup: krateo:signed-in
+      componentValues.gatedActions.actions:
+        - capability: identity-lifecycle.access-request.decide
+          acr: gold
+          label: Approving or rejecting an access request
+          condition: "object.spec.decision != oldObject.spec.decision || (has(object.spec.priorTrialChoice) ? object.spec.priorTrialChoice : '') != (has(oldObject.spec.priorTrialChoice) ? oldObject.spec.priorTrialChoice : '')"
+          match:
+            group: identity.krateo.io
+            resource: accessrequests
+            apiVersions:
+              - v1alpha1
+            verbs:
+              - update
+              - patch
+    asserts:
+      - equal:
+          path: data["actions.json"]
+          value: |-
+            [
+              {
+                "acr": "gold",
+                "capability": "identity-lifecycle.access-request.decide",
+                "label": "Approving or rejecting an access request",
+                "match": {
+                  "apiVersions": [
+                    "v1alpha1"
+                  ],
+                  "group": "identity.krateo.io",
+                  "resource": "accessrequests",
+                  "verbs": [
+                    "update",
+                    "patch"
+                  ]
+                }
+              }
+            ]
+        documentSelector:
+          path: kind
+          value: ConfigMap
+      - hasDocuments:
+          count: 5
+
+  - it: "a cluster action reusing a built-in capability with DIFFERENT content fails the render (it must not weaken the built-in)"
+    set:
+      bootstrap.coreProvider.enabled: false
+      componentValues.gatedActions.enabled: true
+      componentValues.gatedActions.readerGroup: krateo:signed-in
+      componentValues.gatedActions.actions:
+        - capability: identity-lifecycle.access-request.decide
+          acr: silver
+          match:
+            group: identity.krateo.io
+            resource: accessrequests
+            verbs:
+              - update
+    asserts:
+      - failedTemplate:
+          errorPattern: "BUILT-IN entry"
+
+  - it: "builtinActions: [] is REFUSED by the schema, so a CR cannot wipe the built-ins"
+    set:
+      bootstrap.coreProvider.enabled: false
+      componentValues.gatedActions.enabled: true
+      componentValues.gatedActions.readerGroup: krateo:signed-in
+      componentValues.gatedActions.builtinActions: []
+    asserts:
+      - failedTemplate:
+          errorPattern: "builtinActions"
+
+  - it: "a CR altering a built-in (weaker acr) is REFUSED by the schema"
+    set:
+      bootstrap.coreProvider.enabled: false
+      componentValues.gatedActions.enabled: true
+      componentValues.gatedActions.readerGroup: krateo:signed-in
+      componentValues.gatedActions.builtinActions:
+        - capability: identity-lifecycle.access-request.decide
+          acr: silver
+          match:
+            group: identity.krateo.io
+            resource: accessrequests
+            verbs:
+              - update
+    asserts:
+      - failedTemplate:
+          errorPattern: "builtinActions"
+
+  - it: "the mode knob and a cluster action are independent: both take effect on every policy"
+    set:
+      bootstrap.coreProvider.enabled: false
+      componentValues.gatedActions.enabled: true
+      componentValues.gatedActions.readerGroup: krateo:signed-in
+      componentValues.gatedActions.validationActions:
+        - Audit
+        - Warn
+      componentValues.gatedActions.actions:
+        - capability: pods.exec
+          acr: gold
+          match:
+            group: ""
+            resource: pods/exec
+            verbs:
+              - connect
+    asserts:
+      - hasDocuments:
+          count: 7
+      - equal:
+          path: spec.validationActions
+          value:
+            - Audit
+            - Warn
+        documentIndex: 1
+      - equal:
+          path: spec.validationActions
+          value:
+            - Audit
+            - Warn
+        documentIndex: 3
+      - equal:
+          path: metadata.name
+          value: krateo-gated-pods.exec
+        documentIndex: 2

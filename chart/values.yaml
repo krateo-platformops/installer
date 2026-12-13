@@ -587,6 +587,14 @@ componentValues:
   #   the feature without setting it fails the render.
   gatedActions:
     enabled: false
+    # validationActions: what the cluster does on a policy violation, for EVERY entry. Default [Deny].
+    #   Roll out as [Audit] first (violations are only recorded), then switch to [Deny]. Permitted:
+    #   [Deny], [Audit], [Warn], [Audit, Warn]. [Deny, Warn] is refused by the apiserver and the schema.
+    #   ORDER MATTERS: [Audit, Warn] is accepted but [Warn, Audit] is REJECTED (the schema enumerates whole
+    #   arrays), so write the two values in exactly that order.
+    #   An array in the CR REPLACES this default; it is not merged.
+    validationActions:
+      - Deny
     acrGroups:
       silver: krateo:loa:1
       gold: krateo:loa:2
@@ -604,7 +612,12 @@ componentValues:
     #   accessrequests also refuses identity-lifecycle's own reconciler, which adds a finalizer with
     #   a plain UPDATE, and every access request stalls. With it a label-only update and a
     #   same-value decision write are ALLOWED (measured on the demo cluster).
-    actions:
+    #
+    #   THIS KEY IS `builtinActions`, NOT `actions`. A CR array REPLACES a chart-default array, so when
+    #   this entry lived in `actions` any cluster supplying its own list silently lost this security
+    #   control. The template ALWAYS renders `builtinActions` and APPENDS `actions` after it, and the
+    #   schema pins `builtinActions` to exactly this value so a CR cannot empty or alter it.
+    builtinActions:
       - capability: identity-lifecycle.access-request.decide
         acr: gold
         # The label is a GERUND on purpose; do not "fix" it to the imperative. The portal uses it as
@@ -622,6 +635,8 @@ componentValues:
           verbs:
             - update
             - patch
+    # Cluster-supplied entries. APPENDED after builtinActions, never replacing them (empty by default).
+    actions: []
   # incident-provider: NO retention override. Diego decided 2026-11-16 (installer#1006) to use the
   #   chart's own default of 720h (30 days), so the key is absent here DELIBERATELY rather than set
   #   to 720h -- setting a value equal to the default adds a second place to maintain it.
