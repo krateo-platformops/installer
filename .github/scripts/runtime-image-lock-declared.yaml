@@ -1,0 +1,194 @@
+# DECLARED half of the runtime image lock (see runtime-image-lock.py for the whole picture).
+#
+# These are images that reach a pod through a mechanism the chart-derived sweep (build-image-lock.py)
+# cannot or may not see. Control-plane images (core-provider, chart-inspector, composition-dynamic-controller)
+# are NOT listed here: they are DERIVED at build time from the core-provider chart the installer depends on.
+#
+# Each entry carries its PROVENANCE: the mechanism that puts it on a cluster, and a `coverage` state:
+#   runtime-only       no chart render produces this reference; only the named runtime mechanism does.
+#   chart-sweep-covers the chart-derived lock ALSO contains it, under the component named by `via`. Listed so
+#                      the claim is machine-checked (`check --chart-lock`): if a render stops emitting it, the
+#                      image becomes unlocked, and this entry is what notices.
+# `pins` lists the (component, version) pairs the entry was verified against. When a listed pin moves, the
+# entry is STALE (an operator's built-in default image can change with its own version); `check` reports it
+# and `check --strict` fails on it.
+# `observedOn` is the date the reference was read off a running cluster. It is evidence, not a derivation:
+# an operator's built-in default is not in any chart, so for these entries the live pod IS the source.
+#
+# Exclusions are EXPLICIT AND NAMED. No glob, no wildcard, no loose substring. Each one is printed by the
+# cluster-mode report with what it swallowed.
+schema: 1
+
+entries:
+- ref: ghcr.io/krateo-platformops/rest-dynamic-controller:1.11.0
+  category: controller-flag
+  mechanism: controller-flag
+  coverage: chart-sweep-covers
+  via: oasgen-provider
+  pins: [{component: oasgen-provider, version: 1.11.0}]
+  source: oasgen-provider's rdc.image value; oasgen-provider runs it as a Deployment it creates per generated CRD, so no chart pod spec names it.
+  observedOn: '2026-12-13'
+
+- ref: ghcr.io/krateo-blueprints/krateo-keycloak:26.6.3-0.1.2@sha256:7be78c9e0a204f112e0411b0fa3b72dacc027dff2c0e13c938d7b7684f9e4f6d
+  category: operator-spawned
+  mechanism: operator-cr-image
+  coverage: chart-sweep-covers
+  via: keycloak
+  pins: [{component: keycloak, version: 0.5.3}]
+  source: Keycloak CR spec.image rendered by the keycloak chart; the keycloak-operator turns it into the server StatefulSet.
+  observedOn: '2026-12-13'
+
+- ref: ghcr.io/cloudnative-pg/postgresql:18.6-system-trixie
+  category: operator-spawned
+  mechanism: operator-builtin-default
+  coverage: runtime-only
+  via: cloudnative-pg
+  pins:
+  - {component: cloudnative-pg, version: 0.29.1}
+  - {component: keycloak, version: 0.5.3}
+  source: keycloak chart sets db.cloudnativepg.imageName "" (meaning the CNPG operator default) on the Cluster CR for keycloak-db; the default is compiled into the operator, in no chart.
+  observedOn: '2026-12-13'
+
+- ref: quay.io/mongodb/mongodb-community-server:5.0.32-ubi8
+  category: operator-spawned
+  mechanism: operator-composed-image
+  coverage: runtime-only
+  via: mongodb-operator
+  pins:
+  - {component: mongodb-operator, version: 0.2.0}
+  - {component: krateo-observability, version: 0.1.102}
+  source: the mongodb operator composes it from its MONGODB_REPO_URL + MONGODB_IMAGE env, the MongoDBCommunity CR spec.version (clickstack, krateo-observability) and a distro suffix; no rendered field holds the full reference.
+  observedOn: '2026-12-13'
+
+- ref: quay.io/mongodb/mongodb-agent:108.0.25.9029-1
+  category: operator-spawned
+  mechanism: operator-env-image
+  coverage: chart-sweep-covers
+  via: mongodb-operator
+  pins: [{component: mongodb-operator, version: 0.2.0}]
+  source: the operator's MDB_COMMUNITY_AGENT_IMAGE env var (operator Deployment in the mongodb-operator chart); the operator injects it into the MongoDB StatefulSet pod.
+  observedOn: '2026-12-13'
+
+- ref: quay.io/mongodb/mongodb-kubernetes-readinessprobe:1.0.24
+  category: operator-spawned
+  mechanism: operator-env-image
+  coverage: chart-sweep-covers
+  via: mongodb-operator
+  pins: [{component: mongodb-operator, version: 0.2.0}]
+  source: the operator's READINESS_PROBE_IMAGE env var; injected as an init container into the MongoDB pod.
+  observedOn: '2026-12-13'
+
+- ref: quay.io/mongodb/mongodb-kubernetes-operator-version-upgrade-post-start-hook:1.0.10
+  category: operator-spawned
+  mechanism: operator-env-image
+  coverage: chart-sweep-covers
+  via: mongodb-operator
+  pins: [{component: mongodb-operator, version: 0.2.0}]
+  source: the operator's VERSION_UPGRADE_HOOK_IMAGE env var; injected as an init container into the MongoDB pod.
+  observedOn: '2026-12-13'
+
+- ref: docker.io/clickhouse/clickhouse-keeper:26.10.3.7
+  category: operator-spawned
+  mechanism: operator-cr-image
+  coverage: chart-sweep-covers
+  via: krateo-observability
+  pins: [{component: krateo-observability, version: 0.1.102}]
+  source: the clickstack KeeperCluster CR spec.containerTemplate.image rendered by krateo-observability; the clickhouse operator turns it into the keeper StatefulSet.
+  observedOn: '2026-12-13'
+
+- ref: ghcr.io/loft-sh/kubernetes:v1.36.0
+  category: tenant-runtime
+  mechanism: distribution-builtin-default
+  coverage: runtime-only
+  pins: []
+  source: vcluster 0.36.0 control-plane distribution default (the API-server image of a tenant vcluster); the vcluster blueprint is created per tenant and is not a pinned component.
+  observedOn: '2026-12-13'
+
+- ref: ghcr.io/loft-sh/vcluster-pro:0.36.0
+  category: tenant-runtime
+  mechanism: distribution-builtin-default
+  coverage: runtime-only
+  pins: []
+  source: vcluster 0.36.0 syncer image; the vcluster blueprint is created per tenant and is not a pinned component.
+  observedOn: '2026-12-13'
+
+- ref: docker.io/coredns/coredns:1.14.2
+  category: tenant-runtime
+  mechanism: distribution-builtin-default
+  coverage: runtime-only
+  pins: []
+  source: vcluster 0.36.0 in-tenant CoreDNS default; the pod is synced to the host namespace by the vcluster syncer.
+  observedOn: '2026-12-13'
+
+- ref: registry.k8s.io/etcd:3.6.8-0
+  category: tenant-runtime
+  mechanism: distribution-builtin-default
+  coverage: runtime-only
+  pins: []
+  source: the etcd StatefulSet of a tenant vcluster that runs a dedicated etcd; the reference is the vcluster 0.36.0 distribution default as observed on a running tenant.
+  observedOn: '2026-12-13'
+
+- ref: mirror.gcr.io/library/alpine:3.20
+  category: tenant-runtime
+  mechanism: distribution-builtin-default
+  coverage: runtime-only
+  pins: []
+  source: the `vcluster-rewrite-hosts` init container the vcluster syncer adds to synced tenant pods (observed on several); the reference is the vcluster 0.36.0 distribution default.
+  observedOn: '2026-12-13'
+
+- ref: registry.k8s.io/external-dns/external-dns:v0.21.0
+  category: component-outside-cd
+  mechanism: hand-installed-component
+  coverage: chart-sweep-covers
+  via: external-dns
+  pins: [{component: external-dns, version: 0.10.0}]
+  source: external-dns is a pinned component behind the externalDns feature, but a cluster may run it with NO CompositionDefinition (the demo does, installed by hand), so no CD's recorded chartImages names it.
+  observedOn: '2026-12-13'
+
+exclusions:
+  # Pods whose workload is not Krateo's. Matched on registry host SUFFIX + path PREFIX + an EXACT repository
+  # name; all three must hold. A Krateo image on this host, or an unlisted repository, is NOT excluded.
+  gkeSystem:
+    reason: images GKE itself installs into kube-system, gmp-system and gke-managed-* (node agents, CSI, CNI, metrics); versions move with the GKE release, not with this repository.
+    registryHostSuffix: -artifactregistry.gcr.io
+    repositoryPathPrefix: gke-release/gke-release/
+    repositories:
+    - autoscaling-metrics-exporter
+    - calico/cni
+    - calico/node
+    - calico/typha
+    - cluster-proportional-autoscaler
+    - cpvpa
+    - csi-node-driver-registrar
+    - event-exporter
+    - fluent-bit
+    - fluentbit-lua-filters
+    - gcp-compute-persistent-disk-csi-driver
+    - gcp-filestore-csi-driver
+    - gcp-filestore-csi-driver-lockrelease
+    - gke-distroless/bash
+    - gke-metadata-server
+    - gke-metrics-agent
+    - gke-metrics-collector
+    - ingress-gce-404-server-with-metrics
+    - ip-masq-agent
+    - k8s-dns-node-cache
+    - kube-proxy
+    - kube-state-metrics
+    - kubedns
+    - metadata-server-sidecar
+    - metrics-server
+    - netd
+    - netd-init
+    - node_token_broker/init
+    - prometheus-engine/config-reloader
+    - prometheus-engine/operator
+    - prometheus-engine/prometheus
+    - prometheus-to-sd
+    - proxy-agent
+  # A pod the vcluster syncer copied from a tenant's virtual cluster into the host. It carries the tenant's
+  # workload, which is that tenant's own copy of the platform. Matched on the presence of ONE exact key.
+  # The vcluster control plane itself (syncer, API server, etcd) is NOT synced and is locked above.
+  tenantSyncedPods:
+    reason: pods the vcluster syncer copies from a tenant's virtual cluster into the host; their images are the tenant's workload, reported separately with counts.
+    markerKey: vcluster.loft.sh/managed-by
