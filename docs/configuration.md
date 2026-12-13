@@ -234,6 +234,45 @@ feature-enabled `agent` component (excluding the autopilot itself), and
 either way the list is filtered to deployed agents — a reference to an absent Agent
 would fail kagent's compile.
 
+### Request-access consent text, per locale
+
+`componentValues.public-pages.requestAccess` carries the consent wording on the public
+request-access form. Each text key has a plain string and a parallel locale map, so a string set
+today keeps working:
+
+| String key | Locale-map key |
+|---|---|
+| `processingConsent` | `processingConsentI18n` |
+| `newsletterConsent` | `newsletterConsentI18n` |
+| `privacyPolicy.text` | `privacyPolicy.textI18n` |
+
+A locale map is an object from locale code to text, and every value must be a string. Precedence,
+highest first:
+
+1. a **non-empty** locale map;
+2. the plain string;
+3. the chart's generic fallback.
+
+It is a non-empty map that wins, not a present one: `processingConsentI18n: {}` falls through to
+the string rather than blanking the sentence. The map keys have no schema default.
+
+```yaml
+componentValues:
+  public-pages:
+    requestAccess:
+      processingConsentI18n:
+        en: I agree to my details being processed to handle this request.
+        it: Acconsento al trattamento dei miei dati per gestire questa richiesta.
+```
+
+> **Do not set a locale map before the `public-pages` chart that reads it is pinned.** The installer
+> declares these keys from the release that introduces them, so the Installer CRD accepts them and
+> the apiserver reports the write as successful. An older `public-pages` chart does not read them:
+> the form keeps showing the plain string (or the chart default) and nothing logs. The keys have no
+> schema default, so leaving them unset changes nothing. If you set a map and see no change, check
+> the pinned `public-pages` version first: the chart that reads the maps ships in the portal release
+> after frontend 1.8.206.
+
 ## The alert and incident pipeline
 
 Three components under `features.specialistAgents` turn a firing Alert into Incidents and close
