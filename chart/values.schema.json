@@ -10605,6 +10605,65 @@
                     "maxLength": 253,
                     "pattern": "^[-_.:@/a-zA-Z0-9]+$"
                   }
+                },
+                "platformName": {
+                  "type": "string",
+                  "description": "The index <prefix><platformName> is the platform entry: no blueprint record, its chart digest key is checked against platformAnchor.",
+                  "pattern": "^[a-z0-9]([-.a-z0-9]*[a-z0-9])?$",
+                  "maxLength": 100
+                },
+                "platformAnchor": {
+                  "type": "object",
+                  "description": "The object whose status.chartImages.chartDigest the platform entry's chart digest key must equal. All four keys are consumed by the chart (apiVersion and kind by its anchor Role).",
+                  "additionalProperties": false,
+                  "properties": {
+                    "apiVersion": {
+                      "type": "string",
+                      "pattern": "^([a-z0-9.-]+/)?v[0-9]+[a-z0-9]*$",
+                      "maxLength": 100
+                    },
+                    "kind": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z]+$",
+                      "maxLength": 63
+                    },
+                    "namespace": {
+                      "type": "string",
+                      "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+                      "maxLength": 63
+                    },
+                    "name": {
+                      "type": "string",
+                      "pattern": "^[a-z0-9]([-.a-z0-9]*[a-z0-9])?$",
+                      "maxLength": 253
+                    }
+                  }
+                },
+                "platformAnchorRbac": {
+                  "type": "object",
+                  "description": "Role and RoleBinding (no ClusterRole) in the anchor's namespace: get and list on the anchor's kind for Kyverno's admission controller.",
+                  "additionalProperties": false,
+                  "properties": {
+                    "enabled": {
+                      "type": "boolean"
+                    },
+                    "kyvernoServiceAccount": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "namespace": {
+                          "type": "string",
+                          "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+                          "maxLength": 63
+                        },
+                        "name": {
+                          "type": "string",
+                          "pattern": "^[a-z0-9]([-.a-z0-9]*[a-z0-9])?$",
+                          "maxLength": 253
+                        }
+                      }
+                    }
+                  }
                 }
               }
             },
@@ -10644,7 +10703,7 @@
               "maxLength": 63
             }
           },
-          "description": "The blueprint-rollout chart (0.2.100), from oci://ghcr.io/krateo-blueprints/charts. Declared so these keys are settable from an Installer CR instead of pruned silently by the closed componentValues parent. Every key is an OVERRIDE of the chart's own values.yaml and carries NO `default:` -- crdgen would materialise a schema default into every Installer CR on every cluster, where it would beat the chart's values.yaml. Leave a key UNSET to take the chart's value. Mirrors the chart's values.schema.json type, pattern, enum and bounds; the chart's `required` lists are not mirrored (the chart validates them itself, and a required key here wedges the installer render)."
+          "description": "The blueprint-rollout chart (0.2.126), from oci://ghcr.io/krateo-blueprints/charts. Declared so these keys are settable from an Installer CR instead of pruned silently by the closed componentValues parent. Every key is an OVERRIDE of the chart's own values.yaml and carries NO `default:` -- crdgen would materialise a schema default into every Installer CR on every cluster, where it would beat the chart's values.yaml. Leave a key UNSET to take the chart's value. Mirrors the chart's values.schema.json type, pattern, enum and bounds; the chart's `required` lists are not mirrored (the chart validates them itself, and a required key here wedges the installer render)."
         },
         "blueprint-sandbox": {
           "type": "object",
@@ -12646,6 +12705,11 @@
             "image": {
               "type": "object",
               "additionalProperties": false,
+              "default": {
+                "repository": "ghcr.io/krateo-platformops/cmp-usage-collector",
+                "tag": "0.6.0"
+              },
+              "description": "The chart makes `image` root-REQUIRED with repository and tag required inside it, so the DEFAULT IS ON THIS OBJECT (a default on the children alone is never applied while `image` itself is absent). The values equal the chart's own values.yaml at the pinned version. COUPLED TO THE PIN BY HAND (no gate checks it): image.tag follows the chart version, so a pin bump that leaves this default behind keeps the OLD image running under the new chart. Move this tag in the same PR as every cmp-usage-collector pin bump. The tag cannot be dropped from the default instead: crdgen keeps `required` (and the chart's tag minLength 1) in the composition CRD and the CR is built from componentValues, never from the chart's values.yaml, so an `image` without a tag, or with an empty one, is refused.",
               "properties": {
                 "repository": {
                   "type": "string",
@@ -12662,6 +12726,19 @@
                     "IfNotPresent",
                     "Never"
                   ]
+                }
+              }
+            },
+            "collector": {
+              "type": "object",
+              "additionalProperties": false,
+              "default": {
+                "enabled": true
+              },
+              "description": "NEW in 0.5.0 and root-REQUIRED in the chart, so the default is on this object; the default equals the chart's own (true). false renders none of the OpenStack collector (Deployment, Service, ServiceAccount, RBAC, integrity/health Alerts, child-kubeconfig Kyverno grant). At least one of collector.enabled and hostMeter.enabled must be true or the chart refuses to render.",
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
                 }
               }
             },
@@ -12686,6 +12763,10 @@
             "showback": {
               "type": "object",
               "additionalProperties": false,
+              "default": {
+                "tokenAudience": "showback"
+              },
+              "description": "Root-REQUIRED in the chart, so the default is on this object. url is deliberately NOT defaulted: it is written by the pin's internalPeerUrls (the chart aborts the whole umbrella render when it is empty). tokenAudience equals the chart default and MUST equal showback's own auth.audience; nothing in the platform checks that.",
               "properties": {
                 "url": {
                   "type": "string",
@@ -12702,6 +12783,12 @@
             "record": {
               "type": "object",
               "additionalProperties": false,
+              "default": {
+                "org": "default",
+                "blueprint": "openstack",
+                "source": "cmp-usage-collector"
+              },
+              "description": "Root-REQUIRED in the chart (org, blueprint, source required inside it), so the default is on this object. The values equal the chart's own defaults.",
               "properties": {
                 "org": {
                   "type": "string",
@@ -12720,6 +12807,11 @@
             "collection": {
               "type": "object",
               "additionalProperties": false,
+              "default": {
+                "interval": "5m",
+                "capacity": "tenant"
+              },
+              "description": "Root-REQUIRED in the chart (interval and capacity required inside it), so the default is on this object. The values equal the chart's own defaults. collection.interval MUST equal the OpenStack chart's serviceContract.usage.interval.",
               "properties": {
                 "interval": {
                   "type": "string",
@@ -13098,7 +13190,8 @@
                 },
                 "interval": {
                   "type": "string",
-                  "pattern": "^[0-9]+(ms|s|m|h)$"
+                  "pattern": "^[0-9]+(ms|s|m|h)$",
+                  "description": "MUST equal the price list's window. The price list prices ONE SAMPLE PER WINDOW, so a different window SILENTLY SCALES EVERY COST; nothing in the platform checks it. Agreed window 5m."
                 },
                 "tick": {
                   "type": "string",
@@ -13171,6 +13264,30 @@
                           "minLength": 1
                         }
                       }
+                    },
+                    "platform": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "description": "The platform source: one CompositionDefinition feeds the hostMeter.platformBlueprint entry, no record needed. Off by default.",
+                      "properties": {
+                        "enabled": {
+                          "type": "boolean"
+                        },
+                        "compositionDefinition": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "properties": {
+                            "namespace": {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            "name": {
+                              "type": "string",
+                              "minLength": 1
+                            }
+                          }
+                        }
+                      }
                     }
                   }
                 },
@@ -13185,6 +13302,45 @@
                     "name": {
                       "type": "string",
                       "minLength": 1
+                    }
+                  }
+                },
+                "platformFootprint": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "description": "Flags a tenant whose _platform usage exceeds factor x the expected footprint. A signal only: it never changes billing. Off by default; cpuCores and memoryGiB have no sane default (size them from a healthy tenant) and must be > 0 when enabled.",
+                  "properties": {
+                    "enabled": {
+                      "type": "boolean"
+                    },
+                    "cpuCores": {
+                      "type": "number",
+                      "minimum": 0
+                    },
+                    "memoryGiB": {
+                      "type": "number",
+                      "minimum": 0
+                    },
+                    "factor": {
+                      "type": "number",
+                      "exclusiveMinimum": 0
+                    },
+                    "alert": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "enabled": {
+                          "type": "boolean"
+                        },
+                        "interval": {
+                          "type": "string",
+                          "pattern": "^[0-9]+(ms|s|m|h)$"
+                        },
+                        "threshold": {
+                          "type": "integer",
+                          "minimum": 1
+                        }
+                      }
                     }
                   }
                 }
