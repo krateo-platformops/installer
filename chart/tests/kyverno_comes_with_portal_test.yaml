@@ -1,0 +1,146 @@
+# Kyverno comes with portal. user-layouts renders policies.kyverno.io/v1 objects and is withheld by
+# requiresApiGroups until that group is served; the kyverno pin used to be gated on identityLifecycle
+# alone, so a portal install without identityLifecycle never had the group and the layout namespace
+# portal and dashboard-page reference was served by nothing. The pin now carries
+# alsoFeatures: [portal] (ANY-of, inst.compEnabled).
+#
+# HOW ABSENCE/PRESENCE IS ASSERTED. A documentSelector that matches nothing is an ERROR in
+# helm-unittest, so a selector assertion cannot pass on a document that is missing; and the exact
+# document counts below are pinned in both directions. `containsDocument` with `not: true` is not
+# used: it has been observed to pass on a document that was present.
+#
+# NEGATIVE CONTROL. Reverting the pin to `feature: identityLifecycle` alone makes the portal-only
+# cases here fail (the Kyverno CompositionDefinition and Composition disappear: counts drop by one
+# and the selectors error).
+suite: kyverno is enabled by portal as well as identityLifecycle
+templates:
+  - templates/definitions.yaml
+  - templates/compositions.yaml
+  - templates/withheld-components.yaml
+set:
+  bootstrap.coreProvider.enabled: false
+  installDefinitions: true
+tests:
+  - it: "portal ON, identityLifecycle OFF: Kyverno's CompositionDefinition IS emitted (count pinned)"
+    template: templates/definitions.yaml
+    set:
+      features.portal: true
+      features.identityLifecycle: false
+    asserts:
+      - isKind:
+          of: CompositionDefinition
+        documentSelector:
+          path: spec.chart.url
+          value: oci://ghcr.io/krateo-blueprints/charts/kyverno
+      - hasDocuments:
+          count: 43
+  - it: "portal ON, identityLifecycle ON: Kyverno's CompositionDefinition is present exactly once"
+    template: templates/definitions.yaml
+    set:
+      features.portal: true
+      features.identityLifecycle: true
+    asserts:
+      - isKind:
+          of: CompositionDefinition
+        documentSelector:
+          path: spec.chart.url
+          value: oci://ghcr.io/krateo-blueprints/charts/kyverno
+      - hasDocuments:
+          count: 46
+  - it: "portal OFF, identityLifecycle ON: still present (the original owner is unchanged)"
+    template: templates/definitions.yaml
+    set:
+      features.portal: false
+      features.identityLifecycle: true
+    asserts:
+      - isKind:
+          of: CompositionDefinition
+        documentSelector:
+          path: spec.chart.url
+          value: oci://ghcr.io/krateo-blueprints/charts/kyverno
+  - it: "portal OFF, identityLifecycle OFF: Kyverno is ABSENT (the two documents left are not Kyverno's)"
+    template: templates/definitions.yaml
+    set:
+      features.portal: false
+      features.identityLifecycle: false
+    asserts:
+      - hasDocuments:
+          count: 2
+
+  # user-layouts: the second half of the defect. The group that withholds it is served only once
+  # Kyverno is installed, so the question is whether Kyverno is emitted at all on a portal-only
+  # install, and whether user-layouts follows once the group exists. Two phases, because the group
+  # is served only after Kyverno's own release has run.
+  - it: "PHASE 1 -- portal-only + userLayouts, group not yet served: Kyverno IS emitted, user-layouts is withheld on the group"
+    template: templates/compositions.yaml
+    set:
+      features.portal: true
+      features.identityLifecycle: false
+      features.userLayouts: true
+    kubernetesProvider: &phase1
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+      objects:
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: kyvernos.composition.krateo.io}
+          spec: {group: composition.krateo.io, names: {kind: Kyverno}, versions: [{name: v3-9-4, served: true}]}
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: userlayoutses.composition.krateo.io}
+          spec: {group: composition.krateo.io, names: {kind: UserLayouts}, versions: [{name: v0-2-116, served: true}]}
+    asserts:
+      - isKind:
+          of: Kyverno
+        documentSelector:
+          path: metadata.name
+          value: kyverno
+      - hasDocuments:
+          count: 1
+
+  - it: "PHASE 1 reporter -- user-layouts is named as withheld while the group is unserved"
+    template: templates/withheld-components.yaml
+    set:
+      features.portal: true
+      features.identityLifecycle: false
+      features.userLayouts: true
+    kubernetesProvider: *phase1
+    asserts:
+      - matchRegex:
+          path: data["user-layouts"]
+          pattern: policies.kyverno.io
+      - notExists:
+          path: data.kyverno
+
+  - it: "PHASE 2 -- group served (Kyverno's CRDs landed): user-layouts is emitted, nothing else needed"
+    template: templates/compositions.yaml
+    set:
+      features.portal: true
+      features.identityLifecycle: false
+      features.userLayouts: true
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+      objects:
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: kyvernos.composition.krateo.io}
+          spec: {group: composition.krateo.io, names: {kind: Kyverno}, versions: [{name: v3-9-4, served: true}]}
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: userlayoutses.composition.krateo.io}
+          spec: {group: composition.krateo.io, names: {kind: UserLayouts}, versions: [{name: v0-2-116, served: true}]}
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: generatingpolicies.policies.kyverno.io}
+          spec: {group: policies.kyverno.io, names: {kind: GeneratingPolicy}, versions: [{name: v1, served: true}]}
+    asserts:
+      - isKind:
+          of: UserLayouts
+        documentSelector:
+          path: metadata.name
+          value: user-layouts
+      - hasDocuments:
+          count: 2
