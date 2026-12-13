@@ -1,0 +1,130 @@
+# blueprint-rollout imageIndex.platformAnchor -- DERIVED at render, not stored in the Installer CR.
+#
+# The anchor names the Installer composition at its SERVED version (v0-3-<release>), which changes on
+# every roll; a CR-stored anchor goes stale and names a version that no longer exists.
+# compositions.yaml derives it from inst.platformIndexObject, gated by hasKey ALONE (the chart has no
+# "index is on" boolean), so an operator's explicit anchor wins.
+#
+# VERSION-COUPLED TO THE PIN: the five GVR keys (group, version, resource, namespace, name) are
+# accepted from blueprint-rollout 0.2.132. At the pinned 0.2.126 the chart's closed node takes
+# {apiVersion, kind, namespace, name} and refuses these. This suite renders the Installer's OWN
+# composition object and does not validate against the pulled chart's schema, so it passes at 0.2.126
+# too: it does NOT prove the chart accepts the keys. The block and the 0.2.132 pin bump land together.
+#
+# FIXTURE VERSION IS COUPLED TO THE PIN: blueprint-rollout 0.2.126 -> v0-2-126 (the CRD below).
+suite: blueprint-rollout platformAnchor - derived at render, an explicit anchor wins
+templates:
+  - templates/compositions.yaml
+chart:
+  version: 0.3.800
+tests:
+  - it: "CASE 1 -- unset: all five GVR keys are derived, version is the served v0-3-<release>"
+    set:
+      features.blueprintRollout: true
+      bootstrap.coreProvider.enabled: false
+    kubernetesProvider: &fixture
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr:
+            version: v1
+            group: apiextensions.k8s.io
+            resource: customresourcedefinitions
+      objects:
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: blueprintrollouts.composition.krateo.io}
+          spec:
+            group: composition.krateo.io
+            names: {kind: BlueprintRollout}
+            versions: [{name: v0-2-126, served: true}]
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: policies.policies.kyverno.io}
+          spec:
+            group: policies.kyverno.io
+            names: {kind: Policy}
+            versions: [{name: v1, served: true}]
+    asserts:
+      - notFailedTemplate: {}
+      - equal:
+          path: spec.imageIndex.platformAnchor
+          value:
+            group: composition.krateo.io
+            version: v0-3-800
+            resource: installers
+            namespace: krateo-system
+            name: installer
+        documentSelector:
+          path: kind
+          value: BlueprintRollout
+  - it: "CASE 2 -- the version follows the chart version (a roll moves it, nothing stored)"
+    chart:
+      version: 0.3.801
+    set:
+      features.blueprintRollout: true
+      bootstrap.coreProvider.enabled: false
+    kubernetesProvider: *fixture
+    asserts:
+      - equal:
+          path: spec.imageIndex.platformAnchor.version
+          value: v0-3-801
+        documentSelector:
+          path: kind
+          value: BlueprintRollout
+  - it: "CASE 3 -- negative control: feature off renders no BlueprintRollout, so no anchor is written anywhere"
+    set:
+      features.blueprintRollout: false
+      bootstrap.coreProvider.enabled: false
+    kubernetesProvider: *fixture
+    asserts:
+      - notFailedTemplate: {}
+      - containsDocument:
+          kind: BlueprintRollout
+          apiVersion: composition.krateo.io/v0-2-126
+        not: true
+  - it: "CASE 5 -- override control: an explicit operator anchor WINS, nothing is merged in"
+    set:
+      features.blueprintRollout: true
+      bootstrap.coreProvider.enabled: false
+      componentValues:
+        blueprint-rollout:
+          imageIndex:
+            platformAnchor:
+              apiVersion: core.krateo.io/v1alpha1
+              kind: CompositionDefinition
+              namespace: custom-ns
+              name: custom-name
+    kubernetesProvider: *fixture
+    asserts:
+      - equal:
+          path: spec.imageIndex.platformAnchor
+          value:
+            apiVersion: core.krateo.io/v1alpha1
+            kind: CompositionDefinition
+            namespace: custom-ns
+            name: custom-name
+        documentSelector:
+          path: kind
+          value: BlueprintRollout
+  - it: "CASE 6 -- other imageIndex keys set by the operator do not suppress the derivation"
+    set:
+      features.blueprintRollout: true
+      bootstrap.coreProvider.enabled: false
+      componentValues:
+        blueprint-rollout:
+          imageIndex:
+            platformName: custom
+    kubernetesProvider: *fixture
+    asserts:
+      - equal:
+          path: spec.imageIndex.platformName
+          value: custom
+        documentSelector:
+          path: kind
+          value: BlueprintRollout
+      - equal:
+          path: spec.imageIndex.platformAnchor.resource
+          value: installers
+        documentSelector:
+          path: kind
+          value: BlueprintRollout

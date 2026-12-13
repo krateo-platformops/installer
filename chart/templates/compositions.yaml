@@ -597,6 +597,25 @@
 {{- $_ := include "inst.forcePath" (dict "target" $spec "path" (list "reservedNames") "value" (include "inst.reservedNames" (list $top) | fromJsonArray)) -}}
 {{- end -}}
 {{- end -}}
+{{- /* blueprint-rollout imageIndex.platformAnchor: the platform object the image index reads, derived from
+       inst.platformIndexObject (group, version, resource, namespace, name) instead of a literal an operator
+       stores in the Installer CR. The version is the SERVED version v0-3-<release>, which changes on every
+       roll, so a CR-stored anchor goes stale at the next roll and names a version that no longer exists.
+       GATE: the hasKey guard ALONE. The chart has no "index is on" boolean (imageIndex has no `enabled`),
+       and the anchor must exist whenever blueprint-rollout renders, so it is derived unconditionally and
+       skipped only when the operator set imageIndex.platformAnchor explicitly (an explicit value wins, as
+       $spec is the merge destination below and would otherwise beat it).
+       VERSION-COUPLED: the five GVR keys are accepted from blueprint-rollout 0.2.132. The chart's closed
+       node at 0.2.126 takes {apiVersion, kind, namespace, name} and REFUSES these. Land this together with
+       the 0.2.126 -> 0.2.132 pin bump, never before it. */ -}}
+{{- if eq $c.name "blueprint-rollout" -}}
+{{- if not (hasKey (default dict (dig "imageIndex" dict (default dict (dig "blueprint-rollout" dict (default dict $top.Values.componentValues))))) "platformAnchor") -}}
+{{- $obj := (include "inst.platformIndexObject" $top) | fromJson -}}
+{{- range $k, $v := $obj -}}
+{{- $_ := include "inst.forcePath" (dict "target" $spec "path" (list "imageIndex" "platformAnchor" $k) "value" $v) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
 {{- $custom := default dict (index ($top.Values.componentValues | default dict) $c.name) }}
 {{- $spec = merge $spec (deepCopy $custom) }}
 {{- /* agentgateway-policies mcpServersEnabled: the chart renders a FIXED list of 7 `mcpServers` entries,
