@@ -1,0 +1,38 @@
+name: check-image-default-tag-equals-pin
+
+# A componentValues `image` default that carries a tag must equal the component's pinned version.
+#
+# WHY. componentValues.cmp-usage-collector declares an `image` default with a literal tag. The chart
+# requires `image.tag` (minLength 1), crdgen keeps `required`, and the CR is built from componentValues
+# rather than the chart's values.yaml, so the tag can be neither dropped nor blanked: it is a hand-kept
+# copy of the chart version that nothing compared to the pin. A bump that left it behind would run the
+# OLD image under the NEW chart with every other gate green. The component list is derived by walking
+# the schema, so a future component that acquires such a default is covered automatically.
+
+on:
+  pull_request:
+      # NO `branches:` filter: a branches: [main] here means the gate does not run on a STACKED
+      # pull request, which then shows "all checks passed" with every gate skipped.
+    # NO `paths:` filter: a path-filtered workflow never STARTS on a PR that misses its paths, so
+    # a required context would wait forever on "Expected".
+  push:
+    branches: [main]
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  image-default-tag-equals-pin:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: Install PyYAML
+        run: pip install --quiet pyyaml
+      # FIRST, as its own step: the gate must prove it refuses a stale tag, a tag with no pin and a
+      # blank tag, AND skips a component with no image default, before its verdict on the tree counts.
+      - name: This gate detects a stale tag, and skips what it should
+        run: python3 .github/scripts/check-image-default-tag-equals-pin.py --self-test
+      - name: Every image default tag equals its component's pin
+        run: python3 .github/scripts/check-image-default-tag-equals-pin.py
