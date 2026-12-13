@@ -58,6 +58,11 @@ MERGE_TARGETS = ("origin/main", "main")
 # the entry is stale. Values that silently substitute for a guard are worse than no entry.
 RENDER_VALUES = {
     "internal-ca-bundle": {"target": {"namespaces": ["krateo-system"]}},
+    # cmp-usage-collector 0.5.0. showback.url defaults to "" and the chart's own template aborts with
+    # "showback.url is required (the showback engine the records are posted to)", so the bare render
+    # fails and this gate could never clear the chart. In the installer the URL is supplied by the
+    # pin's internalPeerUrls; this is a placeholder in the same shape, not a real address.
+    "cmp-usage-collector": {"showback": {"url": "http://showback.example.svc:8080"}},
     # krateo-secret-stores 0.7.11. Fails closed: an empty `stores` (the default) fails with ".Values.stores
     # is empty, so this chart would render NOTHING and report success" (templates/clustersecretstore.yaml:2).
     # Measured: the bare render of 0.7.9 exited 0 with 0 objects (refused both ways by this gate), 0.7.11

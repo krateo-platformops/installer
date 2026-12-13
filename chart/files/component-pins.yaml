@@ -535,6 +535,44 @@ components:
   - showback
   tier: observability
   feature: showback
+- name: cmp-usage-collector
+  # NEW COMPONENT, behind the EXISTING features.showback flag (no new flag): a usage producer with no showback ledger to
+  # write to has no purpose. Default registry, so no `repo:` key. Chart name equals the component name.
+  # PIN 0.5.0, NOT 0.4.3. 0.5.0 adds `collector.enabled` (root-required in the chart), which is what lets the host meter run
+  # WITHOUT the OpenStack collector: with collector.enabled=false none of the collector Deployment, Service, ServiceAccount,
+  # RBAC, integrity/health Alerts or the child-kubeconfig Kyverno grant is rendered. The agreed configuration is
+  # collector.enabled=false, hostMeter.enabled=true. At least one of the two must be true or the chart refuses to render.
+  # THE COMPONENT NAME IS LOAD-BEARING. The host meter's ServiceAccount renders as <fullname>-host-meter, i.e.
+  # cmp-usage-collector-host-meter, and showback's auth.writers entry names that exact string. Renaming this component renames
+  # the identity and every write is refused (401/403) with nothing else failing.
+  # TWO COUPLINGS NOTHING IN THE PLATFORM CHECKS, both silent when wrong:
+  #   componentValues.cmp-usage-collector.collection.interval MUST equal the OpenStack chart's serviceContract.usage.interval.
+  #   componentValues.cmp-usage-collector.hostMeter.interval MUST equal the price list's window. The price list prices ONE
+  #     SAMPLE PER WINDOW, so a different window SILENTLY SCALES EVERY COST. The agreed window is 5m and the decided
+  #     price rows are per-5-minute-unit.
+  # componentValues.cmp-usage-collector.showback.tokenAudience MUST equal showback's own auth.audience (also unchecked).
+  # showback.url is MANDATORY and has no usable chart default: the chart's template aborts with "showback.url is required"
+  # when it is empty, and inside the umbrella that aborts the WHOLE render. It is supplied by internalPeerUrls below, with
+  # explicit service/port because showback declares no svcMatch and no exposePort (it is not exposed). Service `showback`
+  # is the release name of the showback composition (fullname = release name) and 8080 is its chart default service.port.
+  # hostMeter.indexWriter.* is DECLARED and settable, and its value is deliberately left to the roll: this pin carries no
+  # value for it, so the chart default (off) stands. Enabling it is a cluster-state change that is out of scope here. Its
+  # writes are constrained by the Kyverno ValidatingPolicy krateo-blueprint-image-index to the fixed ServiceAccount
+  # cmp-usage-collector-index-writer, a third identity distinct from the collector and the host meter. The intended end
+  # state is on: without the blueprint image index, tenant containers fall into the _unattributed bucket at list price.
+  # PROBES chart cmp-usage-collector, oci://ghcr.io/krateo-platformops/charts: 0.5.0 resolves (stable, no pre-release suffix);
+  # 0.4.3 (positive control) resolves; 99.99.99 not found.
+  kind: CmpUsageCollector
+  version: 0.5.0
+  deps:
+  - showback
+  tier: observability
+  feature: showback
+  internalPeerUrls:
+    - path: showback.url
+      peer: showback
+      service: showback
+      port: 8080
 - name: snowplow-crd
   # 1.12.70: lockstep with snowplow 1.12.70. CRD payload UNCHANGED -- verified by unpacking all
   # four of .67/.68/.69/.70: 3 files, 19,885 bytes, sha256 4d7c4d5c683fdc95 on every one,
