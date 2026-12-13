@@ -50,6 +50,19 @@
      PLATFORM-RELEASE ONLY (`not bootstrap.coreProvider.enabled`), the gate selfservice-platform.yaml
      uses, so the two installer releases cannot both render the same objects.
 
+     validationActions IS A GLOBAL KNOB WITH A PER-ENTRY OVERRIDE. componentValues.gatedActions
+     .validationActions (default [Deny]) is rendered onto every binding, so on its own it cannot roll
+     ONE new entry out in [Audit, Warn] without also demoting the live, enforcing access-request gate
+     from Deny to log-only. An entry in `actions` may therefore set its own `validationActions`,
+     which wins for that entry's binding only; an entry that omits it inherits the global, so a render
+     with no per-entry key is byte-identical to what it was before the override existed. The schema
+     enumerates the same four whole arrays as the global ([Deny], [Audit], [Warn], [Audit, Warn]) and
+     so refuses [Warn, Audit] and [Deny, Warn]. The order rule is whole-array enumeration inside an
+     anyOf, NOT if/then: the CRD generator silently drops if/then, which would leave a rule enforced
+     locally and absent on the cluster. builtinActions is deliberately EXCLUDED: that node is pinned
+     to one exact value so a CR cannot alter or empty the built-in, and widening the pin for a
+     convenience field would trade that guarantee away. The built-in keeps the global.
+
      NO .Capabilities GATE: the operator opted in, and a cluster that does not serve
      admissionregistration.k8s.io/v1 ValidatingAdmissionPolicy (GA in 1.30) should refuse loudly,
      not render nothing.
@@ -162,7 +175,7 @@ metadata:
 spec:
   policyName: krateo-gated-{{ $cap }}
   validationActions:
-{{- range $ga.validationActions | default (list "Deny") }}
+{{- range ($a.validationActions | default $ga.validationActions | default (list "Deny")) }}
     - {{ . }}
 {{- end }}
 {{- end }}
