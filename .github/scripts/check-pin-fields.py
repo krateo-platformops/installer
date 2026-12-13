@@ -15,29 +15,6 @@ unschema'd in 0.3.59 and stayed broken through 0.3.70).
 """
 import sys, json, yaml
 
-def meaningless_combos(entries):
-    """Entries that set `ensureNamespaces` AND `registerOnly: true`. A registerOnly component installs
-    nothing from the umbrella (its chart runs only when a user instantiates it, in a namespace the
-    USER picks), so the pin cannot know which namespace it needs and the umbrella emits nothing for
-    it: the key would be accepted and silently do nothing. The Installer CRD cannot express this
-    conditional (`if/then` is dropped by the CRD, `anyOf` is enforced), so it is refused here, in CI.
-    Pure, so the self-test below can hand it constructed entries."""
-    return [c.get("name") for c in entries
-            if isinstance(c, dict) and c.get("ensureNamespaces") and c.get("registerOnly") is True]
-
-
-# SELF-TEST, run on every invocation (this script has no separate self-test step in CI): the rule must
-# FIRE on the planted combination and stay quiet on either key alone, or it is not a gate.
-_planted = [{"name": "both", "registerOnly": True, "ensureNamespaces": ["x"]},
-            {"name": "only-ensure", "ensureNamespaces": ["x"]},
-            {"name": "only-registeronly", "registerOnly": True},
-            {"name": "ensure-and-registeronly-false", "registerOnly": False, "ensureNamespaces": ["x"]}]
-if meaningless_combos(_planted) != ["both"]:
-    print("::error::check-pin-fields self-test FAILED: the ensureNamespaces+registerOnly rule did not "
-          "flag exactly the planted combination (got %r). The rule is broken, so a pass here proves "
-          "nothing." % (meaningless_combos(_planted),))
-    sys.exit(1)
-
 schema = json.load(open("chart/values.schema.json"))
 item = schema["properties"]["components"]["items"]
 declared = set(item["properties"])
@@ -64,11 +41,5 @@ if bad:
           "the apiserver will reject the self-instance CR with 'unknown field':")
     for i, name, k in bad:
         print(f"  spec.components[{i}].{k}  ({name})")
-    sys.exit(1)
-combos = meaningless_combos(pins)
-if combos:
-    print("::error::`ensureNamespaces` together with `registerOnly: true` is meaningless and would be a "
-          "silent no-op (a registerOnly component installs nothing, and the namespace its users need is "
-          "chosen at instantiation, not by the pin): %s" % ", ".join(map(str, combos)))
     sys.exit(1)
 print(f"pin-fields: OK — all {len(pins)} pins use only schema-declared fields")

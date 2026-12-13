@@ -34,10 +34,10 @@ _umb_kind, _umb_name = next(iter(cfr.UMBRELLA))
 CASES = []
 
 
-def case(label, feat, comps, base, off, want_substr, steps_in=frozenset(), derived=None):
+def case(label, feat, comps, base, off, want_substr, steps_in=frozenset()):
     """want_substr: a string the failure must contain, or None for NO failure.
     steps_in: components designed to APPEAR when feat goes off (unlessFeatures)."""
-    CASES.append((label, feat, comps, base, off, want_substr, steps_in, derived))
+    CASES.append((label, feat, comps, base, off, want_substr, steps_in))
 
 
 # ---------------------------------------------------------------------------------------------
@@ -173,45 +173,11 @@ case("unlessFeatures: an UNRELATED object appearing is still a failure",
      {obj("CompositionDefinition", "crds"), obj("CompositionDefinition", "stray")},
      "turning it OFF ADDED objects", cfr.steps_in_by_feature(_STEP)["agentF"])
 
-# ---------------------------------------------------------------------------------------------
-# RULE: a Namespace a pin declares via `ensureNamespaces` is a DERIVED companion of that component.
-_ENS = [{"name": "page", "feature": "portalF", "ensureNamespaces": ["page-ns"]},
-        {"name": "shell", "feature": "portalF"},
-        {"name": "other", "feature": "otherF", "ensureNamespaces": ["page-ns"]},
-        {"name": "inert", "feature": "portalF", "registerOnly": True, "ensureNamespaces": ["inert-ns"]}]
-_DER = cfr.derived_companions(_ENS)
-_NSOBJ = obj("Namespace", "page-ns", "-")
-case("derived: the declared Namespace disappearing with its owner is attributable, with NO COMPANIONS entry",
-     "portalF", cfr.components_by_feature(_ENS)["portalF"],
-     {obj("CompositionDefinition", "page"), _NSOBJ},
-     set(), None, frozenset(), {("Namespace", "page-ns"): {"page"}})
-case("derived FALSIFIER: without derivation the same removal is 'not declared in COMPANIONS'",
-     "portalF", cfr.components_by_feature(_ENS)["portalF"],
-     {obj("CompositionDefinition", "page"), _NSOBJ},
-     set(), "not declared in COMPANIONS")
-case("derived: a Namespace NOT declared by any pin still fails as undeclared",
-     "portalF", cfr.components_by_feature(_ENS)["portalF"],
-     {obj("CompositionDefinition", "page"), obj("Namespace", "undeclared-ns", "-")},
-     set(), "not declared in COMPANIONS", frozenset(), _DER)
-case("derived: a Namespace still declared by a component that stays ON is stray if it is removed",
-     "portalF", cfr.components_by_feature(_ENS)["portalF"],
-     {obj("CompositionDefinition", "page"), _NSOBJ},
-     set(), "NOT gated on it", frozenset(), _DER)
-case("derived #526 direction: owner removed but its Namespace SURVIVES is reported",
-     "portalF", {"page"},
-     {obj("CompositionDefinition", "page"), obj("CompositionDefinition", "x"), _NSOBJ},
-     {obj("CompositionDefinition", "x"), _NSOBJ},
-     "SURVIVED", frozenset(), {("Namespace", "page-ns"): {"page"}})
-case("derived: a registerOnly pin declares nothing (it emits nothing)",
-     "portalF", {"inert"},
-     {obj("CompositionDefinition", "inert")},
-     set(), None, frozenset(), _DER)
-
 
 def main():
     bad = 0
-    for label, feat, comps, base, off, want, steps_in, derived in CASES:
-        got = cfr.verdict(feat, comps, base, off, steps_in, derived)
+    for label, feat, comps, base, off, want, steps_in in CASES:
+        got = cfr.verdict(feat, comps, base, off, steps_in)
         if want is None:
             ok = not got
         else:

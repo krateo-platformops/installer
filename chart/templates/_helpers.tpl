@@ -2022,40 +2022,6 @@ the surgical upgrade patch — so the two paths cannot drift.
 {{- end -}}
 
 
-{{/* ---------------------------------------------------------------------------------------
-     inst.ensuredNamespaces — namespaces that ENABLED components declare they need
-     (`ensureNamespaces` on the component entry), as a JSON map namespace -> [component names].
-
-     WHY. A component's chart may install namespaced objects into a namespace it does not create.
-     The umbrella creates only namespaces.krateo and a blueprint's own `namespace`, so on a FIRST
-     install such a component fails `namespaces "X" not found` while every long-lived cluster, which
-     got X from something else earlier, reports healthy. This makes the need declarative and
-     general: any component, data in its entry, no component names in a template.
-
-     NOT `namespace`: that moves the composition INSTANCE (and renames the release), and for a
-     pinned component is pin-owned. `ensureNamespaces` only guarantees existence.
-
-     Left out, so no duplicate Namespace document is ever emitted: namespaces.krateo, and any
-     namespace some component sets as its own `namespace` (definitions.yaml emits those).
-     registerOnly components are skipped: they install nothing. arg: $ (root context). */}}
-{{- define "inst.ensuredNamespaces" -}}
-{{- $top := . -}}
-{{- $comps := (include "inst.componentsYaml" $top | fromYaml).components -}}
-{{- $own := dict -}}
-{{- range $c := $comps -}}{{- if $c.namespace -}}{{- $_ := set $own (toString $c.namespace) true -}}{{- end -}}{{- end -}}
-{{- $out := dict -}}
-{{- range $c := $comps -}}
-{{- if and $c.ensureNamespaces (not $c.registerOnly) (eq (include "inst.compEnabled" (list $top $c)) "true") -}}
-{{- range $ns := $c.ensureNamespaces -}}
-{{- if not (or (eq (toString $ns) $top.Values.namespaces.krateo) (hasKey $own (toString $ns))) -}}
-{{- $_ := set $out (toString $ns) (append (default list (index $out (toString $ns))) (toString $c.name)) -}}
-{{- end -}}
-{{- end -}}
-{{- end -}}
-{{- end -}}
-{{- $out | toJson -}}
-{{- end -}}
-
 {{- define "inst.componentsPatchList" -}}
 {{- $top := . -}}
 {{- $pinned := dict -}}
@@ -2067,7 +2033,7 @@ the surgical upgrade patch — so the two paths cannot drift.
 {{- if hasKey $pinned (toString $c.name) -}}
 {{- $clean := dict -}}
 {{- range $k, $v := $c -}}
-{{- if not (or (eq $k "namespace") (eq $k "readerGroups") (eq $k "ensureNamespaces")) -}}{{- $_ := set $clean $k $v -}}{{- end -}}
+{{- if not (or (eq $k "namespace") (eq $k "readerGroups")) -}}{{- $_ := set $clean $k $v -}}{{- end -}}
 {{- end -}}
 {{- $out = append $out $clean -}}
 {{- else -}}
