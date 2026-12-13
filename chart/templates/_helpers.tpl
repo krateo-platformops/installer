@@ -2417,3 +2417,62 @@ routes:
 {{- else }} []
 {{- end }}
 {{- end -}}
+
+{{/* inst.platformImagesName -- the RESTAction's name. ONE definition for the three sites that name it
+     (the RESTAction, the CD's apiRef, the hook probe). arg: (the root context). */}}
+{{- define "inst.platformImagesName" -}}
+{{- (default dict (default dict .Values.platformImages)).name | default "krateo-platform-images" -}}
+{{- end -}}
+
+{{/* inst.platformImagesNamespaces -- the namespaces whose pods are read, one per line, deduplicated.
+     platformImages.namespaces when set; otherwise the installer's own namespace plus the namespace of
+     every component the umbrella would deploy (inst.compEnabled) that pins one. Never a literal.
+     arg: (the root context). */}}
+{{- define "inst.platformImagesNamespaces" -}}
+{{- $top := . -}}
+{{- $pi := default dict $top.Values.platformImages -}}
+{{- $ns := list -}}
+{{- if $pi.namespaces -}}
+{{- $ns = $pi.namespaces -}}
+{{- else -}}
+{{- $ns = append $ns $top.Values.namespaces.krateo -}}
+{{- range $c := (include "inst.componentsYaml" $top | fromYaml).components -}}
+{{- if and $c.namespace (eq (include "inst.compEnabled" (list $top $c)) "true") -}}{{- $ns = append $ns $c.namespace -}}{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- range $n := ($ns | uniq | sortAlpha) }}
+{{ $n }}
+{{- end -}}
+{{- end -}}
+
+{{/* inst.platformImagesPodFilter -- the per-namespace reduction of a pod list to
+     {pods, missing, ids:[{d, a}]}. A define, not inline text, so a test can render EXACTLY the program
+     the cluster runs and feed it pod fixtures (.github/scripts/check-platform-images-filter.py).
+     arg: (list <index> <attribution label key>). */}}
+{{- define "inst.platformImagesPodFilter" -}}
+{{- $idx := index . 0 -}}{{- $label := index . 1 -}}
+(.ns_{{ $idx }}.items // [])
+| map(select(.metadata.deletionTimestamp == null
+             and ((.status.phase // "") | . != "Failed" and . != "Succeeded")))
+| map({ a: ((.metadata.labels // {}) | has({{ $label | toJson }})),
+        d: (((.status.containerStatuses // []) + (.status.initContainerStatuses // []))
+            | map((.imageID // "") | ([match("sha256:[0-9a-f]{64}"; "g").string] | first))) })
+| { pods: length,
+    missing: (map(select((.d | length) == 0 or (.d | any(. == null)))) | length),
+    ids: (map(.a as $a | .d[] | select(. != null) | { d: ., a: $a })
+          | group_by(.d) | map({ d: .[0].d, a: (map(.a) | any) })) }
+{{- end -}}
+
+{{/* inst.platformImagesAggregate -- the statusDataTemplate expression that merges every ns_* result
+     into status.platformImages. arg: the digest bound (an integer). */}}
+{{- define "inst.platformImagesAggregate" -}}
+${ ([.api | to_entries[] | select(.key | startswith("ns_")) | .value]) as $r
+| ([.api | keys[] | select(startswith("nserr_"))] | length) as $unread
+| ($r | map(.ids[]) | group_by(.d) | map({ d: .[0].d, a: (map(.a) | any) }) | sort_by(.d)) as $all
+| { digests: ($all | map(.d) | .[:{{ . }}]),
+    pods: ($r | map(.pods) | add // 0),
+    missingImageID: ($r | map(.missing) | add // 0),
+    unattributed: ($all | map(select(.a | not)) | length),
+    truncated: ((($all | length) - {{ . }}) | if . > 0 then . else 0 end),
+    unreadNamespaces: $unread } }
+{{- end -}}

@@ -874,6 +874,42 @@ Nine things worth knowing before turning it on:
   deliberate first step, since the rail users actually touch is Autopilot's and the blast radius of
   the whole fleet behind one gateway is a fleet-wide outage.
 
+## `platformImages` — the running image digests on the Installer's status
+
+Off by default. When `platformImages.enabled` is true the Installer composition reports the container
+image digests that are actually running, so usage can be metered from effective images rather than the
+chart's default tags:
+
+```yaml
+status:
+  platformImages:
+    digests: [sha256:...]   # sorted, unique; containerStatuses AND initContainerStatuses imageID
+    pods: 41                # pods considered (terminating and Succeeded/Failed pods are skipped)
+    missingImageID: 0       # pods with a container that reports no sha256 imageID
+    unattributed: 0         # digests seen only on pods without the attribution label
+    truncated: 0            # digests dropped because of maxDigests
+    unreadNamespaces: 0     # configured namespaces that could not be read
+```
+
+`unattributed`, `truncated` and `unreadNamespaces` exist so a partial answer cannot pass for a complete
+one: a number that is silently plausible is the failure this status is built to avoid.
+
+| key | meaning |
+|-----|---------|
+| `enabled` | render the RESTAction and attach it to the installer CompositionDefinition. Needs snowplow. |
+| `namespaces` | namespaces whose pods are read. Empty = the installer's own namespace plus the namespace of every enabled component that pins one. Each must exist. |
+| `attributionLabel` | label key marking a pod as attributed (default `app.kubernetes.io/name`). |
+| `maxDigests` | bound on `digests` (the status schema's `maxItems`), default 256. |
+| `name` | the RESTAction's name. |
+
+The projection is attached only **after** its RESTAction exists. core-provider loads the referenced
+RESTAction before it creates the composition controller, and on a fresh install that RESTAction is
+rendered by that very controller, so registering the CompositionDefinition with the reference from the
+start would leave it without a controller. The register hook therefore applies the base
+CompositionDefinition first and a later hook wave attaches the projection; if the RESTAction does not
+appear within the bounded wait the install still succeeds and the status stays unset until the next
+`helm upgrade`. Pods are read one namespaced list per namespace, never cluster-wide.
+
 ## `hitlApproval`
 
 The coarse human-in-the-loop gate, injected as `spec.hitlApproval` into every

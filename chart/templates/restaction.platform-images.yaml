@@ -1,0 +1,58 @@
+{{/* ------------------------------------------------------------------------------------------------
+     The RESTAction behind status.platformImages on the Installer composition: the platform's RUNNING
+     container image digests, read from pods, so a consumer can attribute usage to the images that are
+     actually running rather than to the chart's default image tags.
+
+     ONE api CALL PER NAMESPACE, each a namespaced pod list with a static path. core-provider asks
+     snowplow for this action's read set when it deploys the CompositionDefinition, with no composition
+     in hand, and grants each read as a Role and RoleBinding IN THAT NAMESPACE. A cluster-wide
+     /api/v1/pods would need a ClusterRole instead. So the namespace list is expanded here at render
+     time from values and is never a literal.
+
+     EACH CALL REDUCES ITS OWN POD LIST to {pods, missing, ids:[{d, a}]}, so no raw pod object reaches
+     the status. The calls are named ns_<i> (and the failure key nserr_<i>); the Installer
+     CompositionDefinition's statusDataTemplate aggregates every `.api` key with the ns_ prefix, so it
+     does not need to know how many namespaces there are or what they are.
+       d  a sha256 digest taken from a container's imageID, containerStatuses AND initContainerStatuses
+       a  true when the pod carries the attribution label (platformImages.attributionLabel)
+     A pod counts toward `missing` when ANY of its containers has no sha256 imageID (not yet pulled, or
+     a runtime that reports no digest). Terminating pods and pods in phase Succeeded/Failed are not
+     running and are skipped.
+
+     continueOnError + errorKey on every call: an unreadable namespace must show as a count
+     (status.platformImages.unreadNamespaces) instead of failing the whole action, because a failed
+     action writes nothing and a stale digest set looks exactly like a fresh one.
+
+     No top-level spec.filter, so the resolved status stays keyed by call name (see the internal-ca
+     status RESTAction for the measured reason).
+
+     GATED like restaction.internal-ca-status.yaml: composition mode only, installDefinitions on, and
+     the restactions CRD actually served. Off by default (platformImages.enabled).
+     ------------------------------------------------------------------------------------------------ */}}
+{{- $pi := default dict .Values.platformImages }}
+{{- if and $pi.enabled .Values.installDefinitions (not .Values.bootstrap.coreProvider.enabled) }}
+{{- $crds := (lookup "apiextensions.k8s.io/v1" "CustomResourceDefinition" "" "").items }}
+{{- $hasRestAction := false }}
+{{- range $crd := $crds }}{{- if eq $crd.metadata.name "restactions.templates.krateo.io" }}{{- $hasRestAction = true }}{{- end }}{{- end }}
+{{- if $hasRestAction }}
+{{- $label := $pi.attributionLabel | default "app.kubernetes.io/name" }}
+apiVersion: templates.krateo.io/v1
+kind: RESTAction
+metadata:
+  name: {{ include "inst.platformImagesName" . }}
+  namespace: {{ .Values.namespaces.krateo }}
+spec:
+  api:
+{{- range $i, $ns := (include "inst.platformImagesNamespaces" . | trim | splitList "\n") }}
+    - name: ns_{{ $i }}
+      verb: GET
+      path: /api/v1/namespaces/{{ $ns }}/pods
+      headers:
+        - "Accept: application/json"
+      continueOnError: true
+      errorKey: nserr_{{ $i }}
+      filter: >-
+{{ include "inst.platformImagesPodFilter" (list $i $label) | indent 8 }}
+{{- end }}
+{{- end }}
+{{- end }}
