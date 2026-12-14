@@ -137,22 +137,6 @@ RENDER_VALUES = {
     # gate exists to refuse, which is why the chart fails closed and why the fixture must supply the
     # value rather than the gate skipping the chart.
     "builder-gate": {"instances": [{"name": "portal-builder", "builders": ["portal-builder"]}]},
-    # blueprint-rollout 0.2.132. imageIndex.platformAnchor.{namespace,name,version} are required by the chart's schema
-    # (minLength 1) with NO default, on purpose: the anchor's version is the SERVED version v0-3-<release>, which changes
-    # on every roll, so it cannot have a static default. The bare render therefore fails ("minLength: got 0, want 1") and
-    # this gate could never clear the chart. The installer does not write imageIndex at all; these are
-    # placeholders in the chart's documented shape, not a real anchor.
-    "blueprint-rollout": {
-        "imageIndex": {
-            "platformAnchor": {
-                "group": "composition.krateo.io",
-                "version": "v0-3-0",
-                "resource": "installers",
-                "namespace": "krateo-system",
-                "name": "installer",
-            }
-        }
-    },
     # krateo-scheduled-export 0.7.4 fails closed on an empty `exports` ("exports is empty, so
     # krateo-scheduled-export would install nothing"); 0.7.3 rendered zero objects and exited 0, which
     # this gate refused as a vacuous pass. The export is a PROBE (placeholder target and grants), not a
