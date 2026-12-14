@@ -68,7 +68,8 @@ CRD_SPEC_TREE = {
     "": {"apiRef", "chart", "controller", "deploy", "statusDataTemplate", "upgradePolicy"},
     "apiRef": {"delegation", "extras", "name", "namespace"},
     "apiRef.delegation": {"allowed", "maxDepth"},
-    "chart": {"credentials", "insecureSkipVerifyTLS", "repo", "url", "version"},
+    "chart": {"archiveDigest", "credentials", "digest", "insecureSkipVerifyTLS",
+              "repo", "url", "version"},
     "chart.credentials": {"passwordRef", "pullSecretRef", "username"},
     "chart.credentials.passwordRef": {"key", "name", "namespace"},
     "chart.credentials.pullSecretRef": {"name", "namespace"},
@@ -363,11 +364,16 @@ def main():
     #
     # FALSIFIER FIRST. A gate that reports "no undeclared sub-fields" is indistinguishable from a
     # gate that cannot see sub-fields at all -- which is exactly what RULE 1 was. So prove the
-    # walker fires before trusting it to stay quiet. spec.chart.digest is the specific field
-    # core-provider is adding (their #817); the live CRD does NOT declare it today, so a chart that
-    # emitted it would have the value pruned in silence.
+    # walker fires before trusting it to stay quiet.
+    #
+    # THE CONTROL IS DELIBERATELY SYNTHETIC. It used to be spec.chart.digest, on the belief that
+    # core-provider had not declared it. That was WRONG -- digest has been valid since their
+    # #846/#867, so this gate was refusing a legitimate field, and the falsifier passed only
+    # because of that mistake. A control that rests on a real field staying unsupported stops
+    # being a control the moment someone supports it, and it fails in the REASSURING direction.
+    # zzzNeverAField can never become real, so this falsifier cannot rot the same way.
     probe = [{"metadata": {"name": "_falsifier"},
-              "spec": {"chart": {"url": "oci://x/y", "version": "1.0.0", "digest": "sha256:dead"},
+              "spec": {"chart": {"url": "oci://x/y", "version": "1.0.0", "zzzNeverAField": 1},
                        "controller": {"resources": {"limits": {"memory": "1Gi"},
                                                     "requests": {"cpu": "1"}}},
                        "apiRef": {"extras": {"anything": {"nested": True}}},
@@ -375,8 +381,8 @@ def main():
     fired = undeclared_subfields(probe)
     paths = {p for p, _, _ in fired}
     if "chart" not in paths:
-        die("RULE 1b SELF-CHECK FAILED: the walker did not flag spec.chart.digest, which the live "
-            "CRD does not declare. A quiet result from this rule would be meaningless.")
+        die("RULE 1b SELF-CHECK FAILED: the walker did not flag spec.chart.zzzNeverAField, a name "
+            "the CRD can never declare. A quiet result from this rule would be meaningless.")
     if "statusDataTemplate[]" not in paths:
         die("RULE 1b SELF-CHECK FAILED: the walker did not descend into statusDataTemplate array "
             "items, so a mis-keyed status template entry would be pruned unseen.")
