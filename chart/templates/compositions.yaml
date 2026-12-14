@@ -597,6 +597,28 @@
 {{- $_ := include "inst.forcePath" (dict "target" $spec "path" (list "reservedNames") "value" (include "inst.reservedNames" (list $top) | fromJsonArray)) -}}
 {{- end -}}
 {{- end -}}
+{{- /* blueprint-rollout imageIndex.platformAnchor: the platform object the image index reads, derived from
+       inst.platformIndexObject (group, version, resource, namespace, name) instead of a literal an operator
+       stores in the Installer CR. The version is the SERVED version v0-3-<release>, which changes on every
+       roll, so a CR-stored anchor goes stale at the next roll and names a version that no longer exists.
+       GATE, two conditions. (1) hasKey: derived unless the operator set imageIndex.platformAnchor (an
+       explicit value wins; $spec is the merge destination below and would otherwise beat it). The chart has
+       no "index is on" boolean (imageIndex has no `enabled`), so there is no feature gate.
+       (2) semverCompare ">=0.2.132" on $c.version: the five GVR keys are accepted from blueprint-rollout
+       0.2.132. The chart's closed node at 0.2.126 takes {apiVersion, kind, namespace, name} and REFUSES
+       them, failing every render. Below the floor NOTHING is emitted and the chart keeps its own defaults,
+       so the floor is enforced here, not by a human at merge time.
+       WHEN YOU BUMP THE blueprint-rollout PIN: the v0-2-126 CRD fixtures in
+       chart/tests/blueprint_rollout_reserved_names_test.yaml and blueprint_rollout_platform_anchor_test.yaml
+       move with it (the pinned-version cases there need the new tag). */ -}}
+{{- if and (eq $c.name "blueprint-rollout") (semverCompare ">=0.2.132" (toString $c.version)) -}}
+{{- if not (hasKey (default dict (dig "imageIndex" dict (default dict (dig "blueprint-rollout" dict (default dict $top.Values.componentValues))))) "platformAnchor") -}}
+{{- $obj := (include "inst.platformIndexObject" $top) | fromJson -}}
+{{- range $k, $v := $obj -}}
+{{- $_ := include "inst.forcePath" (dict "target" $spec "path" (list "imageIndex" "platformAnchor" $k) "value" $v) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
 {{- $custom := default dict (index ($top.Values.componentValues | default dict) $c.name) }}
 {{- $spec = merge $spec (deepCopy $custom) }}
 {{- /* agentgateway-policies mcpServersEnabled: the chart renders a FIXED list of 7 `mcpServers` entries,

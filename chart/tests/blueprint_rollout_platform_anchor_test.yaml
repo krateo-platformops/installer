@@ -1,0 +1,194 @@
+# blueprint-rollout imageIndex.platformAnchor -- DERIVED at render, not stored in the Installer CR.
+#
+# The anchor names the Installer composition at its SERVED version (v0-3-<release>), which changes on
+# every roll; a CR-stored anchor goes stale and names a version that no longer exists.
+# compositions.yaml derives it from inst.platformIndexObject, gated by hasKey ALONE (the chart has no
+# "index is on" boolean), so an operator's explicit anchor wins.
+#
+# VERSION-GATED IN THE TEMPLATE: the five GVR keys (group, version, resource, namespace, name) are
+# accepted from blueprint-rollout 0.2.132. At 0.2.126 the chart's closed node takes {apiVersion, kind,
+# namespace, name} and refuses them. compositions.yaml therefore emits the anchor only when
+# semverCompare ">=0.2.132" holds for the component's version, and nothing below it. The BOUNDARY cases
+# (0.2.131 / 0.2.132 / 0.2.133) fail a comparator written `>` , `==` or `>=0.2.13`.
+# This suite renders the Installer's own composition and does not validate against the pulled chart's
+# schema, so it does not prove 0.2.132 itself accepts the keys.
+#
+# The pin is 0.2.126, so cases that need the anchor override the version with a spec.components entry.
+# The fixture CRD serves only v0-2-126; a live BlueprintRollout instance at that tag lets inst.emitDecision
+# emit at the served tag when the overridden version's own tag is not served (bump instant, installer#477).
+# FIXTURE VERSION IS COUPLED TO THE PIN: when the blueprint-rollout pin moves, v0-2-126 below moves with it.
+suite: blueprint-rollout platformAnchor - derived at render, version-gated, an explicit anchor wins
+templates:
+  - templates/compositions.yaml
+chart:
+  version: 0.3.800
+tests:
+  - it: "BELOW THE FLOOR: the pinned 0.2.126 -> nothing is emitted (the chart keeps its own defaults)"
+    set:
+      features.blueprintRollout: true
+      bootstrap.coreProvider.enabled: false
+    kubernetesProvider: &fixture
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr:
+            version: v1
+            group: apiextensions.k8s.io
+            resource: customresourcedefinitions
+        "composition.krateo.io/v0-2-126/BlueprintRollout":
+          gvr: {group: composition.krateo.io, version: v0-2-126, resource: blueprintrollouts}
+          namespaced: true
+      objects:
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: blueprintrollouts.composition.krateo.io}
+          spec:
+            group: composition.krateo.io
+            names: {kind: BlueprintRollout}
+            versions: [{name: v0-2-126, served: true}]
+        - apiVersion: composition.krateo.io/v0-2-126
+          kind: BlueprintRollout
+          metadata: {name: blueprint-rollout, namespace: krateo-system}
+          status:
+            conditions:
+              - {type: Ready, status: "True"}
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: policies.policies.kyverno.io}
+          spec:
+            group: policies.kyverno.io
+            names: {kind: Policy}
+            versions: [{name: v1, served: true}]
+    asserts:
+      - notFailedTemplate: {}
+      - notExists:
+          path: spec.imageIndex.platformAnchor
+        documentSelector:
+          path: kind
+          value: BlueprintRollout
+  - it: "BOUNDARY 0.2.131 (one below the floor): the anchor is NOT emitted"
+    set:
+      features.blueprintRollout: true
+      bootstrap.coreProvider.enabled: false
+      components: [{"name": "blueprint-rollout", "version": "0.2.131"}]
+    kubernetesProvider: *fixture
+    asserts:
+      - notFailedTemplate: {}
+      - notExists:
+          path: spec.imageIndex.platformAnchor
+        documentSelector:
+          path: kind
+          value: BlueprintRollout
+  - it: "BOUNDARY 0.2.132 (the floor itself): all five GVR keys are derived, version is the served v0-3-<release>"
+    set:
+      features.blueprintRollout: true
+      bootstrap.coreProvider.enabled: false
+      components: [{"name": "blueprint-rollout", "version": "0.2.132"}]
+    kubernetesProvider: *fixture
+    asserts:
+      - notFailedTemplate: {}
+      - equal:
+          path: spec.imageIndex.platformAnchor
+          value:
+            group: composition.krateo.io
+            version: v0-3-800
+            resource: installers
+            namespace: krateo-system
+            name: installer
+        documentSelector:
+          path: kind
+          value: BlueprintRollout
+  - it: "BOUNDARY 0.2.133 (above the floor): emitted too, so the comparator is >= and not =="
+    set:
+      features.blueprintRollout: true
+      bootstrap.coreProvider.enabled: false
+      components: [{"name": "blueprint-rollout", "version": "0.2.133"}]
+    kubernetesProvider: *fixture
+    asserts:
+      - equal:
+          path: spec.imageIndex.platformAnchor
+          value:
+            group: composition.krateo.io
+            version: v0-3-800
+            resource: installers
+            namespace: krateo-system
+            name: installer
+        documentSelector:
+          path: kind
+          value: BlueprintRollout
+  - it: "the version follows the chart version (a roll moves it, nothing is stored)"
+    chart:
+      version: 0.3.801
+    set:
+      features.blueprintRollout: true
+      bootstrap.coreProvider.enabled: false
+      components: [{"name": "blueprint-rollout", "version": "0.2.132"}]
+    kubernetesProvider: *fixture
+    asserts:
+      - equal:
+          path: spec.imageIndex.platformAnchor.version
+          value: v0-3-801
+        documentSelector:
+          path: kind
+          value: BlueprintRollout
+  - it: "negative control: feature off renders no BlueprintRollout, so no anchor is written anywhere"
+    set:
+      features.blueprintRollout: false
+      bootstrap.coreProvider.enabled: false
+      components: [{"name": "blueprint-rollout", "version": "0.2.132"}]
+    kubernetesProvider: *fixture
+    asserts:
+      - notFailedTemplate: {}
+      - containsDocument:
+          kind: BlueprintRollout
+          apiVersion: composition.krateo.io/v0-2-126
+        not: true
+  - it: "override control: an explicit operator anchor WINS at the floor, nothing is merged in"
+    set:
+      features.blueprintRollout: true
+      bootstrap.coreProvider.enabled: false
+      components: [{"name": "blueprint-rollout", "version": "0.2.132"}]
+      componentValues:
+        blueprint-rollout:
+          imageIndex:
+            platformAnchor:
+              group: example.io
+              version: v1
+              resource: things
+              namespace: custom-ns
+              name: custom-name
+    kubernetesProvider: *fixture
+    asserts:
+      - equal:
+          path: spec.imageIndex.platformAnchor
+          value:
+            group: example.io
+            version: v1
+            resource: things
+            namespace: custom-ns
+            name: custom-name
+        documentSelector:
+          path: kind
+          value: BlueprintRollout
+  - it: "another imageIndex key set by the operator does not suppress the derivation"
+    set:
+      features.blueprintRollout: true
+      bootstrap.coreProvider.enabled: false
+      components: [{"name": "blueprint-rollout", "version": "0.2.132"}]
+      componentValues:
+        blueprint-rollout:
+          imageIndex:
+            platformName: custom
+    kubernetesProvider: *fixture
+    asserts:
+      - equal:
+          path: spec.imageIndex.platformName
+          value: custom
+        documentSelector:
+          path: kind
+          value: BlueprintRollout
+      - equal:
+          path: spec.imageIndex.platformAnchor.resource
+          value: installers
+        documentSelector:
+          path: kind
+          value: BlueprintRollout
