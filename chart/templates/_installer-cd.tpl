@@ -1,5 +1,5 @@
 {{- define "inst.installerCD" -}}
-{{- $top := index . 0 -}}{{- $withStatus := index . 1 -}}
+{{- $top := index . 0 -}}
 apiVersion: core.krateo.io/v1alpha1
 kind: CompositionDefinition
 metadata:
@@ -32,44 +32,4 @@ spec:
         memory: 160Mi
       limits:
         memory: 512Mi
-{{- if $withStatus }}
-{{- $pi := default dict $top.Values.platformImages }}
-{{- $max := int (default 1024 $pi.maxDigests) }}
-  # Status projection: the platform's RUNNING image digests, read by the RESTAction below and written
-  # to status.platformImages. ONLY in the status variant of this CD -- the register hook applies that
-  # variant once the RESTAction exists, because core-provider's Deploy loads the referenced RESTAction
-  # BEFORE it creates the controller and a missing one means NO controller is ever created. On a fresh
-  # install the RESTAction is rendered by the Installer composition itself, which that same controller
-  # renders, so a CD carrying this at first registration would deadlock the bootstrap.
-  apiRef:
-    name: {{ include "inst.platformImagesName" $top }}
-    namespace: {{ $top.Values.namespaces.krateo }}
-  statusDataTemplate:
-    - forPath: platformImages
-      type: object
-      schema:
-        type: object
-        required:
-          - digests
-          - pods
-          - missingImageID
-        additionalProperties: false
-        properties:
-          digests:
-            type: array
-            maxItems: {{ $max }}
-            items:
-              type: string
-              pattern: '^sha256:[a-f0-9]{64}$'
-          pods:
-            type: integer
-            minimum: 0
-          missingImageID:
-            type: integer
-            minimum: 0
-      # Over the bound the expression yields `empty`, which writes NOTHING and keeps the previous value;
-      # see inst.platformImagesAggregate.
-      expression: >-
-{{ include "inst.platformImagesAggregate" $max | indent 8 }}
-{{- end }}
 {{- end -}}
