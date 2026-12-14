@@ -2487,20 +2487,3 @@ ${ ([.api | to_entries[] | select(.key | startswith("ns_")) | .value]) as $r
 {{- define "inst.servedVersion" -}}
 {{- printf "v%s" (.Chart.Version | toString | replace "." "-") -}}
 {{- end -}}
-
-{{/* inst.platformIndexObject -- the Installer composition cmp-usage-collector reads
-     status.platformImages from, as JSON {group, version, resource, namespace, name} (all five, so the
-     consumer's contract does not rest on its own defaults). group is the group of inst.apiVersion, the
-     one every composition is served in. resource is the plural of the Installer kind, `installers`: the
-     same literal the chart already uses for the Installer CRD name (installers.composition.krateo.io),
-     its RBAC rules and the bootstrap wait; crdgen produces it, there is no helper to derive it from and
-     under `helm template` the CRD cannot be read. Derived at RENDER, never stored in
-     the CR (a value stored there would freeze at its first install and the version moves every roll).
-     name: the composition's own name when the engine injected it, else platformImages.installerName
-     (default `installer`, the name the bootstrap gives the CR). arg: (the root context). */}}
-{{- define "inst.platformIndexObject" -}}
-{{- $g := default dict .Values.global -}}
-{{- $pi := default dict .Values.platformImages -}}
-{{- $group := (index (splitList "/" (include "inst.apiVersion" (list .Chart.Version))) 0) -}}
-{{- dict "group" $group "version" (include "inst.servedVersion" .) "resource" "installers" "namespace" (default .Values.namespaces.krateo $g.compositionNamespace) "name" (default (default "installer" $pi.installerName) $g.compositionName) | toJson -}}
-{{- end -}}
