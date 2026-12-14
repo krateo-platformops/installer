@@ -26284,6 +26284,30 @@
                         }
                       },
                       "type": "object"
+                    },
+                    "extraOtlpLogSources": {
+                      "type": "array",
+                      "description": "OTLP log producers, other than the gateway and audit, whose records are written to otel_logs. Each item is a (resource service.name, instrumentation scope name) pair; the records matching one are kept by an extra pipeline logs/otlp-sources, and every other OTLP log not taken by logs/audit or logs/gateway is still dropped. Unset or empty adds nothing. Not valid with krateoGateway.forwardOnly or in child mode (mode: deployment). DECLARED AHEAD OF THE PIN: the key exists from chart 0.1.51 and is declared here before any pin can set it, so the Installer CRD does not prune it silently. Uniqueness of the pairs is enforced by the chart (uniqueItems there); it is not mirrored here because crdgen emits nothing for uniqueItems on object items without maxItems, and maxItems would turn it into a CEL rule.",
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "serviceName",
+                          "scopeName"
+                        ],
+                        "properties": {
+                          "serviceName": {
+                            "type": "string",
+                            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]*$",
+                            "description": "The record's resource attribute service.name."
+                          },
+                          "scopeName": {
+                            "type": "string",
+                            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]*$",
+                            "description": "The record's instrumentation scope name."
+                          }
+                        }
+                      }
                     }
                   },
                   "type": "object"
@@ -31918,7 +31942,7 @@
           "type": "object",
           "additionalProperties": false,
           "title": "krateo-llm-usage-writer values",
-          "description": "Mirror of krateo-llm-usage-writer 0.1.6's own values.schema.json (20 root keys; 0.1.5 and 0.1.6 differ in no key, only in the default of gateway.serviceNames). Every key is an OVERRIDE and carries NO `default:` (crdgen would materialise one into every Installer CR): leave a key UNSET to take the chart's value. `enabled` is the one a roll must set: the chart defaults it false and renders nothing until it is true, and an undeclared `enabled` would be PRUNED by the Installer CRD while the write reported success. record.blueprint, record.metric and record.unit are const in the chart and showback's price list matches them exactly; never set them to anything else. NOT MIRRORED: the chart's root allOf (when enabled is true, showback.url must be http(s)://host[:port][/path] with no trailing slash, and showback.org and showback.audience must be present) is an if/then that a structural CRD schema cannot carry; the chart itself enforces it at render. `global` is OPEN in the chart; here it is typed to the composition-engine keys plus imageRegistry, the same node every sibling carries, because check-no-unknowns refuses an open node outside its reviewed lists. resources, podSecurityContext and containerSecurityContext are bare objects in the chart and stay bare (K8S_NATIVE_OPEN).",
+          "description": "Mirror of krateo-llm-usage-writer 0.1.6's own values.schema.json (20 root keys; 0.1.5 and 0.1.6 differ in no key, only in the default of gateway.serviceNames). Every key is an OVERRIDE and carries NO `default:` (crdgen would materialise one into every Installer CR): leave a key UNSET to take the chart's value. `enabled` is the one a roll must set: the chart defaults it false and renders nothing until it is true, and an undeclared `enabled` would be PRUNED by the Installer CRD while the write reported success. record.blueprint, record.metric and record.unit are const in the chart and showback's price list matches them exactly; never set them to anything else. NOT MIRRORED: the chart's root allOf (when enabled is true, showback.url must be http(s)://host[:port][/path] with no trailing slash, and showback.org and showback.audience must be present) is an if/then that a structural CRD schema cannot carry; the chart itself enforces it at render. `global` is OPEN in the chart; here it is typed to the composition-engine keys plus imageRegistry, the same node every sibling carries, because check-no-unknowns refuses an open node outside its reviewed lists. resources, podSecurityContext and containerSecurityContext are bare objects in the chart and stay bare (K8S_NATIVE_OPEN). DECLARED AHEAD OF THE PIN: observed (enabled), tenants (namespaceSelector, userLabel) and costSources are keys of chart 0.2.0 and 0.3.0, mirrored from those charts' values.schema.json, and are not offered by the pinned 0.1.6. They are declared now so that a later pin to 0.3.0 can set them without the Installer CRD pruning them silently. Nothing here is set and no pin moves. The chart's own rule that tenants.* is used only when observed.enabled is the chart's to enforce, not mirrored.",
           "properties": {
             "global": {
               "additionalProperties": false,
@@ -32217,6 +32241,65 @@
             },
             "nameOverride": {
               "type": "string"
+            },
+            "observed": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "enabled": {
+                  "type": "boolean",
+                  "description": "Off by default (the render is then unchanged). When true, each pass also posts per-window gateway totals to <showback.url>/v1/observed and one heartbeat per tenant to <showback.url>/v1/heartbeat; renders a ClusterRole to get and list namespaces."
+                }
+              }
+            },
+            "tenants": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "namespaceSelector": {
+                  "type": "string",
+                  "minLength": 1,
+                  "pattern": "^[A-Za-z0-9._/=!, ()-]+$",
+                  "description": "Label selector of the namespaces that are tenants (used only when observed.enabled)."
+                },
+                "userLabel": {
+                  "type": "string",
+                  "pattern": "^([A-Za-z0-9.-]+/)?[A-Za-z0-9._-]+$",
+                  "description": "The namespace label whose value is the tenant's name (used only when observed.enabled)."
+                }
+              }
+            },
+            "costSources": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "serviceName",
+                  "scopeName"
+                ],
+                "properties": {
+                  "serviceName": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]*$",
+                    "description": "The ServiceName of the source's rows in otel_logs; written into the view's DDL as a quoted literal, so only name characters."
+                  },
+                  "scopeName": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]*$",
+                    "description": "The ScopeName (instrumentation scope) of the source's rows in otel_logs; written into the view's DDL as a quoted literal, so only name characters."
+                  },
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "request",
+                      "interval"
+                    ],
+                    "description": "request (the default when omitted): an access-log line with a cost or model tokens. interval: one record per interval of a session (and a final one), admitted without a cost or tokens; also posted as llm_live_session_seconds."
+                  }
+                }
+              },
+              "description": "The cost sources: (serviceName, scopeName) pairs the view admits. When empty or unset it is derived from gateway.serviceNames x the scopes request and agentgateway.access (kind request); when set it supersedes gateway.serviceNames. Uniqueness of the pairs is enforced by the chart (uniqueItems there); it is not mirrored here because crdgen emits nothing for uniqueItems on object items without maxItems, and maxItems would turn it into a CEL rule."
             }
           }
         }
@@ -33883,6 +33966,18 @@
         "parent-sso-hook-secret-key": {
           "type": "string",
           "title": "parent-sso: hook secret key"
+        },
+        "llm-budget-daily-usd-standard": {
+          "type": "string",
+          "pattern": "^([0-9]+(\\.[0-9]+)?)$",
+          "title": "Daily USD limit for tenants on the standard plan, greater than 0",
+          "description": "Declared as a named property because the patternProperties entry below does not bind in the generated CRD. Type is string: ConfigMap values are strings."
+        },
+        "llm-budget-daily-usd-trial": {
+          "type": "string",
+          "pattern": "^([0-9]+(\\.[0-9]+)?)$",
+          "title": "Daily USD limit for tenants on the trial plan, greater than 0",
+          "description": "Declared as a named property because the patternProperties entry below does not bind in the generated CRD. Type is string: ConfigMap values are strings."
         }
       },
       "patternProperties": {
