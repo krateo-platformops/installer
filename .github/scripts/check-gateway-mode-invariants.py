@@ -57,8 +57,8 @@ or disagreement that means nothing. So `--chart-defaults` pulls each pinned char
 the recorded value at the recorded path; a mismatch fails with the path, the recorded value and the
 chart's actual value. A recorded key the pinned chart does NOT carry is unverifiable: that is printed
 as a warning, and is a failure only when some file turns gateway mode on (then the chart ignores a
-setting the gate relies on). Today that is true of core-provider-agent 0.62.4, which predates
-schemaCatalog.gateway; the guard fails the day a pin bump brings the key in with another value.
+setting the gate relies on). A pin bump that brings a recorded key in with another value fails the
+guard.
 It needs registry access (a private org), so it is its own invocation: the invariants check itself
 stays offline.
 
