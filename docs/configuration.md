@@ -965,13 +965,10 @@ appear within the bounded wait the install still succeeds and the status stays u
 
 ### Reading it from cmp-usage-collector
 
-The consumer reads `installers.composition.krateo.io` `<namespace>/<name>` at `status.platformImages`.
-The Installer composition is served at `v0-3-<release>`, which changes on every roll, so when
-`componentValues.cmp-usage-collector.hostMeter.indexWriter.platform.enabled` is true the chart sets
-`platform.object.{group,version,resource,namespace,name}` at render from its own served version (`inst.servedVersion`,
-the same value the bootstrap hooks wait on). It is never stored in the CR and cannot be overridden.
-Nothing is written while `platform.enabled` is false, and this chart does not switch `hostMeter` or
-`indexWriter` on.
+cmp-usage-collector 0.8.0 no longer reads `status.platformImages` (its platform digest set and index writer were
+removed), so the installer no longer derives or writes `hostMeter.indexWriter.platform.object` for it, and the
+`hostMeter.indexWriter`, `platformBlueprint`, `platformFootprint` and `rollout` keys are no longer declared under
+`componentValues.cmp-usage-collector`. The status field itself is still produced while `platformImages.enabled` is true.
 
 ## `hitlApproval`
 
