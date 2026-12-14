@@ -123,6 +123,15 @@ DECLARED_OPEN = {
         "x-kubernetes-preserve-unknown-fields on it means a live CR's contents are preserved rather "
         "than pruned -- which is the behaviour an adoption needs. "
         "Delete this entry if the wrapper ever gains a typed values schema worth mirroring.",
+    "/properties/componentValues/properties/child-platform-profile/properties/vcluster":
+        "VENDOR PASSTHROUGH, the open node is the point. child-platform-profile's `vcluster` is the "
+        "loft/vcluster chart's own values (controlPlane, sync, experimental, ...), spread by the "
+        "selfservice-krateo blueprint onto each child's Vcluster CR; the chart's own schema declares it "
+        "free-form for the same reason. Enumerating a third-party chart's values here would drift on "
+        "every upstream bump. The enclosing componentValues.child-platform-profile IS closed "
+        "(additionalProperties: false), so only this subtree is open, and crdgen's "
+        "x-kubernetes-preserve-unknown-fields on it means a live CR's contents are preserved, not pruned. "
+        "Delete this entry if the chart ever types the node.",
 }
 # An open object under one of these ARRAY paths is a k8s-native list element (volumes, tolerations,
 # imagePullSecrets, env, listeners, tls): same reasoning as K8S_NATIVE_OPEN.
