@@ -140,8 +140,8 @@ RENDER_VALUES = {
     # blueprint-rollout 0.2.132. imageIndex.platformAnchor.{namespace,name,version} are required by the chart's schema
     # (minLength 1) with NO default, on purpose: the anchor's version is the SERVED version v0-3-<release>, which changes
     # on every roll, so it cannot have a static default. The bare render therefore fails ("minLength: got 0, want 1") and
-    # this gate could never clear the chart. In the installer the five GVR keys are derived at render
-    # (inst.platformIndexObject); these are placeholders in the chart's documented shape, not a real anchor.
+    # this gate could never clear the chart. The installer does not write imageIndex at all; these are
+    # placeholders in the chart's documented shape, not a real anchor.
     "blueprint-rollout": {
         "imageIndex": {
             "platformAnchor": {
