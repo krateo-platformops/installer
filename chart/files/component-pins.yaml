@@ -5029,6 +5029,31 @@ components:
   - templates.krateo.io
   tier: platform
   feature: selfservice
+- name: child-platform-profile-crd
+  # NEW COMPONENT, pinned at 0.2.138. 0.2.135 shipped no values.yaml (check-chart-owns-namespace refuses it) and 0.2.136 shipped no
+  # values.schema.json (the chart root-schema gate refuses it); 0.2.137 and 0.2.138 ship both, with a closed root that declares `global` and no root
+  # `required`, the shape frontend-crds ships. Every sibling -crds chart ships a values.yaml, even empty. The CRD half of child-platform-profile, split into its own chart because 0.2.134 shipped the
+  # CustomResourceDefinition AND a ChildPlatformProfile CR of that kind in ONE template pass. chart-inspector validates that every
+  # referenced API kind is SERVED before it renders, so the CR failed on its own CRD inside the same render:
+  # ChartRenderable=False reason=UnservedKind, HTTP 422. This chart holds the CRD template and a values.yaml with no namespace default (no CR), and
+  # child-platform-profile lists it under `deps` so the CRD is applied and Ready first.
+  #
+  # Shape matched from the sibling -crd pins (authn-crd, git-provider-crd, access-review-crd, gcp-configconnector-crd): the same
+  # `tier` and `feature` as the app it pairs with (platform / selfservice), no componentValues, `kind` derived from the chart
+  # name by check-pin-kinds, and the app pins it through `deps`. The chart name is SINGULAR (-crd), unlike the plural -crds of
+  # most siblings; that is the published name, probed below.
+  #
+  # PROBES oci://ghcr.io/krateo-blueprints/charts/child-platform-profile-crd by `helm show chart` exit code: 0.2.138 resolves;
+  # 0.2.134 does not (the chart is new); 9.9.99 does not. Bare `helm template` of 0.2.138 exits 0 (one CRD); the known-failing
+  # control blueprint-rollout 0.2.132 exits 1 in the same run. NO ROLLBACK TARGET: 0.2.135, 0.2.136 and 0.2.137 exist but are the publishes
+  # the gates refuse, so the rollback is to REMOVE the component (and then child-platform-profile has no CRD to land on).
+  # STRICT EQUALITY with child-platform-profile: the two must be at the SAME version, because the CR must validate against its own CRD.
+  kind: ChildPlatformProfileCrd
+  chart: child-platform-profile-crd
+  repo: oci://ghcr.io/krateo-blueprints/charts
+  version: 0.2.138
+  tier: platform
+  feature: selfservice
 - name: child-platform-profile
   # NEW COMPONENT, pinned at 0.2.134. Chart from oci://ghcr.io/krateo-blueprints/charts (copied shape: selfservice-status, same
   # feature). It renders, from its own values and with no lookup, ONE cluster-scoped ChildPlatformProfile named `default`
@@ -5038,12 +5063,25 @@ components:
   # No requiresApiGroups: the chart SHIPS the only non-core group it renders (selfservice.krateo.io), so there is no group for a
   # cluster to be missing. PULLED AND RENDERED bare: `helm template` with no values exits 0 with two objects.
   #
-  # `deps` is not set: nothing here has to be Ready first. Ordering against the appended selfservice-krateo entry cannot be
+  # 0.2.134 set no `deps`; 0.2.138 sets deps on child-platform-profile-crd (see the 0.2.138 note below). Ordering against the appended selfservice-krateo entry cannot be
   # expressed from this file (that component is registerOnly and absent from the pins).
+  # 0.2.134 -> 0.2.138 (0.2.135, 0.2.136 and 0.2.137 were skipped: their CRD sibling shipped no values.yaml, then no schema, and 0.2.138 is the line the chart owner published after). 0.2.138 adds childKrateo.voiceUi (declared in the installer schema by #1734 before this pin). FIXES A LIVE FAILURE: 0.2.134 shipped the CRD and the `default` CR in one template pass, and
+  # chart-inspector refused it (UnservedKind, HTTP 422) because the kind was not served yet at validation time. The CRD now
+  # lives in the sibling child-platform-profile-crd (pinned above) and this chart ships ONLY the CR `default`.
+  # `deps: [child-platform-profile-crd]` is ORDERING and health, NOT enablement (inst.compEnabled never reads deps). No values
+  # are set: the chart defaults are the target cluster's current effective values. Rollback to 0.2.134 re-creates the failure.
+  # A bare `helm template` renders (exit 0, one object) but cannot prove the split: the 422 came from a cluster-side kind check.
+  # VERSION CONSTRAINTS (chart owner, confirmed): (1) strict equality with child-platform-profile-crd, same version. (2) ORDERED, not
+  # equal: this profile version must be AT OR AHEAD of the appended selfservice-krateo's, never behind. selfservice-krateo >= 0.2.134
+  # reads the profile and fails loudly on a missing key (profile keys are additive only); 0.2.130 reads none, so profile 0.2.138 with
+  # selfservice-krateo 0.2.130 is valid. An inequality breaks only when the LOWER side moves, and nothing checks it. The `deps` key
+  # is this file's own ordering; the charts declare no Helm `dependencies`, which is a different mechanism.
   kind: ChildPlatformProfile
   chart: child-platform-profile
   repo: oci://ghcr.io/krateo-blueprints/charts
-  version: 0.2.134
+  version: 0.2.138
+  deps:
+    - child-platform-profile-crd
   tier: platform
   feature: selfservice
 - name: service-desk-page
@@ -6659,7 +6697,21 @@ components:
   # by the installer schema). krateo-sse-proxy and krateo-slo-rollup are independent lines and do NOT move here.
   # PROBES chart otel-collector-deployment, default registry: 0.3.28 sha256:ea109c501c8bd33ef5974cdc12c2dda905905721d5a2224c15c54c0c6dc42620;
   #   0.3.25 (outgoing, positive control) sha256:15c238bb42bb118087eca6a2d863a4ea62949cfbde31a2fdeb5014f38419832d; 9.9.9 not found.
-  version: 0.3.28
+  # 2026-12-14: 0.3.28 -> 0.3.31. THIS IS A BEHAVIOUR CHANGE for what demo runs, not a metadata bump. Read from the pulled charts
+  # (0.3.28, 0.3.29, 0.3.30, 0.3.31 diffed pairwise), templates/ byte-identical across all four:
+  #   0.3.29  the one functional change, in values.yaml: pods a vcluster syncs to the host have their ownerReference rewritten to the
+  #           vcluster's Service, so k8s.job.name never resolves for them and a completed Job pod kept reporting k8s.container.ready=0.
+  #           The collector now also reads the pod label batch.kubernetes.io/job-name into a temporary attribute and drops the
+  #           k8s.container.ready points of any pod that has it (one extra attribute, one filter condition, one delete_key). This is what
+  #           keeps the sre-container-not-ready Alert out of PENDING for synced Job pods; it blocks the CMP acceptance.
+  #   0.3.30  comments only (a private cluster name replaced in five values.yaml comments); no key, no value.
+  #   0.3.31  Chart.yaml OCI source annotations only (3.1.171 -> 3.1.176); no file content.
+  # Key sets are IDENTICAL: processors, exporters, receivers and service are the same names 0.3.28 to 0.3.31, and the whole values tree
+  # has zero added or removed keys, so no installer schema declaration is needed (verified, not inferred). The collector config changes,
+  # so the deployment collector pods roll once on the config hash. krateo-sse-proxy and krateo-slo-rollup do NOT move here.
+  # PROBES chart otel-collector-deployment, default registry: 0.3.31 and 0.3.28 (outgoing, positive control) resolve by `helm show chart`
+  # exit 0; the pins file's earlier 9.9.9 negative control still stands.
+  version: 0.3.31
   deps:
   - krateo-observability
   tier: observability
@@ -11831,10 +11883,11 @@ components:
   # defaults (its values.yaml ships imageIndex.platformAnchor.{version,namespace,name} as empty strings against minLength 1; `helm
   # template` with no values exits 1 with three minLength errors). 0.2.134 removes the imageIndex node entirely and renders bare
   # (exit 0, 9 objects). PULLED AND RENDERED, not inferred from the schema.
+  # 0.2.134 -> 0.2.138. Line alignment with child-platform-profile (0.2.135 to 0.2.137 skipped); no content change in this chart. Bare render exit 0, 9 objects.
   kind: BlueprintRollout
   chart: blueprint-rollout
   repo: oci://ghcr.io/krateo-blueprints/charts
-  version: 0.2.134
+  version: 0.2.138
   requiresApiGroups:
   - policies.kyverno.io
   tier: platform
