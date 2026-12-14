@@ -98,6 +98,9 @@ components:
 - name: agentiko-portal-mcp-server
   path:
   - imagePullSecrets
+- name: web-search-mcp-server
+  path:
+  - imagePullSecrets
 - name: core-provider-agent
   path:
   - mcpServers

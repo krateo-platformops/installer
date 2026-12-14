@@ -17,6 +17,7 @@
 #
 # EVERY FEATURE-GUARDED forcePath IS HERE, in BOTH arms:
 #   features.repoGraph    graphToggle on repo-mcp-server and incident-agent
+#   features.webSearch    agentiko mcpServers.webSearch.enabled
 #   features.ingress      agentgateway-controller controlPlane.{gatewayApiCrds,controller};
 #                         agentgateway-policies gatewayClass.create
 #   features.internalTls  cert-manager-issuers internalCA.namespace
@@ -54,8 +55,8 @@ tests:
         "composition.krateo.io/v0-8-14/AgentgatewayController":
           gvr: {group: composition.krateo.io, version: v0-8-14, resource: agentgatewaycontrollers}
           namespaced: true
-        "composition.krateo.io/v0-8-14/AgentgatewayPolicies":
-          gvr: {group: composition.krateo.io, version: v0-8-14, resource: agentgatewaypolicieses}
+        "composition.krateo.io/v0-8-16/AgentgatewayPolicies":
+          gvr: {group: composition.krateo.io, version: v0-8-16, resource: agentgatewaypolicieses}
           namespaced: true
         "composition.krateo.io/v0-18-0/CertManagerIssuers":
           gvr: {group: composition.krateo.io, version: v0-18-0, resource: certmanagerissuerses}
@@ -63,13 +64,17 @@ tests:
         "composition.krateo.io/v0-10-0/ExternalDNS":
           gvr: {group: composition.krateo.io, version: v0-10-0, resource: externaldnses}
           namespaced: true
+        "composition.krateo.io/v0-8-19/Agentiko":
+          gvr: {group: composition.krateo.io, version: v0-8-19, resource: agentikos}
+          namespaced: true
       objects:
         - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: repomcpservers.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: RepoMcpServer}, versions: [{name: v0-1-9, served: true}]}}
         - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: incidentagents.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: IncidentAgent}, versions: [{name: v0-3-14, served: true}]}}
         - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: agentgatewaycontrollers.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: AgentgatewayController}, versions: [{name: v0-8-14, served: true}]}}
-        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: agentgatewaypolicieses.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: AgentgatewayPolicies}, versions: [{name: v0-8-14, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: agentgatewaypolicieses.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: AgentgatewayPolicies}, versions: [{name: v0-8-16, served: true}]}}
         - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: certmanagerissuerses.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: CertManagerIssuers}, versions: [{name: v0-18-0, served: true}]}}
         - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: externaldnses.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: ExternalDNS}, versions: [{name: v0-10-0, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: agentikos.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: Agentiko}, versions: [{name: v0-8-19, served: true}]}}
         # the API groups the pins REQUIRE (inst.requiresApiGroups): one served CRD per group
         - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: gateways.agentgateway.dev}, spec: {group: agentgateway.dev, names: {kind: Gateway}, versions: [{name: v1, served: true}]}}
         - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: serviceaccounts.serviceaccount.authn.krateo.io}, spec: {group: serviceaccount.authn.krateo.io, names: {kind: ServiceAccount}, versions: [{name: v1, served: true}]}}
@@ -79,9 +84,10 @@ tests:
         - {apiVersion: composition.krateo.io/v0-1-9, kind: RepoMcpServer, metadata: {name: repo-mcp-server, namespace: krateo-system}}
         - {apiVersion: composition.krateo.io/v0-3-14, kind: IncidentAgent, metadata: {name: incident-agent, namespace: krateo-system}}
         - {apiVersion: composition.krateo.io/v0-8-14, kind: AgentgatewayController, metadata: {name: agentgateway-controller, namespace: krateo-system}}
-        - {apiVersion: composition.krateo.io/v0-8-14, kind: AgentgatewayPolicies, metadata: {name: agentgateway-policies, namespace: krateo-system}}
+        - {apiVersion: composition.krateo.io/v0-8-16, kind: AgentgatewayPolicies, metadata: {name: agentgateway-policies, namespace: krateo-system}}
         - {apiVersion: composition.krateo.io/v0-18-0, kind: CertManagerIssuers, metadata: {name: cert-manager-issuers, namespace: krateo-system}}
         - {apiVersion: composition.krateo.io/v0-10-0, kind: ExternalDNS, metadata: {name: external-dns, namespace: krateo-system}}
+        - {apiVersion: composition.krateo.io/v0-8-19, kind: Agentiko, metadata: {name: agentiko, namespace: krateo-system}}
     asserts:
       - notFailedTemplate: {}
       - equal: {path: spec.repoSearch.graph.enabled, value: true}
@@ -119,6 +125,30 @@ tests:
       - notFailedTemplate: {}
       - equal: {path: spec.repoSearch.graph.enabled, value: true}
         documentSelector: {path: kind, value: IncidentAgent}
+
+  - it: "webSearch ON: agentiko binds the web-search-mcp-server tools"
+    set:
+      features.coreAgents: true
+      features.webSearch: true
+      bootstrap.coreProvider.enabled: false
+    kubernetesProvider: *fixture
+    asserts:
+      - notFailedTemplate: {}
+      - equal: {path: spec.mcpServers.webSearch.enabled, value: true}
+        documentSelector: {path: kind, value: Agentiko}
+
+  - it: "webSearch OFF: agentiko's binding is an EXPLICIT null, not an absent key"
+    set:
+      features.coreAgents: true
+      features.webSearch: false
+      bootstrap.coreProvider.enabled: false
+    kubernetesProvider: *fixture
+    asserts:
+      - notFailedTemplate: {}
+      - exists: {path: spec.mcpServers.webSearch.enabled}
+        documentSelector: {path: kind, value: Agentiko}
+      - equal: {path: spec.mcpServers.webSearch.enabled, value: null}
+        documentSelector: {path: kind, value: Agentiko}
 
   - it: "ingress ON: the controller and GatewayClass stand down (forced false)"
     set:
