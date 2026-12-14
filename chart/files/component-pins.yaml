@@ -5022,10 +5022,11 @@ components:
   tier: platform
   feature: selfservice
 - name: child-platform-profile-crd
-  # NEW COMPONENT, pinned at 0.2.135. The CRD half of child-platform-profile, split into its own chart because 0.2.134 shipped the
+  # NEW COMPONENT, pinned at 0.2.136 (0.2.135 was the first publish and shipped no values.yaml, which check-chart-owns-namespace
+  # refuses; every sibling -crds chart ships one, even empty). The CRD half of child-platform-profile, split into its own chart because 0.2.134 shipped the
   # CustomResourceDefinition AND a ChildPlatformProfile CR of that kind in ONE template pass. chart-inspector validates that every
   # referenced API kind is SERVED before it renders, so the CR failed on its own CRD inside the same render:
-  # ChartRenderable=False reason=UnservedKind, HTTP 422. This chart holds only templates/crd.yaml (no values, no CR), and
+  # ChartRenderable=False reason=UnservedKind, HTTP 422. This chart holds the CRD template and a values.yaml with no namespace default (no CR), and
   # child-platform-profile lists it under `deps` so the CRD is applied and Ready first.
   #
   # Shape matched from the sibling -crd pins (authn-crd, git-provider-crd, access-review-crd, gcp-configconnector-crd): the same
@@ -5033,13 +5034,15 @@ components:
   # name by check-pin-kinds, and the app pins it through `deps`. The chart name is SINGULAR (-crd), unlike the plural -crds of
   # most siblings; that is the published name, probed below.
   #
-  # PROBES oci://ghcr.io/krateo-blueprints/charts/child-platform-profile-crd by `helm show chart` exit code: 0.2.135 resolves;
-  # 0.2.134 does not (the chart is new); 9.9.99 does not. NO ROLLBACK TARGET: no version of this chart exists below 0.2.135,
-  # so its rollback is to REMOVE the component (and then child-platform-profile 0.2.135 has no CRD to land on).
+  # PROBES oci://ghcr.io/krateo-blueprints/charts/child-platform-profile-crd by `helm show chart` exit code: 0.2.136 resolves;
+  # 0.2.134 does not (the chart is new); 9.9.99 does not. Bare `helm template` of 0.2.136 exits 0 (one CRD); the known-failing
+  # control blueprint-rollout 0.2.132 exits 1 in the same run. NO ROLLBACK TARGET: 0.2.135 exists but is the values-less publish
+  # the gate refuses, so the rollback is to REMOVE the component (and then child-platform-profile has no CRD to land on).
+  # STRICT EQUALITY with child-platform-profile: the two must be at the SAME version, because the CR must validate against its own CRD.
   kind: ChildPlatformProfileCrd
   chart: child-platform-profile-crd
   repo: oci://ghcr.io/krateo-blueprints/charts
-  version: 0.2.135
+  version: 0.2.136
   tier: platform
   feature: selfservice
 - name: child-platform-profile
@@ -5051,18 +5054,23 @@ components:
   # No requiresApiGroups: the chart SHIPS the only non-core group it renders (selfservice.krateo.io), so there is no group for a
   # cluster to be missing. PULLED AND RENDERED bare: `helm template` with no values exits 0 with two objects.
   #
-  # 0.2.134 set no `deps`; 0.2.135 sets deps on child-platform-profile-crd (see the 0.2.135 note below). Ordering against the appended selfservice-krateo entry cannot be
+  # 0.2.134 set no `deps`; 0.2.136 sets deps on child-platform-profile-crd (see the 0.2.136 note below). Ordering against the appended selfservice-krateo entry cannot be
   # expressed from this file (that component is registerOnly and absent from the pins).
-  # 0.2.134 -> 0.2.135. FIXES A LIVE FAILURE: 0.2.134 shipped the CRD and the `default` CR in one template pass, and
+  # 0.2.134 -> 0.2.136 (0.2.135 was skipped: its CRD sibling shipped no values.yaml). FIXES A LIVE FAILURE: 0.2.134 shipped the CRD and the `default` CR in one template pass, and
   # chart-inspector refused it (UnservedKind, HTTP 422) because the kind was not served yet at validation time. The CRD now
   # lives in the sibling child-platform-profile-crd (pinned above) and this chart ships ONLY the CR `default`.
   # `deps: [child-platform-profile-crd]` is ORDERING and health, NOT enablement (inst.compEnabled never reads deps). No values
   # are set: the chart defaults are the target cluster's current effective values. Rollback to 0.2.134 re-creates the failure.
-  # A bare `helm template` renders (exit 0) but cannot prove the split: the 422 came from a cluster-side kind check.
+  # A bare `helm template` renders (exit 0, one object) but cannot prove the split: the 422 came from a cluster-side kind check.
+  # VERSION CONSTRAINTS (chart owner, confirmed): (1) strict equality with child-platform-profile-crd, same version. (2) ORDERED, not
+  # equal: this profile version must be AT OR AHEAD of the appended selfservice-krateo's, never behind. selfservice-krateo >= 0.2.134
+  # reads the profile and fails loudly on a missing key (profile keys are additive only); 0.2.130 reads none, so profile 0.2.136 with
+  # selfservice-krateo 0.2.130 is valid. An inequality breaks only when the LOWER side moves, and nothing checks it. The `deps` key
+  # is this file's own ordering; the charts declare no Helm `dependencies`, which is a different mechanism.
   kind: ChildPlatformProfile
   chart: child-platform-profile
   repo: oci://ghcr.io/krateo-blueprints/charts
-  version: 0.2.135
+  version: 0.2.136
   deps:
     - child-platform-profile-crd
   tier: platform
@@ -11843,11 +11851,11 @@ components:
   # defaults (its values.yaml ships imageIndex.platformAnchor.{version,namespace,name} as empty strings against minLength 1; `helm
   # template` with no values exits 1 with three minLength errors). 0.2.134 removes the imageIndex node entirely and renders bare
   # (exit 0, 9 objects). PULLED AND RENDERED, not inferred from the schema.
-  # 0.2.134 -> 0.2.135. Line alignment with child-platform-profile; no content change in this chart.
+  # 0.2.134 -> 0.2.136. Line alignment with child-platform-profile (0.2.135 skipped); no content change in this chart. Bare render exit 0, 9 objects.
   kind: BlueprintRollout
   chart: blueprint-rollout
   repo: oci://ghcr.io/krateo-blueprints/charts
-  version: 0.2.135
+  version: 0.2.136
   requiresApiGroups:
   - policies.kyverno.io
   tier: platform
