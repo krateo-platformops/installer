@@ -6373,6 +6373,256 @@
                       "description": "PathPrefix of the route; callers append the rest (e.g. /v1/chat/completions). No rewrite.",
                       "pattern": "^/.*",
                       "type": "string"
+                    },
+                    "upstreamRoutes": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "name",
+                          "pathPrefix",
+                          "upstream"
+                        ],
+                        "description": "One public passthrough route to a static upstream, guarded by the public route's client keys.",
+                        "properties": {
+                          "name": {
+                            "type": "string",
+                            "pattern": "^[a-z0-9]([-a-z0-9]{0,38}[a-z0-9])?$",
+                            "description": "DNS label (at most 40 characters); the suffix of the backend, route and credits policy names. Unique."
+                          },
+                          "pathPrefix": {
+                            "type": "string",
+                            "pattern": "^/[A-Za-z0-9._~/-]*[A-Za-z0-9._~-]$",
+                            "description": "PathPrefix of the route, no trailing slash, not \"/\". Must not equal or nest with another item or with llm.publicRoute.pathPrefix (\"/\" excepted)."
+                          },
+                          "rewritePrefix": {
+                            "type": "string",
+                            "pattern": "^/([A-Za-z0-9._~:/-]*[A-Za-z0-9._~:-])?$",
+                            "description": "Optional URLRewrite ReplacePrefixMatch: the matched pathPrefix is replaced by this. Unset = the path is sent as is."
+                          },
+                          "upstream": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": [
+                              "host"
+                            ],
+                            "description": "The static upstream.",
+                            "properties": {
+                              "host": {
+                                "type": "string",
+                                "pattern": "^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$",
+                                "description": "Upstream host name or IP; also the Host header sent upstream (URLRewrite hostname)."
+                              },
+                              "port": {
+                                "type": "integer",
+                                "minimum": 1,
+                                "maximum": 65535,
+                                "description": "Upstream port. Default 443."
+                              },
+                              "tls": {
+                                "type": "object",
+                                "additionalProperties": false,
+                                "description": "TLS to the upstream.",
+                                "properties": {
+                                  "enabled": {
+                                    "type": "boolean",
+                                    "description": "Originate TLS to the upstream. Default true. false = plaintext (sni and caCertificateRef must then be empty)."
+                                  },
+                                  "sni": {
+                                    "type": "string",
+                                    "pattern": "^$|^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$",
+                                    "description": "SNI override; empty = inferred from the destination."
+                                  },
+                                  "caCertificateRef": {
+                                    "type": "string",
+                                    "description": "Name of a ConfigMap (key ca.crt) in this namespace holding the CA bundle that verifies the upstream; empty = the system trust store."
+                                  }
+                                }
+                              },
+                              "httpVersion": {
+                                "type": "string",
+                                "enum": [
+                                  "HTTP1",
+                                  "HTTP2"
+                                ],
+                                "description": "HTTP version to the upstream (policies.http.version). Default HTTP1, which a WebSocket upgrade needs."
+                              }
+                            }
+                          },
+                          "auth": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "description": "How the gateway authenticates to the upstream: at most one of gcp or secretRef. Empty = none. Replaces the Authorization header on the upstream request.",
+                            "properties": {
+                              "gcp": {
+                                "type": "object",
+                                "additionalProperties": false,
+                                "required": [
+                                  "type"
+                                ],
+                                "description": "gcp credentials (policies.auth.gcp).",
+                                "properties": {
+                                  "type": {
+                                    "type": "string",
+                                    "enum": [
+                                      "AccessToken",
+                                      "IdToken"
+                                    ],
+                                    "description": "Token kind."
+                                  },
+                                  "audience": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 256,
+                                    "description": "Only with IdToken."
+                                  },
+                                  "secretRef": {
+                                    "type": "object",
+                                    "additionalProperties": false,
+                                    "required": [
+                                      "name"
+                                    ],
+                                    "properties": {
+                                      "name": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "maxLength": 253,
+                                        "description": "Secret name (same namespace)."
+                                      },
+                                      "key": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "maxLength": 253,
+                                        "description": "Key within the Secret."
+                                      }
+                                    }
+                                  }
+                                }
+                              },
+                              "secretRef": {
+                                "type": "object",
+                                "additionalProperties": false,
+                                "required": [
+                                  "name"
+                                ],
+                                "properties": {
+                                  "name": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 253,
+                                    "description": "Secret name (same namespace)."
+                                  },
+                                  "key": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 253,
+                                    "description": "Key within the Secret."
+                                  }
+                                },
+                                "description": "A header value read from a Secret key (policies.auth.secretRef)."
+                              }
+                            }
+                          },
+                          "pricing": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "description": "Optional price of an upgraded session.",
+                            "properties": {
+                              "perSecondUsd": {
+                                "type": "string",
+                                "pattern": "^$|^[0-9]+(\\.[0-9]+)?$",
+                                "description": "USD per session second, a decimal string such as \"0.0005\". Empty = unpriced: cost_status unpriced, no cost_usd."
+                              }
+                            }
+                          },
+                          "credits": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "description": "Per-tenant request credits (local buckets, per proxy replica). One request = one session setup. No tokens.",
+                            "properties": {
+                              "key": {
+                                "type": "string",
+                                "minLength": 1,
+                                "description": "CEL expression selecting the bucket, default apiKey.tenant."
+                              },
+                              "plans": {
+                                "type": "object",
+                                "additionalProperties": {
+                                  "type": "object",
+                                  "additionalProperties": false,
+                                  "description": "requests per unit with an optional burst. A local bucket per distinct credits.key value, kept PER PROXY REPLICA. `tokens` is not accepted: a passthrough has no token usage.",
+                                  "properties": {
+                                    "requests": {
+                                      "type": "integer",
+                                      "minimum": 1,
+                                      "description": "HTTP requests per unit (one per session setup)."
+                                    },
+                                    "burst": {
+                                      "type": "integer",
+                                      "minimum": 0,
+                                      "description": "Allowance above the per-unit rate for a short period."
+                                    },
+                                    "unit": {
+                                      "type": "string",
+                                      "enum": [
+                                        "Seconds",
+                                        "Minutes",
+                                        "Hours"
+                                      ],
+                                      "description": "Unit of time of the limit."
+                                    }
+                                  }
+                                },
+                                "description": "<planName> => limit, selected by apiKey.plan == \"<planName>\"."
+                              },
+                              "default": {
+                                "type": "object",
+                                "additionalProperties": false,
+                                "description": "requests per unit with an optional burst. A local bucket per distinct credits.key value, kept PER PROXY REPLICA. `tokens` is not accepted: a passthrough has no token usage.",
+                                "properties": {
+                                  "requests": {
+                                    "type": "integer",
+                                    "minimum": 1,
+                                    "description": "HTTP requests per unit (one per session setup)."
+                                  },
+                                  "burst": {
+                                    "type": "integer",
+                                    "minimum": 0,
+                                    "description": "Allowance above the per-unit rate for a short period."
+                                  },
+                                  "unit": {
+                                    "type": "string",
+                                    "enum": [
+                                      "Seconds",
+                                      "Minutes",
+                                      "Hours"
+                                    ],
+                                    "description": "Unit of time of the limit."
+                                  }
+                                }
+                              }
+                            }
+                          },
+                          "rowCost": {
+                            "type": "boolean",
+                            "description": "Default true. false: the item's upgraded (101) rows get NO cost_usd and NO cost_status (both absent, not \"unpriced\"), for a route whose cost is metered elsewhere. session_seconds and backend_host stay. Refused together with pricing."
+                          },
+                          "requestHeaders": {
+                            "type": "object",
+                            "propertyNames": {
+                              "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$"
+                            },
+                            "additionalProperties": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 2048
+                            },
+                            "description": "Request headers set on the call to the upstream: lowercase header name => CEL expression (traffic.transformation.request.set). Each expression MUST be total (e.g. has(apiKey.plan) ? string(apiKey.plan) : \"\"): one that errors leaves a client-supplied header of the same name untouched. authorization, host and hop-by-hop headers are refused; an apiKey.<field> read needs a has(apiKey.<field>) in the same expression."
+                          }
+                        }
+                      },
+                      "description": "Public passthrough routes to static upstreams, guarded by this route's client keys. Default empty: renders nothing. Requires llm.enabled, publicRoute.enabled and an auth.apiKey key source."
                     }
                   },
                   "type": "object"
@@ -32914,6 +33164,296 @@
               "description": "The cost sources: (serviceName, scopeName) pairs the view admits. When empty or unset it is derived from gateway.serviceNames x the scopes request and agentgateway.access (kind request); when set it supersedes gateway.serviceNames. Uniqueness of the pairs is enforced by the chart (uniqueItems there); it is not mirrored here because crdgen emits nothing for uniqueItems on object items without maxItems, and maxItems would turn it into a CEL rule."
             }
           }
+        },
+        "web-search-mcp-server": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "namespace": {
+              "type": "string",
+              "description": "Namespace every object is installed in."
+            },
+            "global": {
+              "type": "object",
+              "title": "Global values (injected by the Krateo composition engine)",
+              "additionalProperties": false,
+              "properties": {
+                "compositionName": {
+                  "type": "string"
+                },
+                "compositionNamespace": {
+                  "type": "string"
+                },
+                "compositionId": {
+                  "type": "string"
+                },
+                "compositionApiVersion": {
+                  "type": "string"
+                },
+                "compositionGroup": {
+                  "type": "string"
+                },
+                "compositionKind": {
+                  "type": "string"
+                },
+                "compositionResource": {
+                  "type": "string"
+                },
+                "compositionInstalledVersion": {
+                  "type": "string"
+                },
+                "krateoNamespace": {
+                  "type": "string"
+                },
+                "gracefullyPaused": {
+                  "type": "string",
+                  "enum": [
+                    "true",
+                    "false"
+                  ]
+                },
+                "imageRegistry": {
+                  "type": "string",
+                  "description": "Relocates the registry HOST of both images (paths kept) for mirror / air-gapped installs. Empty = each image's own registry."
+                }
+              }
+            },
+            "searxng": {
+              "type": "object",
+              "description": "The SearXNG metasearch instance. Only the MCP server pod reaches it.",
+              "additionalProperties": false,
+              "properties": {
+                "image": {
+                  "type": "object",
+                  "description": "SearXNG image.",
+                  "additionalProperties": false,
+                  "properties": {
+                    "registry": {
+                      "type": "string"
+                    },
+                    "repository": {
+                      "type": "string"
+                    },
+                    "tag": {
+                      "type": "string"
+                    },
+                    "pullPolicy": {
+                      "type": "string",
+                      "enum": [
+                        "Always",
+                        "IfNotPresent",
+                        "Never"
+                      ]
+                    }
+                  }
+                },
+                "port": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 65535
+                },
+                "secretKey": {
+                  "type": "string",
+                  "description": "server.secret_key. Empty = generated on first install and kept on upgrade."
+                },
+                "resources": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "requests": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "cpu": {
+                          "type": "string"
+                        },
+                        "memory": {
+                          "type": "string"
+                        }
+                      }
+                    },
+                    "limits": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "cpu": {
+                          "type": "string"
+                        },
+                        "memory": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                },
+                "engineTimeoutSeconds": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 60,
+                  "description": "Seconds SearXNG waits for each engine (outgoing.request_timeout); the max is twice this."
+                }
+              }
+            },
+            "server": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "image": {
+                  "description": "Server image. An empty tag means the chart version.",
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "registry": {
+                      "type": "string"
+                    },
+                    "repository": {
+                      "type": "string"
+                    },
+                    "tag": {
+                      "type": "string"
+                    },
+                    "pullPolicy": {
+                      "type": "string",
+                      "enum": [
+                        "Always",
+                        "IfNotPresent",
+                        "Never"
+                      ]
+                    }
+                  }
+                },
+                "replicas": {
+                  "description": "Server pods. The server keeps no sessions, so any pod can answer any call.",
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "port": {
+                  "description": "Container and Service port.",
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 65535
+                },
+                "searchTimeoutSeconds": {
+                  "description": "End-to-end limit for one search; must exceed 2x searxng.engineTimeoutSeconds.",
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "fetchTimeoutSeconds": {
+                  "description": "Limit for downloading one document.",
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "readMaxBytes": {
+                  "description": "Largest document web_url_read downloads.",
+                  "type": "integer",
+                  "minimum": 1024
+                },
+                "readDefaultChars": {
+                  "description": "Characters returned when the caller omits maxLength.",
+                  "type": "integer",
+                  "minimum": 100
+                },
+                "cacheEntries": {
+                  "description": "Documents kept for paging.",
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "maxConcurrentReads": {
+                  "description": "Downloads running at once.",
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "extraEnv": {
+                  "description": "Extra container env entries.",
+                  "type": "array",
+                  "items": {
+                    "type": "object"
+                  }
+                },
+                "resources": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "requests": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "cpu": {
+                          "type": "string"
+                        },
+                        "memory": {
+                          "type": "string"
+                        }
+                      }
+                    },
+                    "limits": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "cpu": {
+                          "type": "string"
+                        },
+                        "memory": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "description": "The MCP server: web_search and web_url_read."
+            },
+            "imagePullSecrets": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name"
+                ],
+                "additionalProperties": false
+              },
+              "description": "Pull secrets for the server image. The installer fills this from registryAuth."
+            },
+            "mcpServer": {
+              "type": "object",
+              "description": "The RemoteMCPServer agents name. Its name is also the Service name.",
+              "additionalProperties": false,
+              "properties": {
+                "create": {
+                  "type": "boolean"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "url": {
+                  "type": "string",
+                  "description": "RemoteMCPServer spec.url. Empty = http://<name>.<namespace>:<mcp.port>/mcp."
+                },
+                "terminateOnClose": {
+                  "type": "boolean"
+                },
+                "timeout": {
+                  "type": "string"
+                }
+              }
+            },
+            "networkPolicy": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "enabled": {
+                  "type": "boolean",
+                  "description": "Only the MCP server pod may reach SearXNG."
+                }
+              }
+            }
+          },
+          "description": "Public web search and URL reading (krateo-agentiko/web-search-mcp-server): an MCP server (web_search, web_url_read) in front of a private SearXNG, served as a Deployment+Service+RemoteMCPServer named web-search-mcp-server. Gated by features.webSearch, which also binds its tools on agentiko."
         }
       },
       "title": "Per-component spec overrides",
@@ -34214,6 +34754,10 @@
           "type": "boolean",
           "title": "OTel collector gateway",
           "description": "Opt-in (no schema default: an unset flag stays off). Installs otel-collector-gateway, the host-side OTLP gateway that sandbox and tenant child clusters forward metrics to: Deployment, Service krateo-otel-gateway (4317/4318), ConfigMap, ServiceAccount, ClusterRole and ClusterRoleBinding (pods, namespaces) and a NetworkPolicy. Independent of the sandbox feature: child-cluster forwarding uses the same gateway. It needs the Secret gateway-writer and the ClickHouse of krateo-observability to be useful, but renders without them."
+        },
+        "webSearch": {
+          "description": "Public web search and URL reading for Agentiko: deploys web-search-mcp-server (an MCP server in front of a private SearXNG), lists it in agentgateway-policies' mcpServersEnabled, and sets agentiko's mcpServers.webSearch.enabled, in one render. Off clears all three. Needs coreAgents. Default false.",
+          "type": "boolean"
         }
       },
       "title": "Feature flags",
@@ -34449,7 +34993,8 @@
           "tenantOnboarding",
           "tenantPlacement",
           "trialReaper",
-          "userLayouts"
+          "userLayouts",
+          "webSearch"
         ],
         "type": "string"
       },
