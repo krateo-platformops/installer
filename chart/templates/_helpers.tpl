@@ -1016,10 +1016,15 @@ covers the two auto-exposed modes. */}}
      Gateway". args: (list $top $c). "true" or "". Both httproutes.yaml (one HTTPRoute per exposed
      component) and edge.yaml (one listener + one certificate SAN per exposed component) call it, so
      the route set and the listener/SAN set cannot drift apart -- a route with no listener is
-     installer#1542. Do NOT restate this predicate anywhere; call it. */}}
+     installer#1542. Do NOT restate this predicate anywhere; call it.
+     `edgeInternalOnly` (pin key, default absent/false) opts a component OUT of that shared
+     definition: it withholds the HTTPRoute AND the listener AND the SAN together. It is read HERE
+     and nowhere else on purpose -- reading it only in inst.edgeHosts would drop the listener but
+     keep the route, which is installer#1542 again. It is a pin key, not a name test, so any
+     future internal-only component sets a key instead of adding use-case source. */}}
 {{- define "inst.isExposed" -}}
 {{- $top := index . 0 -}}{{- $c := index . 1 -}}
-{{- if and $c.expose (not $c.registerOnly) (eq (include "inst.compEnabled" (list $top $c)) "true") -}}true{{- end -}}
+{{- if and $c.expose (not $c.edgeInternalOnly) (not $c.registerOnly) (eq (include "inst.compEnabled" (list $top $c)) "true") -}}true{{- end -}}
 {{- end -}}
 
 {{/* inst.edgeHosts — YAML `hosts:` list of {name, host} for every exposed component that has a
