@@ -5051,7 +5051,14 @@ components:
   kind: ChildPlatformProfileCrd
   chart: child-platform-profile-crd
   repo: oci://ghcr.io/krateo-blueprints/charts
-  version: 0.2.138
+  # 0.2.138 -> 0.2.140 (0.2.139 exists and resolves; 0.2.140 is the line taken). templates/crd.yaml is the only content change:
+  # childKrateo.coreProvider.cdcPool stops declaring a named `pages` object and becomes additionalProperties keyed by pool name,
+  # maxProperties 16, each pool requiring [workers, requests, limits]; the pool name is a DNS label of at most 54 characters.
+  # The installer-side widening that lets a CR express any pool name is a SEPARATE PR; a map still accepts `pages`, so the
+  # widening may land before or with this pin and the rendered output is byte-identical while only `pages` is set.
+  # PROBED `helm show chart`: 0.2.140 exit 0; 0.2.138 exit 0 (positive control, the outgoing pin); 9.9.99 exit 1 (negative control).
+  # Bare `helm template` at 0.2.140: exit 0, 1 templated document.
+  version: 0.2.140
   tier: platform
   feature: selfservice
 - name: child-platform-profile
@@ -5079,7 +5086,22 @@ components:
   kind: ChildPlatformProfile
   chart: child-platform-profile
   repo: oci://ghcr.io/krateo-blueprints/charts
-  version: 0.2.138
+  # 0.2.138 -> 0.2.140 (0.2.139 exists and resolves; 0.2.140 is the line taken). values.yaml and values.schema.json both change.
+  # BEHAVIOUR CHANGE, deliberate: childKrateo.gatedActions.enabled flips false -> TRUE. It is platform-owned (a child CR that sets
+  # it is refused), and turning it off later renders an explicit `gatedActions: {enabled: false}` node rather than nothing, so the
+  # off state REACHES children that already have it on. values.yaml also moves the child installer 0.3.806 -> 0.3.822.
+  # Schema key delta, walked as full leaf paths: 125 -> 126 paths, 7 removed / 8 added.
+  #   removed: childKrateo/coreProvider/cdcPool/pages{,/workers,/requests{,/memory},/limits{,/memory}}  (6, the map change above)
+  #   removed: childKrateo/gatedActions/entryValidationActions                                          (1)
+  #   added:   childKrateo/coreProvider/cdcPool/<additionalProperties>{,/workers,/requests{,/memory},/limits{,/memory}}  (6)
+  #   added:   childKrateo/gatedActions/validationActions and childKrateo/gatedActions/actions[]/validationActions       (2)
+  # The two ADDED validationActions keys were declared in the installer schema ahead of this pin. The REMOVED
+  # entryValidationActions is NOT dropped from the installer schema here: a removal must land with or after the pin that drops
+  # the key, and the coverage gate is one-directional (it refuses a key the chart OFFERS that the schema lacks; an extra
+  # declaration is tolerated), so carrying it one more PR is safe, not a gap.
+  # PROBED `helm show chart`: 0.2.140 exit 0; 0.2.138 exit 0 (positive control); 9.9.99 exit 1 (negative control).
+  # Bare `helm template` at 0.2.140: exit 0, 1 templated document (the `default` CR).
+  version: 0.2.140
   deps:
     - child-platform-profile-crd
   tier: platform
@@ -11887,7 +11909,14 @@ components:
   kind: BlueprintRollout
   chart: blueprint-rollout
   repo: oci://ghcr.io/krateo-blueprints/charts
-  version: 0.2.138
+  # 0.2.138 -> 0.2.140 (0.2.139 exists and resolves; 0.2.140 is the line taken). NO CONTENT CHANGE: a recursive diff of the two
+  # unpacked charts reports Chart.yaml as the only differing file, so this moves the version for line alignment with the
+  # child-platform-profile pair and nothing else. The fixture chart/tests/blueprint_rollout_reserved_names_test.yaml serves this
+  # component's CRD and is COUPLED to this pin: its v0-2-NNN tag moves with every bump here, or every assert fails with
+  # `document not found`. check-test-fixture-served-tags enforces that coupling and caught it on this PR.
+  # PROBED `helm show chart`: 0.2.140 exit 0; 0.2.138 exit 0 (positive control); 9.9.99 exit 1 (negative control).
+  # Bare `helm template` at 0.2.140: exit 0, 9 templated documents.
+  version: 0.2.140
   requiresApiGroups:
   - policies.kyverno.io
   tier: platform
