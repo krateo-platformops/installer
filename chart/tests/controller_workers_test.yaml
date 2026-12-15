@@ -1,0 +1,107 @@
+# spec.controller.workers is the THIRD key under the single `controller:` in definitions.yaml.
+#
+# Case 3 is the one that catches the double-emit bug: a second `{{- with }}` that wrote its own
+# `controller:` would produce a duplicate key (rejected by the parser, or last-key-wins), so only
+# asserting BOTH pool and workers on the same rendered document proves the shape.
+#
+# The key must also be declared in values.schema.json (components[] is closed; the Installer CRD
+# prunes an undeclared key silently). No component sets it yet, so this is inert until a pins PR.
+suite: spec.controller.workers shares one controller key with pool and resources
+templates:
+  - templates/definitions.yaml
+tests:
+  - it: "CASE 1 -- workers alone renders at spec.controller.workers as an integer"
+    set:
+      components:
+        - name: a-capped-thing
+          kind: ACappedThing
+          version: 1.0.0
+          registerOnly: true
+          tier: catalog
+          workers: 2
+    asserts:
+      - equal:
+          path: spec.controller.workers
+          value: 2
+        documentSelector:
+          path: metadata.name
+          value: a-capped-thing
+
+  - it: "CASE 2 CONTROL -- workers unset: no workers key"
+    set:
+      components:
+        - name: a-plain-thing
+          kind: APlainThing
+          version: 1.0.0
+          registerOnly: true
+          tier: catalog
+          pool: pages
+    asserts:
+      - isNull:
+          path: spec.controller.workers
+        documentSelector:
+          path: metadata.name
+          value: a-plain-thing
+      - equal:
+          path: spec.controller.pool
+          value: pages
+        documentSelector:
+          path: metadata.name
+          value: a-plain-thing
+
+  - it: "CASE 3 -- workers and pool both set: ONE controller key carrying both"
+    set:
+      components:
+        - name: a-pooled-and-capped-thing
+          kind: APooledAndCappedThing
+          version: 1.0.0
+          registerOnly: true
+          tier: catalog
+          pool: pages
+          workers: 3
+    asserts:
+      - equal:
+          path: spec.controller.pool
+          value: pages
+        documentSelector:
+          path: metadata.name
+          value: a-pooled-and-capped-thing
+      - equal:
+          path: spec.controller.workers
+          value: 3
+        documentSelector:
+          path: metadata.name
+          value: a-pooled-and-capped-thing
+
+  - it: "CASE 4 -- workers, pool and resources all set: all three survive"
+    set:
+      components:
+        - name: a-full-thing
+          kind: AFullThing
+          version: 1.0.0
+          registerOnly: true
+          tier: catalog
+          pool: pages
+          workers: 3
+          resources:
+            requests: {cpu: 100m, memory: 128Mi}
+            limits: {memory: 512Mi}
+    asserts:
+      - equal:
+          path: spec.controller.pool
+          value: pages
+        documentSelector:
+          path: metadata.name
+          value: a-full-thing
+      - equal:
+          path: spec.controller.workers
+          value: 3
+        documentSelector:
+          path: metadata.name
+          value: a-full-thing
+      - equal:
+          path: spec.controller.resources.limits.memory
+          value: 512Mi
+        documentSelector:
+          path: metadata.name
+          value: a-full-thing

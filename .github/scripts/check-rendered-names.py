@@ -137,6 +137,10 @@ RENDER_VALUES = {
     # gate exists to refuse, which is why the chart fails closed and why the fixture must supply the
     # value rather than the gate skipping the chart.
     "builder-gate": {"instances": [{"name": "portal-builder", "builders": ["portal-builder"]}]},
+    # blueprint-rollout had an entry here at 0.2.132 (imageIndex.platformAnchor.{namespace,name,version} shipped as empty strings
+    # against minLength 1, so the bare render failed). 0.2.132 and 0.2.133 were RETRACTED; 0.2.134 removes the imageIndex node and
+    # renders bare (exit 0, 9 objects, pulled and rendered), so the entry is gone: this gate REFUSES an entry whose chart renders
+    # fine without it.
     # krateo-scheduled-export 0.7.4 fails closed on an empty `exports` ("exports is empty, so
     # krateo-scheduled-export would install nothing"); 0.7.3 rendered zero objects and exited 0, which
     # this gate refused as a vacuous pass. The export is a PROBE (placeholder target and grants), not a
