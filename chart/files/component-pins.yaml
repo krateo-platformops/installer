@@ -5585,6 +5585,28 @@ components:
   - portal
   tier: platform
   feature: portal
+- name: blueprint-onboarding-page
+  # NEW COMPONENT, pinned at 1.8.304, the current portal line (1.8.303 also resolves; a pin one behind the line would be a skew inside one release train, and this chart is a member of no declared line in pin-version-lines.yaml, so no gate would stop it). Never pinned before: zero prior mentions in either pins file, the retracted list or any other file, so this is an addition, not an un-retraction.
+  # Published at oci://ghcr.io/krateo-platformops/charts, the portal registry, which is the default repo like every page chart. The /blueprints/onboard page ("Onboard a blueprint"),
+  # in its own admin-only namespace (chart default krateo-blueprint-onboarding, readerGroups [admins]).
+  # kind: DERIVED from the chart name by core-provider's crdgen and confirmed by check-pin-kinds, NOT read from a shipped CRD: the chart ships no CRD (its templates are
+  # widgets.templates.krateo.io objects). check-pin-kinds checks the derivation, not a live CRD, so both could agree and both be wrong if crdgen's rule ever changed.
+  # pool: pages, like every page chart (membership, not sizing; requires core-provider >= 2.13.113, core-provider #581). deps: portal and feature: portal, the same gate as blueprints-page
+  # and marketplace-page. No `-crd` sibling and no requiresApiGroups.
+  # Chart floors (Chart.yaml krateo.io/requires-*): blueprint-rollout >= 0.2.98, frontend >= 1.8.193, frontend-crd >= 1.8.184, all already satisfied by the pins, and
+  # blueprint-render-service >= 0.7.0, satisfied by the 0.8.0 pin moved in this same change.
+  # values.schema.json offers 8 keys (namespace, readerGroups, approverGroups, recordsNamespace, settingsNamespace, sandboxNamespace, sandboxDeadlineSeconds, sandboxRequestTtl), all with chart
+  # defaults in values.yaml, and its root is additionalProperties: true. No componentValues node is declared for it and none is needed: every key takes the chart default, and approverGroups
+  # agrees with blueprint-rollout's by default ([admins]), with the runtime ConfigMap blueprint-rollout-settings as the single source.
+  # PROBED `helm show chart` at oci://ghcr.io/krateo-platformops/charts: 1.8.304 exit 0; 1.8.303 exit 0 (positive control); 1.8.9991 exit 1 (negative control). Pulled both: 1.8.303 vs 1.8.304 differ
+  # only in Chart.yaml (version, appVersion and OCI annotations); floors are identical.
+  kind: BlueprintOnboardingPage
+  pool: pages
+  version: 1.8.304
+  deps:
+  - portal
+  tier: platform
+  feature: portal
 - name: resources-page
   # Renders into krateo-resources, which the chart creates. readerGroups admins + devs (chart values.yaml).
   kind: ResourcesPage
@@ -5834,7 +5856,7 @@ components:
   # controller is gone and the finalizer can never be released, leaving a Terminating CR that needs
   # hand-edited finalizer surgery. Two runs, CR-then-pin, avoided that.
   kind: BlueprintRenderService
-  version: 0.5.0
+  version: 0.8.0
   tier: platform
   feature: portal
   chart: blueprint-render-service
@@ -5846,6 +5868,17 @@ components:
   # ASYMMETRY WORTH KNOWING: this renderer is its own component and chart; the controller renderer is
   # a SUB-DEPLOYMENT of oasgen-provider. They share a naming convention but not a structure, so do
   # not go looking for a controller-render-service component here.
+  # 0.5.0 -> 0.8.0 (0.6.0 and 0.7.0 are skipped; 0.7.0 was refused by check-pin-ci because its tagged commit carried no test check-run, and 0.8.0 at commit 855c33c carries its own
+  # `checks / test` = success). The CHART is content-identical: pulled and diffed, only Chart.yaml differs (appVersion 0.5.0 -> 0.8.0, version, and the OCI annotations 0.5.0 never carried);
+  # values.yaml has the same ten root keys. BUT THE PIN IS NOT INERT: values.yaml image.tag is EMPTY, so deployment.yaml uses defaultTag = .Chart.AppVersion, and the pin's entire effect is
+  # the RUNNING IMAGE, helm-render-service:0.5.0 -> :0.8.0.
+  # BEHAVIOUR CHANGE in the service (reported by the service owner, not measured here): the /render response gains two optional fields, archiveDigest and indexDigest, for Helm-repository
+  # charts, and a chart whose file does not match its repository index checksum is now REFUSED instead of rendered. The service owner checked 4,131 of 4,131 charts in its two catalogs
+  # and all match.
+  # WHY IT MOVES: blueprint-onboarding-page 1.8.303 (pinned in this same change) declares krateo.io/requires-blueprint-render-service '>= 0.7.0'; its stated reason is that 0.6.0 and
+  # earlier return no `values` or `annotations` from POST /render, so an onboarding record would be silently incomplete. 0.8.0 satisfies the floor. No other pinned component declares a
+  # floor on this service, and 0.8.0 itself declares no krateo.io/requires-* annotation.
+  # PROBED `helm show chart` at oci://ghcr.io/krateo-platformops/charts: 0.8.0 exit 0; 0.5.0 exit 0 (positive control, the outgoing pin); 0.8.9991 exit 1 (negative control).
 - name: controller-render-service
   # 0.26.1 fixes a defect in 0.26.0's NEW controller-render-service chart: its values.schema.json had
   # `additionalProperties: false` on the `global` block, but the composition engine injects ten keys
