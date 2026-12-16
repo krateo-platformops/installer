@@ -67,8 +67,30 @@ def evaluate(entries, pins):
             for src, ch, v in pins if (ch, v) in entries]
 
 
-def main():
-    for p in (LIST, PINS, CHART):
+def main(argv=()):
+    # --pins FILE overrides the default pins path, for verifying this gate by hand against a
+    # purpose-built file. It used to be ACCEPTED AND IGNORED: main() read the module constants and
+    # never looked at argv, so `--pins probe.yaml` silently checked the real tree instead. That is
+    # worse than no flag -- it reports "none refused" about a file it never opened, and a positive
+    # control built that way can never fire. Measured 2026-12-16: a one-component probe file pinning
+    # a listed version printed "120 pin(s) checked ... none refused" and exited 0.
+    # An UNKNOWN flag now fails loudly for the same reason: a silently-swallowed typo is a gate that
+    # proves nothing while looking green.
+    pins_path = PINS
+    rest = list(argv)
+    while rest:
+        a = rest.pop(0)
+        if a == "--pins":
+            if not rest:
+                print("::error::--pins needs a FILE argument. FAILING CLOSED.")
+                return 1
+            pins_path = Path(rest.pop(0))
+        elif a == "--all":
+            pass  # accepted for compatibility; this gate always checks every pin
+        else:
+            print("::error::unknown argument %r. FAILING CLOSED rather than ignoring it." % a)
+            return 1
+    for p in (LIST, pins_path, CHART):
         if not p.is_file():
             print("::error::%s not found -- run from the repo root. FAILING CLOSED." % p)
             return 1
@@ -77,7 +99,7 @@ def main():
         for e in errs:
             print("::error::do-not-pin: %s" % e)
         return 1
-    pins = pinned(PINS.read_text(), CHART.read_text())
+    pins = pinned(pins_path.read_text(), CHART.read_text())
     if not pins:
         print("::error::do-not-pin: read 0 pins -- FAILING CLOSED, a gate that read nothing proves nothing.")
         return 1
@@ -148,4 +170,4 @@ def self_test():
 
 
 if __name__ == "__main__":
-    sys.exit(self_test() if "--self-test" in sys.argv else main())
+    sys.exit(self_test() if "--self-test" in sys.argv else main(sys.argv[1:]))
