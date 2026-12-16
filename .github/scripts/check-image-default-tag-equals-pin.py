@@ -329,6 +329,33 @@ SYNTHETIC = [
                "NOT covered by the contamination guard."},
     {"component": "git-provider-token", "path": "tokenSecretName",
      "reason": "name of the Secret the minted token is kept in; environment-chosen, no default, never an image."},
+    {"component": "krateo-secret-stores", "path": "stores",
+     "value": [{"name": "gate-synthetic-placeholder", "provider": "gcpsm", "gcpsm": {"projectID": "gate-synthetic-placeholder", "auth": {"workloadIdentity": {
+         "serviceAccountRef": {"name": "gate-synthetic-placeholder", "namespace": "gate-synthetic-placeholder"},
+         "clusterLocation": "gate-synthetic-placeholder", "clusterName": "gate-synthetic-placeholder"}}}}],
+     "reason": "which secret stores exist is the operator's content: the installer's schema declares the path with no default "
+               "and nothing in the installer derives it; the chart renders nothing without one. Shape forced by the chart's schema; "
+               "feeds ClusterSecretStore objects, never an image."},
+    {"component": "krateo-scheduled-export", "path": "exports",
+     "value": [{"name": "gate-synthetic-placeholder", "schedule": "0 0 * * *",
+                "target": {"apiVersion": "v1", "resource": "configmaps", "name": "gate-synthetic-placeholder"}}],
+     "reason": "which exports exist is the operator's content: declared in the installer's schema with no default, opt-in via "
+               "features.scheduledExport, never derived; the chart refuses an empty list. Feeds CronJob/RBAC objects; the image "
+               "is the chart's own."},
+    {"component": "internal-ca-bundle", "path": "target.namespaces", "value": ["gate-synthetic-placeholder"],
+     "reason": "the namespaces that must trust the internal CA are the operator's choice: the installer's schema defaults "
+               "the list to EMPTY and the installer itself refuses internalTls with an empty list rather than deriving one. "
+               "Feeds a Bundle namespace selector, never an image."},
+    {"component": "krateo-keycloak-realm", "path": "parentClient.redirectUris", "value": ["https://gate-synthetic-placeholder.invalid/auth"],
+     "reason": "the portal's public URL(s): declared in the installer's schema with no default and referenced nowhere in the "
+               "installer's templates, so not derived. The chart demands a scheme and host, hence a .invalid URL. Feeds a Keycloak "
+               "client config, never an image."},
+    {"component": "zendesk-organisations", "path": "organisations",
+     "value": [{"name": "gate-synthetic-placeholder", "namespace": "gate-synthetic-placeholder",
+                "tokenSecretRef": {"name": "gate-synthetic-placeholder"}}],
+     "reason": "an organisation names a CUSTOMER's namespace and token: the installer's values.yaml DELIBERATELY ships no "
+               "default (its comment says a default would wire other clusters into a test org), so it is per-install. "
+               "zendesk.baseUrl, by contrast, IS an installer default and is used as such, not placeheld. Never an image."},
     {"component": "git-provider-token", "path": "tokenStoreName",
      "reason": "the ClusterSecretStore tenants read the token through; environment-chosen, no default, never an image."},
 ]
@@ -344,6 +371,31 @@ def validate_synthetic(entries, names):
         elif e["component"] not in names:
             probs.append("SYNTHETIC[%d] names component %r, which is not a pin: a dead entry; remove it" % (i, e["component"]))
     return probs
+
+
+def deep_merge(base, over):
+    """`over` wins; dicts merge recursively; any other type (lists included) is replaced whole, as a CR merge does."""
+    out = dict(base)
+    for k, v in over.items():
+        out[k] = deep_merge(out[k], v) if isinstance(v, dict) and isinstance(out.get(k), dict) else v
+    return out
+
+
+def kube_version_floor(chart_yaml_text):
+    """(version, note): the lower bound of the chart's own `kubeVersion` constraint, to render at.
+    Derived, never hardcoded: a literal would go stale the day a chart raises its floor. The installer
+    renders against a real cluster that satisfies the constraint, so its floor is a faithful capability.
+    No constraint (or no `>=` bound) -> (None, reason): helm's default is used, and the note says so."""
+    try:
+        kv = (yaml.safe_load(chart_yaml_text) or {}).get("kubeVersion")
+    except yaml.YAMLError:
+        kv = None
+    if not kv:
+        return None, "no kubeVersion constraint; helm default capabilities"
+    m = re.search(r">=\s*v?(\d+)\.(\d+)(?:\.(\d+))?", str(kv))
+    if not m:
+        return None, "kubeVersion %r has no >= bound; helm default capabilities" % kv
+    return "%s.%s.%s" % (m.group(1), m.group(2), m.group(3) or "0"), "kubeVersion %r -> rendered at its floor" % kv
 
 
 def _get_path(d, parts):
@@ -362,7 +414,7 @@ def _set_path(d, parts, value):
     d[parts[-1]] = value
 
 
-def build_values(pin, items, defaults, namespace, exposure):
+def build_values(pin, items, defaults, namespace, exposure, rel_path=""):
     """Values to render `pin` with. Returns (values, derived, synthetic, error).
     1. schema defaults (what the installer declares); 2. internalPeerUrls DERIVED exactly as
     chart/templates/compositions.yaml does (svc = entry.service or peer.svcMatch; port = shared exposure.port
@@ -389,6 +441,18 @@ def build_values(pin, items, defaults, namespace, exposure):
         url = "http://%s.%s.svc.cluster.local:%d" % (svc, namespace, port)
         _set_path(vals, e["path"].split("."), url)
         derived.append("%s=%s" % (e["path"], url))
+    if pin["name"] == "keycloak-config-kog":
+        # MIRRORS compositions.yaml's `if eq $c.name "keycloak-config-kog"` + inst.kogUrls (_helpers.tpl): the installer
+        # forces baseUrl, tokenEndpoint and bootstrap.namespace from namespaces.krateo and keycloak's relativePath
+        # (read from componentValues; "" when unset). admission.allowedNamespaces is derived only when
+        # identity-lifecycle.agentClientRequests is on, which is not a default, so it is not mirrored.
+        rel = str(rel_path or "").rstrip("/")
+        for path, val in (("keycloak.baseUrl", "http://keycloak-service.%s.svc.cluster.local:8080%s" % (namespace, rel)),
+                          ("auth.externalSecret.tokenEndpoint",
+                           "http://keycloak-service.%s.svc.cluster.local:8080%s/realms/master/protocol/openid-connect/token" % (namespace, rel)),
+                          ("auth.bootstrap.namespace", namespace)):
+            _set_path(vals, path.split("."), val)
+            derived.append("%s=%s" % (path, val))
     for e in SYNTHETIC:
         if e["component"] != pin["name"]:
             continue
@@ -438,6 +502,9 @@ def fetch_chart(pin, workdir, values=None):
         av = None
     try:
         cmd = ["helm", "template", pin["name"], str(cdir)]
+        kv, kv_note = kube_version_floor((cdir / "Chart.yaml").read_text(encoding="utf-8"))
+        if kv:
+            cmd += ["--kube-version", kv]
         if values:
             vf = pathlib.Path(workdir) / (pin["name"] + ".values.json")
             vf.write_text(json.dumps(values), encoding="utf-8")   # JSON is YAML
@@ -448,7 +515,7 @@ def fetch_chart(pin, workdir, values=None):
     if t.returncode != 0:
         return {"appVersion": av, "render_err": "helm template exit %d: %s" % (t.returncode, (t.stderr or "").strip()[:200])}
     try:
-        return {"appVersion": av, "images": rendered_images(t.stdout)}
+        return {"appVersion": av, "images": rendered_images(t.stdout), "kube_note": kv_note if kv else None}
     except ValueError as e:
         return {"appVersion": av, "render_err": str(e)}
 
@@ -465,23 +532,34 @@ def read_base_pins(base_ref):
     return load_pins(s.stdout), sha, None
 
 
-def run_chart_side(pins_path, base_ref, schema=None):
+def run_chart_side(pins_path, base_ref, schema=None, only=None):
     items = [c for c in load_pins(pins_path.read_text(encoding="utf-8")) if isinstance(c, dict) and c.get("name")]
     if len(items) < MIN_PINS:
         print("::error::chart-side: parsed %d pin(s), floor is %d. The parse went stale; a gate that inspects "
               "nothing must FAIL." % (len(items), MIN_PINS))
         return 1
-    if not base_ref:
+    if only:
+        # explicit pins, no base: check these NOW (a developer's pre-bump look), named on the output
+        want = [n for n in only]
+        changed = [c for c in items if c["name"] in want]
+        missing = sorted(set(want) - {c["name"] for c in changed})
+        if missing:
+            print("::error::--only names no pin: %s" % ", ".join(missing))
+            return 1
+        sha = compared = None
+        print("  chart-side: --only %s (%d pin(s), no base ref)" % (",".join(want), len(changed)))
+    elif not base_ref:
         print("  chart-side: SKIPPED -- no base ref (BASE_REF unset, no --base). Not a pull request, so there is no "
               "'changed pin' to render. This is a SKIP, not a pass.")
         return 0
-    base_items, sha, err = read_base_pins(base_ref)
-    if err:
-        print("::error::chart-side REFUSED -- base unreadable: %s. This is NOT 'no pin changed'. The workflow must "
-              "fetch the base branch first." % err)
-        return 1
-    changed, compared = diff_pins(base_items, items)
-    print("  chart-side: %d changed of %d pins compared against %s @ %s" % (len(changed), compared, base_ref, sha))
+    if not only:
+        base_items, sha, err = read_base_pins(base_ref)
+        if err:
+            print("::error::chart-side REFUSED -- base unreadable: %s. This is NOT 'no pin changed'. The workflow must "
+                  "fetch the base branch first." % err)
+            return 1
+        changed, compared = diff_pins(base_items, items)
+        print("  chart-side: %d changed of %d pins compared against %s @ %s" % (len(changed), compared, base_ref, sha))
     vf = pins_path.parent.parent / "values.yaml"
     try:
         top = yaml.safe_load(vf.read_text(encoding="utf-8")) or {}
@@ -496,12 +574,19 @@ def run_chart_side(pins_path, base_ref, schema=None):
     meta = {}
 
     def fetch(pin):
-        vals, derived, synth, err = build_values(pin, items, schema_defaults(schema or {}, pin["name"]), namespace, exposure)
+        base = deep_merge(((top.get("componentValues") or {}).get(pin["name"]) or {}), schema_defaults(schema or {}, pin["name"]))
+        rel = (((top.get("componentValues") or {}).get("keycloak") or {}).get("keycloak") or {}).get("http", {}).get("relativePath", "")
+        vals, derived, synth, err = build_values(pin, items, base, namespace, exposure, rel)
         if err:
             return {"render_err": err}
+        vy = (top.get("componentValues") or {}).get(pin["name"])
+        if vy:
+            derived = ["chart/values.yaml componentValues defaults: %s" % ", ".join(sorted(vy))] + derived
         meta[pin["name"]] = (derived, synth)
         f = fetch_chart(pin, wd, vals)
         f["synthetic"] = synth
+        if f.get("kube_note"):
+            meta[pin["name"]] = (meta[pin["name"]][0] + [f["kube_note"]], synth)
         return f
 
     with tempfile.TemporaryDirectory(prefix="chart-tag-") as wd:
@@ -516,7 +601,7 @@ def run_chart_side(pins_path, base_ref, schema=None):
         if d:
             print("  derived  %s: %s" % (r["pin"]["name"], "; ".join(d)))
         if sy:
-            print("  SYNTHETIC %s: %s = %s (NOT a real render; reason in SYNTHETIC)" % (r["pin"]["name"], ", ".join(sy), PLACEHOLDER + " / 0 where numeric"))
+            print("  SYNTHETIC %s: %s supplied with placeholder values (NOT a real render; reasons in SYNTHETIC)" % (r["pin"]["name"], ", ".join(sy)))
     ext = [(r["pin"]["name"], r["foreign"]) for r in results if r.get("foreign")]
     if ext:
         print("  third-party images (NOT ours, out of scope, informational only):")
@@ -780,6 +865,34 @@ def self_test():
     ok = validate_synthetic(SYNTHETIC, {e["component"] for e in SYNTHETIC}) == []
     bad += 0 if ok else 1
     print("  %-4s synthetic: the REAL SYNTHETIC list is well-formed (%d entries)" % ("ok" if ok else "FAIL", len(SYNTHETIC)))
+    kg = {"name": "keycloak-config-kog"}
+    v, d, _, err = build_values(kg, [kg], {}, "krateo-x", {}, "/keycloak/")
+    ok = err is None and v["auth"]["bootstrap"]["namespace"] == "krateo-x" and v["keycloak"]["baseUrl"] == \
+        "http://keycloak-service.krateo-x.svc.cluster.local:8080/keycloak" and v["auth"]["externalSecret"]["tokenEndpoint"].endswith(
+            ":8080/keycloak/realms/master/protocol/openid-connect/token")
+    bad += 0 if ok else 1
+    print("  %-4s faithful: keycloak-config-kog's three installer-derived values (relativePath trimmed of a trailing slash)%s" % ("ok" if ok else "FAIL", "" if ok else "  <-- %r" % (v,)))
+    ok = deep_merge({"a": {"x": 1, "l": [1]}}, {"a": {"y": 2, "l": [2]}}) == {"a": {"x": 1, "y": 2, "l": [2]}}
+    bad += 0 if ok else 1
+    print("  %-4s faithful: values.yaml defaults merge under schema defaults (dicts merge, lists replace)" % ("ok" if ok else "FAIL"))
+    for chart, want in (("chart>=1.36.0-0", ("1.36.0", "floor")), ("", (None, "no kubeVersion")), ("kubeVersion: '<1.40'", (None, "no >= bound")),
+                        ("kubeVersion: '>= 1.30'", ("1.30.0", "floor")), ("kubeVersion: '>=v1.29.2-0'", ("1.29.2", "floor"))):
+        txt = chart if chart.startswith("kube") else ("kubeVersion: '%s'\n" % chart.replace("chart", "") if chart else "name: x\n")
+        got = kube_version_floor(txt)
+        ok = got[0] == want[0] and want[1] in got[1]
+        bad += 0 if ok else 1
+        print("  %-4s kubeVersion floor derived from the chart's own constraint: %r -> %r%s" % ("ok" if ok else "FAIL", txt.strip()[:28], got[0], "" if ok else "  <-- %r" % (got,)))
+    if PINS.is_file() and pathlib.Path("chart/tests/internal_peer_urls_test.yaml").is_file():
+        its = load_pins(PINS.read_text(encoding="utf-8"))
+        og = next((c for c in its if c.get("name") == "oasgen-provider"), None)
+        if og and og.get("internalPeerUrls"):
+            _, dv, _, e2 = build_values(og, its, {}, "krateo-system", {"type": "LoadBalancer"})
+            fixture = pathlib.Path("chart/tests/internal_peer_urls_test.yaml").read_text(encoding="utf-8")
+            miss = [x for x in dv if x.split("=", 1)[1] not in fixture]
+            ok = e2 is None and dv and not miss
+            bad += 0 if ok else 1
+            print("  %-4s my internalPeerUrls derivation yields the URLs the installer's OWN unit test pins (%d checked)%s" % (
+                "ok" if ok else "FAIL", len(dv), "" if ok else "  <-- not in fixture: %r %r" % (miss, e2)))
     ok = validate_allow(ALLOW) == []
     bad += 0 if ok else 1
     print("  %-4s chart-side: the REAL ALLOW list is well-formed (%d entr%s)" % ("ok" if ok else "FAIL", len(ALLOW), "y" if len(ALLOW) == 1 else "ies"))
@@ -799,6 +912,7 @@ if __name__ == "__main__":
     ap.add_argument("--pins", type=pathlib.Path, default=PINS)
     ap.add_argument("--base", default=os.environ.get("BASE_REF"),
                     help="base ref for 'changed pins' (default: $BASE_REF); unset = chart side SKIPPED, loudly")
+    ap.add_argument("--only", help="comma-separated pin names to render NOW, with no base ref (pre-bump look)")
     ap.add_argument("--no-chart-side", action="store_true", help="installer-side half only")
     ap.add_argument("--self-test", action="store_true")
     a = ap.parse_args()
@@ -806,5 +920,5 @@ if __name__ == "__main__":
         sys.exit(self_test())
     rc = run(a.schema, a.pins)
     if not a.no_chart_side and a.pins.is_file() and a.schema.is_file():
-        rc = run_chart_side(a.pins, a.base, json.loads(a.schema.read_text(encoding="utf-8"))) or rc
+        rc = run_chart_side(a.pins, a.base, json.loads(a.schema.read_text(encoding="utf-8")), a.only.split(",") if a.only else None) or rc
     sys.exit(rc)
