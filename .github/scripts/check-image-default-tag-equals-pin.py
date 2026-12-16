@@ -234,6 +234,11 @@ def evaluate_chart(pin, fetched, allow, owned=None):
                 "detail": "chart pulled but `helm template` could not render it with default values: %s" % fetched["render_err"]}
     owned = owned_prefixes([]) if owned is None else owned
     all_refs = fetched.get("images") or []
+    tainted = [r for r in all_refs if PLACEHOLDER in r.lower()]
+    if tainted:
+        return {"status": "FAIL", "used": set(), "foreign": [],
+                "detail": "CONTAMINATED: a synthetic placeholder reached rendered image reference(s) %s, so this render "
+                          "is not the real one and nothing about its images can be trusted" % tainted}
     refs = [r for r in all_refs if is_owned(r, owned)]
     foreign = sorted({r for r in all_refs if not is_owned(r, owned)})
     tagged, digest_only = [], []
@@ -298,6 +303,101 @@ def evaluate_chart_side(changed, all_names, fetch, allow, owned=None):
         if r["status"] in ("FAIL", "INSTRUMENT"):
             problems.append("%s %s: %s %s" % (r["pin"]["name"], r["pin"]["version"], r["status"], r["detail"]))
     return results, problems, notes
+
+
+# lowercase: charts validate DNS-label-shaped names, and an upper-case marker is refused by their own schema
+PLACEHOLDER = "gate-synthetic-placeholder"
+
+# CATEGORY 2 -- values only the ENVIRONMENT can supply, so there is no correct CI value. Each entry is
+# {component, path, reason}: the value is always PLACEHOLDER, it is supplied ONLY where the path is still
+# empty after the installer's own defaults and derivations (a value the installer derives is derived,
+# NEVER placeheld), every path is PRINTED per chart, and a placeholder that reaches a rendered image
+# reference is a FAIL. A blank reason is rejected. Reviewed in a diff.
+SYNTHETIC = [
+    {"component": "git-provider-token", "path": "privateKeyStore.name",
+     "reason": "names the environment's ClusterSecretStore (a secret manager); the chart aborts without it and "
+               "no CI value exists. It feeds an ExternalSecret reference, never an image."},
+    {"component": "git-provider-token", "path": "privateKeyStore.remoteKey",
+     "reason": "the secret-manager key holding the GitHub App's private key; environment-specific, no default, "
+               "feeds an ExternalSecret remoteRef, never an image."},
+    {"component": "git-provider-token", "path": "github.appID", "value": "0",
+     "reason": "the GitHub App's numeric ID; the chart's schema demands ^[0-9]+$ so the text marker cannot be used. "
+               "Feeds a generator spec, never an image. NOT covered by the contamination guard (a digit string "
+               "cannot be told from a tag)."},
+    {"component": "git-provider-token", "path": "github.installID", "value": "0",
+     "reason": "the App's installation ID; numeric by schema, as appID. Feeds a generator spec, never an image. "
+               "NOT covered by the contamination guard."},
+    {"component": "git-provider-token", "path": "tokenSecretName",
+     "reason": "name of the Secret the minted token is kept in; environment-chosen, no default, never an image."},
+    {"component": "git-provider-token", "path": "tokenStoreName",
+     "reason": "the ClusterSecretStore tenants read the token through; environment-chosen, no default, never an image."},
+]
+
+
+def validate_synthetic(entries, names):
+    probs = []
+    for i, e in enumerate(entries):
+        if not isinstance(e, dict) or not str(e.get("component") or "").strip() or not str(e.get("path") or "").strip():
+            probs.append("SYNTHETIC[%d] must have a component and a path: %r" % (i, e))
+        elif not str(e.get("reason") or "").strip():
+            probs.append("SYNTHETIC[%d] (%s %s) has NO reason; a placeholder nobody justified is a hidden fixture" % (i, e["component"], e["path"]))
+        elif e["component"] not in names:
+            probs.append("SYNTHETIC[%d] names component %r, which is not a pin: a dead entry; remove it" % (i, e["component"]))
+    return probs
+
+
+def _get_path(d, parts):
+    for p in parts:
+        if not isinstance(d, dict) or p not in d:
+            return None
+        d = d[p]
+    return d
+
+
+def _set_path(d, parts, value):
+    for p in parts[:-1]:
+        if not isinstance(d.get(p), dict):
+            d[p] = {}
+        d = d[p]
+    d[parts[-1]] = value
+
+
+def build_values(pin, items, defaults, namespace, exposure):
+    """Values to render `pin` with. Returns (values, derived, synthetic, error).
+    1. schema defaults (what the installer declares); 2. internalPeerUrls DERIVED exactly as
+    chart/templates/compositions.yaml does (svc = entry.service or peer.svcMatch; port = shared exposure.port
+    when exposure is LoadBalancer/NodePort and the peer is exposed, else entry.port or peer.exposePort;
+    URL http://<svc>.<ns>.svc.cluster.local:<port>); 3. SYNTHETIC placeholders ONLY for still-empty paths.
+    An underivable peer is an error (the installer fails there too), never a placeholder."""
+    import copy
+    vals = copy.deepcopy(defaults)
+    derived, synthetic = [], []
+    by = {c["name"]: c for c in items if isinstance(c, dict) and c.get("name")}
+    is_lb = (exposure or {}).get("type") in ("LoadBalancer", "NodePort")
+    for e in pin.get("internalPeerUrls") or []:
+        peer = by.get(e.get("peer"))
+        if not peer:
+            return None, [], [], "internalPeerUrls path %s names peer %r, which is not a pin" % (e.get("path"), e.get("peer"))
+        svc = e.get("service") or peer.get("svcMatch") or ""
+        if is_lb and (exposure or {}).get("port") and peer.get("expose"):
+            port = int(exposure["port"])
+        else:
+            port = int(e.get("port") or peer.get("exposePort") or 0)
+        if not svc or not port:
+            return None, [], [], ("internalPeerUrls path %s: peer %s gives service=%r port=%r; the installer fails to "
+                                  "render this too, so it cannot be derived" % (e.get("path"), e.get("peer"), svc, port))
+        url = "http://%s.%s.svc.cluster.local:%d" % (svc, namespace, port)
+        _set_path(vals, e["path"].split("."), url)
+        derived.append("%s=%s" % (e["path"], url))
+    for e in SYNTHETIC:
+        if e["component"] != pin["name"]:
+            continue
+        parts = e["path"].split(".")
+        cur = _get_path(vals, parts)
+        if cur in (None, "", [], {}):
+            _set_path(vals, parts, e.get("value", PLACEHOLDER))
+            synthetic.append(e["path"])
+    return vals, derived, synthetic, None
 
 
 def schema_defaults(schema, name):
@@ -382,14 +482,41 @@ def run_chart_side(pins_path, base_ref, schema=None):
         return 1
     changed, compared = diff_pins(base_items, items)
     print("  chart-side: %d changed of %d pins compared against %s @ %s" % (len(changed), compared, base_ref, sha))
+    vf = pins_path.parent.parent / "values.yaml"
+    try:
+        top = yaml.safe_load(vf.read_text(encoding="utf-8")) or {}
+        namespace = top["namespaces"]["krateo"]
+        exposure = top.get("exposure") or {}
+    except (OSError, KeyError, TypeError, yaml.YAMLError) as e:
+        print("::error::chart-side REFUSED -- cannot read the installer's namespaces.krateo / exposure from %s (%s); "
+              "internalPeerUrls cannot be derived faithfully without them." % (vf, e))
+        return 1
+    names = {c["name"] for c in items}
+    sprobs = validate_synthetic(SYNTHETIC, names)
+    meta = {}
+
+    def fetch(pin):
+        vals, derived, synth, err = build_values(pin, items, schema_defaults(schema or {}, pin["name"]), namespace, exposure)
+        if err:
+            return {"render_err": err}
+        meta[pin["name"]] = (derived, synth)
+        f = fetch_chart(pin, wd, vals)
+        f["synthetic"] = synth
+        return f
+
     with tempfile.TemporaryDirectory(prefix="chart-tag-") as wd:
-        results, problems, notes = evaluate_chart_side(changed, {c["name"] for c in items},
-                                                       lambda pin: fetch_chart(pin, wd, schema_defaults(schema or {}, pin["name"])), ALLOW,
-                                                       owned_prefixes(items))
+        results, problems, notes = evaluate_chart_side(changed, names, fetch, ALLOW, owned_prefixes(items))
+    problems = sprobs + problems
     for r in results:
         print("  %-10s %s %s: %s" % (r["status"], r["pin"]["name"], r["pin"]["version"], r["detail"]))
     for n in notes:
         print("  note: " + n)
+    for r in results:
+        d, sy = meta.get(r["pin"]["name"], ([], []))
+        if d:
+            print("  derived  %s: %s" % (r["pin"]["name"], "; ".join(d)))
+        if sy:
+            print("  SYNTHETIC %s: %s = %s (NOT a real render; reason in SYNTHETIC)" % (r["pin"]["name"], ", ".join(sy), PLACEHOLDER + " / 0 where numeric"))
     ext = [(r["pin"]["name"], r["foreign"]) for r in results if r.get("foreign")]
     if ext:
         print("  third-party images (NOT ours, out of scope, informational only):")
@@ -609,6 +736,50 @@ def self_test():
         and schema_defaults({}, "zz") == {}
     bad += 0 if ok else 1
     print("  %-4s chart-side: property default overrides node default; absent component gives {}" % ("ok" if ok else "FAIL"))
+    # ---- faithful render: derived values (category 1) and synthetic placeholders (category 2) ----
+    peers = [{"name": "showback", "svcMatch": None}, {"name": "snow", "svcMatch": "snowplow", "exposePort": 8081, "expose": True}]
+    consumer = {"name": "c", "internalPeerUrls": [{"path": "showback.url", "peer": "showback", "service": "showback", "port": 8080}]}
+    v, d, sy, err = build_values(consumer, peers + [consumer], {"showback": {"tokenAudience": "x"}}, "ns1", {"type": "Gateway"})
+    ok = err is None and v["showback"] == {"tokenAudience": "x", "url": "http://showback.ns1.svc.cluster.local:8080"} and sy == []
+    bad += 0 if ok else 1
+    print("  %-4s faithful: internalPeerUrls is DERIVED (service/port/namespace) and merged over the schema default%s" % ("ok" if ok else "FAIL", "" if ok else "  <-- %r %r" % (v, err)))
+    c2 = {"name": "c2", "internalPeerUrls": [{"path": "a.url", "peer": "snow"}]}
+    v, _, _, err = build_values(c2, peers + [c2], {}, "ns1", {"type": "LoadBalancer", "port": 9000})
+    ok = err is None and v["a"]["url"] == "http://snowplow.ns1.svc.cluster.local:9000"
+    v2, _, _, err2 = build_values(c2, peers + [c2], {}, "ns1", {"type": "Gateway"})
+    ok = ok and v2["a"]["url"] == "http://snowplow.ns1.svc.cluster.local:8081"
+    bad += 0 if ok else 1
+    print("  %-4s faithful: shared exposure.port wins only for an exposed peer on an LB/NodePort install, else the peer's own port" % ("ok" if ok else "FAIL"))
+    c3 = {"name": "c3", "internalPeerUrls": [{"path": "a.url", "peer": "showback"}]}
+    _, _, _, err = build_values(c3, peers + [c3], {}, "ns1", {"type": "Gateway"})
+    c4 = {"name": "c4", "internalPeerUrls": [{"path": "a.url", "peer": "nobody"}]}
+    _, _, _, err4 = build_values(c4, peers + [c4], {}, "ns1", {})
+    ok = err and "cannot be derived" in err and err4 and "not a pin" in err4
+    bad += 0 if ok else 1
+    print("  %-4s faithful: an UNDERIVABLE peer is an error, never a placeholder%s" % ("ok" if ok else "FAIL", "" if ok else "  <-- %r %r" % (err, err4)))
+    # SYNTHETIC is applied only to an EMPTY path, to the named component only
+    saved = list(SYNTHETIC)
+    SYNTHETIC[:] = [{"component": "g", "path": "store.name", "reason": "env"}, {"component": "g", "path": "n", "value": "0", "reason": "numeric"},
+                    {"component": "other", "path": "z", "reason": "env"}]
+    g_ = {"name": "g"}
+    v, _, sy, _ = build_values(g_, [g_], {"store": {}}, "ns", {})
+    ok = v == {"store": {"name": PLACEHOLDER}, "n": "0"} and sy == ["store.name", "n"]
+    v, _, sy, _ = build_values(g_, [g_], {"store": {"name": "real"}}, "ns", {})
+    ok = ok and v["store"]["name"] == "real" and sy == ["n"]
+    bad += 0 if ok else 1
+    print("  %-4s synthetic: filled only where EMPTY, never over a real/default value, only for its own component%s" % ("ok" if ok else "FAIL", "" if ok else "  <-- %r" % (v,)))
+    SYNTHETIC[:] = saved
+    chart_case("synthetic: a placeholder that lands inside an IMAGE reference FAILS loudly (contamination guard)", pn("a", "1.0.0"),
+               fx(["ghcr.io/o/x:" + PLACEHOLDER.upper(), F + "1.0.0"]), [], "FAIL", "CONTAMINATED")
+    chart_case("synthetic: a clean render with synthetic values supplied is not flagged", pn("a", "1.0.0"), fx([F + "1.0.0"]), [], "PASS")
+    ok = validate_synthetic([{"component": "a", "path": "p", "reason": " "}], {"a"}) != [] \
+        and validate_synthetic([{"component": "zz", "path": "p", "reason": "r"}], {"a"}) != [] \
+        and validate_synthetic([{"component": "a", "path": "p", "reason": "r"}], {"a"}) == []
+    bad += 0 if ok else 1
+    print("  %-4s synthetic: a blank reason and a dead component are REFUSED; a justified entry passes" % ("ok" if ok else "FAIL"))
+    ok = validate_synthetic(SYNTHETIC, {e["component"] for e in SYNTHETIC}) == []
+    bad += 0 if ok else 1
+    print("  %-4s synthetic: the REAL SYNTHETIC list is well-formed (%d entries)" % ("ok" if ok else "FAIL", len(SYNTHETIC)))
     ok = validate_allow(ALLOW) == []
     bad += 0 if ok else 1
     print("  %-4s chart-side: the REAL ALLOW list is well-formed (%d entr%s)" % ("ok" if ok else "FAIL", len(ALLOW), "y" if len(ALLOW) == 1 else "ies"))
