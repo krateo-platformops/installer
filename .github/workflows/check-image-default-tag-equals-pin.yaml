@@ -8,6 +8,14 @@ name: check-image-default-tag-equals-pin
 # copy of the chart version that nothing compared to the pin. A bump that left it behind would run the
 # OLD image under the NEW chart with every other gate green. The component list is derived by walking
 # the schema, so a future component that acquires such a default is covered automatically.
+#
+# CHART SIDE (second half). A chart that derives its tag from its own appVersion has no `image` default
+# to compare, so the half above skips it. This job also pulls each pin CHANGED against the base and
+# renders it, and requires the rendered image tag to equal the pinned version. Registry login follows
+# check-open-verified-against-chart: the repo-scoped GITHUB_TOKEN. That token cannot read private
+# packages in another org, so such a pin is reported as an INSTRUMENT FAILURE with the registry's
+# answer quoted -- never a silent pass. Whether to log in with a wider credential is a decision for
+# a human, not this file.
 
 on:
   pull_request:
@@ -21,6 +29,7 @@ on:
 
 permissions:
   contents: read
+  packages: read
 
 jobs:
   image-default-tag-equals-pin:
@@ -28,11 +37,24 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          fetch-depth: 0
+      # The chart side diffs the pins against the base ref. An unreadable base is REFUSED by the script,
+      # so fetch the merge target explicitly (same step as check-pin-ci).
+      - name: Fetch the base branch
+        if: github.event_name == 'pull_request'
+        run: git fetch --no-tags origin "${{ github.base_ref }}:refs/remotes/origin/${{ github.base_ref }}"
       - name: Install PyYAML
         run: pip install --quiet pyyaml
+      - name: Log in to GHCR
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | helm registry login ghcr.io -u ${{ github.actor }} --password-stdin
       # FIRST, as its own step: the gate must prove it refuses a stale tag, a tag with no pin and a
       # blank tag, AND skips a component with no image default, before its verdict on the tree counts.
       - name: This gate detects a stale tag, and skips what it should
         run: python3 .github/scripts/check-image-default-tag-equals-pin.py --self-test
-      - name: Every image default tag equals its component's pin
+      # BASE_REF is set only on a pull request; without it the chart side prints a SKIP (a push to main
+      # has no "changed pin").
+      - name: Every image default tag, and every rendered chart image tag, equals its pin
+        env:
+          BASE_REF: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || '' }}
         run: python3 .github/scripts/check-image-default-tag-equals-pin.py

@@ -28,17 +28,41 @@ NOT ASSERTED: that the tag is pullable (check-pin-ci), or that a chart without a
 right. Presence of a `default` on a root-required key is hack/chart-root-schema-gate.py's subject and
 says nothing about whether it is correct.
 
-USAGE  check-image-default-tag-equals-pin.py [--schema FILE] [--pins FILE] | --self-test
+SECOND HALF, THE CHART SIDE. The first half cannot see a chart that derives its image tag from its
+own appVersion, because there is no `image` default to compare. Measured defect: chart 1.8.217 carried
+appVersion 1.8.218 and rendered image :1.8.218, so pinning it would have put a different release on a
+cluster under a patch number. Every existence check passed (charts pullable, images present, both with
+the right revision label) because the upstream release passed an empty app_version and the shared
+workflow defaulted to the repository's newest tag. Every check verified that the right artifacts
+EXIST; none verified that the chart POINTS AT THEM.
+
+For each pin CHANGED against the base ref (a (name, version) not present in the base's pins file, new
+pins included; base from $BASE_REF or --base), pull the published chart, `helm template` it with default
+values, and require every rendered image TAG to equal the pinned version.
+  - renders no image (or only digest-pinned images): a named SKIP, printed, never a PASS;
+  - chart cannot be pulled, or cannot be rendered: INSTRUMENT failure with the error quoted, never a
+    silent pass (a render failure alone can be exempted by an explicit ALLOW entry);
+  - divergence that is legitimate (appVersion != chart version, a third-party sidecar): an ALLOW entry
+    {component, tag, reason}, matched on the EXACT rendered tag, reviewed in a diff. An entry that a
+    changed pin did not need, or that names no pin, is an ERROR so dead exemptions do not collect.
+No base ref (a push, not a pull request) is a printed SKIP. An unreadable base is REFUSED. Registry auth
+is whatever `helm registry login` the workflow performed; this script never touches a credential.
+
+USAGE  check-image-default-tag-equals-pin.py [--schema FILE] [--pins FILE] [--base REF] [--no-chart-side] | --self-test
 """
 import argparse
 import json
+import os
 import pathlib
+import subprocess
 import sys
+import tempfile
 
 import yaml
 
 SCHEMA = pathlib.Path("chart/values.schema.json")
 PINS = pathlib.Path("chart/files/component-pins.yaml")
+DEFAULT_REPO = "oci://ghcr.io/krateo-platformops/charts"
 MIN_NODES = 50   # componentValues nodes scanned; ~110 on 2026-12. Raise as it grows, never lower to pass.
 MIN_PINS = 80
 
@@ -93,6 +117,240 @@ def evaluate(schema, items):
             elif str(tag) != vs[0]:
                 problems.append("%s carries image default tag %r but %r is pinned at %s" % (where, tag, name, vs[0]))
     return problems, len(cv), instances
+
+
+# ---------------------------------------------------------------------------------------------
+# CHART-SIDE HALF: the image tag the PUBLISHED CHART RENDERS must equal the pinned chart version.
+# ---------------------------------------------------------------------------------------------
+UNRENDERABLE = "<unrenderable>"   # allowlist `tag` that exempts a chart `helm template` cannot render by default
+NOTAG = "<no tag>"                # what an image ref with neither a tag nor a digest is recorded as
+
+# EXPLICIT EXEMPTIONS, reviewed in a diff. EMPTY ON PURPOSE: no chart is known to need one today.
+# Each entry is {component, tag, reason}:
+#   component  the pin name
+#   tag        the EXACT rendered tag that is allowed to differ from the pin (or UNRENDERABLE). If the
+#              chart later renders a different tag, the entry stops matching and the gate fails again.
+#   reason     why equality does not hold for this chart, in words a reviewer can check.
+# An entry that a changed pin did not need, or that names no pin, is REPORTED AS AN ERROR.
+ALLOW = []
+
+
+def parse_image_ref(ref):
+    """(tag_or_None, has_digest). `repo:tag@sha256:..` carries both; `repo@sha256:..` has no tag."""
+    has_digest = "@" in ref
+    last = ref.split("@", 1)[0].rsplit("/", 1)[-1]
+    return (last.split(":", 1)[1] if ":" in last else None), has_digest
+
+
+def _walk_images(node, out):
+    if isinstance(node, dict):
+        v = node.get("image")
+        if isinstance(v, str) and v.strip():
+            out.append(v.strip())
+        for x in node.values():
+            _walk_images(x, out)
+    elif isinstance(node, list):
+        for x in node:
+            _walk_images(x, out)
+
+
+def rendered_images(text):
+    """Every string-valued `image` KEY in the rendered manifests, found STRUCTURALLY. A text regex
+    matched `image: (` inside a prompt held in a string block and called it an untagged image.
+    Raises ValueError when the render is not valid YAML: that is an instrument failure, not 'no image'."""
+    out = []
+    try:
+        for doc in yaml.safe_load_all(text):
+            _walk_images(doc, out)
+    except yaml.YAMLError as e:
+        raise ValueError("rendered output is not valid YAML: %s" % str(e).splitlines()[0])
+    return out
+
+
+def validate_allow(allow):
+    """Named refusals for a malformed allowlist. Returns a list of problems."""
+    probs, seen = [], set()
+    for i, e in enumerate(allow):
+        if not isinstance(e, dict) or not str(e.get("component") or "").strip() or not str(e.get("tag") or "").strip():
+            probs.append("ALLOW[%d] must be a mapping with a non-empty component and tag: %r" % (i, e))
+            continue
+        if not str(e.get("reason") or "").strip():
+            probs.append("ALLOW[%d] (%s) has NO reason; an exemption nobody explained is a blanket exemption" % (i, e["component"]))
+        k = (e["component"], str(e["tag"]))
+        if k in seen:
+            probs.append("ALLOW[%d] duplicates %r" % (i, k))
+        seen.add(k)
+    return probs
+
+
+def diff_pins(base_items, items):
+    """Pins whose (name, version) is not in the base: changed OR newly added. Returns (changed, compared)."""
+    before = {(c["name"], str(c["version"])) for c in base_items
+              if isinstance(c, dict) and c.get("name") and c.get("version") is not None}
+    changed = [c for c in items if isinstance(c, dict) and c.get("name") and c.get("version") is not None
+               and (c["name"], str(c["version"])) not in before]
+    return changed, len([c for c in items if isinstance(c, dict) and c.get("name")])
+
+
+def evaluate_chart(pin, fetched, allow):
+    """One changed pin -> {status, detail, used}. status: PASS | FAIL | SKIP | INSTRUMENT.
+
+    `fetched` = {images: [ref]|None, appVersion, pull_err, render_err}. PURE: the self-test feeds it
+    synthetic data. "Renders no image" is SKIP and never PASS: a check that reads "I found nothing" as
+    success approves anything."""
+    name, ver = pin["name"], str(pin["version"])
+    mine = {str(e["tag"]): e for e in allow if e.get("component") == name}
+    if fetched.get("pull_err"):
+        return {"status": "INSTRUMENT", "used": set(),
+                "detail": "chart could not be PULLED, so nothing was verified: %s" % fetched["pull_err"]}
+    av = fetched.get("appVersion")
+    if fetched.get("render_err"):
+        if UNRENDERABLE in mine:
+            return {"status": "PASS", "used": {UNRENDERABLE},
+                    "detail": "default render fails but ALLOWED (%s)" % mine[UNRENDERABLE]["reason"]}
+        return {"status": "INSTRUMENT", "used": set(),
+                "detail": "chart pulled but `helm template` could not render it with default values: %s" % fetched["render_err"]}
+    refs = fetched.get("images") or []
+    tagged, digest_only = [], []
+    for r in refs:
+        tag, dig = parse_image_ref(r)
+        if tag is None and dig:
+            digest_only.append(r)
+        else:
+            tagged.append((r, tag if tag is not None else NOTAG))
+    if not tagged:
+        why = "renders no image" if not digest_only else "renders only digest-pinned image(s) %s (no tag to compare)" % digest_only
+        why += "; appVersion=%s" % (av if av else "absent")
+        if av and str(av) != ver:
+            why += " (differs from pin %s, but there is nothing rendered to compare)" % ver
+        return {"status": "SKIP", "used": set(), "detail": why}
+    bad = sorted({(r, t) for r, t in tagged if t != ver})
+    used, unexplained = set(), []
+    for r, t in bad:
+        if t in mine:
+            used.add(t)
+        else:
+            unexplained.append((r, t))
+    if unexplained:
+        return {"status": "FAIL", "used": used, "detail":
+                "pinned %s but the chart renders %s%s" % (ver, ", ".join("%s (tag %r)" % x for x in unexplained),
+                                                          "; appVersion=%s" % av if av else "")}
+    note = "; digest-only ignored: %s" % digest_only if digest_only else ""
+    if used:
+        return {"status": "PASS", "used": used, "detail": "renders %d image(s); divergence ALLOWED: %s%s" % (
+            len(tagged), "; ".join("%r: %s" % (t, mine[t]["reason"]) for t in sorted(used)), note)}
+    return {"status": "PASS", "used": set(), "detail": "renders %d image(s), every tag == %s%s" % (len(tagged), ver, note)}
+
+
+def evaluate_chart_side(changed, all_names, fetch, allow):
+    """Pure driver. fetch(pin) -> fetched dict. Returns (results, problems, notes)."""
+    problems = validate_allow(allow)
+    results, used_by = [], {}
+    for pin in changed:
+        r = evaluate_chart(pin, fetch(pin), allow)
+        r["pin"] = pin
+        results.append(r)
+        used_by.setdefault(pin["name"], set()).update(r["used"])
+    changed_names = {p["name"] for p in changed}
+    notes = []
+    for e in allow:
+        if not isinstance(e, dict) or not e.get("component"):
+            continue
+        c, t = e["component"], str(e.get("tag"))
+        if c not in all_names:
+            problems.append("ALLOW entry (%s, %s) names NO pin: a dead exemption; remove it" % (c, t))
+        elif c in changed_names and t not in used_by.get(c, set()):
+            problems.append("ALLOW entry (%s, %s) was UNUSED although %s changed in this PR: the chart no longer "
+                            "needs it; remove it" % (c, t, c))
+        elif c not in changed_names:
+            notes.append("ALLOW entry (%s, %s) not exercised: %s did not change in this PR" % (c, t, c))
+    for r in results:
+        if r["status"] in ("FAIL", "INSTRUMENT"):
+            problems.append("%s %s: %s %s" % (r["pin"]["name"], r["pin"]["version"], r["status"], r["detail"]))
+    return results, problems, notes
+
+
+def fetch_chart(pin, workdir):
+    """Pull + render one pinned chart. Auth is whatever `helm registry login` the workflow did; this
+    code never reads, sets or prints a credential."""
+    base = (pin.get("repo") or DEFAULT_REPO).rstrip("/")
+    ref = "%s/%s" % (base, pin.get("chart") or pin["name"])
+    dest = pathlib.Path(workdir) / pin["name"]
+    dest.mkdir(parents=True, exist_ok=True)
+    try:
+        r = subprocess.run(["helm", "pull", ref, "--version", str(pin["version"]), "-d", str(dest), "--untar"],
+                           capture_output=True, text=True, timeout=300)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return {"pull_err": "helm pull %s: %s" % (ref, e)}
+    if r.returncode != 0:
+        return {"pull_err": "helm pull %s --version %s exit %d: %s" % (ref, pin["version"], r.returncode, (r.stderr or "").strip()[:200])}
+    chart_dirs = [p.parent for p in dest.glob("*/Chart.yaml")]
+    if len(chart_dirs) != 1:
+        return {"pull_err": "pulled archive did not unpack to exactly one chart directory (found %d)" % len(chart_dirs)}
+    cdir = chart_dirs[0]
+    try:
+        av = (yaml.safe_load((cdir / "Chart.yaml").read_text(encoding="utf-8")) or {}).get("appVersion")
+    except yaml.YAMLError:
+        av = None
+    try:
+        t = subprocess.run(["helm", "template", pin["name"], str(cdir)], capture_output=True, text=True, timeout=300)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return {"appVersion": av, "render_err": "helm template: %s" % e}
+    if t.returncode != 0:
+        return {"appVersion": av, "render_err": "helm template exit %d: %s" % (t.returncode, (t.stderr or "").strip()[:200])}
+    try:
+        return {"appVersion": av, "images": rendered_images(t.stdout)}
+    except ValueError as e:
+        return {"appVersion": av, "render_err": str(e)}
+
+
+def read_base_pins(base_ref):
+    """Pins at BASE_REF, or (None, error). A base that cannot be read is REFUSED, never 'nothing changed'."""
+    p = subprocess.run(["git", "rev-parse", "--verify", "--quiet", "%s^{commit}" % base_ref], capture_output=True, text=True)
+    sha = p.stdout.strip()
+    if p.returncode != 0 or not sha:
+        return None, None, "base ref %r does not resolve to a commit (git rev-parse exit %d)" % (base_ref, p.returncode)
+    s = subprocess.run(["git", "show", "%s:%s" % (sha, PINS.as_posix())], capture_output=True, text=True)
+    if s.returncode != 0:
+        return None, sha, "%s cannot be read at %s: %s" % (PINS, sha, s.stderr.strip()[:200])
+    return load_pins(s.stdout), sha, None
+
+
+def run_chart_side(pins_path, base_ref):
+    items = [c for c in load_pins(pins_path.read_text(encoding="utf-8")) if isinstance(c, dict) and c.get("name")]
+    if len(items) < MIN_PINS:
+        print("::error::chart-side: parsed %d pin(s), floor is %d. The parse went stale; a gate that inspects "
+              "nothing must FAIL." % (len(items), MIN_PINS))
+        return 1
+    if not base_ref:
+        print("  chart-side: SKIPPED -- no base ref (BASE_REF unset, no --base). Not a pull request, so there is no "
+              "'changed pin' to render. This is a SKIP, not a pass.")
+        return 0
+    base_items, sha, err = read_base_pins(base_ref)
+    if err:
+        print("::error::chart-side REFUSED -- base unreadable: %s. This is NOT 'no pin changed'. The workflow must "
+              "fetch the base branch first." % err)
+        return 1
+    changed, compared = diff_pins(base_items, items)
+    print("  chart-side: %d changed of %d pins compared against %s @ %s" % (len(changed), compared, base_ref, sha))
+    with tempfile.TemporaryDirectory(prefix="chart-tag-") as wd:
+        results, problems, notes = evaluate_chart_side(changed, {c["name"] for c in items},
+                                                       lambda pin: fetch_chart(pin, wd), ALLOW)
+    for r in results:
+        print("  %-10s %s %s: %s" % (r["status"], r["pin"]["name"], r["pin"]["version"], r["detail"]))
+    for n in notes:
+        print("  note: " + n)
+    skips = sum(1 for r in results if r["status"] == "SKIP")
+    if problems:
+        print("::error::%d chart-side problem(s):" % len(problems))
+        for p in problems:
+            print("::error::  " + p)
+        print("::error::The published chart must POINT AT the pinned release, not merely exist. If the divergence "
+              "is legitimate, add an ALLOW entry with component, exact tag and reason in a reviewed diff.")
+        return 1
+    print("check-image-default-tag-equals-pin (chart side): OK -- %d changed pin(s): %d PASS, %d SKIP (verified nothing; "
+          "named above), 0 failures" % (len(changed), len(changed) - skips, skips))
+    return 0
 
 
 def run(schema_path, pins_path):
@@ -174,6 +432,103 @@ def self_test():
         bad += 0 if ok else 1
         print("  %-4s a floor-clearing STALE pair fails through run()" % ("ok" if ok else "FAIL"))
 
+    # ---- chart-side: synthetic chart data, NO network, NO credentials ----
+    pn = lambda n, v: {"name": n, "version": v}
+    fx = lambda images=None, av=None, **kw: dict({"images": images, "appVersion": av}, **kw)
+    ALW = lambda c, t, reason="chart ships a sidecar at its own version": {"component": c, "tag": t, "reason": reason}
+
+    def chart_case(label, pin, fetched, allow, want_status, must=None, want_used=None):
+        nonlocal bad
+        r = evaluate_chart(pin, fetched, allow)
+        ok = r["status"] == want_status and (must is None or must in r["detail"]) and (want_used is None or r["used"] == want_used)
+        bad += 0 if ok else 1
+        print("  %-4s %s%s" % ("ok" if ok else "FAIL", label, "" if ok else "   <-- got %r" % (r,)))
+
+    F = "ghcr.io/o/frontend:"
+    chart_case("chart-side: rendered tag == pin passes", pn("a", "1.8.217"), fx([F + "1.8.217"], "1.8.217"), [], "PASS")
+    # the motivating defect: chart 1.8.217 whose appVersion is 1.8.218
+    chart_case("chart-side: rendered tag != pin FAILS and names both (the 1.8.217 -> 1.8.218 defect)", pn("a", "1.8.217"),
+               fx([F + "1.8.218"], "1.8.218"), [], "FAIL", "pinned 1.8.217 but the chart renders ghcr.io/o/frontend:1.8.218")
+    chart_case("chart-side: renders NO image is SKIP, never PASS", pn("a", "1.0.0"), fx([], "9.9.9"), [], "SKIP", "renders no image")
+    chart_case("chart-side: no appVersion and no image is SKIP", pn("a", "1.0.0"), fx([], None), [], "SKIP", "appVersion=absent")
+    chart_case("chart-side: SKIP says when appVersion differs but nothing rendered", pn("a", "1.0.0"), fx([], "9.9.9"), [], "SKIP", "differs from pin")
+    chart_case("chart-side: a digest-only image is SKIP (no tag to compare)", pn("a", "1.0.0"), fx(["r/x@sha256:" + "a" * 64], None), [], "SKIP", "digest-pinned")
+    chart_case("chart-side: an image with no tag and no digest FAILS (implicit latest)", pn("a", "1.0.0"), fx(["r/x"]), [], "FAIL", "<no tag>")
+    chart_case("chart-side: one equal + one divergent image FAILS", pn("a", "1.0.0"), fx([F + "1.0.0", "r/side:3.1"]), [], "FAIL", "r/side:3.1")
+    chart_case("chart-side: divergence covered by ALLOW passes and the entry is USED", pn("a", "1.0.0"),
+               fx([F + "1.0.0", "r/side:3.1"]), [ALW("a", "3.1")], "PASS", "ALLOWED", {"3.1"})
+    chart_case("chart-side: ALLOW is exact -- a different divergent tag still FAILS", pn("a", "1.0.0"),
+               fx([F + "1.0.0", "r/side:3.2"]), [ALW("a", "3.1")], "FAIL", "3.2")
+    chart_case("chart-side: an ALLOW entry for ANOTHER component does not exempt this one", pn("a", "1.0.0"),
+               fx([F + "9.9.9"]), [ALW("b", "9.9.9")], "FAIL")
+    chart_case("chart-side: an unpullable chart is an INSTRUMENT failure, never PASS or SKIP", pn("a", "1.0.0"),
+               {"pull_err": "helm pull exit 1: 401 unauthorized"}, [], "INSTRUMENT", "401 unauthorized")
+    chart_case("chart-side: an unpullable chart is not exemptible by ALLOW", pn("a", "1.0.0"),
+               {"pull_err": "denied"}, [ALW("a", UNRENDERABLE)], "INSTRUMENT")
+    chart_case("chart-side: an unrenderable chart is INSTRUMENT", pn("a", "1.0.0"), {"render_err": "required value"}, [], "INSTRUMENT", "required value")
+    chart_case("chart-side: an unrenderable chart can be exempted only by an explicit entry", pn("a", "1.0.0"),
+               {"render_err": "required value"}, [ALW("a", UNRENDERABLE, "needs values")], "PASS", "ALLOWED", {UNRENDERABLE})
+    chart_case("chart-side: image: in a rendered manifest is extracted by the real regex", pn("a", "1.0.0"),
+               fx(rendered_images('kind: Deployment\nspec:\n  containers:\n  - name: c\n    image: "r/x:1.0.0"\n    # image: r/y:7\n  - image: r/z:1.0.0\n---\nkind: ConfigMap\ndata:\n  p: |\n    image: (a prompt, not an image)\n'), None), [], "PASS", "2 image(s)")
+    try:
+        rendered_images("a: [unclosed\n")
+        ok = False
+    except ValueError:
+        ok = True
+    bad += 0 if ok else 1
+    print("  %-4s chart-side: an unparsable render RAISES (instrument failure), it is not 'no image'" % ("ok" if ok else "FAIL"))
+
+    def side(changed, allow, fetch):
+        _, probs, notes = evaluate_chart_side(changed, {"a", "b", "c"}, fetch, allow)
+        return probs, notes
+
+    ok_fetch = lambda pin: fx([F + str(pin["version"])])
+    probs, notes = side([pn("a", "1.0.0")], [ALW("a", "3.1")], ok_fetch)
+    ok = len(probs) == 1 and "UNUSED" in probs[0]
+    bad += 0 if ok else 1
+    print("  %-4s chart-side: an ALLOW entry the changed pin did not need is REPORTED (dead exemption)%s" % ("ok" if ok else "FAIL", "" if ok else "  <-- %r" % probs))
+    probs, notes = side([pn("a", "1.0.0")], [ALW("zzz", "3.1")], ok_fetch)
+    ok = len(probs) == 1 and "names NO pin" in probs[0]
+    bad += 0 if ok else 1
+    print("  %-4s chart-side: an ALLOW entry naming no pin is REPORTED%s" % ("ok" if ok else "FAIL", "" if ok else "  <-- %r" % probs))
+    probs, notes = side([pn("a", "1.0.0")], [ALW("b", "3.1")], ok_fetch)
+    ok = probs == [] and len(notes) == 1 and "not exercised" in notes[0]
+    bad += 0 if ok else 1
+    print("  %-4s chart-side: an ALLOW entry for an UNCHANGED pin is noted, not failed%s" % ("ok" if ok else "FAIL", "" if ok else "  <-- %r %r" % (probs, notes)))
+    probs, notes = side([pn("a", "1.0.0")], [{"component": "a", "tag": "3.1", "reason": " "}], ok_fetch)
+    ok = any("NO reason" in p for p in probs)
+    bad += 0 if ok else 1
+    print("  %-4s chart-side: an ALLOW entry with no reason is REFUSED%s" % ("ok" if ok else "FAIL", "" if ok else "  <-- %r" % probs))
+    probs, notes = side([pn("a", "1.0.0"), pn("b", "2.0.0")], [], lambda p: fx([F + "1.0.0"]))
+    ok = len(probs) == 1 and probs[0].startswith("b 2.0.0")
+    bad += 0 if ok else 1
+    print("  %-4s chart-side: of two changed pins exactly the divergent one is named%s" % ("ok" if ok else "FAIL", "" if ok else "  <-- %r" % probs))
+    probs, _ = side([pn("a", "1.0.0")], [], lambda p: fx([]))
+    ok = probs == []
+    bad += 0 if ok else 1
+    print("  %-4s chart-side: a SKIP is not a problem, but is not a PASS either (status checked above)" % ("ok" if ok else "FAIL"))
+    ch, cmp_ = diff_pins([pn("a", "1.0.0"), pn("b", "2.0.0")], [pn("a", "1.0.1"), pn("b", "2.0.0"), pn("c", "3.0.0")])
+    ok = [c["name"] for c in ch] == ["a", "c"] and cmp_ == 3
+    bad += 0 if ok else 1
+    print("  %-4s chart-side: changed = bumped OR newly added, unchanged excluded (got %s of %d)" % ("ok" if ok else "FAIL", [c["name"] for c in ch], cmp_))
+    # run_chart_side through its CLI-facing path: floors, no base ref, unreadable base
+    with tempfile.TemporaryDirectory() as d:
+        d = pathlib.Path(d)
+        (d / "p.yaml").write_text(yaml.safe_dump([pin("a", "1.0.0")]))
+        ok = run_chart_side(d / "p.yaml", "origin/main") == 1
+        bad += 0 if ok else 1
+        print("  %-4s chart-side: a tiny pins file trips the fail-closed floor" % ("ok" if ok else "FAIL"))
+        (d / "p.yaml").write_text(yaml.safe_dump([pin("x%d" % i, "1.0.0") for i in range(MIN_PINS)]))
+        ok = run_chart_side(d / "p.yaml", None) == 0
+        bad += 0 if ok else 1
+        print("  %-4s chart-side: no base ref is a named SKIP (exit 0, printed)" % ("ok" if ok else "FAIL"))
+        ok = run_chart_side(d / "p.yaml", "refs/heads/does-not-exist-%d" % MIN_PINS) == 1
+        bad += 0 if ok else 1
+        print("  %-4s chart-side: an unresolvable base ref is REFUSED, not 'no pin changed'" % ("ok" if ok else "FAIL"))
+    ok = validate_allow(ALLOW) == []
+    bad += 0 if ok else 1
+    print("  %-4s chart-side: the REAL ALLOW list is well-formed (%d entr%s)" % ("ok" if ok else "FAIL", len(ALLOW), "y" if len(ALLOW) == 1 else "ies"))
+
     if SCHEMA.is_file() and PINS.is_file():
         rc = run(SCHEMA, PINS)
         ok = rc == 0
@@ -187,6 +542,14 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--schema", type=pathlib.Path, default=SCHEMA)
     ap.add_argument("--pins", type=pathlib.Path, default=PINS)
+    ap.add_argument("--base", default=os.environ.get("BASE_REF"),
+                    help="base ref for 'changed pins' (default: $BASE_REF); unset = chart side SKIPPED, loudly")
+    ap.add_argument("--no-chart-side", action="store_true", help="installer-side half only")
     ap.add_argument("--self-test", action="store_true")
     a = ap.parse_args()
-    sys.exit(self_test() if a.self_test else run(a.schema, a.pins))
+    if a.self_test:
+        sys.exit(self_test())
+    rc = run(a.schema, a.pins)
+    if not a.no_chart_side and a.pins.is_file():
+        rc = run_chart_side(a.pins, a.base) or rc
+    sys.exit(rc)
