@@ -56,6 +56,16 @@ K8S_NATIVE_OPEN = {
 # Open objects that are NOT k8s-native and are deliberate. Each needs a reason, because an entry
 # here is a reviewed decision to accept an unbounded subtree on the live CRD.
 DECLARED_OPEN = {
+    "/properties/componentValues/properties/agentgateway-policies/properties/realtimeRelayHop/properties/image/properties/pullSecrets/items":
+        "agentgateway-policies realtimeRelayHop.image.pullSecrets: each element is a Kubernetes "
+        "core/v1 LocalObjectReference, spliced verbatim by the chart. Typing it here would "
+        "re-declare a Kubernetes API type and reject valid values. Path-exact, not a name match "
+        "(#1638)",
+    "/properties/componentValues/properties/agentgateway-policies/properties/realtimeRelayHop/properties/networkPolicy/properties/extraAllowedFrom/items":
+        "agentgateway-policies realtimeRelayHop.networkPolicy.extraAllowedFrom: each element is a "
+        "Kubernetes networking/v1 NetworkPolicyPeer, spliced verbatim by the chart. Typing it here "
+        "would re-declare a Kubernetes API type and reject valid values. Path-exact, not a name "
+        "match (#1638)",
     "/properties/core-provider":
         "bootstrap subchart passthrough — core-provider's own values surface, not ours to enumerate",
     "/properties/core-provider-crds":
