@@ -234,11 +234,14 @@ def evaluate_chart(pin, fetched, allow, owned=None):
                 "detail": "chart pulled but `helm template` could not render it with default values: %s" % fetched["render_err"]}
     owned = owned_prefixes([]) if owned is None else owned
     all_refs = fetched.get("images") or []
-    tainted = [r for r in all_refs if PLACEHOLDER in r.lower()]
+    dvals = [v for v in (fetched.get("derived_values") or []) if len(str(v)) >= 4]
+    tainted = [r for r in all_refs if PLACEHOLDER in r.lower() or any(str(v) in r for v in dvals)]
     if tainted:
         return {"status": "FAIL", "used": set(), "foreign": [],
-                "detail": "CONTAMINATED: a synthetic placeholder reached rendered image reference(s) %s, so this render "
-                          "is not the real one and nothing about its images can be trusted" % tainted}
+                "detail": "CONTAMINATED: a synthetic placeholder or a value this gate DERIVED itself reached rendered image "
+                          "reference(s) %s, so this render is not the real one and its images cannot be trusted. A derived "
+                          "value is a reimplementation of the installer's logic and may have drifted; it must never feed an "
+                          "image" % tainted}
     refs = [r for r in all_refs if is_owned(r, owned)]
     foreign = sorted({r for r in all_refs if not is_owned(r, owned)})
     tagged, digest_only = [], []
@@ -585,6 +588,7 @@ def run_chart_side(pins_path, base_ref, schema=None, only=None):
         meta[pin["name"]] = (derived, synth)
         f = fetch_chart(pin, wd, vals)
         f["synthetic"] = synth
+        f["derived_values"] = [x.split("=", 1)[1] for x in derived if "=" in x and not x.startswith("chart/values.yaml")]
         if f.get("kube_note"):
             meta[pin["name"]] = (meta[pin["name"]][0] + [f["kube_note"]], synth)
         return f
@@ -856,6 +860,11 @@ def self_test():
     SYNTHETIC[:] = saved
     chart_case("synthetic: a placeholder that lands inside an IMAGE reference FAILS loudly (contamination guard)", pn("a", "1.0.0"),
                fx(["ghcr.io/o/x:" + PLACEHOLDER.upper(), F + "1.0.0"]), [], "FAIL", "CONTAMINATED")
+    chart_case("synthetic: a value this gate DERIVED reaching an image reference FAILS as CONTAMINATED too", pn("a", "1.0.0"),
+               fx([F + "1.0.0", "ghcr.io/o/x:http://showback.ns1.svc.cluster.local:8080"], derived_values=["http://showback.ns1.svc.cluster.local:8080"]),
+               [], "FAIL", "CONTAMINATED")
+    chart_case("synthetic: a derived value that appears in NO image leaves the verdict untouched", pn("a", "1.0.0"),
+               fx([F + "1.0.0"], derived_values=["http://showback.ns1.svc.cluster.local:8080", "krateo-system"]), [], "PASS")
     chart_case("synthetic: a clean render with synthetic values supplied is not flagged", pn("a", "1.0.0"), fx([F + "1.0.0"]), [], "PASS")
     ok = validate_synthetic([{"component": "a", "path": "p", "reason": " "}], {"a"}) != [] \
         and validate_synthetic([{"component": "zz", "path": "p", "reason": "r"}], {"a"}) != [] \
