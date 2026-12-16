@@ -170,7 +170,37 @@ composition:
         } or an iterator) over a missing key writes NOTHING, so the field KEEPS its previous value and
         looks like a fresh read. A bare path writes null, which the apiserver drops, so absence is visible.
         Before this field, stale was undetectable -- which is why internal-ca-bundle''s projection must
-        stay a bare path.'
+        stay a bare path.
+
+        core-provider#935 (issue #934, merged 4d1eadb9) rewrites the ApiPartiallyResolved MESSAGE and
+        this row''s meaning to name BOTH status.unrefreshedFields (fields left holding a value from an
+        earlier pass) and status.failedFields (the forPaths whose mapping FAILED this pass -- an
+        evaluation or write error; unstructured-runtime#188). It is NOT YET IN A STABLE TAG, and this
+        gate compares against the newest stable tag, so the table it reads still carries the older
+        one-field sentence: this paragraph is STAGED AHEAD of it, as ApiPartiallyResolved itself was
+        ahead of #547.
+
+        READ THE TESTS, NOT THE SENTENCE. apistageoutcomes_test.go pins a four-way split, and the
+        message''s closing clause "a field that has never been projected appears in neither" holds ONLY
+        where the mapping yields NoOutput. A never-written path whose mapping ERRORS is in failedFields
+        and NOT in unrefreshedFields -- TestFailedFieldsNeverWrittenPathIsNotUnrefreshed wants
+        failedFields [x-path] with unrefreshedFields present and EMPTY. A path that held an older value
+        and now errors is in BOTH. A jq ${ empty } is NoOutput and is never a failure. So an empty
+        failedFields does not mean no mapping is broken, and an empty unrefreshedFields does not mean
+        nothing is stale.
+
+        BOTH lists are written on EVERY projection, `[]` included, and BOTH are REMOVED when no
+        projection ran (paused, or no statusDataTemplate). ABSENT therefore means NOT MEASURED, never
+        "nothing failed" -- core-provider pins that very sentence into the generated CRD description
+        (TestGenerateCRD_FailedFieldsDescriptionStatesAbsentIsNotNoFailures), so the three states are
+        absent / `[]` / named, and only the middle one is a measured all-clear. unrefreshedFields
+        remains the instrument for the STALE case alone.
+
+        MEASURED on demo 2026-12-15: a selfservice composition held ApiResolved=False /
+        ApiPartiallyResolved naming childAccess: Forbidden, with unrefreshedFields []. I reported that
+        empty list to its owner as a defect contradicting the message, and RETRACTED it. childAccess had
+        never been projected and its stage was Forbidden, so the jq over the absent source produced
+        NoOutput -- the fourth case, in neither list. [] was the CORRECT value.'
   source:
     repo: krateo-platformops/core-provider
     path: docs/ready-reasons.md
