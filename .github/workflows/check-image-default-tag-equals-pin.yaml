@@ -8,6 +8,16 @@ name: check-image-default-tag-equals-pin
 # copy of the chart version that nothing compared to the pin. A bump that left it behind would run the
 # OLD image under the NEW chart with every other gate green. The component list is derived by walking
 # the schema, so a future component that acquires such a default is covered automatically.
+#
+# CHART SIDE (second half). A chart that derives its tag from its own appVersion has no `image` default
+# to compare, so the half above skips it. This job also pulls each pin CHANGED against the base and
+# renders it, and requires the rendered image tag to equal the pinned version. REGISTRY AUTH is copied
+# verbatim from check-pin-ci.yaml (the `PACKAGES_TOKEN` login and its positive control), by Diego's
+# decision, so private packages in krateo-agentiko are pulled too: they are private by design, which
+# made them exactly where an unnoticed appVersion divergence could sit. The per-org GitHub App tokens
+# that file also mints are NOT copied: they feed `gh api` check-run reads, which this gate does not
+# make; `helm pull` needs only the one GHCR login. A chart that still cannot be pulled is an
+# INSTRUMENT FAILURE quoting the registry's answer -- never a silent pass.
 
 on:
   pull_request:
@@ -21,6 +31,7 @@ on:
 
 permissions:
   contents: read
+  packages: read
 
 jobs:
   image-default-tag-equals-pin:
@@ -28,11 +39,44 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          fetch-depth: 0
+      # The chart side diffs the pins against the base ref. An unreadable base is REFUSED by the script,
+      # so fetch the merge target explicitly (same step as check-pin-ci).
+      - name: Fetch the base branch
+        if: github.event_name == 'pull_request'
+        run: git fetch --no-tags origin "${{ github.base_ref }}:refs/remotes/origin/${{ github.base_ref }}"
       - name: Install PyYAML
         run: pip install --quiet pyyaml
+      # Copied from check-pin-ci.yaml. FAILS, NEVER SKIPS, when the secret is absent: a gate that
+      # quietly stops verifying reports green without having checked anything.
+      - name: Registry login
+        run: |
+          if [ -z "${{ secrets.PACKAGES_TOKEN }}" ]; then
+            echo "::error::PACKAGES_TOKEN is not set or not visible to this repository. This gate pulls every"
+            echo "::error::changed chart to render it, and private packages answer 401 to an unauthenticated"
+            echo "::error::runner. Failing rather than skipping."
+            exit 1
+          fi
+          echo "${{ secrets.PACKAGES_TOKEN }}" | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
+      # POSITIVE CONTROL, copied from check-pin-ci.yaml: a login that succeeds proves a handshake, not
+      # read access. Prove the credential can read the private org with a chart pinned right now.
+      - name: Prove the credential can read the private org
+        run: |
+          if ! helm show chart oci://ghcr.io/krateo-agentiko/charts/repo-mcp-server --version 0.1.5 >/dev/null 2>&1; then
+            echo "::error::Registry login succeeded but the credential CANNOT READ krateo-agentiko."
+            echo "::error::repo-mcp-server 0.1.5 is PINNED on main, so it must be readable; a failure"
+            echo "::error::here means the token lacks read:packages on that org."
+            exit 1
+          fi
+          echo "positive control OK: a currently-pinned private krateo-agentiko chart is readable"
       # FIRST, as its own step: the gate must prove it refuses a stale tag, a tag with no pin and a
       # blank tag, AND skips a component with no image default, before its verdict on the tree counts.
       - name: This gate detects a stale tag, and skips what it should
         run: python3 .github/scripts/check-image-default-tag-equals-pin.py --self-test
-      - name: Every image default tag equals its component's pin
+      # BASE_REF is set only on a pull request; without it the chart side prints a SKIP (a push to main
+      # has no "changed pin").
+      - name: Every image default tag, and every rendered chart image tag, equals its pin
+        env:
+          BASE_REF: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || '' }}
         run: python3 .github/scripts/check-image-default-tag-equals-pin.py
