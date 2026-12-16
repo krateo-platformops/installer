@@ -297,6 +297,31 @@ spec:
     targetRef:
       {{- toYaml . | nindent 6 }}
   {{- end }}
+  {{- if and (hasKey $c "upgradePolicy") (not (kindIs "invalid" $c.upgradePolicy)) }}
+  {{/* spec.upgradePolicy: whether existing composition instances migrate onto a newly served chart
+       version. The CompositionDefinition CRD declares the enum Automatic (its own default) |
+       Manual | Paused:
+         Automatic  eagerly migrate every owned instance.
+         Manual     keep instances on their current version (the new version is still served, so
+                    versions coexist); migrate only while the CD carries the annotation
+                    krateo.io/upgrade-to-version whose value equals the currently served version in
+                    SERVED form (v0-2-146, not 0.2.146).
+         Paused     never migrate.
+
+       OMITTING IT RENDERS BYTE-IDENTICALLY TO TODAY -- the same posture as deploy, apiRef and
+       statusDataTemplate above -- so every CD keeps taking the CRD default (Automatic) until a
+       component sets it. It is read from the component entry and applies to any component.
+
+       THE ENUM IS CHECKED HERE AND FAILS THE RENDER. The Installer CRD prunes undeclared keys
+       silently and the CompositionDefinition CRD would reject a bad value only at apply time, on the
+       CD, far from the pin that caused it. An empty string is a bad value, not an unset: `with` would
+       have dropped it without a word, so the guard above tests for presence, not truthiness. Only a
+       missing or null key is treated as unset. */}}
+  {{- if not (has $c.upgradePolicy (list "Automatic" "Manual" "Paused")) }}
+  {{- fail (printf "component %q sets upgradePolicy to %s, which is not one of Automatic, Manual, Paused (CompositionDefinition spec.upgradePolicy enum)." $c.name (printf "%q" (toString $c.upgradePolicy))) }}
+  {{- end }}
+  upgradePolicy: {{ $c.upgradePolicy | quote }}
+  {{- end }}
   {{- if or $c.resources $c.pool $c.workers }}
   {{/* Per-Kind CDC controller resources, at spec.controller.resources.
 
