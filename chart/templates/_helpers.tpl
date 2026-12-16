@@ -1210,9 +1210,11 @@ overridable; all other pin fields (kind/chart/deps/tier/feature/exposure) remain
      from this list, so a value set on a PINNED component was dropped here without a word -- the
      schema advertised a key the merge discarded. namespace is excluded because it decides WHERE a
      definition lives and the pins file must be its only source; upgradePolicy decides only whether
-     existing instances migrate, which is per-cluster operator intent, so the CR is its right source. */}}
+     existing instances migrate, which is per-cluster operator intent, so the CR is its right source.
+     upgradeToVersion is the same kind of key (it is what triggers that migration under Manual), so it
+     is listed for the same reason: left out, an override on a pinned component is dropped silently. */}}
 {{- $fields := dict -}}
-{{- range $k := (list "version" "registerOnly" "tier" "repo" "chart" "upgradePolicy") -}}
+{{- range $k := (list "version" "registerOnly" "tier" "repo" "chart" "upgradePolicy" "upgradeToVersion") -}}
 {{- if hasKey $o $k -}}{{- $_ := set $fields $k (index $o $k) -}}{{- end -}}
 {{- end -}}
 {{- $_ := set $ov (toString $o.name) $fields -}}
