@@ -8351,6 +8351,680 @@
                 "null"
               ]
             },
+            "realtimeRelayHop": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "The realtime relay: a provider-neutral WebSocket relay behind the public route (docs/realtime-relay-design.md). Default OFF.",
+              "properties": {
+                "enabled": {
+                  "type": "boolean",
+                  "description": "Render the relay. Needs llm.enabled and llm.publicRoute.enabled. Off: nothing renders."
+                },
+                "replicas": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "description": "Rendered as max(replicas, 2)."
+                },
+                "drainDeadlineSeconds": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "description": "Drain deadline. Must be at least the longest closeHandshakeSeconds + metering.flushTimeoutSeconds + 2 (the chart checks it)."
+                },
+                "terminationGracePeriodSeconds": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "description": "Pod grace period. Must be at least drainDeadlineSeconds + 2 (the chart checks it)."
+                },
+                "service": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "description": "The ClusterIP Service.",
+                  "properties": {
+                    "port": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 65535,
+                      "description": "Service and listen port (https)."
+                    }
+                  }
+                },
+                "image": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "description": "The relay image (private).",
+                  "properties": {
+                    "repository": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "tag": {
+                      "type": "string",
+                      "description": "Empty = the chart's appVersion."
+                    },
+                    "pullPolicy": {
+                      "type": "string",
+                      "enum": [
+                        "Always",
+                        "IfNotPresent",
+                        "Never"
+                      ]
+                    },
+                    "pullSecrets": {
+                      "type": "array",
+                      "items": {
+                        "type": "object"
+                      }
+                    }
+                  }
+                },
+                "serviceAccount": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "description": "The relay's ServiceAccount.",
+                  "properties": {
+                    "annotations": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "string"
+                      },
+                      "description": "ServiceAccount annotations (a Workload Identity binding goes here)."
+                    }
+                  }
+                },
+                "gatewayAuth": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "description": "The gateway-to-relay shared secret.",
+                  "properties": {
+                    "secretRef": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "description": "Your own Secret. Empty = the chart generates one.",
+                      "properties": {
+                        "name": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 253,
+                          "description": "Secret name (same namespace)."
+                        },
+                        "key": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 253,
+                          "description": "Key holding the current shared secret."
+                        },
+                        "previousKey": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 253,
+                          "description": "Optional key holding the previous value, still accepted (rotation without a gap)."
+                        }
+                      }
+                    }
+                  }
+                },
+                "tls": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "description": "Serving certificate.",
+                  "properties": {
+                    "secretRef": {
+                      "type": "string",
+                      "description": "Your kubernetes.io/tls Secret for the Service name. With caCertificateRef; both empty = self-signed."
+                    },
+                    "caCertificateRef": {
+                      "type": "string",
+                      "description": "ConfigMap (key ca.crt) with the CA the gateway verifies the relay with."
+                    }
+                  }
+                },
+                "creditState": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "description": "What the relay reads to suspend sessions.",
+                  "properties": {
+                    "configMap": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "description": "The credit-state ConfigMap.",
+                      "properties": {
+                        "name": {
+                          "type": "string",
+                          "minLength": 1,
+                          "description": "The credit-state ConfigMap name; the Role grants this name only."
+                        },
+                        "namespace": {
+                          "type": "string",
+                          "description": "Its namespace. Empty = the release namespace."
+                        }
+                      }
+                    },
+                    "heartbeatSeconds": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "description": "Heartbeat GET interval."
+                    },
+                    "failClosedAfterMinutes": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "description": "Unreadable for this long: new sessions get 503."
+                    },
+                    "initialReadTimeoutSeconds": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "description": "Wait for the first credit-state read at start. The startup probe budget follows it."
+                    },
+                    "openSessionsOnStale": {
+                      "type": "string",
+                      "enum": [
+                        "keep",
+                        "close"
+                      ],
+                      "description": "What an open session does when the state is stale."
+                    },
+                    "staleAfterSeconds": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "description": "Age after which the state counts as stale (alert metric only)."
+                    }
+                  }
+                },
+                "metering": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "description": "Billing records and operational metrics.",
+                  "properties": {
+                    "intervalSeconds": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "description": "Billing record interval."
+                    },
+                    "serviceName": {
+                      "type": "string",
+                      "minLength": 1,
+                      "description": "OTLP resource service.name."
+                    },
+                    "scopeName": {
+                      "type": "string",
+                      "minLength": 1,
+                      "description": "OTLP instrumentation scope."
+                    },
+                    "metricsIntervalSeconds": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "description": "OTLP metrics export interval."
+                    },
+                    "flushTimeoutSeconds": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "description": "Flush budget on drain."
+                    },
+                    "otlp": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "description": "The OTLP target of the billing logs and the operational metrics.",
+                      "properties": {
+                        "protocol": {
+                          "type": "string",
+                          "enum": [
+                            "grpc",
+                            "http"
+                          ],
+                          "description": "grpc needs the receiver's gRPC port (4317); http needs its HTTP port (4318)."
+                        },
+                        "service": {
+                          "type": "string",
+                          "minLength": 1,
+                          "description": "The collector Service. It must be the NODE-LOCAL one (internalTrafficPolicy Local), so records keep the relay pod's k8s.pod.name."
+                        },
+                        "namespace": {
+                          "type": "string",
+                          "minLength": 1,
+                          "description": "Its namespace."
+                        },
+                        "port": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 65535,
+                          "description": "Its OTLP port."
+                        },
+                        "insecure": {
+                          "type": "boolean",
+                          "description": "Plaintext to the collector."
+                        }
+                      }
+                    }
+                  }
+                },
+                "limits": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "description": "Defaults for every route.",
+                  "properties": {
+                    "maxMessageBytes": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "description": "Read limit per message, both directions (1009 beyond it)."
+                    },
+                    "maxFirstMessageBytes": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "description": "Bound on the inspected first message."
+                    },
+                    "firstMessageTimeoutSeconds": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "description": "Wait for the first client message."
+                    },
+                    "writeTimeoutSeconds": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "description": "Write timeout per frame."
+                    },
+                    "pingIntervalSeconds": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "description": "Keepalive ping interval, both peers."
+                    },
+                    "closeHandshakeSeconds": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "description": "Close handshake wait."
+                    },
+                    "dialTimeoutSeconds": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "description": "Provider dial timeout."
+                    },
+                    "maxSessionSeconds": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "description": "Wall-clock cap per session (close 4408). 0 = none."
+                    },
+                    "maxConcurrentPerTenant": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "description": "Open sessions per tenant per route, PER REPLICA (close 4429). 0 = none."
+                    },
+                    "maxSessionsTotal": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "description": "Open sessions per replica over all routes (HTTP 503 beyond it). 0 = none. Honoured here only."
+                    }
+                  }
+                },
+                "networkPolicy": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "description": "Containment.",
+                  "properties": {
+                    "enabled": {
+                      "type": "boolean",
+                      "description": "Render the ingress policy (also needs networkPolicy.enabled)."
+                    },
+                    "extraAllowedFrom": {
+                      "type": "array",
+                      "items": {
+                        "type": "object"
+                      },
+                      "description": "More NetworkPolicy `from` peers."
+                    }
+                  }
+                },
+                "resources": {
+                  "type": "object",
+                  "description": "Container resources."
+                },
+                "env": {
+                  "type": "array",
+                  "items": {
+                    "type": "object"
+                  },
+                  "description": "Extra container env."
+                },
+                "nodeSelector": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "string"
+                  }
+                },
+                "tolerations": {
+                  "type": "array",
+                  "items": {
+                    "type": "object"
+                  }
+                },
+                "affinity": {
+                  "type": "object"
+                },
+                "routes": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "description": "One relay route; the chart derives one llm.publicRoute.upstreamRoutes item from it.",
+                    "properties": {
+                      "name": {
+                        "type": "string",
+                        "pattern": "^[a-z0-9]([-a-z0-9]{0,38}[a-z0-9])?$",
+                        "description": "DNS label of at most 40 characters: the suffix of the derived backend and route names, and the route id in the records. Unique."
+                      },
+                      "pathPrefix": {
+                        "type": "string",
+                        "pattern": "^/[A-Za-z0-9._~/-]*[A-Za-z0-9._~-]$",
+                        "description": "PathPrefix of the route, no trailing slash, not \"/\". The relay strips it; clients use the provider's own path under it. Must not equal or nest with another route's or llm.publicRoute.pathPrefix (\"/\" excepted). Convention (an example, not a default): /realtime/<provider-or-name>."
+                      },
+                      "provider": {
+                        "type": "string",
+                        "enum": [
+                          "vertexLive",
+                          "openaiRealtime"
+                        ],
+                        "description": "The relay adapter."
+                      },
+                      "upstream": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "description": "Provider endpoint facts. vertexLive takes project, location, publisher, hostOverride; openaiRealtime takes host, port. The chart refuses the other provider's keys.",
+                        "properties": {
+                          "project": {
+                            "type": "string",
+                            "minLength": 1,
+                            "description": "vertexLive: the Google Cloud project id."
+                          },
+                          "location": {
+                            "type": "string",
+                            "minLength": 1,
+                            "description": "vertexLive: the region; also the host prefix (<location>-aiplatform.googleapis.com)."
+                          },
+                          "publisher": {
+                            "type": "string",
+                            "minLength": 1,
+                            "description": "vertexLive: the model publisher segment of the resource name. Empty = the adapter's protocol default."
+                          },
+                          "hostOverride": {
+                            "type": "string",
+                            "minLength": 1,
+                            "description": "vertexLive: dial this host[:port] instead of <location>-aiplatform.googleapis.com (private endpoints, tests)."
+                          },
+                          "host": {
+                            "type": "string",
+                            "minLength": 1,
+                            "description": "openaiRealtime: the provider host."
+                          },
+                          "port": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 65535,
+                            "description": "openaiRealtime: the provider port. Empty = 443."
+                          },
+                          "tls": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "description": "TLS to the provider.",
+                            "properties": {
+                              "caCertificateRef": {
+                                "type": "string",
+                                "description": "Name of a ConfigMap (key ca.crt) in this namespace holding the CA bundle that verifies the provider endpoint; empty = the system roots."
+                              }
+                            }
+                          }
+                        }
+                      },
+                      "model": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "description": "Models are pinned only.",
+                        "properties": {
+                          "pinned": {
+                            "type": "string",
+                            "minLength": 1,
+                            "description": "The model the relay uses for every session. The client names none; one that names another is closed 4403."
+                          },
+                          "slots": {
+                            "type": "object",
+                            "additionalProperties": {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            "description": "Pinned extra models by slot name. openaiRealtime: transcription. vertexLive: none."
+                          }
+                        },
+                        "required": [
+                          "pinned"
+                        ]
+                      },
+                      "limits": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "description": "Per-route overrides of realtimeRelayHop.limits.",
+                        "properties": {
+                          "maxMessageBytes": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "description": "Read limit per message, both directions (1009 beyond it)."
+                          },
+                          "maxFirstMessageBytes": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "description": "Bound on the inspected first message."
+                          },
+                          "firstMessageTimeoutSeconds": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "description": "Wait for the first client message."
+                          },
+                          "writeTimeoutSeconds": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "description": "Write timeout per frame."
+                          },
+                          "pingIntervalSeconds": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "description": "Keepalive ping interval, both peers."
+                          },
+                          "closeHandshakeSeconds": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "description": "Close handshake wait."
+                          },
+                          "dialTimeoutSeconds": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "description": "Provider dial timeout."
+                          },
+                          "maxSessionSeconds": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "description": "Wall-clock cap per session (close 4408). 0 = none."
+                          },
+                          "maxConcurrentPerTenant": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "description": "Open sessions per tenant per route, PER REPLICA (close 4429). 0 = none."
+                          }
+                        }
+                      },
+                      "pricing": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "description": "The relay's price; the gateway row never carries a cost for a relay route.",
+                        "properties": {
+                          "perSecondUsd": {
+                            "type": "string",
+                            "pattern": "^$|^[0-9]+(\\.[0-9]+)?$",
+                            "description": "USD per session second, a decimal string greater than 0 and at least 1e-12. NO default. Empty = unpriced: the relay's records carry cost_status unpriced and no cost_usd."
+                          }
+                        }
+                      },
+                      "auth": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "description": "The relay's OWN credential for the provider: exactly one of gcp, apiKey. Mounted as files, never put in the config.",
+                        "properties": {
+                          "gcp": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "description": "vertexLive credential.",
+                            "properties": {
+                              "secretRef": {
+                                "type": "object",
+                                "additionalProperties": false,
+                                "description": "A Secret key holding a service-account key file. Exclusive with workloadIdentity.",
+                                "properties": {
+                                  "name": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 253,
+                                    "description": "Secret name (same namespace)."
+                                  },
+                                  "key": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 253,
+                                    "description": "Key within the Secret."
+                                  }
+                                },
+                                "required": [
+                                  "name",
+                                  "key"
+                                ]
+                              },
+                              "workloadIdentity": {
+                                "type": "boolean",
+                                "description": "Use the pod's Workload Identity (annotate realtimeRelayHop.serviceAccount). Exclusive with secretRef."
+                              },
+                              "scopes": {
+                                "type": "array",
+                                "minItems": 1,
+                                "items": {
+                                  "type": "string",
+                                  "minLength": 1
+                                },
+                                "description": "OAuth scopes. Required: the relay has no default."
+                              }
+                            },
+                            "required": [
+                              "scopes"
+                            ]
+                          },
+                          "apiKey": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "description": "openaiRealtime credential.",
+                            "properties": {
+                              "secretRef": {
+                                "type": "object",
+                                "additionalProperties": false,
+                                "description": "A Secret key holding the provider API key.",
+                                "properties": {
+                                  "name": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 253,
+                                    "description": "Secret name (same namespace)."
+                                  },
+                                  "key": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 253,
+                                    "description": "Key within the Secret."
+                                  }
+                                },
+                                "required": [
+                                  "name",
+                                  "key"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "secretRef"
+                            ]
+                          }
+                        }
+                      },
+                      "credits": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "description": "Per-tenant request credits (local buckets, per proxy replica). One request = one session setup. No tokens.",
+                        "properties": {
+                          "key": {
+                            "type": "string",
+                            "minLength": 1,
+                            "description": "CEL expression selecting the bucket, default apiKey.tenant."
+                          },
+                          "plans": {
+                            "type": "object",
+                            "additionalProperties": {
+                              "type": "object",
+                              "additionalProperties": false,
+                              "description": "requests per unit with an optional burst. A local bucket per distinct credits.key value, kept PER PROXY REPLICA. `tokens` is not accepted: a passthrough has no token usage.",
+                              "properties": {
+                                "requests": {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "description": "HTTP requests per unit (one per session setup)."
+                                },
+                                "burst": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "description": "Allowance above the per-unit rate for a short period."
+                                },
+                                "unit": {
+                                  "type": "string",
+                                  "enum": [
+                                    "Seconds",
+                                    "Minutes",
+                                    "Hours"
+                                  ],
+                                  "description": "Unit of time of the limit."
+                                }
+                              }
+                            },
+                            "description": "<planName> => limit, selected by apiKey.plan == \"<planName>\"."
+                          },
+                          "default": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "description": "requests per unit with an optional burst. A local bucket per distinct credits.key value, kept PER PROXY REPLICA. `tokens` is not accepted: a passthrough has no token usage.",
+                            "properties": {
+                              "requests": {
+                                "type": "integer",
+                                "minimum": 1,
+                                "description": "HTTP requests per unit (one per session setup)."
+                              },
+                              "burst": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "description": "Allowance above the per-unit rate for a short period."
+                              },
+                              "unit": {
+                                "type": "string",
+                                "enum": [
+                                  "Seconds",
+                                  "Minutes",
+                                  "Hours"
+                                ],
+                                "description": "Unit of time of the limit."
+                              }
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "required": [
+                      "name",
+                      "pathPrefix",
+                      "provider",
+                      "model",
+                      "auth"
+                    ]
+                  },
+                  "description": "The relay routes. NO defaults; at least one when enabled."
+                }
+              }
+            },
             "resiliency": {
               "additionalProperties": false,
               "description": "Retries and timeouts, one policy per hop. The split is the point: a model call is slow by nature and safe to retry, while a tool call is fast and not necessarily idempotent, so retrying one that already reached the tool runs it twice. Retries surface as agentgateway_retries_total.",
