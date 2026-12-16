@@ -54,6 +54,7 @@ import argparse
 import json
 import os
 import pathlib
+import re
 import subprocess
 import sys
 import tempfile
@@ -135,6 +136,23 @@ NOTAG = "<no tag>"                # what an image ref with neither a tag nor a d
 ALLOW = []
 
 
+def owned_prefixes(items):
+    """Registry namespaces WE publish to, DERIVED from the pins' own `repo` keys (the registry authority)
+    plus the default repo: `oci://ghcr.io/<org>/charts` -> `ghcr.io/<org>/`. A fourth registry is covered
+    the day a pin names it. An image outside these is a third party's and out of scope by provenance."""
+    out = set()
+    for c in list(items) + [{"repo": DEFAULT_REPO}]:
+        r = (c.get("repo") if isinstance(c, dict) else None) or ""
+        m = re.match(r"^oci://([^/]+)/([^/]+)/", r.rstrip("/") + "/")
+        if m:
+            out.add("%s/%s/" % (m.group(1).lower(), m.group(2).lower()))
+    return tuple(sorted(out))
+
+
+def is_owned(ref, owned):
+    return ref.lower().startswith(tuple(owned))
+
+
 def parse_image_ref(ref):
     """(tag_or_None, has_digest). `repo:tag@sha256:..` carries both; `repo@sha256:..` has no tag."""
     has_digest = "@" in ref
@@ -196,7 +214,7 @@ def diff_pins(base_items, items):
     return changed, len([c for c in items if isinstance(c, dict) and c.get("name")])
 
 
-def evaluate_chart(pin, fetched, allow):
+def evaluate_chart(pin, fetched, allow, owned=None):
     """One changed pin -> {status, detail, used}. status: PASS | FAIL | SKIP | INSTRUMENT.
 
     `fetched` = {images: [ref]|None, appVersion, pull_err, render_err}. PURE: the self-test feeds it
@@ -214,7 +232,10 @@ def evaluate_chart(pin, fetched, allow):
                     "detail": "default render fails but ALLOWED (%s)" % mine[UNRENDERABLE]["reason"]}
         return {"status": "INSTRUMENT", "used": set(),
                 "detail": "chart pulled but `helm template` could not render it with default values: %s" % fetched["render_err"]}
-    refs = fetched.get("images") or []
+    owned = owned_prefixes([]) if owned is None else owned
+    all_refs = fetched.get("images") or []
+    refs = [r for r in all_refs if is_owned(r, owned)]
+    foreign = sorted({r for r in all_refs if not is_owned(r, owned)})
     tagged, digest_only = [], []
     for r in refs:
         tag, dig = parse_image_ref(r)
@@ -223,11 +244,16 @@ def evaluate_chart(pin, fetched, allow):
         else:
             tagged.append((r, tag if tag is not None else NOTAG))
     if not tagged:
-        why = "renders no image" if not digest_only else "renders only digest-pinned image(s) %s (no tag to compare)" % digest_only
+        if digest_only:
+            why = "renders only digest-pinned image(s) %s (no tag to compare)" % digest_only
+        elif foreign:
+            why = "renders no image of ours (only third-party, out of scope)"
+        else:
+            why = "renders no image"
         why += "; appVersion=%s" % (av if av else "absent")
         if av and str(av) != ver:
             why += " (differs from pin %s, but there is nothing rendered to compare)" % ver
-        return {"status": "SKIP", "used": set(), "detail": why}
+        return {"status": "SKIP", "used": set(), "detail": why, "foreign": foreign}
     bad = sorted({(r, t) for r, t in tagged if t != ver})
     used, unexplained = set(), []
     for r, t in bad:
@@ -237,21 +263,21 @@ def evaluate_chart(pin, fetched, allow):
             unexplained.append((r, t))
     if unexplained:
         return {"status": "FAIL", "used": used, "detail":
-                "pinned %s but the chart renders %s%s" % (ver, ", ".join("%s (tag %r)" % x for x in unexplained),
-                                                          "; appVersion=%s" % av if av else "")}
+                "pinned %s but the chart renders our image %s%s" % (ver, ", ".join("%s (tag %r)" % x for x in unexplained),
+                                                          "; appVersion=%s" % av if av else ""), "foreign": foreign}
     note = "; digest-only ignored: %s" % digest_only if digest_only else ""
     if used:
-        return {"status": "PASS", "used": used, "detail": "renders %d image(s); divergence ALLOWED: %s%s" % (
-            len(tagged), "; ".join("%r: %s" % (t, mine[t]["reason"]) for t in sorted(used)), note)}
-    return {"status": "PASS", "used": set(), "detail": "renders %d image(s), every tag == %s%s" % (len(tagged), ver, note)}
+        return {"status": "PASS", "used": used, "detail": "renders %d of our image(s); divergence ALLOWED: %s%s" % (
+            len(tagged), "; ".join("%r: %s" % (t, mine[t]["reason"]) for t in sorted(used)), note), "foreign": foreign}
+    return {"status": "PASS", "used": set(), "detail": "renders %d of our image(s), every tag == %s%s" % (len(tagged), ver, note), "foreign": foreign}
 
 
-def evaluate_chart_side(changed, all_names, fetch, allow):
+def evaluate_chart_side(changed, all_names, fetch, allow, owned=None):
     """Pure driver. fetch(pin) -> fetched dict. Returns (results, problems, notes)."""
     problems = validate_allow(allow)
     results, used_by = [], {}
     for pin in changed:
-        r = evaluate_chart(pin, fetch(pin), allow)
+        r = evaluate_chart(pin, fetch(pin), allow, owned)
         r["pin"] = pin
         results.append(r)
         used_by.setdefault(pin["name"], set()).update(r["used"])
@@ -358,11 +384,17 @@ def run_chart_side(pins_path, base_ref, schema=None):
     print("  chart-side: %d changed of %d pins compared against %s @ %s" % (len(changed), compared, base_ref, sha))
     with tempfile.TemporaryDirectory(prefix="chart-tag-") as wd:
         results, problems, notes = evaluate_chart_side(changed, {c["name"] for c in items},
-                                                       lambda pin: fetch_chart(pin, wd, schema_defaults(schema or {}, pin["name"])), ALLOW)
+                                                       lambda pin: fetch_chart(pin, wd, schema_defaults(schema or {}, pin["name"])), ALLOW,
+                                                       owned_prefixes(items))
     for r in results:
         print("  %-10s %s %s: %s" % (r["status"], r["pin"]["name"], r["pin"]["version"], r["detail"]))
     for n in notes:
         print("  note: " + n)
+    ext = [(r["pin"]["name"], r["foreign"]) for r in results if r.get("foreign")]
+    if ext:
+        print("  third-party images (NOT ours, out of scope, informational only):")
+        for n, fs in ext:
+            print("    %s: %s" % (n, ", ".join(fs)))
     skips = sum(1 for r in results if r["status"] == "SKIP")
     if problems:
         print("::error::%d chart-side problem(s):" % len(problems))
@@ -458,11 +490,12 @@ def self_test():
     # ---- chart-side: synthetic chart data, NO network, NO credentials ----
     pn = lambda n, v: {"name": n, "version": v}
     fx = lambda images=None, av=None, **kw: dict({"images": images, "appVersion": av}, **kw)
+    OWN = ("ghcr.io/o/",)
     ALW = lambda c, t, reason="chart ships a sidecar at its own version": {"component": c, "tag": t, "reason": reason}
 
     def chart_case(label, pin, fetched, allow, want_status, must=None, want_used=None):
         nonlocal bad
-        r = evaluate_chart(pin, fetched, allow)
+        r = evaluate_chart(pin, fetched, allow, OWN)
         ok = r["status"] == want_status and (must is None or must in r["detail"]) and (want_used is None or r["used"] == want_used)
         bad += 0 if ok else 1
         print("  %-4s %s%s" % ("ok" if ok else "FAIL", label, "" if ok else "   <-- got %r" % (r,)))
@@ -471,19 +504,33 @@ def self_test():
     chart_case("chart-side: rendered tag == pin passes", pn("a", "1.8.217"), fx([F + "1.8.217"], "1.8.217"), [], "PASS")
     # the motivating defect: chart 1.8.217 whose appVersion is 1.8.218
     chart_case("chart-side: rendered tag != pin FAILS and names both (the 1.8.217 -> 1.8.218 defect)", pn("a", "1.8.217"),
-               fx([F + "1.8.218"], "1.8.218"), [], "FAIL", "pinned 1.8.217 but the chart renders ghcr.io/o/frontend:1.8.218")
+               fx([F + "1.8.218"], "1.8.218"), [], "FAIL", "pinned 1.8.217 but the chart renders our image ghcr.io/o/frontend:1.8.218")
     chart_case("chart-side: renders NO image is SKIP, never PASS", pn("a", "1.0.0"), fx([], "9.9.9"), [], "SKIP", "renders no image")
     chart_case("chart-side: no appVersion and no image is SKIP", pn("a", "1.0.0"), fx([], None), [], "SKIP", "appVersion=absent")
     chart_case("chart-side: SKIP says when appVersion differs but nothing rendered", pn("a", "1.0.0"), fx([], "9.9.9"), [], "SKIP", "differs from pin")
-    chart_case("chart-side: a digest-only image is SKIP (no tag to compare)", pn("a", "1.0.0"), fx(["r/x@sha256:" + "a" * 64], None), [], "SKIP", "digest-pinned")
-    chart_case("chart-side: an image with no tag and no digest FAILS (implicit latest)", pn("a", "1.0.0"), fx(["r/x"]), [], "FAIL", "<no tag>")
-    chart_case("chart-side: one equal + one divergent image FAILS", pn("a", "1.0.0"), fx([F + "1.0.0", "r/side:3.1"]), [], "FAIL", "r/side:3.1")
+    chart_case("chart-side: a digest-only image is SKIP (no tag to compare)", pn("a", "1.0.0"), fx(["ghcr.io/o/x@sha256:" + "a" * 64], None), [], "SKIP", "digest-pinned")
+    chart_case("chart-side: an image with no tag and no digest FAILS (implicit latest)", pn("a", "1.0.0"), fx(["ghcr.io/o/x"]), [], "FAIL", "<no tag>")
+    chart_case("chart-side: one equal + one divergent image FAILS", pn("a", "1.0.0"), fx([F + "1.0.0", "ghcr.io/o/side:3.1"]), [], "FAIL", "ghcr.io/o/side:3.1")
     chart_case("chart-side: divergence covered by ALLOW passes and the entry is USED", pn("a", "1.0.0"),
-               fx([F + "1.0.0", "r/side:3.1"]), [ALW("a", "3.1")], "PASS", "ALLOWED", {"3.1"})
+               fx([F + "1.0.0", "ghcr.io/o/side:3.1"]), [ALW("a", "3.1")], "PASS", "ALLOWED", {"3.1"})
     chart_case("chart-side: ALLOW is exact -- a different divergent tag still FAILS", pn("a", "1.0.0"),
-               fx([F + "1.0.0", "r/side:3.2"]), [ALW("a", "3.1")], "FAIL", "3.2")
+               fx([F + "1.0.0", "ghcr.io/o/side:3.2"]), [ALW("a", "3.1")], "FAIL", "3.2")
     chart_case("chart-side: an ALLOW entry for ANOTHER component does not exempt this one", pn("a", "1.0.0"),
                fx([F + "9.9.9"]), [ALW("b", "9.9.9")], "FAIL")
+    chart_case("chart-side: a THIRD-PARTY image with a different tag is out of scope (PASS beside an owned match)", pn("a", "1.0.0"),
+               fx([F + "1.0.0", "docker.io/alpine/k8s:1.36.5"]), [], "PASS")
+    r_ = evaluate_chart(pn("a", "1.0.0"), fx([F + "1.0.0", "docker.io/alpine/k8s:1.36.5"]), [], OWN)
+    ok = r_.get("foreign") == ["docker.io/alpine/k8s:1.36.5"]
+    bad += 0 if ok else 1
+    print("  %-4s chart-side: the third-party image is REPORTED, not silently dropped%s" % ("ok" if ok else "FAIL", "" if ok else "  <-- %r" % (r_,)))
+    chart_case("chart-side: only third-party images is a named SKIP, not PASS", pn("a", "1.0.0"), fx(["docker.io/alpine/k8s:1.36.5"]), [], "SKIP", "third-party")
+    chart_case("chart-side: an OWNED image with a hardcoded wrong tag FAILS even when appVersion matches it", pn("a", "1.8.218"),
+               fx([F + "1.8.200"], "1.8.200"), [], "FAIL", "1.8.200")
+    chart_case("chart-side: a lookalike registry prefix is NOT owned", pn("a", "1.0.0"), fx(["ghcr.io/o-evil/x:9"]), [], "SKIP", "third-party")
+    ok = owned_prefixes([{"repo": "oci://ghcr.io/Krateo-Agentiko/charts"}, {"repo": "oci://reg.example/team/charts/"}, {"name": "z"}]) == \
+        ("ghcr.io/krateo-agentiko/", "ghcr.io/krateo-platformops/", "reg.example/team/")
+    bad += 0 if ok else 1
+    print("  %-4s chart-side: owned registries are DERIVED from pin repo keys (a new registry is covered)" % ("ok" if ok else "FAIL"))
     chart_case("chart-side: an unpullable chart is an INSTRUMENT failure, never PASS or SKIP", pn("a", "1.0.0"),
                {"pull_err": "helm pull exit 1: 401 unauthorized"}, [], "INSTRUMENT", "401 unauthorized")
     chart_case("chart-side: an unpullable chart is not exemptible by ALLOW", pn("a", "1.0.0"),
@@ -492,7 +539,7 @@ def self_test():
     chart_case("chart-side: an unrenderable chart can be exempted only by an explicit entry", pn("a", "1.0.0"),
                {"render_err": "required value"}, [ALW("a", UNRENDERABLE, "needs values")], "PASS", "ALLOWED", {UNRENDERABLE})
     chart_case("chart-side: image: in a rendered manifest is extracted by the real regex", pn("a", "1.0.0"),
-               fx(rendered_images('kind: Deployment\nspec:\n  containers:\n  - name: c\n    image: "r/x:1.0.0"\n    # image: r/y:7\n  - image: r/z:1.0.0\n---\nkind: ConfigMap\ndata:\n  p: |\n    image: (a prompt, not an image)\n'), None), [], "PASS", "2 image(s)")
+               fx(rendered_images('kind: Deployment\nspec:\n  containers:\n  - name: c\n    image: "ghcr.io/o/x:1.0.0"\n    # image: r/y:7\n  - image: ghcr.io/o/z:1.0.0\n---\nkind: ConfigMap\ndata:\n  p: |\n    image: (a prompt, not an image)\n'), None), [], "PASS", "2 of our image(s)")
     got = rendered_images("a:\n  image: {repository: r/s, tag: 2.0}\nb:\n  image: {type: object, properties: {tag: {type: string}}}\n")
     ok = got == ["r/s:2.0"]
     bad += 0 if ok else 1
@@ -506,7 +553,7 @@ def self_test():
     print("  %-4s chart-side: an unparsable render RAISES (instrument failure), it is not 'no image'" % ("ok" if ok else "FAIL"))
 
     def side(changed, allow, fetch):
-        _, probs, notes = evaluate_chart_side(changed, {"a", "b", "c"}, fetch, allow)
+        _, probs, notes = evaluate_chart_side(changed, {"a", "b", "c"}, fetch, allow, OWN)
         return probs, notes
 
     ok_fetch = lambda pin: fx([F + str(pin["version"])])
