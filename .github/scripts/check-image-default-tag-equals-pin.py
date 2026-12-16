@@ -234,7 +234,7 @@ def evaluate_chart(pin, fetched, allow, owned=None):
                 "detail": "chart pulled but `helm template` could not render it with default values: %s" % fetched["render_err"]}
     owned = owned_prefixes([]) if owned is None else owned
     all_refs = fetched.get("images") or []
-    dvals = [v for v in (fetched.get("derived_values") or []) if len(str(v)) >= 4]
+    dvals = [v for v in (fetched.get("derived_values") or []) if len(str(v)) >= MIN_DERIVED_LEN]
     tainted = [r for r in all_refs if PLACEHOLDER in r.lower() or any(str(v) in r for v in dvals)]
     if tainted:
         return {"status": "FAIL", "used": set(), "foreign": [],
@@ -310,6 +310,10 @@ def evaluate_chart_side(changed, all_names, fetch, allow, owned=None):
 
 # lowercase: charts validate DNS-label-shaped names, and an upper-case marker is refused by their own schema
 PLACEHOLDER = "gate-synthetic-placeholder"
+# A derived value shorter than this is NOT guarded against reaching an image reference: a 2-3 character string
+# matches incidentally all over a render. INERT TODAY (the shortest derived value is 13 characters, a namespace),
+# and the self-test FAILS if a real derived value ever falls under it, so a short one becomes a visible change.
+MIN_DERIVED_LEN = 4
 
 # CATEGORY 2 -- values only the ENVIRONMENT can supply, so there is no correct CI value. Each entry is
 # {component, path, reason}: the value is always PLACEHOLDER, it is supplied ONLY where the path is still
@@ -917,6 +921,19 @@ def self_test():
         bad += 0 if ok else 1
         print("  %-4s my internalPeerUrls derivation matches ALL %d URL cases in the installer's own unit test%s" % (
             "ok" if ok else "FAIL", bound, "" if ok else "  <-- bound=%d wrong=%r" % (bound, wrong)))
+    vy = pathlib.Path("chart/values.yaml")
+    if PINS.is_file() and vy.is_file():
+        its = load_pins(PINS.read_text(encoding="utf-8"))
+        top_ = yaml.safe_load(vy.read_text(encoding="utf-8")) or {}
+        short = []
+        for c in its:
+            if c.get("internalPeerUrls") or c.get("name") == "keycloak-config-kog":
+                _, dv, _, _ = build_values(c, its, {}, top_["namespaces"]["krateo"], top_.get("exposure") or {}, "")
+                short += [(c["name"], x) for x in dv if len(x.split("=", 1)[1]) < MIN_DERIVED_LEN]
+        ok = not short
+        bad += 0 if ok else 1
+        print("  %-4s no value this gate derives is short enough to escape the contamination guard (floor %d)%s" % (
+            "ok" if ok else "FAIL", MIN_DERIVED_LEN, "" if ok else "  <-- UNGUARDED: %r" % short))
     ok = validate_allow(ALLOW) == []
     bad += 0 if ok else 1
     print("  %-4s chart-side: the REAL ALLOW list is well-formed (%d entr%s)" % ("ok" if ok else "FAIL", len(ALLOW), "y" if len(ALLOW) == 1 else "ies"))
