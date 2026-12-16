@@ -1206,8 +1206,13 @@ overridable; all other pin fields (kind/chart/deps/tier/feature/exposure) remain
      no longer carries these keys at all (see inst.componentsPatchList).
 
      An APPENDED registerOnly blueprint is unaffected -- it takes the else branch below, where
-     namespace/readerGroups are passed through whole, because for those the CR IS the only source. */}}{{- $fields := dict -}}
-{{- range $k := (list "version" "registerOnly" "tier" "repo" "chart") -}}
+     namespace/readerGroups are passed through whole, because for those the CR IS the only source. */}}{{/* upgradePolicy IS AN OVERRIDE, UNLIKE namespace. It was declared in values.schema.json but absent
+     from this list, so a value set on a PINNED component was dropped here without a word -- the
+     schema advertised a key the merge discarded. namespace is excluded because it decides WHERE a
+     definition lives and the pins file must be its only source; upgradePolicy decides only whether
+     existing instances migrate, which is per-cluster operator intent, so the CR is its right source. */}}
+{{- $fields := dict -}}
+{{- range $k := (list "version" "registerOnly" "tier" "repo" "chart" "upgradePolicy") -}}
 {{- if hasKey $o $k -}}{{- $_ := set $fields $k (index $o $k) -}}{{- end -}}
 {{- end -}}
 {{- $_ := set $ov (toString $o.name) $fields -}}

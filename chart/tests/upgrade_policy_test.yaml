@@ -123,3 +123,48 @@ tests:
     asserts:
       - failedTemplate:
           errorPattern: 'component "a-plain-thing" sets upgradePolicy to ""'
+
+  # CASES 8-10 -- the OVERRIDE path on a PINNED component. Cases 1-7 all use an APPENDED entry, which
+  # passes through whole; a component that is in files/component-pins.yaml takes the other branch of
+  # inst.componentsYaml, which copies only a whitelist of keys from the override. upgradePolicy was
+  # declared in the schema but absent from that whitelist, so an override on a pinned component was
+  # dropped without a word while cases 1-7 stayed green. tenant-onboarding is pinned; registerOnly is
+  # an already-whitelisted override that makes its CompositionDefinition render in a bare test.
+  - it: "CASE 8 -- an override on a PINNED component reaches its CompositionDefinition"
+    set:
+      components:
+        - name: tenant-onboarding
+          registerOnly: true
+          upgradePolicy: Manual
+    asserts:
+      - equal:
+          path: spec.upgradePolicy
+          value: Manual
+        documentSelector:
+          path: metadata.name
+          value: tenant-onboarding
+
+  - it: "CASE 9 -- the override is per-component: a pinned sibling without it stays unset"
+    set:
+      components:
+        - name: tenant-onboarding
+          registerOnly: true
+          upgradePolicy: Manual
+        - name: tenant-access
+          registerOnly: true
+    asserts:
+      - notExists:
+          path: spec.upgradePolicy
+        documentSelector:
+          path: metadata.name
+          value: tenant-access
+
+  - it: "CASE 10 -- a bad override on a PINNED component fails the render naming it"
+    set:
+      components:
+        - name: tenant-onboarding
+          registerOnly: true
+          upgradePolicy: Banana
+    asserts:
+      - failedTemplate:
+          errorPattern: 'component "tenant-onboarding" sets upgradePolicy to "Banana"'
