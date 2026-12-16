@@ -1,0 +1,79 @@
+name: python-lint-security
+
+# Static analysis (ruff lint + bandit security) over the repo's Python: .github/scripts, .github/actions, hack.
+#
+# WHY. The org-wide CodeQL matrix only analyses go and javascript-typescript. Every gate script in this
+# repo is Python and had never been examined by a static analyser. Gitleaks covers secrets; this covers
+# code-level issues.
+#
+# NON-BLOCKING, ON PURPOSE. The backlog is unknown and large (see the counts printed in the job log), so
+# this job REPORTS findings (workflow annotations plus a job summary) and exits 0. It must NOT be added
+# as a required check yet. Promote it to blocking only once the backlog is clean or baselined: drop the
+# `|| rc=$?` capture below and fail on a non-zero tool exit.
+# It still FAILS (not skips) if a tool did not run at all or its output cannot be parsed: a scanner that
+# silently stopped scanning reads as a clean repo.
+#
+# CONFIG lives in pyproject.toml so a local run agrees with CI:
+#   ruff check .
+#   bandit -c pyproject.toml -r .github hack
+#
+# TRIGGER. Bare `pull_request:` (every PR, no `branches:`/`paths:` filter), like the repo's other gates:
+# a branches filter skips stacked PRs, a paths filter leaves a context waiting forever if it is ever made
+# required. It is cheap (no registry login, two pip installs), so running on every PR costs nothing.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  python-lint-security:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      # Versions are PINNED on purpose (other gates float pyyaml): a scanner whose version floats changes
+      # its own findings between runs, which would make the later move to blocking impossible to judge.
+      - name: Install ruff and bandit
+        run: pip install --quiet ruff==0.17.7 "bandit[toml]==1.9.4"
+      - name: ruff and bandit (report only, exit 0)
+        run: |
+          set -u
+          ruff_rc=0; bandit_rc=0
+          ruff check . --output-format github || ruff_rc=$?
+          bandit -c pyproject.toml -r .github hack -f json -o bandit.json -q || bandit_rc=$?
+          # ruff exits 0 (clean) or 1 (findings); bandit likewise. Anything else is a tool failure.
+          if [ "$ruff_rc" -gt 1 ] || [ "$bandit_rc" -gt 1 ]; then
+            echo "::error::a scanner failed to run (ruff rc=$ruff_rc, bandit rc=$bandit_rc)"
+            exit 1
+          fi
+          python3 - <<'PY'
+          import collections, json, subprocess, sys
+          r = subprocess.run(["ruff", "check", ".", "--output-format", "json"], capture_output=True, text=True)
+          ruff = json.loads(r.stdout)
+          bandit = json.load(open("bandit.json"))
+          files = [k for k in bandit["metrics"] if k != "_totals"]
+          if not files:
+              sys.exit("::error::bandit scanned zero files; refusing to report a clean result")
+          sev = collections.Counter(x["issue_severity"] for x in bandit["results"])
+          codes = collections.Counter(x["code"] for x in ruff).most_common(10)
+          lines = [
+              "## python-lint-security (report only, not blocking)",
+              f"- ruff: {len(ruff)} findings; top rules: " + ", ".join(f"{c}={n}" for c, n in codes),
+              f"- bandit: {len(bandit['results'])} findings over {len(files)} files "
+              f"(HIGH={sev['HIGH']}, MEDIUM={sev['MEDIUM']}, LOW={sev['LOW']})",
+          ]
+          out = "\n".join(lines)
+          print(out)
+          open(__import__("os").environ["GITHUB_STEP_SUMMARY"], "a").write(out + "\n")
+          for x in bandit["results"]:
+              if x["issue_severity"] in ("HIGH", "MEDIUM"):
+                  print(f"::warning file={x['filename']},line={x['line_number']}::bandit {x['test_id']} "
+                        f"({x['issue_severity']}): {x['issue_text']}")
+          PY
+          # Non-blocking by design (see header): findings never fail the job.
+          exit 0
