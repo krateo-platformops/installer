@@ -11414,6 +11414,30 @@ components:
   # uninstall cannot wipe the realm and every user in it. Do not set it to `delete` on a cluster that
   # has real users. Same class as the github-provider-kog deletion-policy annotation.
 - name: identity-lifecycle-crd
+  #
+  # 0.10.0 -> 0.11.0 ADDS A CEL RULE, and the standing rule is that a `-crd` bump adding one is a
+  # refusal until checked, because a new rule binds at ADMISSION and can make an existing object
+  # silently unupdatable. CHECKED AND CLEARED, recorded here so nobody redoes the analysis:
+  #
+  #   rule COUNT   accessrequestconfirmations 1 -> 2. Every other CRD in the chart unchanged
+  #                (accessrequests 6, accessrequestsubmissions 3, agentclientrequests 5,
+  #                agentregistrationcleanups 2, groupmemberships 2).
+  #   rule TEXT    has(self.resend) && self.resend
+  #                  ? (!has(self.tokenHash) && !has(self.username) && !has(self.final))
+  #                  : (has(self.tokenHash) && has(self.username))
+  #   WHY IT IS NOT A TIGHTENING: 0.11.0 drops `spec.required: [submission, tokenHash, username]`
+  #                down to `[submission]`, and the rule's ELSE branch reinstates exactly the two it
+  #                dropped. So for any shape that could previously exist the net constraint is
+  #                UNCHANGED; the rule only adds a new permitted shape (resend-only). `resend` has
+  #                no default, so an object written by the 0.10.0 controller takes the else branch.
+  #                A separate rule `self == oldSelf` already makes confirmations immutable.
+  #   LIVE SCAN    0 AccessRequestConfirmations on the target cluster, so that zero is VACUOUS and
+  #                is NOT the evidence here. The rule text above is. The scanner was shown to work:
+  #                two planted violators (resend=true carrying tokenHash; no tokenHash without
+  #                resend) were both flagged, so a zero from it would have meant something.
+  #
+  # Confirmed by diego after the check, 2026-12-16. REMOVAL CONDITION: this note stops applying when
+  # the pin moves off 0.11.0.
   # NEW COMPONENT, wired 2026-11-04. The CRD half of identity-lifecycle, split out by acmp into its
   # own chart so it follows the 11-of-12 `-crds` convention rather than shipping crds/ inside the
   # app chart. Verified: the main chart ships 0 files under crds/.
