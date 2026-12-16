@@ -1,0 +1,102 @@
+# krateo.io/upgrade-to-version on the CompositionDefinition, from the component's upgradeToVersion.
+#
+# Under spec.upgradePolicy: Manual, core-provider migrates existing instances only while the CD
+# carries this annotation with the currently served version in SERVED form (v0-2-146). The chart
+# shares ONE annotations block with helm.sh/resource-policy: keep (appended registerOnly entries), so
+# the case that matters most is CASE 2: both keys together. A second `annotations:` key would shadow
+# keep and re-open the data-loss path that annotation closes.
+suite: metadata.annotations upgrade-to-version is per-component, validated, and merges with keep
+templates:
+  - templates/definitions.yaml
+set:
+  bootstrap.coreProvider.enabled: false
+  installDefinitions: true
+tests:
+  - it: "CASE 1 -- unset renders no upgrade-to-version annotation"
+    set:
+      components:
+        - name: a-plain-thing
+          kind: APlainThing
+          version: 1.0.0
+          registerOnly: true
+          tier: catalog
+          repo: oci://example.invalid/charts
+    asserts:
+      - notExists:
+          path: metadata.annotations["krateo.io/upgrade-to-version"]
+        documentSelector:
+          path: metadata.name
+          value: a-plain-thing
+
+  - it: "CASE 2 -- an appended registerOnly entry carries BOTH keep and upgrade-to-version"
+    set:
+      components:
+        - name: a-plain-thing
+          kind: APlainThing
+          version: 1.0.0
+          registerOnly: true
+          tier: catalog
+          repo: oci://example.invalid/charts
+          upgradePolicy: Manual
+          upgradeToVersion: v0-2-146
+    asserts:
+      - equal:
+          path: metadata.annotations["helm.sh/resource-policy"]
+          value: keep
+        documentSelector:
+          path: metadata.name
+          value: a-plain-thing
+      - equal:
+          path: metadata.annotations["krateo.io/upgrade-to-version"]
+          value: v0-2-146
+        documentSelector:
+          path: metadata.name
+          value: a-plain-thing
+
+  - it: "CASE 3 -- a PINNED component with the key gets the annotation and NOT keep"
+    set:
+      components:
+        - name: tenant-onboarding
+          registerOnly: true
+          upgradePolicy: Manual
+          upgradeToVersion: v0-2-146
+    asserts:
+      - equal:
+          path: metadata.annotations["krateo.io/upgrade-to-version"]
+          value: v0-2-146
+        documentSelector:
+          path: metadata.name
+          value: tenant-onboarding
+      - notExists:
+          path: metadata.annotations["helm.sh/resource-policy"]
+        documentSelector:
+          path: metadata.name
+          value: tenant-onboarding
+
+  - it: "CASE 4 -- dotted (unserved) form is refused by the schema pattern"
+    set:
+      components:
+        - name: a-plain-thing
+          kind: APlainThing
+          version: 1.0.0
+          registerOnly: true
+          tier: catalog
+          repo: oci://example.invalid/charts
+          upgradeToVersion: 0.2.146
+    asserts:
+      - failedTemplate:
+          errorPattern: "/components/0/upgradeToVersion.*'0.2.146' does not match pattern"
+
+  - it: "CASE 5 -- an empty string is a bad value, not an unset"
+    set:
+      components:
+        - name: a-plain-thing
+          kind: APlainThing
+          version: 1.0.0
+          registerOnly: true
+          tier: catalog
+          repo: oci://example.invalid/charts
+          upgradeToVersion: ""
+    asserts:
+      - failedTemplate:
+          errorPattern: "/components/0/upgradeToVersion.*'' does not match pattern"

@@ -166,8 +166,11 @@ kind: CompositionDefinition
 metadata:
   name: {{ $c.name }}
   namespace: {{ $cdNamespace }}
-  {{- if and (not (hasKey $pinned (toString $c.name))) $c.registerOnly }}
+  {{- $keepCd := and (not (hasKey $pinned (toString $c.name))) $c.registerOnly }}
+  {{- $setUtv := and (hasKey $c "upgradeToVersion") (not (kindIs "invalid" $c.upgradeToVersion)) }}
+  {{- if or $keepCd $setUtv }}
   annotations:
+  {{- if $keepCd }}
     # DELIBERATE, SCOPED EXCEPTION to this chart's model ("core-provider removes the definition's own
     # controller objects when the definition goes"; only Namespaces are kept, above). An APPENDED
     # registerOnly entry exists ONLY in the live Installer CR (no pin), so a helm upgrade whose values
@@ -183,6 +186,20 @@ metadata:
     # controller and CRD but nothing rebuilds it. helm reads keep from the LIVE object, so a render
     # must stamp this BEFORE the render that drops the entry.
     helm.sh/resource-policy: keep
+  {{- end }}
+  {{- if $setUtv }}
+    # Triggers migration of existing instances under spec.upgradePolicy: Manual (see upgradePolicy
+    # below). ONE annotations block for both keys: a component can need keep AND this at once, and a
+    # second `annotations:` key would shadow the first and silently drop keep (data loss, above).
+    # The value must be the SERVED form (v0-2-146, not 0.2.146). A value core-provider does not match
+    # fails to migrate WITHOUT ANY ERROR, which reads as "the migration did not happen" far from its
+    # cause, so the form is checked here and fails the render. An empty string is a bad value, not an
+    # unset: the guard tests presence, not truthiness. Leave it set until every instance has migrated.
+    {{- if not (regexMatch "^v[0-9]+(-[0-9]+)*$" (toString $c.upgradeToVersion)) }}
+    {{- fail (printf "component %q sets upgradeToVersion to %s, which is not the SERVED form (v followed by digits joined by hyphens, e.g. v0-2-146, not 0.2.146)." $c.name (printf "%q" (toString $c.upgradeToVersion))) }}
+    {{- end }}
+    krateo.io/upgrade-to-version: {{ $c.upgradeToVersion | quote }}
+  {{- end }}
   {{- end }}
   labels:
     # NB: app.kubernetes.io/managed-by is intentionally NOT set — helm forces it to
