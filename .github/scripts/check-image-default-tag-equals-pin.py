@@ -147,6 +147,10 @@ def _walk_images(node, out):
         v = node.get("image")
         if isinstance(v, str) and v.strip():
             out.append(v.strip())
+        elif isinstance(v, dict) and isinstance(v.get("repository"), str) and v["repository"].strip():
+            # structured form {repository, tag}: a missing/empty tag is recorded as an untagged ref
+            t = v.get("tag")
+            out.append(v["repository"].strip() + (":%s" % t if t not in (None, "") else ""))
         for x in node.values():
             _walk_images(x, out)
     elif isinstance(node, list):
@@ -489,6 +493,10 @@ def self_test():
                {"render_err": "required value"}, [ALW("a", UNRENDERABLE, "needs values")], "PASS", "ALLOWED", {UNRENDERABLE})
     chart_case("chart-side: image: in a rendered manifest is extracted by the real regex", pn("a", "1.0.0"),
                fx(rendered_images('kind: Deployment\nspec:\n  containers:\n  - name: c\n    image: "r/x:1.0.0"\n    # image: r/y:7\n  - image: r/z:1.0.0\n---\nkind: ConfigMap\ndata:\n  p: |\n    image: (a prompt, not an image)\n'), None), [], "PASS", "2 image(s)")
+    got = rendered_images("a:\n  image: {repository: r/s, tag: 2.0}\nb:\n  image: {type: object, properties: {tag: {type: string}}}\n")
+    ok = got == ["r/s:2.0"]
+    bad += 0 if ok else 1
+    print("  %-4s chart-side: a structured image {repository, tag} is read; a schema-shaped `image` is not an image%s" % ("ok" if ok else "FAIL", "" if ok else "  <-- %r" % got))
     try:
         rendered_images("a: [unclosed\n")
         ok = False
