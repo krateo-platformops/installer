@@ -270,7 +270,21 @@ def evaluate_chart_side(changed, all_names, fetch, allow):
     return results, problems, notes
 
 
-def fetch_chart(pin, workdir):
+def schema_defaults(schema, name):
+    """Values the installer itself would send for component `name`: the node's own `default` (if an
+    object) overlaid with each declared property's `default`. DERIVED from the schema, never a
+    per-component table. Empty dict when the schema declares none."""
+    node = (((schema.get("properties") or {}).get("componentValues") or {}).get("properties") or {}).get(name)
+    if not isinstance(node, dict):
+        return {}
+    vals = dict(node["default"]) if isinstance(node.get("default"), dict) else {}
+    for k, p in (node.get("properties") or {}).items():
+        if isinstance(p, dict) and "default" in p:
+            vals[k] = p["default"]
+    return vals
+
+
+def fetch_chart(pin, workdir, values=None):
     """Pull + render one pinned chart. Auth is whatever `helm registry login` the workflow did; this
     code never reads, sets or prints a credential."""
     base = (pin.get("repo") or DEFAULT_REPO).rstrip("/")
@@ -293,7 +307,12 @@ def fetch_chart(pin, workdir):
     except yaml.YAMLError:
         av = None
     try:
-        t = subprocess.run(["helm", "template", pin["name"], str(cdir)], capture_output=True, text=True, timeout=300)
+        cmd = ["helm", "template", pin["name"], str(cdir)]
+        if values:
+            vf = pathlib.Path(workdir) / (pin["name"] + ".values.json")
+            vf.write_text(json.dumps(values), encoding="utf-8")   # JSON is YAML
+            cmd += ["-f", str(vf)]
+        t = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
     except (OSError, subprocess.TimeoutExpired) as e:
         return {"appVersion": av, "render_err": "helm template: %s" % e}
     if t.returncode != 0:
@@ -316,7 +335,7 @@ def read_base_pins(base_ref):
     return load_pins(s.stdout), sha, None
 
 
-def run_chart_side(pins_path, base_ref):
+def run_chart_side(pins_path, base_ref, schema=None):
     items = [c for c in load_pins(pins_path.read_text(encoding="utf-8")) if isinstance(c, dict) and c.get("name")]
     if len(items) < MIN_PINS:
         print("::error::chart-side: parsed %d pin(s), floor is %d. The parse went stale; a gate that inspects "
@@ -335,7 +354,7 @@ def run_chart_side(pins_path, base_ref):
     print("  chart-side: %d changed of %d pins compared against %s @ %s" % (len(changed), compared, base_ref, sha))
     with tempfile.TemporaryDirectory(prefix="chart-tag-") as wd:
         results, problems, notes = evaluate_chart_side(changed, {c["name"] for c in items},
-                                                       lambda pin: fetch_chart(pin, wd), ALLOW)
+                                                       lambda pin: fetch_chart(pin, wd, schema_defaults(schema or {}, pin["name"])), ALLOW)
     for r in results:
         print("  %-10s %s %s: %s" % (r["status"], r["pin"]["name"], r["pin"]["version"], r["detail"]))
     for n in notes:
@@ -525,6 +544,16 @@ def self_test():
         ok = run_chart_side(d / "p.yaml", "refs/heads/does-not-exist-%d" % MIN_PINS) == 1
         bad += 0 if ok else 1
         print("  %-4s chart-side: an unresolvable base ref is REFUSED, not 'no pin changed'" % ("ok" if ok else "FAIL"))
+    sd = schema_defaults({"properties": {"componentValues": {"properties": {
+        "a": {"type": "object", "properties": {"instances": {"default": [{"n": 1}]}, "x": {"type": "string"}}},
+        "b": {"type": "object", "default": {"k": 1}, "properties": {"k": {"default": 2}}}}}}}, "a")
+    ok = sd == {"instances": [{"n": 1}]}
+    bad += 0 if ok else 1
+    print("  %-4s chart-side: render values are the schema's declared defaults for that component only%s" % ("ok" if ok else "FAIL", "" if ok else "  <-- %r" % sd))
+    ok = schema_defaults({"properties": {"componentValues": {"properties": {"b": {"default": {"k": 1}, "properties": {"k": {"default": 2}}}}}}}, "b") == {"k": 2} \
+        and schema_defaults({}, "zz") == {}
+    bad += 0 if ok else 1
+    print("  %-4s chart-side: property default overrides node default; absent component gives {}" % ("ok" if ok else "FAIL"))
     ok = validate_allow(ALLOW) == []
     bad += 0 if ok else 1
     print("  %-4s chart-side: the REAL ALLOW list is well-formed (%d entr%s)" % ("ok" if ok else "FAIL", len(ALLOW), "y" if len(ALLOW) == 1 else "ies"))
@@ -550,6 +579,6 @@ if __name__ == "__main__":
     if a.self_test:
         sys.exit(self_test())
     rc = run(a.schema, a.pins)
-    if not a.no_chart_side and a.pins.is_file():
-        rc = run_chart_side(a.pins, a.base) or rc
+    if not a.no_chart_side and a.pins.is_file() and a.schema.is_file():
+        rc = run_chart_side(a.pins, a.base, json.loads(a.schema.read_text(encoding="utf-8"))) or rc
     sys.exit(rc)
