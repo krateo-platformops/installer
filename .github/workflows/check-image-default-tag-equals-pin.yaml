@@ -11,11 +11,13 @@ name: check-image-default-tag-equals-pin
 #
 # CHART SIDE (second half). A chart that derives its tag from its own appVersion has no `image` default
 # to compare, so the half above skips it. This job also pulls each pin CHANGED against the base and
-# renders it, and requires the rendered image tag to equal the pinned version. Registry login follows
-# check-open-verified-against-chart: the repo-scoped GITHUB_TOKEN. That token cannot read private
-# packages in another org, so such a pin is reported as an INSTRUMENT FAILURE with the registry's
-# answer quoted -- never a silent pass. Whether to log in with a wider credential is a decision for
-# a human, not this file.
+# renders it, and requires the rendered image tag to equal the pinned version. REGISTRY AUTH is copied
+# verbatim from check-pin-ci.yaml (the `PACKAGES_TOKEN` login and its positive control), by Diego's
+# decision, so private packages in krateo-agentiko are pulled too: they are private by design, which
+# made them exactly where an unnoticed appVersion divergence could sit. The per-org GitHub App tokens
+# that file also mints are NOT copied: they feed `gh api` check-run reads, which this gate does not
+# make; `helm pull` needs only the one GHCR login. A chart that still cannot be pulled is an
+# INSTRUMENT FAILURE quoting the registry's answer -- never a silent pass.
 
 on:
   pull_request:
@@ -46,8 +48,28 @@ jobs:
         run: git fetch --no-tags origin "${{ github.base_ref }}:refs/remotes/origin/${{ github.base_ref }}"
       - name: Install PyYAML
         run: pip install --quiet pyyaml
-      - name: Log in to GHCR
-        run: echo "${{ secrets.GITHUB_TOKEN }}" | helm registry login ghcr.io -u ${{ github.actor }} --password-stdin
+      # Copied from check-pin-ci.yaml. FAILS, NEVER SKIPS, when the secret is absent: a gate that
+      # quietly stops verifying reports green without having checked anything.
+      - name: Registry login
+        run: |
+          if [ -z "${{ secrets.PACKAGES_TOKEN }}" ]; then
+            echo "::error::PACKAGES_TOKEN is not set or not visible to this repository. This gate pulls every"
+            echo "::error::changed chart to render it, and private packages answer 401 to an unauthenticated"
+            echo "::error::runner. Failing rather than skipping."
+            exit 1
+          fi
+          echo "${{ secrets.PACKAGES_TOKEN }}" | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
+      # POSITIVE CONTROL, copied from check-pin-ci.yaml: a login that succeeds proves a handshake, not
+      # read access. Prove the credential can read the private org with a chart pinned right now.
+      - name: Prove the credential can read the private org
+        run: |
+          if ! helm show chart oci://ghcr.io/krateo-agentiko/charts/repo-mcp-server --version 0.1.5 >/dev/null 2>&1; then
+            echo "::error::Registry login succeeded but the credential CANNOT READ krateo-agentiko."
+            echo "::error::repo-mcp-server 0.1.5 is PINNED on main, so it must be readable; a failure"
+            echo "::error::here means the token lacks read:packages on that org."
+            exit 1
+          fi
+          echo "positive control OK: a currently-pinned private krateo-agentiko chart is readable"
       # FIRST, as its own step: the gate must prove it refuses a stale tag, a tag with no pin and a
       # blank tag, AND skips a component with no image default, before its verdict on the tree counts.
       - name: This gate detects a stale tag, and skips what it should
