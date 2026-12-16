@@ -148,6 +148,37 @@ def main():
                   and got.get("bootstrapNamespace") == "krateo-system",
                   "a STALE keycloak-config-kog value does not influence the derivation "
                   "(baseUrl %s, bootstrapNamespace %s)" % (got.get("baseUrl"), got.get("bootstrapNamespace")))
+
+        # admission.allowedNamespaces: derived from identity-lifecycle.accessRequest.namespace, gated on
+        # identity-lifecycle.agentClientRequests.enabled. Nothing derived when gated off or source absent.
+        def adm(idl, kog=None):
+            cv = {"identity-lifecycle": idl}
+            if kog is not None:
+                cv["keycloak-config-kog"] = kog
+            return run(chart, {"namespaces": {"krateo": "krateo-system"}, "componentValues": cv})
+
+        cases = [
+            ("gate ON, namespace set -> derived",
+             {"agentClientRequests": {"enabled": True}, "accessRequest": {"namespace": "ar-ns"}}, None,
+             True, ["ar-ns"]),
+            ("gate OFF -> nothing derived",
+             {"agentClientRequests": {"enabled": False}, "accessRequest": {"namespace": "ar-ns"}}, None,
+             False, []),
+            ("gate ON, namespace ABSENT -> nothing derived, no fallback",
+             {"agentClientRequests": {"enabled": True}}, None, False, []),
+            ("gate ON, operator list merged, deduplicated, sorted",
+             {"agentClientRequests": {"enabled": True}, "accessRequest": {"namespace": "ar-ns"}},
+             {"admission": {"allowedNamespaces": ["zz", "ar-ns", "aa"]}}, True, ["aa", "ar-ns", "zz"]),
+        ]
+        for label, idl, kog, want_derive, want_list in cases:
+            got, err = adm(idl, kog)
+            if got is None:
+                check(False, "%s: probe failed to render: %s" % (label, err))
+                continue
+            check(bool(got.get("deriveAllowedNamespaces")) == want_derive
+                  and (not want_derive or got.get("allowedNamespaces") == want_list),
+                  "admission: %s -> derive=%s list=%s" % (label, got.get("deriveAllowedNamespaces"),
+                                                       got.get("allowedNamespaces")))
     finally:
         shutil.rmtree(td, ignore_errors=True)
 

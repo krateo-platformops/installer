@@ -1901,7 +1901,24 @@ the surgical upgrade patch — so the two paths cannot drift.
 {{- $top := index . 0 -}}
 {{- $ns := $top.Values.namespaces.krateo -}}
 {{- $rel := trimSuffix "/" (dig "keycloak" "keycloak" "http" "relativePath" "" (default dict $top.Values.componentValues)) -}}
+{{- $cvs := (default dict $top.Values.componentValues) -}}
+{{- $idl := (index $cvs "identity-lifecycle" | default dict) -}}
+{{- /* admission.allowedNamespaces: the namespace identity-lifecycle's access requests live in, DERIVED
+       from componentValues.identity-lifecycle.accessRequest.namespace and only while
+       agentClientRequests.enabled is true. Absent or empty source -> NOTHING is derived (the same
+       absent-guard as every dig above; no fallback value). The operator's own list is kept and the
+       result is deduplicated here, because the CRD cannot enforce uniqueness (crdgen emits nothing
+       for uniqueItems). The chart separately adds the release namespace. */ -}}
+{{- $arNs := dig "accessRequest" "namespace" "" $idl -}}
+{{- $own := dig "admission" "allowedNamespaces" (list) (index $cvs "keycloak-config-kog" | default dict) -}}
+{{- $allowed := dict "derive" false "list" $own -}}
+{{- if and (eq (toString (dig "agentClientRequests" "enabled" false $idl)) "true") (kindIs "string" $arNs) (ne $arNs "") -}}
+{{- $_ := set $allowed "derive" true -}}
+{{- $_ := set $allowed "list" (concat $own (list $arNs) | uniq | sortAlpha) -}}
+{{- end -}}
 {{- dict
+     "deriveAllowedNamespaces" $allowed.derive
+     "allowedNamespaces" $allowed.list
      "baseUrl" (printf "http://keycloak-service.%s.svc.cluster.local:8080%s" $ns $rel)
      "tokenEndpoint" (printf "http://keycloak-service.%s.svc.cluster.local:8080%s/realms/master/protocol/openid-connect/token" $ns $rel)
      "bootstrapNamespace" $ns
