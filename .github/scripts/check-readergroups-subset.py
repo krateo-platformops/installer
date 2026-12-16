@@ -476,8 +476,8 @@ def self_test(pages, cvschema):
            {(p, "devs", "chart default %s@1.8.284" % p) for p in ("audit-page", "resources-page", "search-page")}
     if set(res["bad"]) != want:
         fails.append("demo: expected %s, got %s" % (sorted(want), sorted(res["bad"])))
-    if res["n"] != len(pages) or res["n"] != 19:
-        fails.append("demo: all 19 pages (16 page charts incl. portal-agents, plus 3 nested) "
+    if res["n"] != len(pages) or res["n"] != 20:
+        fails.append("demo: all 20 pages (17 page charts incl. portal-agents, plus 3 nested) "
                      "must be checked on effective values, got %d" % res["n"])
     # a values-only reading would see only the CR's three: prove the chart-default half is what's extra
     only_cr = check(Resolver(DEMO, {}, cvschema, {p: ("x", {"readerGroups": []}) for p in ch}), pages)
@@ -485,8 +485,8 @@ def self_test(pages, cvschema):
         fails.append("control: CR-only reading must find 3, got %d" % len(only_cr["bad"]))
     # 057: devs is floor through the flag, so the chart-default devs grants are NOT dead
     res = run(C057)
-    if res["bad"] or res["n"] != 19 or res["floor"].get("devs") is None:
-        fails.append("057: want 0 violations over 19 pages with devs in the floor, got %s" % res["bad"])
+    if res["bad"] or res["n"] != 20 or res["floor"].get("devs") is None:
+        fails.append("057: want 0 violations over 20 pages with devs in the floor, got %s" % res["bad"])
     # the same page values with the flag off must fail, or the flag test proves nothing
     if not run(dict(C057, portal=dict(C057["portal"], enableCyberjokerUser=False)))["bad"]:
         fails.append("057 with enableCyberjokerUser=false must fail on the devs defaults")
