@@ -160,20 +160,72 @@ def resolve_sha(repo, token):
         return None
 
 
-def load_sources():
-    """[(repo, {charts})] -- who publishes a list, and what each may speak for. None if broken."""
+_OWNER_REPO = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+
+
+def parse_sources(d):
+    """(sources, aliases, errors) from a parsed sources document. Pure.
+
+    sources: [(repo, {charts})] -- ONE entry per `repo:`, which is all the index arm ever reads.
+    aliases: {former owner/repo: canonical repo} from each entry's optional `renamed_from:` list.
+    errors: one string per defect; any error means the file is unusable (the caller fails closed).
+
+    `renamed_from` exists because GitHub redirects a renamed repo's old name to the new one, so the
+    SAME list answers under both. Published charts keep the old image.source forever. Declaring both
+    names as sources reads that one list twice and trips the two-publishers clash; so the former
+    name is only ever an alias, used by the forward arm, never a second fetch."""
+    errors, sources, aliases, raw = [], [], {}, []
+    for src in ((d or {}).get("sources") or []):
+        if not isinstance(src, dict) or not src.get("repo"):
+            errors.append("a source entry is not a mapping with a `repo:` key: %r" % (src,))
+            continue
+        repo = str(src["repo"])
+        sources.append((repo, {str(c) for c in (src.get("charts") or [])}))
+        rf = src.get("renamed_from")
+        if rf is None:
+            continue
+        if not isinstance(rf, list):
+            errors.append("%s: renamed_from must be a list of owner/repo strings, got %r" % (repo, rf))
+            continue
+        for f in rf:
+            if not isinstance(f, str) or not _OWNER_REPO.match(f):
+                errors.append("%s: renamed_from entry %r is not an owner/repo string" % (repo, f))
+                continue
+            raw.append((f, repo))
+    declared = {r for r, _ in sources}
+    for f, repo in raw:
+        if f in declared:
+            errors.append("%s: renamed_from names %s, which is also declared as a source's own "
+                          "`repo:` -- reading it would fetch the same list twice and trip the "
+                          "two-publishers clash" % (repo, f))
+        elif f in aliases and aliases[f] != repo:
+            errors.append("renamed_from %s is claimed by both %s and %s -- an annotation naming it "
+                          "would map to two canonical owners" % (f, aliases[f], repo))
+        else:
+            aliases[f] = repo
+    return sources, aliases, errors
+
+
+def _read_sources_doc():
     if not SOURCES.is_file():
         return None
     try:
-        d = yaml.safe_load(SOURCES.read_text()) or {}
+        parsed = parse_sources(yaml.safe_load(SOURCES.read_text()) or {})
     except Exception:
         return None
-    out = []
-    for src in (d.get("sources") or []):
-        if not isinstance(src, dict) or not src.get("repo"):
-            return None
-        out.append((str(src["repo"]), {str(c) for c in (src.get("charts") or [])}))
-    return out
+    return None if parsed[2] else parsed
+
+
+def load_sources():
+    """[(repo, {charts})] -- who publishes a list, and what each may speak for. None if broken."""
+    parsed = _read_sources_doc()
+    return None if parsed is None else parsed[0]
+
+
+def load_aliases():
+    """{former repo: canonical repo}. None if the sources file is broken (fail closed)."""
+    parsed = _read_sources_doc()
+    return None if parsed is None else parsed[1]
 
 
 def entry_versions(entry):
@@ -523,12 +575,13 @@ def read_publishers(refs, read=read_publisher, workers=8):
         return dict(zip(names, ex.map(lambda n: read(*refs[n]), names)))
 
 
-def forward_classify(scope, charts, sources, pubs):
+def forward_classify(scope, charts, sources, pubs, aliases=None):
     """The four-way census. Pure. Raises when the parts do not sum to the scope.
 
     Returns lists of names for checked / undeclared / no_source, lists of (name, chart, repo) for
     missing / contradicted, (name, chart, detail) for unreadable, and repo_of: {name: repo}."""
     declared = {repo: cs for repo, cs in sources}
+    aliases = aliases or {}
     claimed = set()
     for cs in declared.values():
         claimed |= set(cs)
@@ -543,6 +596,7 @@ def forward_classify(scope, charts, sources, pubs):
             r["no_source"].append(name)
         else:
             r["repo_of"][name] = val
+            val = aliases.get(val, val)  # a FORMER name resolves to its canonical source
             if val in declared:
                 if chart in declared[val]:
                     r["checked"].append(name)
@@ -620,6 +674,11 @@ def main() -> int:
               "exactly like every pin being clean." % SOURCES)
         return 1
 
+    aliases = load_aliases()
+    if aliases is None:
+        print("::error::%s is missing or malformed (renamed_from) -- FAILING CLOSED." % SOURCES)
+        return 1
+
     index, n_entries, shape_errors = {}, 0, []
     for repo, allowed in sources:
         api_token = api_token_for(repo)
@@ -695,7 +754,7 @@ def main() -> int:
     # after it. The pull count and wall time are printed: the cost is a measurement, not a claim.
     t0 = time.time()
     refs = chart_refs(scope)
-    fwd = forward_classify(scope, charts, sources, read_publishers(refs))
+    fwd = forward_classify(scope, charts, sources, read_publishers(refs), aliases)
     print("  forward arm: read %d chart(s) in %.1fs, one pull each" % (len(refs), time.time() - t0))
     fwd_lines = forward_failures(fwd)
     for line in forward_lines(scope, charts, sources, fwd):
@@ -1202,6 +1261,89 @@ def _forward_cases(real_charts, everything):
           forward_lines(scope, cm, srcs, r)[0].startswith(
               "publisher-forward: %d in scope = %d checked + %d not-checked" % (len(scope), parts[0], parts[1])))
 
+    # 11. renamed_from: a FORMER repo name is an alias of the canonical source, never a second source.
+    asrc = [("o/new", {"c1", "c2"}), ("o/other", {"c3"})]
+    al = {"o/old": "o/new"}
+    acm = {"c1": "c1", "c2": "c2", "c3": "c3", "c9": "c9", "tp": "tp"}
+    P2 = lambda n, repo: forward_classify({n: "1"}, acm, asrc, {n: ("ok", repo)}, al)
+    r = P2("c1", "o/old")
+    check("11. annotation naming the FORMER repo is checked, not contradicted: %s / %s"
+          % (r["checked"], r["contradicted"]),
+          r["checked"] == ["c1"] and not r["contradicted"] and not forward_failures(r))
+    r = forward_classify({"c1": "1"}, acm, asrc, {"c1": ("ok", "o/old")})
+    check("11. FALSIFIER: the same annotation WITHOUT the alias is contradicted: %s" % r["contradicted"],
+          r["contradicted"] == [("c1", "c1", "o/old")], falsifier=True)
+    r = P2("c2", "o/new")
+    check("11. annotation naming the CANONICAL repo is still checked: %s" % r["checked"],
+          r["checked"] == ["c2"] and not forward_failures(r))
+    r = P2("tp", "third/party")
+    check("11. FALSIFIER: a genuinely undeclared third-party repo stays undeclared: %s" % r["undeclared"],
+          r["undeclared"] == ["tp"] and not forward_failures(r), falsifier=True)
+    r = P2("c9", "o/old")
+    check("11. FALSIFIER: a chart missing from the canonical list stays missing via the former name: %s"
+          % r["missing"], r["missing"] == [("c9", "c9", "o/new")] and len(forward_failures(r)) == 1,
+          falsifier=True)
+    r = P2("c3", "o/old")
+    check("11. FALSIFIER: the alias grants only the canonical source's charts (c3 is o/other's): %s"
+          % r["missing"], r["missing"] == [("c3", "c3", "o/new")], falsifier=True)
+    sc = {"c1": "1", "c2": "1", "c9": "1", "tp": "1"}
+    r = forward_classify(sc, acm, asrc, {"c1": ("ok", "o/old"), "c2": ("ok", "o/new"),
+                                         "c9": ("ok", "o/old"), "tp": ("ok", "third/party")}, al)
+    check("11. the four forward outcomes still sum to the scope with an alias in play",
+          sum(len(r[k]) for k in ("checked", "undeclared", "no_source", "missing", "contradicted",
+                                  "unreadable")) == len(sc))
+
+    # 12. the index arm sees ONE row per canonical repo, so a list reachable under both names cannot
+    #     clash. A clash is what reading it under both names produced (CI run on the two-row form).
+    one = [("o/new", {"c1"})]
+    two = [("o/new", {"c1"}), ("o/old", {"c1"})]
+    ents = [{"charts": ["c1"], "versions": ["0.1.0"], "use": "0.2.0"}]
+    def clashes(srcs):
+        seen, n = set(), 0
+        for repo, allowed in srcs:
+            idx, _ = index_entries(ents, repo, allowed)
+            n += 1 if set(idx) & seen else 0
+            seen |= set(idx)
+        return n
+    sd = {"sources": [{"repo": "o/new", "charts": ["c1"], "renamed_from": ["o/old"]}]}
+    s_, a_, e_ = parse_sources(sd)
+    check("12. one list under a canonical row + alias builds the index once: %d row(s), %d clash(es), "
+          "alias %s" % (len(s_), clashes(s_), a_), len(s_) == 1 and clashes(s_) == 0 and not e_
+          and a_ == {"o/old": "o/new"})
+    check("12. FALSIFIER: the same list declared under BOTH names does clash: %d" % clashes(two),
+          clashes(two) == 1, falsifier=True)
+
+    # 13. validation: each defect is REFUSED, and the message names the offender.
+    def refused(sources_list, needle):
+        _, _, e = parse_sources({"sources": sources_list})
+        return bool(e) and any(needle in m for m in e)
+    check("13. a former name that is also a declared `repo:` is REFUSED, naming it",
+          refused([{"repo": "o/new", "charts": ["c"], "renamed_from": ["o/old"]},
+                   {"repo": "o/old", "charts": ["c"]}], "o/old"))
+    check("13. a former name equal to the entry's own repo is REFUSED",
+          refused([{"repo": "o/new", "charts": ["c"], "renamed_from": ["o/new"]}], "o/new"))
+    check("13. the same former name under TWO sources is REFUSED, naming it and both owners",
+          refused([{"repo": "o/a", "charts": ["c"], "renamed_from": ["o/old"]},
+                   {"repo": "o/b", "charts": ["d"], "renamed_from": ["o/old"]}], "o/old")
+          and refused([{"repo": "o/a", "charts": ["c"], "renamed_from": ["o/old"]},
+                       {"repo": "o/b", "charts": ["d"], "renamed_from": ["o/old"]}], "o/b"))
+    check("13. renamed_from that is not a list is REFUSED",
+          refused([{"repo": "o/a", "charts": ["c"], "renamed_from": "o/old"}], "must be a list"))
+    check("13. renamed_from entries that are not owner/repo are REFUSED (%s)"
+          % ["bad", "a/b/c", 7, ""],
+          all(refused([{"repo": "o/a", "charts": ["c"], "renamed_from": [x]}], "not an owner/repo")
+              for x in ("bad", "a/b/c", 7, "")))
+    check("13. FALSIFIER: a well-formed alias, and a repeat under ONE source, are accepted",
+          not parse_sources({"sources": [{"repo": "o/a", "charts": ["c"],
+                                          "renamed_from": ["o/old", "o/old"]}]})[2]
+          and not parse_sources({"sources": [{"repo": "o/a", "charts": ["c"]}]})[2], falsifier=True)
+    live_a = load_aliases()
+    check("13. live: the sources file parses, and krateo-agentiko/agentiko-sml aliases to agentiko-slm: %s"
+          % live_a, live_a is not None
+          and live_a.get("krateo-agentiko/agentiko-sml") == "krateo-agentiko/agentiko-slm")
+    check("13. live: the former name is NOT also a declared source",
+          "krateo-agentiko/agentiko-sml" not in {r for r, _ in (load_sources() or [])})
+
     # 7. read_publisher through an injected show(): ok / none / error, and retry behaviour.
     def stub(rc, out="", err=""):
         calls = []
@@ -1272,7 +1414,7 @@ def _forward_cases(real_charts, everything):
     # 10. main() runs the forward arm and fails on it.
     src = Path(__file__).read_text()
     check("10. main() classifies, prints, and returns 1 on forward failures",
-          "forward_classify(scope, charts, sources, read_publishers(refs))" in src
+          "forward_classify(scope, charts, sources, read_publishers(refs), aliases)" in src
           and "    if fwd_lines:" in src and src.index("    if fwd_lines:") > src.index("    if bad:\n        print(refusal_scope_line"))
 
     good = res["fail"] == 0
