@@ -164,12 +164,24 @@ def main():
             ("gate OFF -> nothing derived",
              {"agentClientRequests": {"enabled": False}, "accessRequest": {"namespace": "ar-ns"}}, None,
              False, []),
-            ("gate ON, namespace ABSENT -> nothing derived, no fallback",
-             {"agentClientRequests": {"enabled": True}}, None, False, []),
+            ("FALSIFIER gate OFF (false), namespace absent -> renders, nothing derived",
+             {"agentClientRequests": {"enabled": False}}, None, False, []),
+            ("FALSIFIER gate ABSENT, accessRequest present without namespace (demo shape) -> renders",
+             {"accessRequest": {"enabled": True}}, None, False, []),
             ("gate ON, operator list merged, deduplicated, sorted",
              {"agentClientRequests": {"enabled": True}, "accessRequest": {"namespace": "ar-ns"}},
              {"admission": {"allowedNamespaces": ["zz", "ar-ns", "aa"]}}, True, ["aa", "ar-ns", "zz"]),
         ]
+        for label, idl in [
+            ("gate ON, namespace ABSENT", {"agentClientRequests": {"enabled": True}}),
+            ("gate ON, namespace EMPTY string",
+             {"agentClientRequests": {"enabled": True}, "accessRequest": {"namespace": ""}}),
+        ]:
+            got, err = adm(idl)
+            check(got is None and err is not None
+                  and "identity-lifecycle.accessRequest.namespace" in err,
+                  "admission: %s -> REFUSED, message names the key (%s)" % (label, (err or "rendered")[:90]))
+
         for label, idl, kog, want_derive, want_list in cases:
             got, err = adm(idl, kog)
             if got is None:
