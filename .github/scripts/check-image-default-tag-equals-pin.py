@@ -882,17 +882,32 @@ def self_test():
         ok = got[0] == want[0] and want[1] in got[1]
         bad += 0 if ok else 1
         print("  %-4s kubeVersion floor derived from the chart's own constraint: %r -> %r%s" % ("ok" if ok else "FAIL", txt.strip()[:28], got[0], "" if ok else "  <-- %r" % (got,)))
-    if PINS.is_file() and pathlib.Path("chart/tests/internal_peer_urls_test.yaml").is_file():
+    fx_path = pathlib.Path("chart/tests/internal_peer_urls_test.yaml")
+    if PINS.is_file() and fx_path.is_file():
+        # BIND to every case the installer's own unit test covers: for each test, take its `set` (exposure.type,
+        # exposure.port, namespaces.krateo) and its URL_* asserts, and require MY derivation to produce the same
+        # strings. A case my copy gets wrong is drift caught here; a case the fixture lacks is UNBOUND (see below).
         its = load_pins(PINS.read_text(encoding="utf-8"))
         og = next((c for c in its if c.get("name") == "oasgen-provider"), None)
-        if og and og.get("internalPeerUrls"):
-            _, dv, _, e2 = build_values(og, its, {}, "krateo-system", {"type": "LoadBalancer"})
-            fixture = pathlib.Path("chart/tests/internal_peer_urls_test.yaml").read_text(encoding="utf-8")
-            miss = [x for x in dv if x.split("=", 1)[1] not in fixture]
-            ok = e2 is None and dv and not miss
-            bad += 0 if ok else 1
-            print("  %-4s my internalPeerUrls derivation yields the URLs the installer's OWN unit test pins (%d checked)%s" % (
-                "ok" if ok else "FAIL", len(dv), "" if ok else "  <-- not in fixture: %r %r" % (miss, e2)))
+        suite = yaml.safe_load(fx_path.read_text(encoding="utf-8")) or {}
+        bound, wrong = 0, []
+        for t in suite.get("tests") or []:
+            st = t.get("set") or {}
+            want = {a_["equal"]["path"].rsplit(".", 1)[1]: a_["equal"]["value"] for a_ in (t.get("asserts") or [])
+                    if isinstance(a_, dict) and isinstance(a_.get("equal"), dict)
+                    and str(a_["equal"].get("path", "")).startswith("spec.rdc.env.URL_")}
+            if not want or not og:
+                continue
+            _, dv, _, e2 = build_values(og, its, {}, st.get("namespaces.krateo", "krateo-system"),
+                                        {"type": st.get("exposure.type", "LoadBalancer"), "port": st.get("exposure.port")})
+            got = {x.split("=", 1)[0].rsplit(".", 1)[1]: x.split("=", 1)[1] for x in dv}
+            bound += 1
+            if e2 or any(got.get(k) != v for k, v in want.items()):
+                wrong.append((t.get("it", "?")[:40], want, got, e2))
+        ok = bound >= 4 and not wrong
+        bad += 0 if ok else 1
+        print("  %-4s my internalPeerUrls derivation matches ALL %d URL cases in the installer's own unit test%s" % (
+            "ok" if ok else "FAIL", bound, "" if ok else "  <-- bound=%d wrong=%r" % (bound, wrong)))
     ok = validate_allow(ALLOW) == []
     bad += 0 if ok else 1
     print("  %-4s chart-side: the REAL ALLOW list is well-formed (%d entr%s)" % ("ok" if ok else "FAIL", len(ALLOW), "y" if len(ALLOW) == 1 else "ies"))
