@@ -1489,5 +1489,131 @@ def main():
     return 0
 
 
+def self_test():
+    """Offline proof that ci_at() tells its verdicts apart. No network, no credentials.
+
+    ci_at() reaches GitHub only through sh(); the cases below replace sh() with a stub that serves
+    synthetic check-runs / workflow-runs JSON, and subprocess.run is made to raise, so an
+    unstubbed call fails loudly instead of quietly reaching the network. The point is the
+    CONFUSIONS that are dangerous: `norun` (nothing ran -- reads like "nothing was wrong") must
+    never be a pass, `red` (the commit's own CI failed) must never be waivable, and only
+    `dispatch-red` converts under a waiver."""
+    global sh
+    bad = 0
+    total = 0
+
+    def check(ok, label, why=""):
+        nonlocal bad, total
+        total += 1
+        bad += 0 if ok else 1
+        print("  %-4s %s%s" % ("ok" if ok else "FAIL", label, "" if ok else "  <-- " + why))
+
+    SLUG, SHA = "example-org/example-repo", "a" * 40
+
+    def run(n, c, s="completed", rid="1"):
+        return {"n": n, "c": c, "s": s,
+                "u": f"https://example.invalid/{SLUG}/actions/runs/{rid}/job/9"}
+
+    def ci(runs, events=None, check_rc=0, check_out=None, chart=None):
+        """ci_at() against synthetic API answers. `events` is {run_id: event}."""
+        global sh
+        def fake_sh(*args, check=False):
+            url = args[2] if len(args) > 2 else ""
+            if args[:2] != ("gh", "api"):
+                raise AssertionError("self-test reached for a non-gh-api command: %r" % (args,))
+            if "/check-runs" in url:
+                if check_rc != 0:
+                    return "", check_rc, "HTTP 403: synthetic refusal"
+                return (check_out if check_out is not None else json.dumps(runs)), 0, ""
+            if "/actions/runs" in url:
+                return json.dumps([{"i": k, "e": v} for k, v in (events or {}).items()]), 0, ""
+            raise AssertionError("self-test reached an unstubbed endpoint: %r" % url)
+        DISPATCH_FAILS.clear()
+        IGNORED_FAILS.clear()
+        sh = fake_sh
+        return ci_at(SLUG, SHA, chart)
+
+    real_run = subprocess.run
+
+    def _no_subprocess(*a, **k):
+        raise AssertionError("self-test attempted a subprocess call: %r" % (a,))
+    subprocess.run = _no_subprocess
+    real_sh = sh
+    try:
+        print("verdicts:")
+        v, _ = ci([run("test", "success", rid="1")], {"1": "push"})
+        check(v == "green", "a successful test-shaped push run is green", "got %r" % v)
+
+        # norun, in all three forms the code produces. None may be a pass.
+        v, _ = ci([], check_out="[]")
+        check(v == "norun", "no check-run at the sha is `norun`", "got %r" % v)
+        check(v not in ("green", "running"), "`norun` is distinguishable from a pass and from pending",
+              "got %r" % v)
+        v, d = ci([], check_rc=1)
+        check(v == "norun" and "403" in d, "an unreadable check-runs API is `norun` and quotes why",
+              "got %r / %r" % (v, d))
+        v, _ = ci([], check_out="not json")
+        check(v == "norun", "unparseable check-runs is `norun`, not a pass", "got %r" % v)
+
+        v, _ = ci([run("test", "failure", rid="1")], {"1": "push"})
+        check(v == "red", "a failed push run is `red`", "got %r" % v)
+        v, _ = ci([run("test", "failure", rid="1")], {"1": "pull_request"})
+        check(v == "red", "a failed pull_request run is `red`", "got %r" % v)
+        v, _ = ci([run("test", "failure", rid="1")], {})
+        check(v == "red", "failures with an UNREADABLE events map are `red`, never excused", "got %r" % v)
+
+        v, _ = ci([run("lint", "success", rid="1"), run("exercise", "failure", rid="2")],
+                  {"1": "push", "2": "workflow_dispatch"})
+        check(v == "dispatch-red", "a failed manual dispatch beside green push runs is `dispatch-red`",
+              "got %r" % v)
+        recorded = list(DISPATCH_FAILS.get((SLUG, SHA), []))
+        check(recorded == [{"n": "exercise", "run": "2", "ev": "workflow_dispatch"}],
+              "dispatch-red records the structured failure for the waiver matcher", "got %r" % recorded)
+
+        v, _ = ci([run("test", "failure", rid="1"), run("exercise", "failure", rid="2")],
+                  {"1": "push", "2": "workflow_dispatch"})
+        check(v == "red", "a failed push run beside a failed dispatch is `red`, not `dispatch-red`",
+              "got %r" % v)
+        check(not DISPATCH_FAILS.get((SLUG, SHA)), "`red` records no dispatch failure to waive")
+
+        v, _ = ci([run("test", "success", rid="1"), run("build", None, s="in_progress", rid="1")],
+                  {"1": "push"})
+        check(v == "running", "an unfinished check-run is `running`", "got %r" % v)
+        v, _ = ci([run("test", None, s="queued", rid="1")], {"1": "push"})
+        check(v == "running", "a queued check-run is `running` (the code's pending state)",
+              "got %r" % v)
+
+        v, _ = ci([run("test", "skipped", rid="1")], {"1": "push"})
+        check(v == "testskipped", "a skipped test job is not a pass", "got %r" % v)
+
+        # The rule the fixtures encode: a waiver converts dispatch-red and NOTHING else.
+        print("waivers:")
+        w = {"component": "comp", "sha": SHA, "run": "2", "check": "exercise",
+             "reason": "r", "confirmed_by": "c"}
+        fails = [{"n": "exercise", "run": "2", "ev": "workflow_dispatch"}]
+        ok, hit = waiver_decision("dispatch-red", [w], "comp", SHA, fails)
+        check(ok and hit == [w], "a matching waiver converts `dispatch-red`", "got %r" % ((ok, hit),))
+        for other in ("red", "norun", "running", "green", "notested", "testskipped"):
+            ok, hit = waiver_decision(other, [w], "comp", SHA, fails)
+            check(not ok and hit == [], "a matching waiver does NOT convert `%s`" % other,
+                  "waived %r" % other)
+        v, _ = ci([run("exercise", "failure", rid="2")], {"2": "push"})
+        ok, _h = waiver_decision(v, [w], "comp", SHA, DISPATCH_FAILS.get((SLUG, SHA)))
+        check(v == "red" and not ok, "end to end: a waiver naming the failing check cannot waive a "
+              "failed push run", "verdict %r waived %r" % (v, ok))
+        v, _ = ci([run("exercise", "failure", rid="2")], {"2": "workflow_dispatch"})
+        ok, _h = waiver_decision(v, [w], "comp", SHA, DISPATCH_FAILS.get((SLUG, SHA)))
+        check(v == "dispatch-red" and ok, "end to end: the same waiver does waive the failed dispatch",
+              "verdict %r waived %r" % (v, ok))
+    finally:
+        subprocess.run = real_run
+        sh = real_sh
+        DISPATCH_FAILS.clear()
+        IGNORED_FAILS.clear()
+
+    print("self-test: %d case(s), %d failure(s)" % (total, bad))
+    return 1 if bad else 0
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(self_test() if "--self-test" in sys.argv else main())
