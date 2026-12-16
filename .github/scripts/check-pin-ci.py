@@ -600,9 +600,12 @@ def unused_waivers(waivers, used_keys):
 # correctness signal: it GENERATES RELEASE NOTES. It builds nothing, tests nothing, scans nothing
 # and publishes no artifact, so its failure says nothing about whether the chart or image is sound.
 #
-# WHAT BROKE. The org's Claude note-generation token is over its usage limit until
-# 2026-12-07T19:00Z, so `release-notes / notes` fails on EVERY release across the org. Measured at
-# each release's tagged commit, 2026-12-02, each with exactly ONE failing check-run:
+# WHAT BROKE. The org's Claude note-generation token goes over its usage limit, so
+# `release-notes / notes` fails on EVERY release across the org. THIS HAS RECURRED; it is not a
+# one-off. First outage: over limit until 2026-12-07T19:00Z. Second outage, live as of 2026-12-16:
+# the limit resets 2026-12-21T19:00Z (reported independently by two component owners). Expect more.
+# The lines below are the FIRST outage's evidence, measured at each release's tagged commit,
+# 2026-12-02, each with exactly ONE failing check-run:
 #     krateo-agentiko/kagent                 0.1.28 (d1e491c3)  12 check-runs, failure: release-notes / notes
 #     krateo-platformops/identity-lifecycle  0.6.4  (c274446d)  16 check-runs, failure: release-notes / notes
 #     krateo-agentiko/agentgateway-policies  0.4.5  (0ab41d17)  20 check-runs, failure: release-notes / notes
