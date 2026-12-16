@@ -1,0 +1,125 @@
+# spec.upgradePolicy is settable per component and INERT WHEN UNSET.
+#
+# The CompositionDefinition CRD declares upgradePolicy as the enum Automatic (its own default) |
+# Manual | Paused, and the chart never emitted it, so every CD took Automatic with no way to stage a
+# migration. The field is read from the component entry like resources/pool/workers.
+#
+# Case 1 pins the byte-identity posture: no key, no field. Cases 2-4 pin each legal value. Cases 5-7
+# pin the loud failure -- the Installer CRD prunes undeclared keys silently, so the chart is the only
+# layer that can refuse a bad value with the component named. Case 7 is the empty string, which a
+# truthiness test (`with`) would have dropped without a word.
+suite: spec.upgradePolicy is per-component, validated, and inert when unset
+templates:
+  - templates/definitions.yaml
+tests:
+  - it: "CASE 1 -- unset renders no upgradePolicy field"
+    set:
+      components:
+        - name: a-plain-thing
+          kind: APlainThing
+          version: 1.0.0
+          registerOnly: true
+          tier: catalog
+    asserts:
+      - notExists:
+          path: spec.upgradePolicy
+        documentSelector:
+          path: metadata.name
+          value: a-plain-thing
+
+  - it: "CASE 2 -- Automatic renders"
+    set:
+      components:
+        - name: a-plain-thing
+          kind: APlainThing
+          version: 1.0.0
+          registerOnly: true
+          tier: catalog
+          upgradePolicy: Automatic
+    asserts:
+      - equal:
+          path: spec.upgradePolicy
+          value: Automatic
+        documentSelector:
+          path: metadata.name
+          value: a-plain-thing
+
+  - it: "CASE 3 -- Manual renders"
+    set:
+      components:
+        - name: a-plain-thing
+          kind: APlainThing
+          version: 1.0.0
+          registerOnly: true
+          tier: catalog
+          upgradePolicy: Manual
+    asserts:
+      - equal:
+          path: spec.upgradePolicy
+          value: Manual
+        documentSelector:
+          path: metadata.name
+          value: a-plain-thing
+
+  - it: "CASE 4 -- Paused renders, and coexists with controller keys"
+    set:
+      components:
+        - name: a-plain-thing
+          kind: APlainThing
+          version: 1.0.0
+          registerOnly: true
+          tier: catalog
+          upgradePolicy: Paused
+          pool: pages
+    asserts:
+      - equal:
+          path: spec.upgradePolicy
+          value: Paused
+        documentSelector:
+          path: metadata.name
+          value: a-plain-thing
+      - equal:
+          path: spec.controller.pool
+          value: pages
+        documentSelector:
+          path: metadata.name
+          value: a-plain-thing
+
+  - it: "CASE 5 -- an unknown value fails the render naming the component and the value"
+    set:
+      components:
+        - name: a-plain-thing
+          kind: APlainThing
+          version: 1.0.0
+          registerOnly: true
+          tier: catalog
+          upgradePolicy: Sometimes
+    asserts:
+      - failedTemplate:
+          errorPattern: 'component "a-plain-thing" sets upgradePolicy to "Sometimes"'
+
+  - it: "CASE 6 -- the enum is case-sensitive: manual is refused"
+    set:
+      components:
+        - name: a-plain-thing
+          kind: APlainThing
+          version: 1.0.0
+          registerOnly: true
+          tier: catalog
+          upgradePolicy: manual
+    asserts:
+      - failedTemplate:
+          errorPattern: 'component "a-plain-thing" sets upgradePolicy to "manual"'
+
+  - it: "CASE 7 -- an empty string is a bad value, not an unset"
+    set:
+      components:
+        - name: a-plain-thing
+          kind: APlainThing
+          version: 1.0.0
+          registerOnly: true
+          tier: catalog
+          upgradePolicy: ""
+    asserts:
+      - failedTemplate:
+          errorPattern: 'component "a-plain-thing" sets upgradePolicy to ""'
