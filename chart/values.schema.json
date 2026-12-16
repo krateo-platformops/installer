@@ -16755,6 +16755,148 @@
           "title": "Config Connector CRDs",
           "type": "object"
         },
+        "git-provider-token": {
+          "additionalProperties": false,
+          "description": "Mints a short-lived GitHub App installation token on the parent with External Secrets Operator and serves only the token to tenant namespaces (chart git-provider-token 0.2.144). Mirrors the chart's own values.schema.json at 0.2.144, with one deliberate difference: the chart declares `global` as an open object (additionalProperties true), which the installer's no-unknowns gate refuses, so `global` is closed with the same typed keys tenant-admission uses. The chart has no top-level `enabled` and NO root `required` (mirrored here: a root `required` on a blueprint node wedges the installer), but its template ABORTS the render unless privateKeyStore.name, privateKeyStore.remoteKey, github.appID, github.installID, tokenSecretName and tokenStoreName are all set, which is why features.gitProviderToken defaults to false. The chart's three `default`s (permissions, tokenRefreshInterval 50m, privateKeyRefreshInterval 1h) are deliberately NOT copied, because crdgen materialises installer-schema defaults into every CR; an absent key means the chart's own value. NO VALUES ARE CHOSEN by the installer for any key here, and none is recorded in this repository: the store name, the Secret Manager key name and the GitHub App ids are set on the cluster's Installer CR.",
+          "properties": {
+            "github": {
+              "additionalProperties": false,
+              "description": "The GitHub App and its installation. The chart renders only when both are set.",
+              "properties": {
+                "appID": {
+                  "description": "The GitHub App's numeric ID, as a string.",
+                  "pattern": "^[0-9]+$",
+                  "title": "App ID",
+                  "type": "string"
+                },
+                "installID": {
+                  "description": "The numeric ID of the App's installation on the one organization, as a string.",
+                  "pattern": "^[0-9]+$",
+                  "title": "Installation ID",
+                  "type": "string"
+                }
+              },
+              "title": "GitHub App",
+              "type": "object"
+            },
+            "global": {
+              "additionalProperties": false,
+              "description": "Context keys the composition-dynamic-controller injects when this chart installs as a component (plumbing InjectGlobalValues), plus the helm-standard imageRegistry override.",
+              "properties": {
+                "compositionApiVersion": {
+                  "type": "string"
+                },
+                "compositionGroup": {
+                  "type": "string"
+                },
+                "compositionId": {
+                  "type": "string"
+                },
+                "compositionInstalledVersion": {
+                  "type": "string"
+                },
+                "compositionKind": {
+                  "type": "string"
+                },
+                "compositionName": {
+                  "type": "string"
+                },
+                "compositionNamespace": {
+                  "type": "string"
+                },
+                "compositionResource": {
+                  "type": "string"
+                },
+                "gracefullyPaused": {
+                  "enum": [
+                    "true",
+                    "false"
+                  ],
+                  "type": "string"
+                },
+                "imageRegistry": {
+                  "type": "string"
+                },
+                "krateoNamespace": {
+                  "type": "string"
+                }
+              },
+              "title": "Global values (injected by the Krateo composition engine)",
+              "type": "object"
+            },
+            "permissions": {
+              "additionalProperties": false,
+              "description": "The permissions the installation token is narrowed to. The chart allows only these two keys, at exactly these levels. The chart's default (administration write, metadata read) is not copied here.",
+              "properties": {
+                "administration": {
+                  "enum": [
+                    "write"
+                  ],
+                  "title": "Administration",
+                  "type": "string"
+                },
+                "metadata": {
+                  "enum": [
+                    "read"
+                  ],
+                  "title": "Metadata",
+                  "type": "string"
+                }
+              },
+              "title": "Token permissions",
+              "type": "object"
+            },
+            "privateKeyRefreshInterval": {
+              "description": "How often the private key is re-read from Secret Manager, as a number and a unit s, m or h. The chart's default is not copied here.",
+              "pattern": "^[0-9]+(s|m|h)$",
+              "title": "Private key refresh interval",
+              "type": "string"
+            },
+            "privateKeyStore": {
+              "additionalProperties": false,
+              "description": "Where the GitHub App's private key lives. The chart renders only when both are set. The key itself is never a value: External Secrets Operator reads it from Secret Manager.",
+              "properties": {
+                "name": {
+                  "description": "Name of the ClusterSecretStore (Google Secret Manager provider) the private key is read through.",
+                  "maxLength": 253,
+                  "pattern": "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$",
+                  "title": "ClusterSecretStore name",
+                  "type": "string"
+                },
+                "remoteKey": {
+                  "description": "The Secret Manager secret that holds the App's PEM private key.",
+                  "minLength": 1,
+                  "title": "Remote key",
+                  "type": "string"
+                }
+              },
+              "title": "Private key store",
+              "type": "object"
+            },
+            "tokenRefreshInterval": {
+              "description": "How often the token is re-minted, as a number and a unit s, m or h. GitHub installation tokens last 60 minutes, so keep it under that. The chart's default is not copied here.",
+              "pattern": "^[0-9]+(s|m|h)$",
+              "title": "Token refresh interval",
+              "type": "string"
+            },
+            "tokenSecretName": {
+              "description": "Name of the Secret, in the release's namespace, that holds the minted token under key `token`.",
+              "maxLength": 40,
+              "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+              "title": "Token Secret name",
+              "type": "string"
+            },
+            "tokenStoreName": {
+              "description": "Name of the ClusterSecretStore this chart creates, through which tenant namespaces read that one Secret.",
+              "maxLength": 253,
+              "pattern": "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$",
+              "title": "Token store name",
+              "type": "string"
+            }
+          },
+          "title": "Git provider token",
+          "type": "object"
+        },
         "github-provider-kog": {
           "additionalProperties": false,
           "properties": {
@@ -34951,6 +35093,12 @@
           "description": "#115: opt-in external-dns (DNS record publication) STANDALONE — does NOT require features.ingress, so it works with the agentgateway-controller path. Configure the top-level `externalDns` block (provider + credentials env + domainFilters). Pairs with exposure.tls.host: the platform gateway is annotated with that host so external-dns publishes/updates the portal's DNS record following the LoadBalancer IP (DNS-follows-LB, no static IP, no manual record). Default false.",
           "type": "boolean"
         },
+        "gitProviderToken": {
+          "default": false,
+          "description": "Opt-in. Installs git-provider-token (componentValues.git-provider-token): mints a short-lived GitHub App installation token with External Secrets Operator and serves only the token to tenant namespaces. Default false because the chart REFUSES TO RENDER unless privateKeyStore.name, privateKeyStore.remoteKey, github.appID, github.installID, tokenSecretName and tokenStoreName are all set, and a component pinned without them would abort the whole umbrella render. Enabling it without those values fails loudly at render time; it never renders a partial token path.",
+          "title": "Git provider token",
+          "type": "boolean"
+        },
         "githubProviderKogConfig": {
           "default": false,
           "description": "Opt-in. Installs the two install-level Configurations that BUILDER PUBLISHING needs (RepositoryConfiguration and PullRequestConfiguration, both named github-blueprints-config) into the release namespace. OFF BY DEFAULT and it must stay off on any cluster where those Configurations were applied by hand -- enabling it there TAKES THEM OVER, which is untested; krateo-057 is exactly that case. Needs github-provider-kog, and that component's `kinds` must include Repository and PullRequest: neither deps nor requiresApiGroups can see that, so a render guard in definitions.yaml refuses the combination.",
@@ -35309,6 +35457,7 @@
           "coreAgents",
           "coreProvider",
           "externalDns",
+          "gitProviderToken",
           "githubProviderKogConfig",
           "identityLifecycle",
           "ingress",
@@ -35518,6 +35667,20 @@
         "tenant-log-shipper": {
           "description": "Platform-wide switch for the per-tenant log shipper: when \"true\", the selfservice-krateo chart renders for each child a log-shipper composition in the shared tenant-logs namespace, which reads only that tenant's pod logs and inserts them into the child's own ClickHouse. Absent or \"false\" leaves every rendered object exactly as without the feature; any other value fails the render of every tenant. The switch is the platform's, never the tenant resource's. When \"true\", the platform installer must have created the shipper namespace first, or the render fails. Read by the selfservice-krateo chart from the ConfigMap krateo-system/selfservice-platform.",
           "title": "Per-tenant log shipper on or off for every child",
+          "type": "string"
+        },
+        "git-provider-token-store": {
+          "description": "Name of the ClusterSecretStore the git-provider-token chart creates and through which tenant namespaces read the minted GitHub App installation token. Must equal componentValues.git-provider-token.tokenStoreName; nothing in the platform checks that they agree. Same name rule as the chart's tokenStoreName (a DNS-1123 subdomain). Read by the selfservice-krateo chart from the ConfigMap krateo-system/selfservice-platform. A name only, never a credential.",
+          "maxLength": 253,
+          "pattern": "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$",
+          "title": "ClusterSecretStore tenants read the git provider token through",
+          "type": "string"
+        },
+        "git-provider-token-secret": {
+          "description": "Name of the Secret, in the git-provider-token release's namespace, that holds the minted token under key `token`. Must equal componentValues.git-provider-token.tokenSecretName; nothing in the platform checks that they agree. Same name rule and length cap as the chart's tokenSecretName. Read by the selfservice-krateo chart from the ConfigMap krateo-system/selfservice-platform. A name only, never the token.",
+          "maxLength": 40,
+          "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+          "title": "Secret holding the minted git provider token",
           "type": "string"
         }
       },

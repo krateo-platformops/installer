@@ -58,6 +58,15 @@ MERGE_TARGETS = ("origin/main", "main")
 # the entry is stale. Values that silently substitute for a guard are worse than no entry.
 RENDER_VALUES = {
     "internal-ca-bundle": {"target": {"namespaces": ["krateo-system"]}},
+    # git-provider-token 0.2.144. Fails closed: the template aborts ("privateKeyStore.name is required: ...") unless the
+    # six identifiers below are set, and none has a default by design, so the bare render exits 1 and this gate could never
+    # clear the chart. Placeholder values in the chart's documented shape, not a real store, key or App.
+    "git-provider-token": {
+        "privateKeyStore": {"name": "example-store", "remoteKey": "example-key"},
+        "github": {"appID": "123", "installID": "456"},
+        "tokenSecretName": "example-token",
+        "tokenStoreName": "example-token-store",
+    },
     # cmp-usage-collector 0.5.0. showback.url defaults to "" and the chart's own template aborts with
     # "showback.url is required (the showback engine the records are posted to)", so the bare render
     # fails and this gate could never clear the chart. In the installer the URL is supplied by the
