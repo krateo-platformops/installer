@@ -846,7 +846,32 @@ def self_test() -> int:
     return 1 if bad else 0
 
 
+def _parse_args(argv):
+    """Parse argv and FAIL CLOSED on anything undeclared.
+
+    WHY THIS EXISTS. Until now this gate ignored its arguments: measured, `--help` ran the full gate
+    (exit 0, no usage) and `--zzz-not-a-flag` was silently ignored and the gate ran anyway. The
+    sibling check-do-not-pin.py had the same shape (it silently ignored `--pins FILE` and `--all`,
+    so a run could look green while checking the wrong file) and was fixed the same way: parse
+    argv, refuse unknown arguments. The flags below are every one the repo uses (the workflow calls
+    --self-test and --values-only; --write-baseline regenerates the baseline). The modes still read
+    sys.argv directly, which is now safe because argv has been validated here.
+    """
+    import argparse
+    ap = argparse.ArgumentParser(
+        prog="check-componentvalues-coverage.py", allow_abbrev=False,
+        description="Ratchet: a pinned chart must not gain a values key the schema cannot set. "
+                    "With no arguments, runs the full gate.")
+    ap.add_argument("--values-only", action="store_true",
+                    help="check values keys only, skipping the schema comparison (what CI runs)")
+    ap.add_argument("--self-test", action="store_true", help="run the built-in self-test and exit")
+    ap.add_argument("--write-baseline", action="store_true",
+                    help="REWRITE the baseline file (loosens the ratchet; run deliberately)")
+    return ap.parse_args(argv)
+
+
 if __name__ == "__main__":
+    _parse_args(sys.argv[1:])
     if "--self-test" in sys.argv:
         sys.exit(self_test())
     if "--write-baseline" in sys.argv:
