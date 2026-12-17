@@ -1,0 +1,92 @@
+# features.accessRequests wires identity-lifecycle's accessRequest.enabled (step 1 of 2: the feature is
+# DECLARED and WIRED, and nothing in the pins consumes it yet).
+#
+# Same mechanism as features.webSearch (inst.forceOrClear, compositions.yaml): ON forces true before the
+# componentValues merge, OFF writes an explicit null that LOSES to an operator-set value.
+#
+# FIXTURE: identity-lifecycle is served at its pinned tag and ALREADY EXISTS as a Composition, so the
+# deps gate takes its `$exists` escape. check-test-fixture-served-tags requires the tag to follow the pin.
+suite: features.accessRequests sets identity-lifecycle accessRequest.enabled
+templates:
+  - templates/compositions.yaml
+tests:
+  - it: "accessRequests ON: identity-lifecycle carries accessRequest.enabled=true"
+    set: &base
+      features.identityLifecycle: true
+      features.accessRequests: true
+      bootstrap.coreProvider.enabled: false
+    kubernetesProvider: &fixture
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v0-11-0/IdentityLifecycle":
+          gvr: {group: composition.krateo.io, version: v0-11-0, resource: identitylifecycles}
+          namespaced: true
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: identitylifecycles.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: IdentityLifecycle}, versions: [{name: v0-11-0, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: clusterpolicies.policies.kyverno.io}, spec: {group: policies.kyverno.io, names: {kind: ClusterPolicy}, versions: [{name: v1, served: true}]}}
+        - {apiVersion: composition.krateo.io/v0-11-0, kind: IdentityLifecycle, metadata: {name: identity-lifecycle, namespace: krateo-system}}
+    asserts:
+      - notFailedTemplate: {}
+      - equal: {path: spec.accessRequest.enabled, value: true}
+        documentSelector: {path: kind, value: IdentityLifecycle}
+
+  - it: "accessRequests OFF (the default): the leaf is an explicit null, not true"
+    set:
+      features.identityLifecycle: true
+      features.accessRequests: false
+      bootstrap.coreProvider.enabled: false
+    kubernetesProvider: *fixture
+    asserts:
+      - notFailedTemplate: {}
+      - exists: {path: spec.accessRequest.enabled}
+        documentSelector: {path: kind, value: IdentityLifecycle}
+      - equal: {path: spec.accessRequest.enabled, value: null}
+        documentSelector: {path: kind, value: IdentityLifecycle}
+
+  - it: "accessRequests UNSET (chart default false): same as OFF"
+    set:
+      features.identityLifecycle: true
+      bootstrap.coreProvider.enabled: false
+    kubernetesProvider: *fixture
+    asserts:
+      - equal: {path: spec.accessRequest.enabled, value: null}
+        documentSelector: {path: kind, value: IdentityLifecycle}
+
+  - it: "accessRequests OFF: an operator-set accessRequest.enabled=true WINS over the null (the live-cluster case)"
+    set:
+      features.identityLifecycle: true
+      features.accessRequests: false
+      componentValues.identity-lifecycle.accessRequest.enabled: true
+      componentValues.identity-lifecycle.accessRequest.namespace: krateo-access-requests
+      bootstrap.coreProvider.enabled: false
+    kubernetesProvider: *fixture
+    asserts:
+      - equal: {path: spec.accessRequest.enabled, value: true}
+        documentSelector: {path: kind, value: IdentityLifecycle}
+      - equal: {path: spec.accessRequest.namespace, value: krateo-access-requests}
+        documentSelector: {path: kind, value: IdentityLifecycle}
+
+  - it: "accessRequests ON: operator-set sibling leaves under accessRequest survive the force"
+    set:
+      features.identityLifecycle: true
+      features.accessRequests: true
+      componentValues.identity-lifecycle.accessRequest.namespace: krateo-access-requests
+      bootstrap.coreProvider.enabled: false
+    kubernetesProvider: *fixture
+    asserts:
+      - equal: {path: spec.accessRequest.enabled, value: true}
+        documentSelector: {path: kind, value: IdentityLifecycle}
+      - equal: {path: spec.accessRequest.namespace, value: krateo-access-requests}
+        documentSelector: {path: kind, value: IdentityLifecycle}
+
+  - it: "accessRequests ON + explicit operator false: the feature WINS (documented ON-arm behaviour)"
+    set:
+      features.identityLifecycle: true
+      features.accessRequests: true
+      componentValues.identity-lifecycle.accessRequest.enabled: false
+      bootstrap.coreProvider.enabled: false
+    kubernetesProvider: *fixture
+    asserts:
+      - equal: {path: spec.accessRequest.enabled, value: true}
+        documentSelector: {path: kind, value: IdentityLifecycle}

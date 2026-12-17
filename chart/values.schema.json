@@ -5348,6 +5348,10 @@
                   },
                   "type": "object"
                 },
+                "enabled": {
+                  "description": "Is kagent installed next to this chart? true renders every route, policy and NetworkPolicy that reaches it. false renders none of them (the A2A and sub-agent routes, the policies scoped to them, their Allow clauses, the kagent NetworkPolicies) and fails the render when uiTokenHop, mcpEntry (backend kagent) or extraSubAgents is on, so set uiTokenHop.enabled false in the same change. Measured on a parent with features.coreAgents off and no kagent installed: the chart still rendered the -a2a route, and the gateway logged 240 HTTP 500 service-not-found responses in 24 h from alert-provider RCA calls.",
+                  "type": "boolean"
+                },
                 "ui": {
                   "type": "object",
                   "additionalProperties": false,
@@ -10345,6 +10349,11 @@
                 "reconcileInterval": {
                   "title": "Reconcile interval (s)",
                   "type": "integer"
+                },
+                "tenantAnalysisTools": {
+                  "type": "string",
+                  "title": "Tenant analysis tools",
+                  "description": "Comma-separated names of the only tools the analysis agent may call when it investigates an Incident, for example a ClickHouse query tool and a Kubernetes read tool. Empty leaves the agent's tool set to the chart default. NO schema default, deliberately: the installer applies schema defaults onto the Installer CR, so a default here would override the chart's own on every cluster."
                 }
               },
               "type": "object"
@@ -11009,6 +11018,113 @@
               },
               "type": "object"
             },
+            "oauthClients": {
+              "type": "object",
+              "title": "OAuth 2.0 clients",
+              "additionalProperties": false,
+              "properties": {
+                "clients": {
+                  "type": "array",
+                  "title": "Clients",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "clientId",
+                      "username"
+                    ],
+                    "anyOf": [
+                      {
+                        "required": [
+                          "secretRef"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "certificateRef"
+                        ]
+                      }
+                    ],
+                    "properties": {
+                      "clientId": {
+                        "type": "string",
+                        "pattern": "^[A-Za-z0-9._~-]{1,128}$"
+                      },
+                      "username": {
+                        "type": "string",
+                        "maxLength": 253,
+                        "pattern": "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$"
+                      },
+                      "groups": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      },
+                      "displayName": {
+                        "type": "string"
+                      },
+                      "principal": {
+                        "type": "string",
+                        "enum": [
+                          "agent",
+                          "controller",
+                          "service"
+                        ]
+                      },
+                      "maxTokenTTL": {
+                        "type": "string",
+                        "pattern": "^([0-9]+(\\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$"
+                      },
+                      "secretRef": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "name"
+                        ],
+                        "properties": {
+                          "name": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 253
+                          },
+                          "key": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "namespace": {
+                            "type": "string",
+                            "maxLength": 63,
+                            "pattern": "^$|^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
+                          }
+                        }
+                      },
+                      "certificateRef": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "name"
+                        ],
+                        "properties": {
+                          "name": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 253
+                          },
+                          "namespace": {
+                            "type": "string",
+                            "maxLength": 63,
+                            "pattern": "^$|^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "description": "OAuth 2.0 client-credentials clients authn accepts, each bound to a Krateo username and groups. A client needs a secretRef or a certificateRef (at least one; both are accepted). NO schema defaults at any depth, deliberately: the installer applies schema defaults onto the Installer CR, so a default here would override the chart's own (principal service, maxTokenTTL 1h, secretRef.key secretHash, clients empty)."
+            },
             "otel": {
               "additionalProperties": false,
               "description": "OpenTelemetry settings the authn chart wires, added in 0.42.0. The OTEL_* gates themselves live under env, not here. Declared so the endpoint can be overridden: the chart defaults it to the NODE-LOCAL agent, reachable only where a DaemonSet binds hostPort 4318. No `default:` here -- a default in this file would propagate into the Installer CR and silently override the chart's own.",
@@ -11035,6 +11151,12 @@
             },
             "podSecurityContext": {
               "type": "object"
+            },
+            "publicURL": {
+              "type": "string",
+              "title": "Public URL",
+              "pattern": "^$|^https?://[^/]+(/.*[^/])?$",
+              "description": "The URL authn is served at from outside the cluster, without a trailing slash. Required when oauthClients.clients is set. Rendered as AUTHN_PUBLIC_URL."
             },
             "readinessProbe": {
               "title": "Readiness probe",
@@ -14507,7 +14629,7 @@
               "additionalProperties": false,
               "default": {
                 "repository": "ghcr.io/krateo-platformops/cmp-usage-collector",
-                "tag": "0.8.2"
+                "tag": "0.8.3"
               },
               "description": "The chart makes `image` root-REQUIRED with repository and tag required inside it, so the DEFAULT IS ON THIS OBJECT (a default on the children alone is never applied while `image` itself is absent). The values equal the chart's own values.yaml at the pinned version. COUPLED TO THE PIN BY HAND, and check-image-default-tag-equals-pin now enforces it (it refused the 0.8.1 pin until this tag moved): image.tag follows the chart version, so a pin bump that leaves this default behind keeps the OLD image running under the new chart. Move this tag in the same PR as every cmp-usage-collector pin bump. The tag cannot be dropped from the default instead: crdgen keeps `required` (and the chart's tag minLength 1) in the composition CRD and the CR is built from componentValues, never from the chart's values.yaml, so an `image` without a tag, or with an empty one, is refused.",
               "properties": {
@@ -15498,6 +15620,22 @@
               },
               "title": "readerGroups",
               "type": "array"
+            },
+            "marketplace": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "Where the blueprint catalog lives (the ConfigMap in the release namespace the createable-blueprints list reads each blueprint's description from). MUST match the portal chart's marketplace.source. No schema default: the default lives here.",
+              "properties": {
+                "source": {
+                  "type": "string"
+                },
+                "configMapName": {
+                  "type": "string"
+                },
+                "liveIndex": {
+                  "type": "boolean"
+                }
+              }
             }
           },
           "title": "compositions-page values",
@@ -28875,6 +29013,22 @@
               },
               "title": "licence",
               "type": "object"
+            },
+            "nav": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "The order of the sidebar's groups, top to bottom, by the group name a page root declares in krateo.io/nav-group. Within a group, entries follow their krateo.io/nav-order. A group a page declares that is not listed goes after the listed ones; a page with no group, after those. No schema default: the default lives in values.yaml.",
+              "properties": {
+                "groupOrder": {
+                  "type": "array",
+                  "title": "groupOrder",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "description": "Group names, in the order the sidebar draws them."
+                }
+              }
             }
           },
           "type": "object"
@@ -29562,6 +29716,46 @@
               },
               "title": "readerGroups",
               "type": "array"
+            },
+            "marketplace": {
+              "type": "object",
+              "description": "The Marketplace settings tab. These must equal the portal chart's marketplace.* (scripts/test-settings-registries.py checks it). No schema default.",
+              "properties": {
+                "indexConfigMapName": {
+                  "type": "string",
+                  "description": "The ConfigMap the registry fetcher writes."
+                },
+                "builtinConfigMapName": {
+                  "type": "string",
+                  "description": "The installer's catalog ConfigMap the built-in registry's counts come from."
+                },
+                "listedAnnotation": {
+                  "type": "string",
+                  "description": "The chart annotation that makes the Marketplace list a chart when its value is listedValue."
+                },
+                "builtinRegistry": {
+                  "type": "object",
+                  "description": "The built-in registry the installer sets, shown as the first row.",
+                  "properties": {
+                    "name": {
+                      "type": "string",
+                      "description": "Name shown for the built-in registry."
+                    },
+                    "url": {
+                      "type": "string",
+                      "description": "Its address, shown in the list."
+                    }
+                  }
+                },
+                "credentialsListConfigMapName": {
+                  "type": "string",
+                  "description": "The ConfigMap the fetcher writes with the names of the credential Secrets (the portal chart's marketplace.registries.credentialsListConfigMapName)."
+                },
+                "listedValue": {
+                  "type": "string",
+                  "description": "The value of listedAnnotation that makes the Marketplace list a chart."
+                }
+              }
             }
           },
           "title": "settings-page values",
@@ -34082,6 +34276,158 @@
                 }
               }
             },
+            "priceListRevisions": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "name",
+                  "currency",
+                  "validFrom",
+                  "prices"
+                ],
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "maxLength": 253,
+                    "pattern": "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$"
+                  },
+                  "currency": {
+                    "type": "string",
+                    "pattern": "^[A-Z]{3}$"
+                  },
+                  "validFrom": {
+                    "type": "string",
+                    "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:([0-5][0-9]|60)(\\.[0-9]+)?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$"
+                  },
+                  "prices": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "blueprint",
+                        "metric",
+                        "unitPrice",
+                        "per"
+                      ],
+                      "properties": {
+                        "blueprint": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "metric": {
+                          "type": "string",
+                          "pattern": "^[a-z][a-z0-9_.-]*$",
+                          "not": {
+                            "enum": [
+                              "true",
+                              "True",
+                              "TRUE",
+                              "false",
+                              "False",
+                              "FALSE",
+                              "null",
+                              "Null",
+                              "NULL",
+                              "yes",
+                              "Yes",
+                              "YES",
+                              "no",
+                              "No",
+                              "NO",
+                              "on",
+                              "On",
+                              "ON",
+                              "off",
+                              "Off",
+                              "OFF",
+                              "y",
+                              "Y",
+                              "n",
+                              "N"
+                            ]
+                          }
+                        },
+                        "class": {
+                          "type": "string",
+                          "pattern": "^[A-Za-z][A-Za-z0-9_-]*$",
+                          "not": {
+                            "enum": [
+                              "true",
+                              "True",
+                              "TRUE",
+                              "false",
+                              "False",
+                              "FALSE",
+                              "null",
+                              "Null",
+                              "NULL",
+                              "yes",
+                              "Yes",
+                              "YES",
+                              "no",
+                              "No",
+                              "NO",
+                              "on",
+                              "On",
+                              "ON",
+                              "off",
+                              "Off",
+                              "OFF",
+                              "y",
+                              "Y",
+                              "n",
+                              "N"
+                            ]
+                          }
+                        },
+                        "unitPrice": {
+                          "type": "string",
+                          "pattern": "^(0|[1-9][0-9]*)(\\.[0-9]+)?$"
+                        },
+                        "per": {
+                          "type": "string",
+                          "pattern": "^[A-Za-z][A-Za-z0-9_-]*$",
+                          "not": {
+                            "enum": [
+                              "true",
+                              "True",
+                              "TRUE",
+                              "false",
+                              "False",
+                              "FALSE",
+                              "null",
+                              "Null",
+                              "NULL",
+                              "yes",
+                              "Yes",
+                              "YES",
+                              "no",
+                              "No",
+                              "NO",
+                              "on",
+                              "On",
+                              "ON",
+                              "off",
+                              "Off",
+                              "OFF",
+                              "y",
+                              "Y",
+                              "n",
+                              "N"
+                            ]
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "description": "Dated revisions of the price list. Declared only so the key is expressible and not silently pruned by the Installer CRD. Deliberately never set from the Installer CR or release values: the revision ships as the chart's own default, and a CR value would carry price data. NO schema default, deliberately."
+            },
             "meterDefinitions": {
               "type": "array",
               "items": {
@@ -35960,6 +36306,11 @@
     "features": {
       "additionalProperties": false,
       "properties": {
+        "accessRequests": {
+          "default": false,
+          "description": "Opt-in. Turns on the access-request surface of identity-lifecycle: while true the installer writes componentValues['identity-lifecycle'].accessRequest.enabled=true onto the identity-lifecycle composition (inst.forceOrClear: authoritative over an explicit componentValues false on the ON arm, an explicit null on the OFF arm that yields to an operator-set value), which is what makes that chart create the krateo-access-requests namespace. Defaults false so no existing cluster changes on upgrade. DECLARED FIRST AND CONSUMED LATER: nothing in the pins reads this feature yet; access-requests-page keeps requiresFeatures [identityLifecycle] until a follow-up change, which must not land before this feature is rolled and enabled on every cluster that runs the page, or the page is deleted there. Needs features.identityLifecycle for the component to be emitted at all.",
+          "type": "boolean"
+        },
         "accessReview": {
           "default": false,
           "description": "Opt-in. Periodic access-review campaigns over the roles Krateo binds (component access-review, with access-review-crd for its AccessReviewCampaign CRD). Defaults false because it is a new component and `features.*` is inert on an upgrade, so enabling it is a deliberate CR edit. The CRD carries helm.sh/resource-policy: keep, so disabling the feature drains the component without deleting any campaign.",
@@ -36376,6 +36727,7 @@
       "description": "Feature flags whose VALUE values owns. On `helm upgrade` the self-bootstrap patch carries features.<key> (true OR false) for every listed key, so a values change reaches an existing cluster; unlisted flags are never touched and stay the installer-agent's runtime state. Default [] leaves the patch byte-identical to a chart without this key. Listing a flag whose value equals the chart default is legal and still carried. WARNING: a listed flag OVERRIDES the installer-agent. If the agent toggles a listed flag at runtime, the next upgrade re-asserts the values value and silently reverts it. The render FAILS (a) for a listed key with no value under features, and (b) for an UNLISTED feature whose value differs from this chart version's default, because that would apply on a fresh install but never reach an existing cluster. (b) is evaluated against the defaults of THIS chart version: a later version that changes a feature default can newly require a previously-unlisted key to be listed. Listing every feature your values set, whether or not it currently differs from the default, makes a values file immune to that. Items must be keys of `features`; .github/scripts/check-values-owned-features.py asserts this enum equals the features key set.",
       "items": {
         "enum": [
+          "accessRequests",
           "accessReview",
           "adminAuditRead",
           "agentGateway",

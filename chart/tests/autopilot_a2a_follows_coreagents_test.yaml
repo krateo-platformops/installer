@@ -1,0 +1,103 @@
+# config.autopilotA2aUrl on alert-provider follows features.coreAgents (kagent's own pin `feature`).
+#
+# THE BUG. With the gateway ON the installer filled the gateway's controller A2A path
+# (/api/a2a/<ns>/incident-agent) unconditionally. On a parent with coreAgents OFF nothing serves that
+# path (no kagent, no incident-agent), so alert-provider's RCA call (~every 6 min) drew an HTTP 500
+# "service not found" from the gateway: 240 in 24h measured. The alert-provider chart's own no-agent
+# mode is autopilotA2aUrl "" (AnalysisUnavailable, no agent/model calls).
+#
+# MECHANISM: fill-if-absent, value "" when agents are off. Not inst.forceOrClear: its ON arm would
+# overwrite an operator-set value and its OFF arm is a null, which yields the non-empty chart default.
+#
+# FIXTURE: alert-provider is served at its pinned tag and ALREADY EXISTS as a Composition (deps-gate
+# `$exists` escape). check-test-fixture-served-tags requires the tag to follow the pin.
+suite: alert-provider autopilotA2aUrl follows features.coreAgents
+templates:
+  - templates/compositions.yaml
+tests:
+  - it: "agents ON + gateway ON: the gateway A2A URL, exactly as before"
+    set: &base
+      features.portal: true
+      features.agentGateway: true
+      features.coreAgents: true
+      bootstrap.coreProvider.enabled: false
+    kubernetesProvider: &fixture
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v0-2-95/AlertProvider":
+          gvr: {group: composition.krateo.io, version: v0-2-95, resource: alertproviders}
+          namespaced: true
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: alertproviders.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: AlertProvider}, versions: [{name: v0-2-95, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: alerts.observability.krateo.io}, spec: {group: observability.krateo.io, names: {kind: Alert}, versions: [{name: v1, served: true}]}}
+        - {apiVersion: composition.krateo.io/v0-2-95, kind: AlertProvider, metadata: {name: alert-provider, namespace: krateo-system}}
+    asserts:
+      - notFailedTemplate: {}
+      - equal:
+          path: spec.config.autopilotA2aUrl
+          value: http://krateo-agent-gateway.krateo-system.svc.cluster.local:8080/api/a2a/krateo-system/incident-agent
+        documentSelector: {path: kind, value: AlertProvider}
+
+  - it: "agents OFF + gateway ON: autopilotA2aUrl is the empty string (no-agent mode), present as a key"
+    set:
+      features.portal: true
+      features.agentGateway: true
+      features.coreAgents: false
+      bootstrap.coreProvider.enabled: false
+    kubernetesProvider: *fixture
+    asserts:
+      - notFailedTemplate: {}
+      - exists: {path: spec.config.autopilotA2aUrl}
+        documentSelector: {path: kind, value: AlertProvider}
+      - equal: {path: spec.config.autopilotA2aUrl, value: ""}
+        documentSelector: {path: kind, value: AlertProvider}
+
+  - it: "agents OFF: an operator-set autopilotA2aUrl WINS"
+    set:
+      features.portal: true
+      features.agentGateway: true
+      features.coreAgents: false
+      componentValues.alert-provider.config.autopilotA2aUrl: http://operator.example.invalid:9/a2a
+      bootstrap.coreProvider.enabled: false
+    kubernetesProvider: *fixture
+    asserts:
+      - equal: {path: spec.config.autopilotA2aUrl, value: "http://operator.example.invalid:9/a2a"}
+        documentSelector: {path: kind, value: AlertProvider}
+
+  - it: "agents ON: an operator-set autopilotA2aUrl still wins (unchanged)"
+    set:
+      features.portal: true
+      features.agentGateway: true
+      features.coreAgents: true
+      componentValues.alert-provider.config.autopilotA2aUrl: http://operator.example.invalid:9/a2a
+      bootstrap.coreProvider.enabled: false
+    kubernetesProvider: *fixture
+    asserts:
+      - equal: {path: spec.config.autopilotA2aUrl, value: "http://operator.example.invalid:9/a2a"}
+        documentSelector: {path: kind, value: AlertProvider}
+
+  - it: "agents OFF: an operator-set EMPTY string stays empty; sibling config (authnUrl) is still filled"
+    set:
+      features.portal: true
+      features.agentGateway: true
+      features.coreAgents: false
+      componentValues.alert-provider.config.autopilotA2aUrl: ""
+      bootstrap.coreProvider.enabled: false
+    kubernetesProvider: *fixture
+    asserts:
+      - equal: {path: spec.config.autopilotA2aUrl, value: ""}
+        documentSelector: {path: kind, value: AlertProvider}
+      - exists: {path: spec.config.authnUrl}
+        documentSelector: {path: kind, value: AlertProvider}
+
+  - it: "agents OFF + gateway OFF: the block is not entered, key stays absent (chart default stands)"
+    set:
+      features.portal: true
+      features.agentGateway: false
+      features.coreAgents: false
+      bootstrap.coreProvider.enabled: false
+    kubernetesProvider: *fixture
+    asserts:
+      - notExists: {path: spec.config.autopilotA2aUrl}
+        documentSelector: {path: kind, value: AlertProvider}
