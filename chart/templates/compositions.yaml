@@ -849,8 +849,20 @@
      does not). Use the gateway's CONTROLLER A2A path (/api/a2a/<ns>/incident-agent) — the same route
      the frontend uses for autopilot — which needs no x-kagent-host header and no app change. The
      gateway is on its OWN listener port (not exposure.port). Fill-if-absent, so the chart default
-     (direct incident-agent:8080) correctly stands when the gateway is OFF and nothing enforces RBAC. */ -}}
-{{- $a2a := printf "http://%s.%s.svc.cluster.local:%v/api/a2a/%s/incident-agent" $gwName $top.Values.namespaces.krateo $gwPort $top.Values.namespaces.krateo -}}
+     (direct incident-agent:8080) correctly stands when the gateway is OFF and nothing enforces RBAC.
+     THIRD CASE: gateway ON but kagent NOT installed (features.coreAgents false -- kagent's own pin
+     `feature`). incident-agent does not exist then, so the path above answers 500 "service not found"
+     on every RCA call (~every 6 min; 240 per 24h measured at the gateway). The alert-provider chart's
+     own no-agent mode is config.autopilotA2aUrl "" (one open incident per alert, condition
+     AnalysisUnavailable, no agent or model calls), so fill THAT. Still fill-if-absent: $spec holds only
+     what the operator wrote (the component chart's default is not in it), so an explicit
+     componentValues value wins, and "" is a written value, not an omitted key, so a URL written by an
+     earlier render is overwritten rather than stranded. Not inst.forceOrClear: that would clobber an
+     operator value on its ON arm and its OFF arm is a null, which yields the non-empty chart default. */ -}}
+{{- $a2a := "" -}}
+{{- if eq (include "inst.featureEnabled" (list $top "coreAgents")) "true" -}}
+{{- $a2a = printf "http://%s.%s.svc.cluster.local:%v/api/a2a/%s/incident-agent" $gwName $top.Values.namespaces.krateo $gwPort $top.Values.namespaces.krateo -}}
+{{- end -}}
 {{- $_ := include "inst.fillPath" (dict "target" $spec "path" (list "config" "autopilotA2aUrl") "value" $a2a) -}}
 {{- end -}}
 {{- /* HyperDX FRONTEND_URL (#100): in Gateway path mode point HyperDX's own SPA at the gateway origin it
