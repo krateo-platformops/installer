@@ -2279,6 +2279,16 @@ agents:
 {{- dict "relativePath" $rp "paths" (list (printf "%s/realms/%s/" $rp $realm) (printf "%s/resources/" $rp)) | toYaml -}}
 {{- end -}}
 
+{{/* inst.keycloakPlatformRealmOnly -- "true" when exposure.keycloakPlatformRealmOnly is set, the
+     cluster is host mode (gatewayMode != path; path mode has its own guard in inst.platformRoutes)
+     and features.keycloak is on. "" otherwise. args: $top. The ONE definition of when the host-mode
+     platform keycloak route is narrowed to the platform realm. */}}
+{{- define "inst.keycloakPlatformRealmOnly" -}}
+{{- $top := . -}}
+{{- $x := default dict $top.Values.exposure -}}
+{{- if and $x.keycloakPlatformRealmOnly (ne ($x.gatewayMode | default "host") "path") (eq (include "inst.featureEnabled" (list $top "keycloak")) "true") -}}true{{- end -}}
+{{- end -}}
+
 {{/* inst.realmHosts — the validated exposure.additionalRealmHosts set. args: $top. Returns YAML
      `hosts:` list of {host, realm, listener, paths}. Renders NOTHING (empty list) when the list is
      empty/absent or features.keycloak is off -- the accessRequestIntake posture, NOT keycloakRealm's

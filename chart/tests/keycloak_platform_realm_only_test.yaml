@@ -1,0 +1,292 @@
+# exposure.keycloakPlatformRealmOnly (installer#1805) -- host mode: the keycloak HTTPRoute on the
+# PLATFORM host matches only the platform realm's two prefixes, as path mode already does. Assertions
+# are on RENDERED rule values (spec.rules). relativePath "/" and "/keycloak/" cannot reach the template
+# through values (the schema pattern refuses them), so they are not tested as reachable.
+# Not proven here: that a live Gateway/Keycloak behaves accordingly.
+suite: keycloakPlatformRealmOnly - platform-host keycloak route
+templates:
+  - templates/httproutes.yaml
+tests:
+  - it: control - flag unset, keycloak route is the single unmatched rule, as on main
+    set: &base
+      exposure.type: Gateway
+      exposure.baseDomain: example.com
+      exposure.gatewayRef.name: krateo-gateway
+      exposure.gatewayRef.namespace: krateo-system
+      bootstrap.coreProvider.enabled: false
+      features.keycloak: true
+    kubernetesProvider: &fixture
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr:
+            version: v1
+            group: apiextensions.k8s.io
+            resource: customresourcedefinitions
+        "v1/Service":
+          gvr:
+            version: v1
+            resource: services
+          namespaced: true
+      objects:
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: httproutes.gateway.networking.k8s.io
+        - apiVersion: v1
+          kind: Service
+          metadata:
+            name: keycloak-service
+            namespace: krateo-system
+    asserts:
+      - documentIndex: 0
+        equal:
+          path: metadata.name
+          value: keycloak
+      - documentIndex: 0
+        equal:
+          path: spec.rules
+          value:
+            - backendRefs:
+                - name: keycloak-service
+                  port: 8080
+
+  - it: flag false - single unmatched rule
+    set:
+      <<: *base
+      exposure.keycloakPlatformRealmOnly: false
+    kubernetesProvider: *fixture
+    asserts:
+      - documentIndex: 0
+        equal:
+          path: spec.rules
+          value:
+            - backendRefs:
+                - name: keycloak-service
+                  port: 8080
+
+  - it: flag on - default realm, empty relativePath - exactly the two platform prefixes
+    set:
+      <<: *base
+      exposure.keycloakPlatformRealmOnly: true
+    kubernetesProvider: *fixture
+    asserts:
+      - documentIndex: 0
+        equal:
+          path: metadata.name
+          value: keycloak
+      - documentIndex: 0
+        equal:
+          path: spec.rules
+          value:
+            - matches:
+                - path: {type: PathPrefix, value: /realms/krateo/}
+              backendRefs:
+                - name: keycloak-service
+                  port: 8080
+            - matches:
+                - path: {type: PathPrefix, value: /resources/}
+              backendRefs:
+                - name: keycloak-service
+                  port: 8080
+      - documentIndex: 0
+        notContains:
+          path: spec.rules
+          content:
+            matches:
+              - path: {type: PathPrefix, value: /admin}
+          any: true
+      - documentIndex: 0
+        notContains:
+          path: spec.rules
+          content:
+            matches:
+              - path: {type: PathPrefix, value: /admin/}
+          any: true
+      - documentIndex: 0
+        notContains:
+          path: spec.rules
+          content:
+            matches:
+              - path: {type: PathPrefix, value: /realms/}
+          any: true
+      - documentIndex: 0
+        notContains:
+          path: spec.rules
+          content:
+            matches:
+              - path: {type: PathPrefix, value: /realms/master/}
+          any: true
+      - documentIndex: 0
+        notContains:
+          path: spec.rules
+          content:
+            matches:
+              - path: {type: PathPrefix, value: /realms}
+          any: true
+
+  - it: flag on with relativePath /keycloak
+    set:
+      <<: *base
+      exposure.keycloakPlatformRealmOnly: true
+      componentValues.keycloak.keycloak.http.relativePath: /keycloak
+    kubernetesProvider: *fixture
+    asserts:
+      - documentIndex: 0
+        equal:
+          path: spec.rules
+          value:
+            - matches:
+                - path: {type: PathPrefix, value: /keycloak/realms/krateo/}
+              backendRefs:
+                - name: keycloak-service
+                  port: 8080
+            - matches:
+                - path: {type: PathPrefix, value: /keycloak/resources/}
+              backendRefs:
+                - name: keycloak-service
+                  port: 8080
+      - documentIndex: 0
+        notContains:
+          path: spec.rules
+          content:
+            matches:
+              - path: {type: PathPrefix, value: /admin}
+          any: true
+      - documentIndex: 0
+        notContains:
+          path: spec.rules
+          content:
+            matches:
+              - path: {type: PathPrefix, value: /admin/}
+          any: true
+      - documentIndex: 0
+        notContains:
+          path: spec.rules
+          content:
+            matches:
+              - path: {type: PathPrefix, value: /realms/}
+          any: true
+      - documentIndex: 0
+        notContains:
+          path: spec.rules
+          content:
+            matches:
+              - path: {type: PathPrefix, value: /realms/master/}
+          any: true
+      - documentIndex: 0
+        notContains:
+          path: spec.rules
+          content:
+            matches:
+              - path: {type: PathPrefix, value: /realms}
+          any: true
+      - documentIndex: 0
+        notContains:
+          path: spec.rules
+          content:
+            matches:
+              - path: {type: PathPrefix, value: /keycloak/admin}
+          any: true
+      - documentIndex: 0
+        notContains:
+          path: spec.rules
+          content:
+            matches:
+              - path: {type: PathPrefix, value: /keycloak/realms/}
+          any: true
+
+  - it: flag on - renamed platform realm - prefixes follow the rename
+    set:
+      <<: *base
+      exposure.keycloakPlatformRealmOnly: true
+      componentValues.krateo-keycloak-realm.realm.name: acme
+    kubernetesProvider: *fixture
+    asserts:
+      - documentIndex: 0
+        equal:
+          path: spec.rules
+          value:
+            - matches:
+                - path: {type: PathPrefix, value: /realms/acme/}
+              backendRefs:
+                - name: keycloak-service
+                  port: 8080
+            - matches:
+                - path: {type: PathPrefix, value: /resources/}
+              backendRefs:
+                - name: keycloak-service
+                  port: 8080
+      - documentIndex: 0
+        notContains:
+          path: spec.rules
+          content:
+            matches:
+              - path: {type: PathPrefix, value: /realms/krateo/}
+          any: true
+
+  - it: flag on - features.keycloak off - no keycloak route at all
+    set:
+      <<: *base
+      exposure.keycloakPlatformRealmOnly: true
+      features.keycloak: false
+    kubernetesProvider: *fixture
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: flag on - gatewayMode path - unnarrowed (path mode has its own guard)
+    set:
+      <<: *base
+      exposure.keycloakPlatformRealmOnly: true
+      exposure.gatewayMode: path
+    kubernetesProvider: *fixture
+    asserts:
+      - documentIndex: 0
+        equal:
+          path: spec.rules
+          value:
+            - backendRefs:
+                - name: keycloak-service
+                  port: 8080
+
+  - it: flag on with additionalRealmHosts - platform route narrowed, extra realm route untouched
+    set:
+      <<: *base
+      exposure.keycloakPlatformRealmOnly: true
+      exposure.additionalRealmHosts: [{host: customer-idp.example.com, realm: customer-idp}]
+    kubernetesProvider: *fixture
+    asserts:
+      - hasDocuments:
+          count: 2
+      - documentIndex: 0
+        equal:
+          path: spec.rules
+          value:
+            - matches:
+                - path: {type: PathPrefix, value: /realms/krateo/}
+              backendRefs:
+                - name: keycloak-service
+                  port: 8080
+            - matches:
+                - path: {type: PathPrefix, value: /resources/}
+              backendRefs:
+                - name: keycloak-service
+                  port: 8080
+      - documentIndex: 1
+        equal:
+          path: spec.hostnames
+          value: [customer-idp.example.com]
+      - documentIndex: 1
+        equal:
+          path: spec.rules
+          value:
+            - matches:
+                - path: {type: PathPrefix, value: /realms/customer-idp/}
+              backendRefs:
+                - name: keycloak-service
+                  port: 8080
+            - matches:
+                - path: {type: PathPrefix, value: /resources/}
+              backendRefs:
+                - name: keycloak-service
+                  port: 8080
