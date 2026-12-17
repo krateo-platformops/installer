@@ -2254,6 +2254,15 @@
                   "description": "Expected JWT audience (empty = accept the chart default).",
                   "type": "string"
                 },
+                "audiences": {
+                  "type": "array",
+                  "description": "Token audiences the hop accepts, in addition to the gateway audience (<gateway.name>.<release namespace>) it always accepts. A token with no aud passes; one with an aud needs at least one listed value. krateo-pam is reserved and refused. Rendered as JWT_AUDIENCES.",
+                  "items": {
+                    "type": "string",
+                    "pattern": "^[^\\s,]+$",
+                    "maxLength": 253
+                  }
+                },
                 "audiencePolicies": {
                   "additionalProperties": {
                     "enum": [
@@ -5351,6 +5360,31 @@
                 "enabled": {
                   "description": "Is kagent installed next to this chart? true renders every route, policy and NetworkPolicy that reaches it. false renders none of them (the A2A and sub-agent routes, the policies scoped to them, their Allow clauses, the kagent NetworkPolicies) and fails the render when uiTokenHop, mcpEntry (backend kagent) or extraSubAgents is on, so set uiTokenHop.enabled false in the same change. Measured on a parent with features.coreAgents off and no kagent installed: the chart still rendered the -a2a route, and the gateway logged 240 HTTP 500 service-not-found responses in 24 h from alert-provider RCA calls.",
                   "type": "boolean"
+                },
+                "openapi": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "description": "Serve kagent's portal OpenAPI document at a fixed gateway path, behind the same JWT and authorization as the kagent API it documents. Needs kagent.enabled.",
+                  "properties": {
+                    "enabled": {
+                      "type": "boolean",
+                      "description": "true renders the HTTPRoute <fullname>-kagent-openapi (Exact path, GET and HEAD, full-path rewrite to /kagent-portal.yaml, backend service:port in the release namespace) and the Allow clause for it (a validated token, has(jwt.sub)). Fails the render when kagent.enabled is false."
+                    },
+                    "service": {
+                      "type": "string",
+                      "description": "The kagent chart's static OpenAPI Service (<kagent release>-openapi) in the release namespace."
+                    },
+                    "port": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 65535,
+                      "description": "Port of that Service."
+                    },
+                    "path": {
+                      "type": "string",
+                      "description": "The public gateway path of the document: absolute, no trailing slash, only letters, digits and . _ ~ - / (render-time failure otherwise)."
+                    }
+                  }
                 },
                 "ui": {
                   "type": "object",
@@ -20246,6 +20280,217 @@
               "title": "Upstream kagent passthrough",
               "type": "object"
             },
+            "openapi": {
+              "type": "object",
+              "additionalProperties": false,
+              "title": "Portal OpenAPI spec",
+              "description": "The OpenAPI 3.1 spec of the portal-facing kagent API is always rendered as ConfigMap <release>-openapi; serve optionally adds a minimal unprivileged static server for it (templates/openapi-serve.yaml). No default and no required on any node, so the composition CRD stores nothing unless set.",
+              "properties": {
+                "serve": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "description": "Static server for the spec: Service <release>-openapi:8080, GET /kagent-portal.yaml (application/yaml), other paths 404, methods other than GET/HEAD 405. Default off.",
+                  "properties": {
+                    "enabled": {
+                      "type": "boolean",
+                      "description": "Render the Deployment, Service, ServiceAccount, nginx ConfigMap and NetworkPolicy. Default (values.yaml): false."
+                    },
+                    "replicas": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "description": "Default (values.yaml): 1."
+                    },
+                    "image": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "description": "Static server image, pinned by digest.",
+                      "properties": {
+                        "repository": {
+                          "type": "string",
+                          "minLength": 1,
+                          "description": "Image repository without tag or digest (a mirror must carry the same digest)."
+                        },
+                        "tag": {
+                          "type": "string",
+                          "description": "Informational: the image is rendered as repository@digest."
+                        },
+                        "digest": {
+                          "type": "string",
+                          "pattern": "^sha256:[a-f0-9]{64}$",
+                          "description": "Image digest the Deployment pulls."
+                        },
+                        "pullPolicy": {
+                          "type": "string",
+                          "enum": [
+                            "IfNotPresent",
+                            "Always",
+                            "Never"
+                          ]
+                        }
+                      }
+                    },
+                    "imagePullSecrets": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "name"
+                        ],
+                        "properties": {
+                          "name": {
+                            "type": "string"
+                          }
+                        }
+                      },
+                      "description": "imagePullSecrets for a private mirror of the image."
+                    },
+                    "resources": {
+                      "type": "object",
+                      "description": "Container resources."
+                    },
+                    "nodeSelector": {
+                      "type": "object"
+                    },
+                    "tolerations": {
+                      "type": "array",
+                      "items": {
+                        "type": "object"
+                      }
+                    },
+                    "affinity": {
+                      "type": "object"
+                    },
+                    "networkPolicy": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "description": "Ingress-only NetworkPolicy on 8080, rendered with serve.enabled.",
+                      "properties": {
+                        "enabled": {
+                          "type": "boolean",
+                          "description": "Default (values.yaml): true."
+                        },
+                        "allowedFrom": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "properties": {
+                              "podSelector": {
+                                "type": "object",
+                                "additionalProperties": false,
+                                "description": "A Kubernetes LabelSelector (meta/v1), passed to the NetworkPolicy peer unchanged.",
+                                "properties": {
+                                  "matchLabels": {
+                                    "type": "object",
+                                    "additionalProperties": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "matchExpressions": {
+                                    "type": "array",
+                                    "items": {
+                                      "type": "object",
+                                      "additionalProperties": false,
+                                      "required": [
+                                        "key",
+                                        "operator"
+                                      ],
+                                      "properties": {
+                                        "key": {
+                                          "type": "string"
+                                        },
+                                        "operator": {
+                                          "type": "string",
+                                          "enum": [
+                                            "In",
+                                            "NotIn",
+                                            "Exists",
+                                            "DoesNotExist"
+                                          ]
+                                        },
+                                        "values": {
+                                          "type": "array",
+                                          "items": {
+                                            "type": "string"
+                                          }
+                                        }
+                                      }
+                                    }
+                                  }
+                                }
+                              },
+                              "namespaceSelector": {
+                                "type": "object",
+                                "additionalProperties": false,
+                                "description": "A Kubernetes LabelSelector (meta/v1), passed to the NetworkPolicy peer unchanged.",
+                                "properties": {
+                                  "matchLabels": {
+                                    "type": "object",
+                                    "additionalProperties": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "matchExpressions": {
+                                    "type": "array",
+                                    "items": {
+                                      "type": "object",
+                                      "additionalProperties": false,
+                                      "required": [
+                                        "key",
+                                        "operator"
+                                      ],
+                                      "properties": {
+                                        "key": {
+                                          "type": "string"
+                                        },
+                                        "operator": {
+                                          "type": "string",
+                                          "enum": [
+                                            "In",
+                                            "NotIn",
+                                            "Exists",
+                                            "DoesNotExist"
+                                          ]
+                                        },
+                                        "values": {
+                                          "type": "array",
+                                          "items": {
+                                            "type": "string"
+                                          }
+                                        }
+                                      }
+                                    }
+                                  }
+                                }
+                              },
+                              "ipBlock": {
+                                "type": "object",
+                                "required": [
+                                  "cidr"
+                                ],
+                                "properties": {
+                                  "cidr": {
+                                    "type": "string"
+                                  },
+                                  "except": {
+                                    "type": "array",
+                                    "items": {
+                                      "type": "string"
+                                    }
+                                  }
+                                },
+                                "additionalProperties": false
+                              }
+                            }
+                          },
+                          "description": "NetworkPolicy peers allowed to reach 8080. Empty (default) = any pod of the release namespace with the label gateway.networking.k8s.io/gateway-name. A non-empty list REPLACES that default."
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            },
             "perUserRbac": {
               "additionalProperties": false,
               "default": {
@@ -21848,6 +22093,10 @@
                 "type": "object"
               },
               "type": "array"
+            },
+            "groupsFullPath": {
+              "description": "Shape of the groups claim of every client this chart renders: false (default) = bare group names (dev), true = full paths (/org-a/dev). One value for all clients. While true, oidcConfig.allowedGroups is rendered as full paths.",
+              "type": "boolean"
             },
             "hermesClient": {
               "type": "object",
