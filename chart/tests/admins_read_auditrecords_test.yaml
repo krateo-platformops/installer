@@ -52,3 +52,46 @@ tests:
       features.adminAuditRead: true
     asserts:
       - hasDocuments: {count: 0}
+
+  # adminsGroups is a LIST because the full-path migration has a temporary dual window in which the
+  # binding must carry both forms. Default [admins] is byte-identical to the literal it replaced
+  # (CASE 3 above, unchanged, is the proof: bare name, unquoted-equivalent value).
+  - it: "CASE 6: adminsGroups [admins, /admins] renders TWO Group subjects, in order"
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.adminAuditRead: true
+      adminsGroups: [admins, /admins]
+    documentIndex: 1
+    asserts:
+      - equal:
+          path: subjects
+          value:
+            - apiGroup: rbac.authorization.k8s.io
+              kind: Group
+              name: admins
+            - apiGroup: rbac.authorization.k8s.io
+              kind: Group
+              name: /admins
+      - equal: {path: metadata.name, value: admins-read-auditrecords}
+
+  - it: "CASE 7: a full-path-only list renders one subject and the object name does not change"
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.adminAuditRead: true
+      adminsGroups: ["/org-a/admins"]
+    documentIndex: 1
+    asserts:
+      - equal:
+          path: subjects[0].name
+          value: /org-a/admins
+      - lengthEqual: {path: subjects, count: 1}
+      - equal: {path: metadata.name, value: admins-read-auditrecords}
+
+  - it: "CASE 8 CONTROL: a YAML-keyword group name stays a STRING (quoted), not a boolean"
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.adminAuditRead: true
+      adminsGroups: ["true"]
+    documentIndex: 1
+    asserts:
+      - equal: {path: "subjects[0].name", value: "true"}

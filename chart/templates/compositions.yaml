@@ -584,6 +584,31 @@
 {{- $_ := include "inst.forcePath" (dict "target" $spec "path" (list "auth" "mapping" "subjectAudiences") "value" (list $am.audience)) }}
 {{- end }}
 {{- end }}
+{{- /* groupsFullPath / groupsFullPathTransition: the ONE platform switch for Keycloak group claims as
+       full paths (`/org-a/dev`) instead of bare names (`dev`). It feeds krateo-keycloak-realm here, and
+       selfservice's `groups-full-path` platform key (selfservice-platform.yaml), from this single value,
+       so the consumers cannot disagree. selfservice hands the same flag to child-sso-federation.
+
+       INERT AT DEFAULT: with both false NOTHING is written, so every existing render is byte-identical.
+       Written ONLY when true, because the realm chart's closed values schema may predate these keys and
+       an unconditional `false` would refuse the render on such a pin.
+
+       transition (the ~26h dual window: one 24h authn certificate lifetime plus margin) asks the realm
+       to render allowedGroups in BOTH forms. It is meaningless without full-path, so that pairing
+       is REFUSED rather than ignored.
+
+       forcePath onto $spec BEFORE the componentValues merge: the derived value stays authoritative. */}}
+{{- if eq $c.name "krateo-keycloak-realm" }}
+{{- if and $top.Values.groupsFullPathTransition (not $top.Values.groupsFullPath) }}
+{{- fail "installer: groupsFullPathTransition is true but groupsFullPath is false. The dual window only means something while moving TO full-path groups; set groupsFullPath: true as well, or unset the transition." }}
+{{- end }}
+{{- if $top.Values.groupsFullPath }}
+{{- $_ := include "inst.forcePath" (dict "target" $spec "path" (list "groupsFullPath") "value" true) }}
+{{- end }}
+{{- if $top.Values.groupsFullPathTransition }}
+{{- $_ := include "inst.forcePath" (dict "target" $spec "path" (list "groupsFullPathTransition") "value" true) }}
+{{- end }}
+{{- end }}
 {{- /* componentValues: per-component spec overrides, deep-merged into the rendered spec. The
        installer-computed wiring above (service/config/vertexAI/hitlApproval) stays AUTHORITATIVE
        — `merge` gives the dest ($spec) precedence, so it wins on any leaf conflict — letting a

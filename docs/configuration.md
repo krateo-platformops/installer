@@ -835,6 +835,18 @@ componentValues:
 
 The RBAC defaults, with no rules set, authenticate every caller and gate nothing.
 
+**Group names have two forms.** The `groups` above are bare Keycloak group names. Krateo is moving group
+claims to full paths (`/admins`, `/org-a/dev`). During the transition a rule must list both forms,
+for example `groups: [admins, /admins]`, for a temporary dual window of about 26 hours (one 24h authn
+certificate lifetime plus margin); a later cleanup removes the bare names. The installer's own
+group-valued keys are lists for the same reason: `adminsGroups` (default `[admins]`) and
+`componentValues.<component>.readerGroups`. The platform switch is `groupsFullPath` (default `false`),
+which feeds `krateo-keycloak-realm`, selfservice's `groups-full-path` platform key and, through
+selfservice, `child-sso-federation`; `groupsFullPathTransition` (default `false`, requires
+`groupsFullPath: true`) marks the dual window. Both are inert at their defaults, and turning them on is a
+coordinated, separately approved step. No Kubernetes object name is derived from a group string, so a
+leading `/` needs no name handling; a group is only ever an RBAC subject.
+
 Nine things worth knowing before turning it on:
 
 - **The gateway's Service is not this chart's to flip.** The agentgateway controller creates the
