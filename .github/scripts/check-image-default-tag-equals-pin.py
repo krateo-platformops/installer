@@ -126,14 +126,30 @@ def evaluate(schema, items):
 UNRENDERABLE = "<unrenderable>"   # allowlist `tag` that exempts a chart `helm template` cannot render by default
 NOTAG = "<no tag>"                # what an image ref with neither a tag nor a digest is recorded as
 
-# EXPLICIT EXEMPTIONS, reviewed in a diff. EMPTY ON PURPOSE: no chart is known to need one today.
+# EXPLICIT EXEMPTIONS, reviewed in a diff. Add one only for a divergence that is legitimate and explained.
 # Each entry is {component, tag, reason}:
 #   component  the pin name
 #   tag        the EXACT rendered tag that is allowed to differ from the pin (or UNRENDERABLE). If the
 #              chart later renders a different tag, the entry stops matching and the gate fails again.
 #   reason     why equality does not hold for this chart, in words a reviewer can check.
 # An entry that a changed pin did not need, or that names no pin, is REPORTED AS AN ERROR.
-ALLOW = []
+ALLOW = [
+    {
+        "component": "otel-collector-deployment",
+        "tag": "1.0.11",
+        "reason": (
+            "The chart is versioned on a 0.3.x line while the image it ships (ghcr.io/krateo-platformops/"
+            "otel-collector) is on a separate 1.0.x line, and appVersion deliberately tracks the IMAGE, "
+            "not the chart: chart 0.3.31 rendered image 1.0.10 (appVersion 1.0.10), chart 0.3.32 renders "
+            "1.0.11 (appVersion 1.0.11). This predates the pin; the gate only sees it now because it "
+            "inspects only pins CHANGED against the base ref and this pin had not moved. The tag is "
+            "exact on purpose: when the image moves, the entry stops matching and must be re-reviewed. "
+            "The sibling charts otel-collector-daemonset, -tailsampling and -export carry appVersion "
+            "0.158.0 and render NO first-party image, so the gate has nothing to compare; they are not "
+            "exempt and must not be added here."
+        ),
+    },
+]
 
 
 def owned_prefixes(items):
