@@ -3,7 +3,7 @@
 
 Usage:
   python3 hack/assert-taggable.py [--expect name=version ...] [--tag X] \
-      [--remote origin] [--branch main] [--repo PATH]
+      [--remote origin] [--branch main] [--repo PATH] [--message-file PATH]
   python3 hack/assert-taggable.py --self-test
 
 Why it exists: tag 0.3.717 was cut at 617e1c5, ten commits behind origin/main. An
@@ -263,7 +263,50 @@ def check_tag(g, remote, tag, fails):
                      "(a lower number reads as a downgrade to helm upgrade)" % (tag, max(nums)))
 
 
-def gate(repo, remote, branch, expects, tag):
+def check_message(path, fails):
+    """Validate a CANDIDATE tag message before the tag exists (opt-in via --message-file).
+
+    WHY. check-tag-delta (CI) parses the tag message AFTER the tag is pushed, and a tag is never
+    re-cut, so a malformed message permanently burns the number. This happened twice:
+      0.3.846: the message carried a HAND-TYPED block.
+      0.3.849: a correctly generated block was piped through sed/grep, which stripped the
+               `PINS-CHANGED: N` header and `CHART-DEPS-CHANGED: N` footer.
+    This reuses check-tag-delta's own parser (hack/tag-delta.py parse_block, loaded through
+    check-tag-delta.py) so there is ONE notion of a valid block. It checks structure and the
+    block's internal counts only; it cannot check the block against the real delta (that needs
+    the registry), which CI still does. It fails CLOSED: unreadable, empty or blank refuses
+    (unlike CI, where an empty message is WITHHELD, here there is no lightweight-ref excuse).
+    """
+    try:
+        with open(path, encoding="utf-8") as f:
+            msg = f.read()
+    except (OSError, UnicodeDecodeError) as e:
+        fails.append("Message: cannot read %s: %s" % (path, e))
+        return
+    if not msg.strip():
+        fails.append("Message: %s is empty or whitespace-only" % path)
+        return
+    here = os.path.dirname(os.path.abspath(__file__))
+    ctd_path = os.path.join(here, "..", ".github", "scripts", "check-tag-delta.py")
+    try:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("check_tag_delta", ctd_path)
+        ctd = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(ctd)
+        parsed = ctd.td.parse_block(msg)
+    except Exception as e:  # fail closed: a parser that cannot load is a refusal
+        fails.append("Message: cannot load check-tag-delta's parser from %s: %s" % (ctd_path, e))
+        return
+    if parsed is None:
+        fails.append("Message: %s declares no PINS-CHANGED / CHART-DEPS-CHANGED block (the header "
+                     "and footer lines must both be present). Generate it with `python3 "
+                     "hack/tag-delta.py <old_ref> <new_ref>` and paste it UNFILTERED: no sed, "
+                     "no grep. Prose cannot be checked." % path)
+    elif parsed == "COUNT_MISMATCH":
+        fails.append("Message: the block in %s has a count that disagrees with its own rows" % path)
+
+
+def gate(repo, remote, branch, expects, tag, message_file=None):
     """Return list of failure strings; empty means taggable."""
     g = Git(repo)
     fails = []
@@ -273,6 +316,8 @@ def gate(repo, remote, branch, expects, tag):
     check_pins(g, expects, fails)
     if tag:
         check_tag(g, remote, tag, fails)
+    if message_file is not None:
+        check_message(message_file, fails)
     return fails
 
 
@@ -366,6 +411,27 @@ def self_test():
     case("burned entry with no reason", "noreason", ["--tag", "0.3.11"], 1, "has no `reason`")
     case("unparseable pins file", "badyaml", [], 1, "does not parse")
 
+    # --message-file cases. GOOD is the generator's exact shape; STRIPPED is 0.3.849's message
+    # (header and footer removed, content rows left).
+    GOOD = ("PINS-CHANGED: 2\n  alpha version 1.0.0 -> 1.1.0\n  beta version 2.0.0 -> 2.0.1\n"
+            "CHART-DEPS-CHANGED: 0\n")
+    STRIPPED = "  alpha version 1.0.0 -> 1.1.0\n  beta version 2.0.0 -> 2.0.1\n"
+    msgdir = tempfile.mkdtemp()
+    msgs = {"good": GOOD, "stripped": STRIPPED, "prose": "carries beta and nothing else\n",
+            "empty": "", "blank": "  \n\n", "badcount": GOOD.replace("PINS-CHANGED: 2", "PINS-CHANGED: 3")}
+    for k, v in msgs.items():
+        with open(os.path.join(msgdir, k), "w") as f:
+            f.write(v)
+    mf = lambda k: ["--tag", "0.3.11", "--message-file", os.path.join(msgdir, k)]
+    case("message: generated block passes", None, mf("good"), 0, "all checks passed")
+    case("message: 0.3.849 (header/footer stripped) refused", None, mf("stripped"), 1, "declares no PINS-CHANGED")
+    case("message: hand-typed prose refused", None, mf("prose"), 1, "declares no PINS-CHANGED")
+    case("message: miscounted block refused", None, mf("badcount"), 1, "disagrees with its own rows")
+    case("message: empty file refused", None, mf("empty"), 1, "empty or whitespace-only")
+    case("message: whitespace-only file refused", None, mf("blank"), 1, "empty or whitespace-only")
+    case("message: nonexistent path refused", None, ["--message-file", os.path.join(msgdir, "nope")], 1, "cannot read")
+    case("unknown argument refused", None, ["--bogus"], 2, "unrecognized arguments")
+
     n_fail = 0
     for name, setup, extra, want_rc, want_msg in cases:
         with tempfile.TemporaryDirectory() as root:
@@ -398,13 +464,15 @@ def self_test():
 
 
 def main():
-    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0], allow_abbrev=False)
     ap.add_argument("--expect", action="append", default=[], metavar="NAME=VERSION")
     ap.add_argument("--tag")
     ap.add_argument("--remote", default="origin")
     ap.add_argument("--branch", default="main")
     ap.add_argument("--repo", default=".")
     ap.add_argument("--self-test", action="store_true")
+    ap.add_argument("--message-file", help="candidate tag message to validate before tagging")
+    # parse_args, not parse_known_args: an unknown flag REFUSES (argparse exits 2), never ignored.
     a = ap.parse_args()
     if a.self_test:
         return self_test()
@@ -414,7 +482,7 @@ def main():
             print("REFUSED: bad --expect %r (want name=version)" % e)
             return 2
         expects.append(tuple(e.split("=", 1)))
-    fails = gate(a.repo, a.remote, a.branch, expects, a.tag)
+    fails = gate(a.repo, a.remote, a.branch, expects, a.tag, a.message_file)
     if fails:
         print("NOT TAGGABLE: %d check(s) failed" % len(fails))
         for f in fails:
