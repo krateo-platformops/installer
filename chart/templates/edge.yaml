@@ -48,6 +48,7 @@
 {{- $gwNs := (.Values.exposure.gatewayRef | default dict).namespace | default $ns }}
 {{- if $gwName }}
 {{- $hosts := (include "inst.edgeHosts" $ | fromYaml).hosts | default list }}
+{{- $realmHosts := (include "inst.realmHosts" $ | fromYaml).hosts | default list }}
 {{- $extra := $edge.extraListeners | default list }}
 {{- $cert := $edge.certificate | default dict }}
 {{- $certName := $cert.name | default "krateo-edge-tls" }}
@@ -110,6 +111,22 @@ spec:
         namespaces:
           from: {{ $from }}
 {{- end }}
+{{/* exposure.additionalRealmHosts: one HTTPS listener per extra realm host (inst.realmHosts, the same
+     set httproutes.yaml routes). Renders nothing when the list is empty. */}}
+{{- range $r := $realmHosts }}
+    - name: {{ index $live $r.host | default $r.listener }}
+      port: 443
+      protocol: HTTPS
+      hostname: {{ $r.host | quote }}
+      tls:
+        mode: Terminate
+        certificateRefs:
+          - kind: Secret
+            name: {{ $secretName }}
+      allowedRoutes:
+        namespaces:
+          from: {{ $from }}
+{{- end }}
 {{/* extraListeners entries are rendered FROM THE VALUES, not hardcoded: the schema declares port
      and protocol as REQUIRED and hostname/tls/allowedRoutes as optional, so hardcoding any of them
      would silently ignore what the operator set. tls falls back to Terminate against the edge secret
@@ -143,7 +160,7 @@ spec:
 {{- end }}
 {{- end }}
 {{- end }}
-{{- if and (or $hosts $extra) (lookup "apiextensions.k8s.io/v1" "CustomResourceDefinition" "" "certificates.cert-manager.io") }}
+{{- if and (or $hosts $realmHosts $extra) (lookup "apiextensions.k8s.io/v1" "CustomResourceDefinition" "" "certificates.cert-manager.io") }}
 {{- if not (include "inst.isForeignOwned" (dict "obj" $liveCert "rel" $.Release.Name)) }}
 {{- $issuer := $cert.issuerRef | default (dig "spec" "issuerRef" dict $liveCert) }}
 {{- if not $issuer.name }}
@@ -166,6 +183,9 @@ spec:
   dnsNames:
     {{- range $h := $hosts }}
     - {{ $h.host | quote }}
+    {{- end }}
+    {{- range $r := $realmHosts }}
+    - {{ $r.host | quote }}
     {{- end }}
     {{- range $x := $extra }}
     {{- if $x.hostname }}

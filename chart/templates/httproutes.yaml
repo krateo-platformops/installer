@@ -144,6 +144,100 @@ spec:
 {{- end }}
 {{- end }}
 {{- end }}
+{{/* exposure.additionalRealmHosts: one HTTPRoute per extra realm host, matching ONLY the prefixes from
+     inst.keycloakRealmPrefixes (<relativePath>/realms/<realm>/ and <relativePath>/resources/) -- never
+     /admin, never bare /realms/. Same Gateway, same backend Service and port as the keycloak
+     component's own route, a different hostname restricted to a subset of its paths (which
+     exposure.hosts, a component-name -> one-host map, cannot express). Same TLS-listener lookup,
+     X-Forwarded-* filter and http->https redirect as above. Nothing renders when the list is empty
+     or features.keycloak is off (inst.realmHosts). Skipped until the keycloak Service exists, like
+     every route here. */}}
+{{- $kc := dict }}
+{{- range $c := $components }}{{- if eq $c.name "keycloak" }}{{- $kc = $c }}{{- end }}{{- end }}
+{{- $kcSvc := "" }}
+{{- if $kc }}{{- $kcSvc = include "inst.svcname" (list $top $kc.svcMatch) }}{{- end }}
+{{- if and $kc $kcSvc $kc.exposePort (eq (include "inst.compEnabled" (list $top $kc)) "true") }}
+{{- range $r := (include "inst.realmHosts" $top | fromYaml).hosts }}
+{{- $gw := lookup "gateway.networking.k8s.io/v1" "Gateway" $gwNs $gwName }}
+{{- $tlsListener := "" }}
+{{- $plainListener := "" }}
+{{- if $gw }}
+{{- range $l := (($gw.spec | default dict).listeners | default list) }}
+{{- if and (eq ($l.protocol | toString) "HTTPS") (eq ($l.hostname | default "" | toString) $r.host) }}
+{{- $tlsListener = $l.name }}
+{{- end }}
+{{- if and (eq ($l.protocol | toString) "HTTP") (not $l.hostname) }}
+{{- $plainListener = $l.name }}
+{{- end }}
+{{- end }}
+{{- end }}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: {{ printf "keycloak-realm-%s" $r.realm | lower | replace "_" "-" }}
+  namespace: {{ $ns }}
+  labels:
+    krateo.io/exposed-component: keycloak
+    krateo.io/realm-host: "true"
+spec:
+  parentRefs:
+    - name: {{ $gwName }}
+      namespace: {{ $gwNs }}
+      {{- if $tlsListener }}
+      sectionName: {{ $tlsListener }}
+      {{- end }}
+  hostnames:
+    - {{ $r.host | quote }}
+  rules:
+    {{- range $p := $r.paths }}
+    - matches:
+        - path:
+            type: PathPrefix
+            value: {{ $p | quote }}
+      {{- if $tlsListener }}
+      filters:
+        - type: RequestHeaderModifier
+          requestHeaderModifier:
+            set:
+              - name: X-Forwarded-Proto
+                value: https
+              - name: X-Forwarded-Port
+                value: "443"
+              - name: X-Forwarded-Host
+                value: {{ $r.host | quote }}
+      {{- end }}
+      backendRefs:
+        - name: {{ $kcSvc }}
+          port: {{ $kc.exposePort }}
+    {{- end }}
+{{- if and $tlsListener $plainListener }}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: {{ printf "keycloak-realm-%s-http" $r.realm | lower | replace "_" "-" }}
+  namespace: {{ $ns }}
+  labels:
+    krateo.io/exposed-component: keycloak
+    krateo.io/realm-host: "true"
+spec:
+  parentRefs:
+    - name: {{ $gwName }}
+      namespace: {{ $gwNs }}
+      sectionName: {{ $plainListener }}
+  hostnames:
+    - {{ $r.host | quote }}
+  rules:
+    - filters:
+        - type: RequestRedirect
+          requestRedirect:
+            scheme: https
+            port: 443
+            statusCode: 301
+{{- end }}
+{{- end }}
+{{- end }}
 {{- end }}
 {{- end }}
 {{- end }}
