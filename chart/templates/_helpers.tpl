@@ -2251,6 +2251,62 @@ agents:
 {{- if gt (len $subAgents) 0 }}{{- toYaml $subAgents -}}{{- end }}
 {{- end -}}
 
+{{/* inst.platformRealm — the realm the portal signs into: componentValues.krateo-keycloak-realm.realm.name,
+     default krateo. The one place that default is written. args: $top. */}}
+{{- define "inst.platformRealm" -}}
+{{- $r := dig "krateo-keycloak-realm" "realm" "name" "krateo" (default dict .Values.componentValues) -}}
+{{- if $r -}}{{- $r -}}{{- else -}}krateo{{- end -}}
+{{- end -}}
+
+{{/* inst.keycloakRealmPrefixes — THE rule for which Keycloak paths may be published for ONE realm on
+     ONE host. args: (list $top $realm). Returns YAML {relativePath, paths}. It takes the realm as an
+     ARGUMENT and never assumes the platform realm, so the platform route (gatewayPathsFrom:
+     keycloakRealm) and every exposure.additionalRealmHosts host share one rule.
+       paths = [<relativePath>/realms/<realm>/, <relativePath>/resources/]
+     /admin is deliberately never emitted, and neither is bare /realms/ (it would also expose the
+     MASTER realm's sign-in and token endpoints, so admin passwords could be tried with /admin
+     unrouted). Trailing slashes make each prefix an element boundary, so /keycloak/realmsx and
+     /keycloak/realms/krateox cannot match. No rewrite: Keycloak serves under relativePath.
+     relativePath comes from componentValues.keycloak.keycloak.http.relativePath, NORMALISED with
+     trimSuffix "/": Keycloak's own default is `/` and someone may write `/keycloak/`; unnormalised
+     those give `//realms/<realm>/` or `/keycloak//realms/<realm>/`, prefixes that can never match,
+     so the route would be silently unreachable. `/` becomes "" (the host-mode norm). The empty
+     relativePath guard is the CALLER's: it is an error in path mode, normal in host mode. */}}
+{{- define "inst.keycloakRealmPrefixes" -}}
+{{- $top := index . 0 -}}{{- $realm := index . 1 -}}
+{{- $cv := default dict $top.Values.componentValues -}}
+{{- $rp := trimSuffix "/" (dig "keycloak" "keycloak" "http" "relativePath" "" $cv) -}}
+{{- dict "relativePath" $rp "paths" (list (printf "%s/realms/%s/" $rp $realm) (printf "%s/resources/" $rp)) | toYaml -}}
+{{- end -}}
+
+{{/* inst.realmHosts — the validated exposure.additionalRealmHosts set. args: $top. Returns YAML
+     `hosts:` list of {host, realm, listener, paths}. Renders NOTHING (empty list) when the list is
+     empty/absent or features.keycloak is off -- the accessRequestIntake posture, NOT keycloakRealm's
+     `fail`: an install without a customer IdP is legitimate, and the feature gate is checked FIRST so
+     a disabled Keycloak can never fail the render. Four guards, all `fail` (a config that disagrees
+     with itself about which host serves what is a bug; choosing quietly is how the wrong thing
+     becomes public). edge.yaml (listener + SAN) and httproutes.yaml (route) both call this, so the
+     listener set and the route set cannot drift. */}}
+{{- define "inst.realmHosts" -}}
+{{- $top := . -}}
+{{- $out := list -}}
+{{- $in := (default dict $top.Values.exposure).additionalRealmHosts | default list -}}
+{{- if and $in (eq (include "inst.featureEnabled" (list $top "keycloak")) "true") -}}
+{{- $platform := include "inst.platformRealm" $top -}}
+{{- $seenHost := dict -}}{{- $seenRealm := dict -}}
+{{- range $e := $in -}}
+{{- $h := lower (toString $e.host) -}}
+{{- if hasKey $seenHost $h -}}{{- fail (printf "exposure.additionalRealmHosts: host %q appears more than once. Each entry publishes one realm on its own host; a repeated host would route two realms (or one realm twice) on the same origin." $e.host) -}}{{- end -}}
+{{- if hasKey $seenRealm $e.realm -}}{{- fail (printf "exposure.additionalRealmHosts: realm %q appears more than once. Two hosts for one realm would publish it on two origins, splitting cookie scope and issuer." $e.realm) -}}{{- end -}}
+{{- if eq $e.realm $platform -}}{{- fail (printf "exposure.additionalRealmHosts: realm %q is the platform realm (componentValues.krateo-keycloak-realm.realm.name) the portal signs into. A second origin for it splits cookie scope and produces sign-in failures that look like anything but a routing bug; the platform realm is served on the Keycloak host." $e.realm) -}}{{- end -}}
+{{- if eq $e.realm "master" -}}{{- fail "exposure.additionalRealmHosts: realm \"master\" is the Keycloak admin realm. Publishing it would put the admin sign-in and token endpoints on a public host, which is exactly what this route exists to prevent. Name the customer IdP realm instead." -}}{{- end -}}
+{{- $_ := set $seenHost $h true -}}{{- $_ := set $seenRealm $e.realm true -}}
+{{- $out = append $out (dict "host" $e.host "realm" $e.realm "listener" (printf "https-realm-%s" (replace "." "-" $h)) "paths" (include "inst.keycloakRealmPrefixes" (list $top $e.realm) | fromYaml).paths) -}}
+{{- end -}}
+{{- end -}}
+{{- dict "hosts" $out | toYaml -}}
+{{- end -}}
+
 {{/*
 inst.platformRoutes — the portal stack's path-mode routing, one entry per component with a
 `gatewayPath`, for agentgateway-policies' spec.platformRoutes.
@@ -2326,26 +2382,16 @@ be tested without faking that flag.
 {{- $paths = list $d.gatewayPath }}
 {{- else if $d.gatewayPathsFrom }}
 {{- if eq $d.gatewayPathsFrom "keycloakRealm" }}
-{{- $cv := default dict $top.Values.componentValues }}
-{{/* NORMALISED, because three different malformed shapes are reachable otherwise
-     (keycloak-provider-kog, reviewing #968): Keycloak's OWN default http-relative-path is `/`,
-     and someone may write `/keycloak/` with a trailing slash. Unnormalised those give
-     `//realms/<realm>/` or `/keycloak//realms/<realm>/` as routes -- prefixes that can never
-     match -- so the feature would be silently unreachable, which is the exact bug this change
-     exists to fix. trimSuffix turns `/` into "" and `/keycloak/` into `/keycloak`. "" then takes
-     the guard below, which is right: at the root, Keycloak's /resources/ would hijack that
-     prefix from the portal SPA. */}}
-{{- $rp := trimSuffix "/" (dig "keycloak" "keycloak" "http" "relativePath" "" $cv) }}
+{{/* The prefix rule itself lives in inst.keycloakRealmPrefixes (one realm, two prefixes, no /admin,
+     trailing slashes, relativePath normalised), shared with exposure.additionalRealmHosts so the
+     two call sites cannot drift. THIS call site keeps its own guard: in PATH mode an empty
+     relativePath is a misconfiguration (Keycloak would share the root with the SPA), whereas on a
+     host-mode additionalRealmHosts host an empty relativePath is the normal case. */}}
+{{- $rp := (include "inst.keycloakRealmPrefixes" (list $top (include "inst.platformRealm" $top)) | fromYaml).relativePath }}
 {{- if not $rp }}
 {{- fail (printf "components[%s]: gatewayPathsFrom=keycloakRealm needs componentValues.keycloak.keycloak.http.relativePath, which is empty. On a gatewayMode=path cluster Keycloak MUST be served under a path prefix -- exposure.hosts is host-mode only, so it cannot be given a subdomain, and the issuer in its tokens must stay stable whatever path a request arrives on. Set it to e.g. /keycloak (no trailing slash). Without it there is no prefix to route and every OIDC login would 200 with the SPA instead." $d.name) }}
 {{- end }}
-{{- $realm := dig "krateo-keycloak-realm" "realm" "name" "krateo" $cv }}
-{{- if not $realm }}{{- $realm = "krateo" }}{{- end }}
-{{/* ONE realm, not the whole /realms/ tree, and the sign-in assets. /admin is deliberately absent:
-     routing it would put the admin console on the public internet. Trailing slashes matter -- they
-     make each prefix an element boundary, so /keycloak/realmsx and /keycloak/realms/krateox cannot
-     match. No rewrite: Keycloak already serves under relativePath. */}}
-{{- $paths = list (printf "%s/realms/%s/" $rp $realm) (printf "%s/resources/" $rp) }}
+{{- $paths = (include "inst.keycloakRealmPrefixes" (list $top (include "inst.platformRealm" $top)) | fromYaml).paths }}
 {{- else if eq $d.gatewayPathsFrom "accessRequestIntake" }}
 {{/* IDENTITY-LIFECYCLE'S ACCESS-REQUEST INTAKE, and it is the OPPOSITE failure posture to
      keycloakRealm above. keycloakRealm FAILS when its input is missing, because a Keycloak that is
