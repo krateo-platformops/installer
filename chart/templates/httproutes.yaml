@@ -96,7 +96,25 @@ spec:
   hostnames:
     - {{ $host | quote }}
   rules:
-    - {{- if $tlsListener }}
+    {{/* exposure.keycloakPlatformRealmOnly (opt-in, absent = off): the keycloak route for the
+         PLATFORM host matches ONLY the platform realm's two prefixes from inst.keycloakRealmPrefixes
+         -- the same rule path mode and additionalRealmHosts use -- so /admin and bare /realms/ (which
+         would also expose the master realm's sign-in and token endpoints) are no longer routed on
+         the platform host. Off, or any other component, or gatewayMode=path: ONE rule with no
+         `matches`, byte-identical to before. $realmPaths holds a single "" in that case so the
+         range below runs once and emits no matcher. */}}
+    {{- $realmPaths := list "" }}
+    {{- if and (eq $c.name "keycloak") (eq (include "inst.keycloakPlatformRealmOnly" $top) "true") }}
+    {{- $realmPaths = (include "inst.keycloakRealmPrefixes" (list $top (include "inst.platformRealm" $top)) | fromYaml).paths }}
+    {{- end }}
+    {{- range $p := $realmPaths }}
+    - {{- if $p }}
+      matches:
+        - path:
+            type: PathPrefix
+            value: {{ $p | quote }}
+      {{- end }}
+      {{- if $tlsListener }}
       filters:
         - type: RequestHeaderModifier
           requestHeaderModifier:
@@ -114,6 +132,7 @@ spec:
       backendRefs:
         - name: {{ $svc }}
           port: {{ $c.exposePort }}
+    {{- end }}
 {{- if and $tlsListener $plainListener }}
 ---
 apiVersion: gateway.networking.k8s.io/v1
