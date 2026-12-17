@@ -90,6 +90,10 @@ nothing in this roll.
 demo adopts 057's names: `platform-admins` -> `admins`, the realm gains `devs` and `sre`,
 `allowedGroups` becomes `[admins, devs, sre, tenants]`.
 
+These are the BARE names. If the full-path groups migration is ever applied, the dual window (about
+26h) needs both forms in every binding and in `allowedGroups` (`admins` and `/admins`, and so on);
+the bare forms go in a later cleanup roll. That migration is not part of this rename.
+
 **I measured a prerequisite nobody had on the list.** SubjectAccessReview on demo for
 `get layouts.widgets.templates.krateo.io -n krateo-system`:
 

@@ -25,6 +25,11 @@
      upgrading. PLATFORM-RELEASE ONLY, via `not .Values.bootstrap.coreProvider.enabled`, the same
      gate selfservice-platform.yaml uses: 057 runs two releases of this chart and both would
      otherwise render the same cluster-scoped names.
+
+     THE GROUP IS A LIST (adminsGroups, default [admins]), one subject per entry, because the move
+     from bare group names to full Keycloak paths runs through a TEMPORARY DUAL WINDOW in which
+     the binding must hold both `admins` and `/admins`. A group is only ever a SUBJECT here, never
+     part of an object name, so a leading `/` is fine.
 */}}
 {{- if and .Values.features.adminAuditRead (not .Values.bootstrap.coreProvider.enabled) }}
 apiVersion: rbac.authorization.k8s.io/v1
@@ -48,7 +53,15 @@ roleRef:
   kind: ClusterRole
   name: admins-read-auditrecords
 subjects:
+  {{- range $g := (.Values.adminsGroups | default (list "admins")) }}
   - apiGroup: rbac.authorization.k8s.io
     kind: Group
-    name: admins
+    {{- /* Bare, plain names stay UNQUOTED so the default render is byte-identical to the literal this
+           replaced; anything else (a `/`-path, a YAML keyword such as `true`/`null`) is quoted. */}}
+    {{- if and (regexMatch "^[A-Za-z][A-Za-z0-9_.-]*$" (toString $g)) (not (has (lower (toString $g)) (list "true" "false" "null" "yes" "no" "on" "off" "y" "n"))) }}
+    name: {{ $g }}
+    {{- else }}
+    name: {{ $g | quote }}
+    {{- end }}
+  {{- end }}
 {{- end }}
