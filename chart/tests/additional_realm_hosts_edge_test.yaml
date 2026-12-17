@@ -1,0 +1,102 @@
+# exposure.additionalRealmHosts, edge half: one HTTPS listener and one certificate SAN per extra
+# realm host, from the same inst.realmHosts set the HTTPRoute suite uses. Hostnames are placeholders.
+# The listener set with NO entries must be exactly what it is today (edge_test.yaml covers the full
+# shape; here the count and the SAN list are pinned so an entry-less render cannot grow).
+suite: additionalRealmHosts - edge listener and certificate SAN
+templates:
+  - templates/edge.yaml
+tests:
+  - it: no entries - no realm listener and no realm SAN (control)
+    set: &base
+      exposure.type: Gateway
+      exposure.baseDomain: example.com
+      exposure.gatewayRef.name: krateo-gateway
+      exposure.gatewayRef.namespace: krateo-system
+      exposure.edge.enabled: true
+      exposure.edge.gatewayClassName: agentgateway
+      exposure.edge.certificate.issuerRef.name: letsencrypt
+      bootstrap.coreProvider.enabled: false
+      features.keycloak: true
+    kubernetesProvider: &fixture
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr:
+            version: v1
+            group: apiextensions.k8s.io
+            resource: customresourcedefinitions
+        "v1/Service":
+          gvr:
+            version: v1
+            resource: services
+          namespaced: true
+      objects:
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: gateways.gateway.networking.k8s.io
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: certificates.cert-manager.io
+    asserts:
+      - hasDocuments:
+          count: 2
+      - documentIndex: 0
+        notContains:
+          path: spec.listeners
+          content:
+            hostname: customer-idp.example.com
+          any: true
+      - documentIndex: 1
+        notContains:
+          path: spec.dnsNames
+          content: customer-idp.example.com
+
+  - it: one entry - exactly one extra HTTPS listener and one extra SAN
+    set:
+      <<: *base
+      exposure.additionalRealmHosts:
+        - host: customer-idp.example.com
+          realm: customer-idp
+    kubernetesProvider: *fixture
+    asserts:
+      - documentIndex: 0
+        contains:
+          path: spec.listeners
+          content:
+            name: https-realm-customer-idp-example-com
+            port: 443
+            protocol: HTTPS
+            hostname: customer-idp.example.com
+            tls:
+              mode: Terminate
+              certificateRefs:
+                - kind: Secret
+                  name: krateo-edge-tls
+            allowedRoutes:
+              namespaces:
+                from: Same
+      - documentIndex: 1
+        contains:
+          path: spec.dnsNames
+          content: customer-idp.example.com
+
+  - it: features.keycloak false - no realm listener and no SAN
+    set:
+      <<: *base
+      features.keycloak: false
+      exposure.additionalRealmHosts:
+        - host: customer-idp.example.com
+          realm: customer-idp
+    kubernetesProvider: *fixture
+    asserts:
+      - documentIndex: 0
+        notContains:
+          path: spec.listeners
+          content:
+            hostname: customer-idp.example.com
+          any: true
+      - documentIndex: 1
+        notContains:
+          path: spec.dnsNames
+          content: customer-idp.example.com

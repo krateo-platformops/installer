@@ -1,0 +1,262 @@
+# exposure.additionalRealmHosts -- one extra Keycloak realm published on its OWN host (a customer's
+# IdP, stood in for by a second realm in the same Keycloak). Each entry renders one HTTPRoute (this
+# suite) and one Gateway listener + certificate SAN (additional_realm_hosts_edge_test.yaml).
+#
+# The route matches ONLY <relativePath>/realms/<realm>/ and <relativePath>/resources/. Assertions
+# about /admin and bare /realms/ are made on the RENDERED rule values, never on template text; the
+# exact-two-rules assertions also bound anything else from appearing. Hostnames are placeholders.
+suite: additionalRealmHosts - HTTPRoute per extra realm host
+templates:
+  - templates/httproutes.yaml
+tests:
+  - it: control - no entries renders the keycloak component route only
+    set: &base
+      exposure.type: Gateway
+      exposure.baseDomain: example.com
+      exposure.gatewayRef.name: krateo-gateway
+      exposure.gatewayRef.namespace: krateo-system
+      bootstrap.coreProvider.enabled: false
+      features.keycloak: true
+      exposure.additionalRealmHosts: []
+    kubernetesProvider: &fixture
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr:
+            version: v1
+            group: apiextensions.k8s.io
+            resource: customresourcedefinitions
+        "v1/Service":
+          gvr:
+            version: v1
+            resource: services
+          namespaced: true
+      objects:
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: httproutes.gateway.networking.k8s.io
+        - apiVersion: v1
+          kind: Service
+          metadata:
+            name: keycloak-service
+            namespace: krateo-system
+    asserts:
+      - hasDocuments:
+          count: 1
+      - equal:
+          path: metadata.name
+          value: keycloak
+      - notExists:
+          path: metadata.labels["krateo.io/realm-host"]
+
+  - it: one entry, empty relativePath - one extra route with exactly the two prefixes
+    set:
+      <<: *base
+      exposure.additionalRealmHosts:
+        - host: customer-idp.example.com
+          realm: customer-idp
+    kubernetesProvider: *fixture
+    asserts:
+      - hasDocuments:
+          count: 2
+      - documentIndex: 1
+        equal:
+          path: spec.hostnames
+          value: [customer-idp.example.com]
+      - documentIndex: 1
+        equal:
+          path: spec.rules
+          value:
+            - matches:
+                - path: {type: PathPrefix, value: /realms/customer-idp/}
+              backendRefs:
+                - name: keycloak-service
+                  port: 8080
+            - matches:
+                - path: {type: PathPrefix, value: /resources/}
+              backendRefs:
+                - name: keycloak-service
+                  port: 8080
+      - documentIndex: 1
+        notContains:
+          path: spec.rules
+          content:
+            matches:
+              - path: {type: PathPrefix, value: /realms/}
+          any: true
+      - documentIndex: 1
+        notContains:
+          path: spec.rules
+          content:
+            matches:
+              - path: {type: PathPrefix, value: /admin}
+          any: true
+
+  - it: relativePath /keycloak moves both prefixes
+    set:
+      <<: *base
+      exposure.additionalRealmHosts:
+        - host: customer-idp.example.com
+          realm: customer-idp
+      componentValues.keycloak.keycloak.http.relativePath: /keycloak
+    kubernetesProvider: *fixture
+    asserts:
+      - hasDocuments:
+          count: 2
+      - documentIndex: 1
+        equal:
+          path: spec.rules
+          value:
+            - matches:
+                - path: {type: PathPrefix, value: /keycloak/realms/customer-idp/}
+              backendRefs:
+                - name: keycloak-service
+                  port: 8080
+            - matches:
+                - path: {type: PathPrefix, value: /keycloak/resources/}
+              backendRefs:
+                - name: keycloak-service
+                  port: 8080
+      - documentIndex: 1
+        notContains:
+          path: spec.rules
+          content:
+            matches:
+              - path: {type: PathPrefix, value: /realms/}
+          any: true
+      - documentIndex: 1
+        notContains:
+          path: spec.rules
+          content:
+            matches:
+              - path: {type: PathPrefix, value: /admin}
+          any: true
+
+  - it: two entries render two routes, each restricted to its own realm
+    set:
+      <<: *base
+      exposure.additionalRealmHosts:
+        - host: customer-idp.example.com
+          realm: customer-idp
+        - host: other-idp.example.com
+          realm: other-idp
+    kubernetesProvider: *fixture
+    asserts:
+      - hasDocuments:
+          count: 3
+      - documentIndex: 1
+        equal:
+          path: spec.rules
+          value:
+            - matches:
+                - path: {type: PathPrefix, value: /realms/customer-idp/}
+              backendRefs:
+                - name: keycloak-service
+                  port: 8080
+            - matches:
+                - path: {type: PathPrefix, value: /resources/}
+              backendRefs:
+                - name: keycloak-service
+                  port: 8080
+      - documentIndex: 2
+        equal:
+          path: spec.rules
+          value:
+            - matches:
+                - path: {type: PathPrefix, value: /realms/other-idp/}
+              backendRefs:
+                - name: keycloak-service
+                  port: 8080
+            - matches:
+                - path: {type: PathPrefix, value: /resources/}
+              backendRefs:
+                - name: keycloak-service
+                  port: 8080
+
+  - it: features.keycloak false renders nothing for the realm host (and nothing else here)
+    set:
+      <<: *base
+      exposure.additionalRealmHosts:
+        - host: customer-idp.example.com
+          realm: customer-idp
+      features.keycloak: false
+    kubernetesProvider: *fixture
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: guard 1 - duplicate host fails
+    set:
+      <<: *base
+      exposure.additionalRealmHosts:
+        - host: customer-idp.example.com
+          realm: customer-idp
+        - host: Customer-IdP.example.com
+          realm: other-idp
+    kubernetesProvider: *fixture
+    asserts:
+      - failedTemplate:
+          errorPattern: 'host "Customer-IdP.example.com" appears more than once'
+
+  - it: guard 2 - duplicate realm fails
+    set:
+      <<: *base
+      exposure.additionalRealmHosts:
+        - host: a.example.com
+          realm: customer-idp
+        - host: b.example.com
+          realm: customer-idp
+    kubernetesProvider: *fixture
+    asserts:
+      - failedTemplate:
+          errorPattern: 'realm "customer-idp" appears more than once'
+
+  - it: guard 3 - the platform realm fails (default krateo)
+    set:
+      <<: *base
+      exposure.additionalRealmHosts:
+        - host: a.example.com
+          realm: krateo
+    kubernetesProvider: *fixture
+    asserts:
+      - failedTemplate:
+          errorPattern: 'realm "krateo" is the platform realm'
+
+  - it: guard 3 - the platform realm fails (renamed platform realm)
+    set:
+      <<: *base
+      exposure.additionalRealmHosts:
+        - host: a.example.com
+          realm: acme
+      componentValues.krateo-keycloak-realm.realm.name: acme
+    kubernetesProvider: *fixture
+    asserts:
+      - failedTemplate:
+          errorPattern: 'realm "acme" is the platform realm'
+
+  - it: guard 4 - master fails
+    set:
+      <<: *base
+      exposure.additionalRealmHosts:
+        - host: a.example.com
+          realm: master
+    kubernetesProvider: *fixture
+    asserts:
+      - failedTemplate:
+          errorPattern: 'realm "master" is the Keycloak admin realm'
+
+  - it: guard 3 control - krateo is allowed once the platform realm is renamed
+    set:
+      <<: *base
+      componentValues.krateo-keycloak-realm.realm.name: acme
+      exposure.additionalRealmHosts:
+        - host: a.example.com
+          realm: krateo
+    kubernetesProvider: *fixture
+    asserts:
+      - hasDocuments:
+          count: 2
+      - documentIndex: 1
+        equal:
+          path: spec.rules[0].matches[0].path.value
+          value: /realms/krateo/
