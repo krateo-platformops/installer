@@ -169,8 +169,8 @@ ALLOW = [
             "The chart is versioned on its own 0.x line while the image it renders "
             "(ghcr.io/krateo-blueprints/krateo-keycloak) is a Keycloak server build tagged "
             "<keycloak version>-<build revision>, and appVersion is not the chart version. The image "
-            "and its digest are byte-identical in chart 0.5.3, 0.5.4 and 0.6.0, so this predates the "
-            "0.6.0 pin; the gate only sees it now because it inspects only pins CHANGED against the "
+            "and its digest are byte-identical in chart 0.5.3, 0.5.4, 0.6.0 and 0.7.0, so this predates the "
+            "0.7.0 pin; the gate only sees it now because it inspects only pins CHANGED against the "
             "base ref and the tag is a server build, not a release of the chart. The tag is exact on "
             "purpose: when the image moves, the entry stops matching and must be re-reviewed."
         ),
