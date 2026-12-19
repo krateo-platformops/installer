@@ -58,7 +58,13 @@ components:
   # is byte-identical. listed=false only hides a config from GET /strategies; it is not an access control.
   # 0.69.0 (from 0.67.0, crossing 0.68.0): users.basic.authn.krateo.io gains optional spec.disabled
   # (boolean, no default, no CEL, not required). authn-crds values/schema unchanged at both steps.
-  version: 0.70.0
+  # 2026-12-19: 0.70.0 -> 0.74.0, LOCKSTEP with authn (one declared version line; 0.71.0-0.73.0 are published but NOT pinned).
+  # DIFFED by pulling both published charts: all 5 CRD templates are BYTE-IDENTICAL (sha256 of each file equal at 0.70.0 and 0.74.0;
+  # only Chart.yaml's version and OCI annotations differ). 5 CRDs both ends, x-kubernetes-validations rules 2 -> 2, values.yaml and
+  # values.schema.json identical. No CRD is added, tightened or loosened by this pin.
+  # PROBES oci://ghcr.io/krateo-platformops/charts (default registry): chart authn-crds 0.74.0 found (digest prefix 6ea7c8f0, equal to the
+  #   publisher's); 0.70.0 (outgoing, positive control) found; 9.9.9 not found; 0.71.0, 0.72.0 and 0.73.0 also found (not pinned).
+  version: 0.74.0
   tier: platform
   feature: portal
 - name: oasgen-provider-crd
@@ -1154,7 +1160,38 @@ components:
   # 0.69.0 (from 0.67.0, crossing 0.68.0): ONE new values key, loginTimes.namespace (0.68.0; optional,
   # default empty, renders nothing when unset; setting it AND env.AUTHN_LOGIN_TIMES_NAMESPACE fails the
   # render). No values-key change 0.68.0 -> 0.69.0. This pin leaves it unset. Same declared line as authn-crd.
-  version: 0.70.0
+  # 2026-12-19: 0.70.0 -> 0.74.0 (skips 0.71.0-0.73.0, which are published but NOT pinned), with authn-crd. DIFFED by pulling both
+  # published charts, not taken from the release notes. MEASURED: values +9 paths, -0, 0 default changes (79 -> 88): delegation.reservedPrefixes,
+  # delegation.rateLimit.perMinute (30), delegation.rateLimit.burst (10), delegation.policies (all 0.71.0) and pam.credentialsNamespace (""),
+  # pam.certSubjectPrefix, pam.certGroupPrefix, pam.stepUpMaxAge, pam.tokenTTL (0.74.0). NOTE the four pam.* strings other than credentialsNamespace
+  # DO carry non-empty chart defaults (krateo:pam:user:, krateo:pam:, 5m, 10m), but they render nothing unless pam.credentialsNamespace is set.
+  # Schema: top-level additionalProperties false both ends, no new `required`; properties pam and delegation added; publicURL's pattern is
+  # TIGHTENED from http(s) to https only (^$|^https://...): an install that sets an http:// publicURL would now fail validation (this pin sets none);
+  # oauthClients.clients[].groups only gains a longer description (reserved prefixes). Installer schema: delegation.* was ALREADY declared and matches
+  # the chart's; pam.* was NOT, so componentValues.authn.pam (1 object + 5 leaves, no schema default, nothing set in values.yaml) is declared in
+  # this same change.
+  # Rendered at both ends with default values (helm template, namespace krateo-system): 13 objects both, none added, none removed; changed fields
+  # only Deployment image (authn:0.70.0 -> :0.74.0) and the checksum/configmap annotation (the ConfigMap's DATA is identical, 18 keys). RBAC: no rule
+  # added or removed in any Role/ClusterRole. The default render contains no AUTHN_PAM_* key and no pam/delegation object. With pam.credentialsNamespace and
+  # a delegation prefix set the chart adds a ConfigMap, a Role (secrets get/create) and a RoleBinding: that is a separate decision, not made here.
+  # GUARD, measured: env.AUTHN_PAM_TOKEN_TTL=x (and _CREDENTIALS_NAMESPACE) FAILS the render ("set pam.* instead"); an unrelated env key renders. The guard
+  # lists exactly the five keys the chart renders, so an arbitrary env.AUTHN_PAM_ANYTHING is NOT refused (the publisher said "any AUTHN_PAM_* key").
+  # BEHAVIOURS ON BY DEFAULT for an install that sets nothing new -- THE PUBLISHER'S STATEMENT from its code diff, NOT measured here:
+  #   (a) step-up tokens carry auth_time; a step-up whose ID token auth_time is more than 5 s in the future is refused;
+  #   (b) group guards trim one leading "/" before the reserved-prefix checks;
+  #   (c) krateo:pam: is a built-in reserved prefix for groups and usernames;
+  #   (d) startup logs one Error line per ServiceAccount mapping naming a group under a reserved prefix, and keeps starting;
+  #   (e) a login's JWT is clamped to the certificate's NotAfter;
+  #   (f) token validation requires exp and accepts only RS256.
+  # THIS PIN SETS NO pam.* AND NO delegation.* KEY. Turning either on is a separate decision.
+  # ROLL NOTE: before rolling a cluster, count ServiceAccount mappings (serviceaccount.authn.krateo.io, spec.groups[]) and basic Users whose groups
+  # start with krateo:pam:, /krateo:pam: or /system: ; a non-zero count means those logins are REFUSED after the roll (behaviours b, c).
+  # Floors: neither chart carries a krateo.io/requires-* annotation at 0.70.0 or 0.74.0.
+  # PROBES oci://ghcr.io/krateo-platformops/charts (default registry): chart authn 0.74.0 found (digest prefix bd5d1918, equal to the publisher's);
+  #   0.70.0 (outgoing, positive control) found; 9.9.9 not found; 0.71.0, 0.72.0 and 0.73.0 also found (not pinned).
+  #   Image ghcr.io/krateo-platformops/authn (docker manifest inspect): 0.74.0 resolves (linux/amd64 and linux/arm64); 0.70.0 resolves; 9.9.99 manifest unknown.
+  #   values.yaml sets no image tag, so the default tag is appVersion (0.74.0).
+  version: 0.74.0
   # 0.27.3 -> 0.31.0, SKIPPING SIX RELEASES, all published in the two days before this pin.
   # I first wrote this pin as 0.30.0 -> 0.31.0 and the assertion in my own edit script caught it:
   # 0.30.0 was a0-openstack's per-cluster .Values.components[] override, NOT the fleet pin. The
