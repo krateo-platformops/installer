@@ -11477,7 +11477,30 @@ components:
   # 2026-12-16: 0.20.2 -> 0.21.1. 0.21.1 SPECIFICALLY, NOT 0.22.0: 0.22.0 is RETRACTED by the publisher (it still pulls from the registry,
   #   which is why only the retracted list, not a probe, keeps it out) and must not be pinned.
   # PROBES chart keycloak-config-kog, oci://ghcr.io/krateo-blueprints/charts: 0.21.1 found; 0.20.2 (outgoing, positive control) found; 0.21.9999 not found.
-  version: 0.21.1
+  # CORRECTION 2026-12-19: the 0.21.1 note above called 0.22.0 retracted by the publisher. It was not: the publisher's retracted-versions file lists no
+  #   version (0 entries, read by check-retracted-versions at its main), and .github/do-not-pin.yaml has no keycloak-config-kog entry (0). It was this
+  #   repository's own hold until componentValues declared the admission node (#1768). 0.22.0 and 0.23.0 are both pinnable; 0.24.0 is pinned because it is cumulative.
+  # 2026-12-19: 0.21.1 -> 0.24.0. Chart digest sha256:80b6028d8eacdb5c2e5f2877702c6480f7ec40e434c96382e343b119091b7f9b (read from the registry).
+  #   0.22.0 and 0.23.0 were pulled and diffed as steps. Per step (values paths and schema, from the pulled charts):
+  #   0.21.1 -> 0.22.0: +admission.enabled (default true), +admission.allowedNamespaces (default []), +admission.namespaceSelector (closed schema node);
+  #     new templates/admission-policy.yaml renders a ValidatingAdmissionPolicy and its binding, ON BY DEFAULT, with four render refusals on an unusable namespaceSelector.
+  #     It refuses CREATE of any object in the chart's API group outside the release namespace plus admission.allowedNamespaces and a matching namespaceSelector.
+  #   0.22.0 -> 0.23.0: +restDefinitions.usergroupmembership.{enabled: true, kind: KeycloakUserGroupMembership}; new rd-usergroupmembership.yaml and
+  #     restactions-usergroupmembership.yaml; delegation-identity.yaml and externalsecret.yaml extended for the kind.
+  #   0.23.0 -> 0.24.0: no values or schema change; rd-user.yaml documents `attributes` as create-only and rd-userprofile.yaml gains requirePresentFields
+  #     (unmanagedAttributePolicy). assets/user.yaml carries spec.attributes at 0.24.0 and does not at 0.21.1.
+  #   Whole step: no values path removed, no default changed; root schema stays open, no root `required`, no if/then. Default render 82 -> 92 objects
+  #   (0.22.0: 84, 0.23.0: 92, 0.24.0: 92): +2 admission, +8 for the usergroupmembership kind. With restDefinitions.usergroupmembership.enabled=false it is 84.
+  #   EXPECTED RESTARTS, from diffing the pulled charts' templates/ and assets/ (0.21.1 vs 0.24.0), to be MEASURED at the roll: the RestDefinition
+  #   templates that differ are rd-user.yaml (spec.attributes added, KeycloakUser CRD regenerated), rd-userprofile.yaml (CRD unchanged) and the new
+  #   rd-usergroupmembership.yaml; the assets that differ are user.yaml and the new usergroupmembership.yaml. The other 20 rd-*.yaml, the other 5
+  #   restactions and every other asset are byte-identical, so expect 2 existing controllers restarted (KeycloakUser, KeycloakUserProfile) + 1 new
+  #   (KeycloakUserGroupMembership); anything beyond is a finding, and an unchanged kind's controller (e.g. KeycloakClient) is the control that keeps its start time.
+  #   krateo.io/requires-oasgen-provider is '>= 1.11.0, < 2.0.0' (and -crd the same) at BOTH 0.21.1 and 0.24.0. delegation-identity.yaml and externalsecret.yaml
+  #   also differ, additively for the new kind. No snowplow restart is expected (owner's statement; not measured).
+  #   Roll pass condition: KeycloakUserGroupMembershipConfiguration served and the usergroupmembership RestDefinition Ready; the KeycloakUser CRD carries spec.attributes.
+  # PROBES chart keycloak-config-kog, oci://ghcr.io/krateo-blueprints/charts: 0.24.0 found; 0.21.1 (outgoing, positive control) found; 9.9.99 not found.
+  version: 0.24.0
   requiresApiGroups:
   - ogen.krateo.io
   - external-secrets.io
@@ -11603,7 +11626,27 @@ components:
   #   ROLL ORDER: enabling it requires the KeycloakClientFlowBinding kind to be served already
   #   (keycloak-config-kog 0.19.0), so it must be a LATER roll than the one that first installs
   #   keycloak-config-kog 0.19.0; the render refuses loudly otherwise.
-  version: 0.12.0
+  # 2026-12-19: 0.12.0 -> 0.17.0, a FIVE-RELEASE JUMP, every step pulled and diffed. Chart digest
+  #   sha256:376aeaafb43cbb7d952b53d94247a70753e83a3b09ef7b55134b87b7b2cb0578 (read from the registry).
+  #   Whole step: values +groupsFullPath and +groupsFullPathTransition (both default false), nothing removed, no default changed; schema +those two
+  #   properties, no new required/enum/pattern/if-then, root open. Default render unchanged: 13 objects at both ends, and with the chart's own
+  #   render-values the KeycloakRealm object is identical field for field, so no session, password, token or flow default moves.
+  #   0.13.0: two NEW RENDER REFUSALS in _helpers.tpl for users[]. While oidcConfig.enabled and parentClient.enabled and at least one group is admitted
+  #     (oidcConfig.allowedGroups, or every name in groups[] when that is empty), a user with NO `groups` key, or whose groups hold none of the admitted
+  #     ones, fails the render ("users[%s] declares no groups, so it can't sign in ..."). `groups: []` is the explicit opt-out.
+  #   0.14.0: +groupsFullPath. full.path of the groups mappers (portal client, clients[], ideClient, hermesClient, mcp scope) and the OIDCConfig
+  #     allowedGroups follow it; false renders exactly as before.
+  #   0.15.0: +groupsFullPathTransition; with both true allowedGroups admits the bare name and the path of each top-level group.
+  #   0.16.0: NEW RENDER REFUSAL: an oidcConfig.allowedGroups entry that, after one leading "/", starts with "system:" or "krateo:" fails the render.
+  #   0.17.0: with identityLifecycle.enabled the chart renders ONE more object, a KeycloakUserGroupMembershipConfiguration (same name as the other
+  #     Configurations, resource-policy keep), and the render FAILS unless that kind is served (keycloak-config-kog >= 0.23.0), naming
+  #     --api-versions <resourceGroup>/v1alpha1/KeycloakUserGroupMembershipConfiguration for an offline render. Also ships render-values.yaml
+  #     (annotation krateo.io/render-values, read by core-provider >= 2.13.172 per the chart's own comment).
+  #   ROLL ORDER: must be a LATER roll than the one that first installs keycloak-config-kog 0.24.0, because with identityLifecycle.enabled the render
+  #     fails until KeycloakUserGroupMembershipConfiguration is served.
+  #   Declaring groupsFullPathTransition in componentValues is a separate schema change that must merge before this pin: the node is closed.
+  # PROBES chart krateo-keycloak-realm, oci://ghcr.io/krateo-blueprints/charts: 0.17.0 found; 0.12.0 (outgoing, positive control) found; 9.9.99 not found.
+  version: 0.17.0
   # THE RENDER-TIME GATE THAT MATTERS. Every object this chart emits is a KOG-generated kind in
   # keycloak.ogen.krateo.io, and those CRDs do not exist until keycloak-config-kog's oasgen
   # RestDefinitions have been reconciled. requiresApiGroups is hard-ANDed outside the $exists
@@ -11623,30 +11666,6 @@ components:
   # uninstall cannot wipe the realm and every user in it. Do not set it to `delete` on a cluster that
   # has real users. Same class as the github-provider-kog deletion-policy annotation.
 - name: identity-lifecycle-crd
-  #
-  # 0.10.0 -> 0.11.0 ADDS A CEL RULE, and the standing rule is that a `-crd` bump adding one is a
-  # refusal until checked, because a new rule binds at ADMISSION and can make an existing object
-  # silently unupdatable. CHECKED AND CLEARED, recorded here so nobody redoes the analysis:
-  #
-  #   rule COUNT   accessrequestconfirmations 1 -> 2. Every other CRD in the chart unchanged
-  #                (accessrequests 6, accessrequestsubmissions 3, agentclientrequests 5,
-  #                agentregistrationcleanups 2, groupmemberships 2).
-  #   rule TEXT    has(self.resend) && self.resend
-  #                  ? (!has(self.tokenHash) && !has(self.username) && !has(self.final))
-  #                  : (has(self.tokenHash) && has(self.username))
-  #   WHY IT IS NOT A TIGHTENING: 0.11.0 drops `spec.required: [submission, tokenHash, username]`
-  #                down to `[submission]`, and the rule's ELSE branch reinstates exactly the two it
-  #                dropped. So for any shape that could previously exist the net constraint is
-  #                UNCHANGED; the rule only adds a new permitted shape (resend-only). `resend` has
-  #                no default, so an object written by the 0.10.0 controller takes the else branch.
-  #                A separate rule `self == oldSelf` already makes confirmations immutable.
-  #   LIVE SCAN    0 AccessRequestConfirmations on the target cluster, so that zero is VACUOUS and
-  #                is NOT the evidence here. The rule text above is. The scanner was shown to work:
-  #                two planted violators (resend=true carrying tokenHash; no tokenHash without
-  #                resend) were both flagged, so a zero from it would have meant something.
-  #
-  # Confirmed by diego after the check, 2026-12-16. REMOVAL CONDITION: this note stops applying when
-  # the pin moves off 0.11.0.
   # NEW COMPONENT, wired 2026-11-04. The CRD half of identity-lifecycle, split out by acmp into its
   # own chart so it follows the 11-of-12 `-crds` convention rather than shipping crds/ inside the
   # app chart. Verified: the main chart ships 0 files under crds/.
@@ -11697,7 +11716,23 @@ components:
   # accessrequestsubmissions gains status fields resends and lastResendAt; accessrequestconfirmations gains spec.resend and swaps its
   # `required: [tokenHash, username]` for a CEL rule (1 -> 2 `rule:` entries); accessrequests gains spec.rejectReason.
   # PROBES chart identity-lifecycle-crds, oci://ghcr.io/krateo-platformops/charts: 0.11.0 found; 0.10.0 (outgoing, positive control) found; 0.11.9999 not found.
-  version: 0.11.0
+  #
+  # 2026-12-19: 0.11.0 -> 0.12.0, LOCKSTEP with identity-lifecycle 0.12.0 (an app pinned past its -crd pin silently prunes fields).
+  #   Chart digest sha256:1cdbe972535f6e27dd1ffd4907b69839fe210237b174329914fc5a44dc7e7193 (read from the registry). Diffed against 0.11.0: only
+  #   identity.krateo.io_groupmemberships.yaml differs besides Chart.yaml; the other six CRD templates are byte-identical.
+  # groupmemberships, served version v1alpha1 unchanged: spec.group may now be a full path ("/parent/child"), a value without a leading "/" is kept as a
+  #   legacy bare name; spec.identityProvider.{baseURL,clientID,clientSecretRef} leave `required` (only realm stays) and are deprecated for a path group;
+  #   status gains groupPath; realm gains minLength 1.
+  # THIS BUMP ADDS CEL, and the standing rule is that a `-crd` bump adding a rule is a refusal until checked. Rule count groupmemberships 2 -> 4
+  #   (the other CRDs unchanged: accessrequestconfirmations 2, accessrequests 6, accessrequestsubmissions 3, agentclientrequests 5,
+  #   agentregistrationcleanups 2, userlifecycles 0). The two new rules, read from the pulled chart:
+  #     spec:                self.group.startsWith('/') || (has(self.identityProvider.baseURL) && has(self.identityProvider.clientID) && has(self.identityProvider.clientSecretRef))
+  #     identityProvider.realm:  self == oldSelf   (realm is immutable)
+  #   Rule 1 is not a tightening for any shape that could exist under 0.11.0: those three keys were required there, so every existing object satisfies
+  #   the second branch; the rule only admits the new path-group shape without them. Rule 2 and realm minLength 1 bind on the NEXT WRITE of an existing
+  #   object: a realm change is refused and an empty realm would be refused. NOT SCANNED against live objects (no cluster was read for this change).
+  # PROBES chart identity-lifecycle-crds, oci://ghcr.io/krateo-platformops/charts: 0.12.0 found; 0.11.0 (outgoing, positive control) found; 9.9.99 not found.
+  version: 0.12.0
   tier: platform
   feature: identityLifecycle
 - name: kyverno
@@ -11959,7 +11994,30 @@ components:
   # accessRequest.confirmation.maxResends/resendInterval, accessRequest.conflictRetry.*, typed intake.networkPolicy.extraFrom peers);
   # the leaf-path diff of the node against the pinned chart's values.schema.json is empty in both directions apart from `global`.
   # PROBES chart identity-lifecycle, oci://ghcr.io/krateo-platformops/charts: 0.11.0 found; 0.10.0 (outgoing, positive control) found; 0.11.9999 not found.
-  version: 0.11.0
+  #
+  # 2026-12-19: 0.11.0 -> 0.12.0, LOCKSTEP with identity-lifecycle-crds 0.12.0.
+  #   NEEDS, before it rolls: keycloak-config-kog >= 0.23.0 serving KeycloakUserGroupMembership, and a KeycloakUserGroupMembershipConfiguration
+  #   (rendered by krateo-keycloak-realm from 0.17.0, named by its configuration.name) that groupMemberships.kog.configurationRef points at.
+  #   Chart digest sha256:142a3043db185576739452890d9c7ff8fbd8f02da41901ef037fd59abd834a21 (read from the registry); image identity-lifecycle:0.12.0 found, 9.9.99 not found.
+  #   values.yaml: +groupMemberships.{enabled: true, kog.configurationRef.name "", kog.configurationRef.namespace "", kog.group keycloak.ogen.krateo.io,
+  #   kog.version v1, kog.kind KeycloakUserGroupMembership}; image.tag 0.11.0 -> 0.12.0; nothing removed. The schema node is closed and declares no `required`.
+  # REQUIRED KEY, measured with helm template: groupMemberships.enabled DEFAULTS TO TRUE and, while enabled,
+  #   groupMemberships.kog.configurationRef.name AND .namespace are REQUIRED with no default. With the chart defaults the render FAILS
+  #   (deployment.yaml:68, "groupMemberships.kog.configurationRef.name is required ..."); setting only one of the two fails on the other;
+  #   setting both renders 6 objects; groupMemberships.enabled=false renders 6 objects. The 0.11.0 chart REJECTS the key at schema level
+  #   (root is closed), so a cluster cannot carry it before this pin lands.
+  #   THE INSTALLER DERIVES IT (inst.idlConfigRefs, _helpers.tpl; applied in compositions.yaml where identity-lifecycle is assembled). The
+  #   object it names is the KeycloakUserGroupMembershipConfiguration krateo-keycloak-realm 0.17.0 renders, so: name =
+  #   componentValues['krateo-keycloak-realm'].configuration.name when set, else `keycloak-admin` (a copy of the realm chart's default, which the
+  #   owner treats as breaking to change); namespace = the namespace the realm composition is rendered into (namespaces.krateo unless the pin
+  #   sets one). Applies unless componentValues['identity-lifecycle'].groupMemberships.enabled is explicitly false, and to
+  #   agentClientRequests.kog.configurationRef while agentClientRequests.enabled is true. With the realm component rendered an explicit leaf
+  #   that EQUALS the derived one is allowed and one that DIFFERS is refused; with the realm component not rendered nothing is derived and a
+  #   needed reference without both leaves set explicitly REFUSES the render. No fallback value.
+  #   RBAC: with groupMemberships enabled the controller ClusterRole gains one rule, keycloak.ogen.krateo.io keycloakusergroupmemberships
+  #   get/list/watch/create/delete; nothing else changes.
+  # PROBES chart identity-lifecycle, oci://ghcr.io/krateo-platformops/charts: 0.12.0 found; 0.11.0 (outgoing, positive control) found; 9.9.99 not found.
+  version: 0.12.0
   deps:
   - identity-lifecycle-crd
   tier: platform
