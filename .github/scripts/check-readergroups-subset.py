@@ -170,7 +170,7 @@ EXCLUDED = {
         "RESTAction per group (event subscription), not portal-page visibility"
     ),
     ("announcements",): (
-        "announcements 0.2.151 templates/rbac.yaml: Role `get,list,watch` on Announcements and `get` on the two announcements "
+        "announcements 0.2.153 templates/rbac.yaml: Role `get,list,watch` on Announcements and `get` on the two announcements "
         "RESTActions in the platform namespace, one RoleBinding subject per group (default system:authenticated): who may READ "
         "the notices, not who may open a portal page; the admin page's own readers are portal.adminGroups, a separate key"
     ),
