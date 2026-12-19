@@ -1,0 +1,141 @@
+# selfservice-status vclusterCompositionVersion -- DERIVED from the effective `vcluster` component.
+#
+# The selfservice-status RESTAction reads composition.krateo.io/<vclusterCompositionVersion>/... and
+# core-provider serves the vcluster composition at v<major>-<minor>-<patch> of the vcluster entry's
+# version. A cluster that appends vcluster and bumps it must not be left reading an unserved version,
+# which fails silently (continueOnError). compositions.yaml now derives the value; an explicit
+# componentValues value that DIFFERS is refused, an equal one passes (agree posture, as the realm and
+# mcpEntry.oauth derivations).
+#
+# WHY helm-unittest: the derivation lives in compositions.yaml, which LISTs CRDs with `lookup`, and
+# `helm template` disables lookup (zero composition objects, a vacuous check).
+#
+# FIXTURE VERSIONS ARE COUPLED TO THE PINS: selfservice-status 0.2.145 -> v0-2-145, snowplow 1.12.93,
+# authn 0.74.0. When a pin moves, its tag below moves with it, or every assert fails with
+# `document not found` (which is why each case asserts a document exists, not only absence).
+suite: selfservice-status vclusterCompositionVersion - derived from the effective vcluster component
+templates:
+  - templates/compositions.yaml
+tests:
+  - it: "CASE 1 -- appended vcluster 0.37.9 -> v0-37-9 on the selfservice-status composition"
+    set: &base
+      bootstrap.coreProvider.enabled: false
+      features.selfservice: true
+      components:
+        - name: vcluster
+          registerOnly: true
+          tier: catalog
+          kind: Vcluster
+          chart: vcluster
+          repo: https://charts.loft.sh
+          version: 0.37.9
+    kubernetesProvider: &kp
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v0-12-93/Snowplow":
+          gvr: {group: composition.krateo.io, version: v0-12-93, resource: snowplows}
+          namespaced: true
+        "composition.krateo.io/v0-74-0/Authn":
+          gvr: {group: composition.krateo.io, version: v0-74-0, resource: authns}
+          namespaced: true
+      objects:
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: selfservicestatuses.composition.krateo.io}
+          spec:
+            group: composition.krateo.io
+            names: {kind: SelfserviceStatus}
+            versions: [{name: v0-2-145, served: true}]
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: snowplows.composition.krateo.io}
+          spec:
+            group: composition.krateo.io
+            names: {kind: Snowplow}
+            versions: [{name: v0-12-93, served: true}]
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: authns.composition.krateo.io}
+          spec:
+            group: composition.krateo.io
+            names: {kind: Authn}
+            versions: [{name: v0-74-0, served: true}]
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: templates.templates.krateo.io}
+          spec:
+            group: templates.krateo.io
+            names: {kind: RESTAction}
+            versions: [{name: v1, served: true}]
+        - apiVersion: composition.krateo.io/v0-12-93
+          kind: Snowplow
+          metadata: {name: snowplow, namespace: krateo-system}
+          status:
+            conditions: [{type: Ready, status: "True"}, {type: Synced, status: "True"}]
+        - apiVersion: composition.krateo.io/v0-74-0
+          kind: Authn
+          metadata: {name: authn, namespace: krateo-system}
+          status:
+            conditions: [{type: Ready, status: "True"}, {type: Synced, status: "True"}]
+    asserts:
+      - notFailedTemplate: {}
+      - equal:
+          path: spec.vclusterCompositionVersion
+          value: v0-37-9
+        documentSelector: &ss
+          path: metadata.name
+          value: selfservice-status
+
+  - it: "CASE 2 -- no vcluster component -> the key is ABSENT (chart default applies), the document exists"
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.selfservice: true
+    kubernetesProvider: *kp
+    asserts:
+      - notFailedTemplate: {}
+      - equal:
+          path: metadata.name
+          value: selfservice-status
+        documentSelector: *ss
+      - notExists:
+          path: spec.vclusterCompositionVersion
+        documentSelector: *ss
+
+  - it: "CASE 3 -- an explicit EQUAL componentValues value passes"
+    set:
+      <<: *base
+      componentValues.selfservice-status.vclusterCompositionVersion: v0-37-9
+    kubernetesProvider: *kp
+    asserts:
+      - equal:
+          path: spec.vclusterCompositionVersion
+          value: v0-37-9
+        documentSelector: *ss
+
+  - it: "CASE 4 -- an explicit DIFFERENT value is REFUSED, naming both"
+    set:
+      <<: *base
+      componentValues.selfservice-status.vclusterCompositionVersion: v0-36-0
+    kubernetesProvider: *kp
+    asserts:
+      - failedTemplate:
+          errorPattern: 'vclusterCompositionVersion is "v0-36-0" but the effective vcluster component is version 0.37.9.*"v0-37-9"'
+
+  - it: "CASE 5 -- a vcluster version bump moves the derived value (0.38.1 -> v0-38-1)"
+    set:
+      <<: *base
+      components:
+        - name: vcluster
+          registerOnly: true
+          tier: catalog
+          kind: Vcluster
+          chart: vcluster
+          repo: https://charts.loft.sh
+          version: 0.38.1
+    kubernetesProvider: *kp
+    asserts:
+      - equal:
+          path: spec.vclusterCompositionVersion
+          value: v0-38-1
+        documentSelector: *ss
