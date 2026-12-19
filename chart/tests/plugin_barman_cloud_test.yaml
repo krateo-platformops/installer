@@ -10,12 +10,11 @@
 #   3. WITHHELD, with the reason named, while a prerequisite is missing: the operator's Composition
 #      not Ready (NEGATIVE CONTROL for the "emitted" case, so that case is not passing vacuously),
 #      cert-manager.io not served, postgresql.cnpg.io not served.
-#   4. `deps` is [cloudnative-pg] ONLY. inst.ready looks a dep's Composition up in namespaces.krateo,
-#      but cert-manager's Composition lives in its own pinned namespace, so `deps: [cert-manager]`
-#      holds the plugin back for ever on any cluster that enables the installer's cert-manager
-#      (features.ingress). The "emitted" case runs with features.ingress ON and a Ready cert-manager
-#      Composition in its own namespace precisely so that re-adding that dep turns it red.
-#      cert-manager is covered by requiresApiGroups: [cert-manager.io] instead.
+#   4. `deps` is [cert-manager, cloudnative-pg]. cert-manager's Composition lives in its own pinned
+#      namespace, so this is the first pin to depend on a namespace-pinned component and the
+#      regression test for #1867 (fixed by #1870): the "emitted" case runs with features.ingress ON
+#      and a Ready cert-manager Composition in ITS namespace; a same-named Ready copy in
+#      namespaces.krateo alone must NOT satisfy it.
 suite: plugin-barman-cloud is opt-in (features.cnpgBackups) and installs beside cloudnative-pg
 templates:
   - templates/definitions.yaml
@@ -167,6 +166,30 @@ tests:
       - matchRegex:
           path: data["plugin-barman-cloud"]
           pattern: dependencies not Ready yet.*cloudnative-pg
+
+  - it: "NEGATIVE -- only a SAME-NAMED Ready cert-manager Composition in namespaces.krateo exists (ingress ON): the plugin is WITHHELD on its dependency"
+    template: templates/withheld-components.yaml
+    set:
+      features.cnpgBackups: true
+      features.cloudnativePg: true
+      features.ingress: true
+    kubernetesProvider:
+      scheme: *scheme
+      objects:
+        - *crdPlugin
+        - *crdCnpgComp
+        - *crdCertComp
+        - *crdCertManagerIo
+        - *crdCnpgIo
+        - *cnpgReady
+        - apiVersion: composition.krateo.io/v0-10-0
+          kind: CertManager
+          metadata: {name: cert-manager, namespace: krateo-system}
+          status: {conditions: [{type: Ready, status: "True"}, {type: Synced, status: "True"}]}
+    asserts:
+      - matchRegex:
+          path: data["plugin-barman-cloud"]
+          pattern: dependencies not Ready yet.*cert-manager
 
   - it: "cert-manager.io NOT served: the plugin is withheld and the reason names the group"
     template: templates/withheld-components.yaml
