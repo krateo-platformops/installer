@@ -56,6 +56,12 @@ K8S_NATIVE_OPEN = {
 # Open objects that are NOT k8s-native and are deliberate. Each needs a reason, because an entry
 # here is a reviewed decision to accept an unbounded subtree on the live CRD.
 DECLARED_OPEN = {
+    "/properties/componentValues/properties/otel-collector-export/properties/networkPolicy/properties/peers/items/properties/podSelector/properties/matchLabels":
+        "otel-collector-export networkPolicy.peers[].podSelector.matchLabels: a Kubernetes "
+        "LabelSelector matchLabels map. The chart's own schema leaves peers[] items fully open "
+        "and gives matchLabels no type, so this node mirrors that and does not add a stricter "
+        "one: a mirror that refuses what the chart accepts moves the failure from the component "
+        "to admission. Path-exact, not a name match",
     "/properties/componentValues/properties/agentgateway-policies/properties/realtimeRelayHop/properties/networkPolicy/properties/extraAllowedFrom/items":
         "agentgateway-policies realtimeRelayHop.networkPolicy.extraAllowedFrom: each element is a "
         "Kubernetes networking/v1 NetworkPolicyPeer, spliced verbatim by the chart. Typing it here "
