@@ -149,6 +149,19 @@ ALLOW = [
             "exempt and must not be added here."
         ),
     },
+    {
+        "component": "krateo-sse-proxy",
+        "tag": "1.9.0",
+        "reason": (
+            "The chart is versioned on a 0.1.x line while the image it ships (ghcr.io/krateo-platformops/"
+            "sse-proxy) is on a separate 1.x line, and appVersion tracks the IMAGE, not the chart: chart "
+            "0.1.32 rendered image 1.6.0 (appVersion 1.6.0), chart 0.1.37 renders 1.9.0 (appVersion "
+            "1.9.0). This predates the pin; the gate only sees it now because it inspects only pins "
+            "CHANGED against the base ref. 1.9.0 is the image in which /openapi.json requires "
+            "authentication, which is the purpose of moving this pin. The tag is exact on purpose: when "
+            "the image moves, the entry stops matching and must be re-reviewed."
+        ),
+    },
 ]
 
 
