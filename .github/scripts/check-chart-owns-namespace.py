@@ -266,5 +266,17 @@ def main():
     return rc
 
 
+def _parse_args(argv):
+    """Strict argv (#1814): an unrecognised argument is REFUSED (exit 2) instead of ignored, and
+    `--help` prints usage and exits 0 without running the gate. Abbreviations are off, so a prefix of a
+    flag is not a flag."""
+    import argparse
+    ap = argparse.ArgumentParser(prog="check-chart-owns-namespace.py", allow_abbrev=False,
+                                 description='chart-owns-namespace gate. With no arguments, runs the gate.')
+    ap.add_argument("--self-test", action="store_true", help="run the gate's built-in self-test and exit")
+    return ap.parse_args(argv)
+
+
 if __name__ == "__main__":
+    _parse_args(sys.argv[1:])
     sys.exit(main())

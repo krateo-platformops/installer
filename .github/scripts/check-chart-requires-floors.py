@@ -1159,8 +1159,21 @@ def print_registry_breakdown(pins):
         print("    %-54s %d pin(s)" % (r, n))
 
 
+def _parse_args(argv):
+    """Strict argv (#1814): an unrecognised argument is REFUSED (exit 2) instead of ignored, and
+    `--help` prints usage and exits 0 without running the gate. Abbreviations are off, so a prefix of a
+    flag is not a flag."""
+    import argparse
+    ap = argparse.ArgumentParser(prog="check-chart-requires-floors.py", allow_abbrev=False,
+                                 description='chart-requires-floors gate. With no arguments, checks the components a PR moved.')
+    ap.add_argument("--self-test", action="store_true", help="run the gate's built-in self-test and exit")
+    ap.add_argument("--all", action="store_true", help="sweep ALL components instead of only the ones the PR moved")
+    return ap.parse_args(argv)
+
+
 def main(argv):
-    if "--self-test" in argv:
+    args = _parse_args(argv)
+    if args.self_test:
         return self_test()
     try:
         pins = load_universe()
@@ -1171,7 +1184,7 @@ def main(argv):
     print("  universe: %d pinned component(s) + %d %s dependency(ies) = %d"
           % (len(pins) - n_deps, n_deps, CHART, len(pins)))
     print_registry_breakdown(pins)
-    sweep_all = "--all" in argv
+    sweep_all = args.all
     if sweep_all:
         scope = set(pins)
         note = "ALL %d component(s), pins + %s dependencies" % (len(scope), CHART)

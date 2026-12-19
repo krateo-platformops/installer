@@ -286,12 +286,25 @@ def self_test():
     return 0
 
 
+def _parse_args(argv):
+    """Strict argv (#1814): an unrecognised argument is REFUSED (exit 2) instead of ignored, and
+    `--help` prints usage and exits 0 without running the gate. Abbreviations are off, so a prefix of a
+    flag is not a flag."""
+    import argparse
+    ap = argparse.ArgumentParser(prog="check-feature-symmetry.py", allow_abbrev=False,
+                                 description="feature-symmetry gate. With no arguments, scans the chart's templates.")
+    ap.add_argument("--self-test", action="store_true", help="run the gate's built-in self-test and exit")
+    ap.add_argument("--templates", metavar="DIR", help="scan DIR instead of the chart templates")
+    return ap.parse_args(argv)
+
+
 def main(argv):
-    if "--self-test" in argv:
+    args = _parse_args(argv)
+    if args.self_test:
         return self_test()
     tdir = TEMPLATES
-    if "--templates" in argv:
-        tdir = argv[argv.index("--templates") + 1]
+    if args.templates is not None:
+        tdir = args.templates
     files = sorted(glob.glob(tdir + "/*.yaml") + glob.glob(tdir + "/*.tpl"))
     if not files or not pathlib.Path(PINS).is_file():
         print("::error::check-feature-symmetry: no templates under %s or no %s -- run from the repo "

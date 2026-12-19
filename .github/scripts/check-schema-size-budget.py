@@ -910,11 +910,24 @@ def self_test() -> int:
     return 1 if bad else 0
 
 
+def _parse_args(argv):
+    """Strict argv (#1814): an unrecognised argument is REFUSED (exit 2) instead of ignored, and
+    `--help` prints usage and exits 0 without running the gate. Abbreviations are off, so a prefix of a
+    flag is not a flag."""
+    import argparse
+    ap = argparse.ArgumentParser(prog="check-schema-size-budget.py", allow_abbrev=False,
+                                 description='schema-size-budget gate. With no arguments, runs the offline checks.')
+    ap.add_argument("--self-test", action="store_true", help="run the gate's built-in self-test and exit")
+    ap.add_argument("--check-upstream", action="store_true", help="also fetch the vendored script upstream and compare (network)")
+    return ap.parse_args(argv)
+
+
 def main(argv) -> int:
-    if "--self-test" in argv:
+    args = _parse_args(argv)
+    if args.self_test:
         return self_test()
     up = None
-    if "--check-upstream" in argv:
+    if args.check_upstream:
         try:
             up = fetch_upstream()
         except Exception as exc:

@@ -592,14 +592,28 @@ def self_test():
 
 
 def main():
-    if "--self-test" in sys.argv:
+    args = _parse_args(sys.argv[1:])
+    if args.self_test:
         return self_test()
     root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
-    if "--root" in sys.argv:
-        root = os.path.abspath(sys.argv[sys.argv.index("--root") + 1])
-    if "--chart-defaults" in sys.argv:
+    if args.root is not None:
+        root = os.path.abspath(args.root)
+    if args.chart_defaults:
         return main_guard(root)
     return main_run(root)
+
+
+def _parse_args(argv):
+    """Strict argv (#1814): an unrecognised argument is REFUSED (exit 2) instead of ignored, and
+    `--help` prints usage and exits 0 without running the gate. Abbreviations are off, so a prefix of a
+    flag is not a flag."""
+    import argparse
+    ap = argparse.ArgumentParser(prog="check-gateway-mode-invariants.py", allow_abbrev=False,
+                                 description='gateway-mode-invariants gate. With no arguments, runs the gate against this checkout.')
+    ap.add_argument("--self-test", action="store_true", help="run the gate's built-in self-test and exit")
+    ap.add_argument("--root", metavar="DIR", help="run the gate against the tree rooted at DIR instead of this checkout")
+    ap.add_argument("--chart-defaults", action="store_true", help="run the chart-defaults guard instead of the main check")
+    return ap.parse_args(argv)
 
 
 if __name__ == "__main__":
