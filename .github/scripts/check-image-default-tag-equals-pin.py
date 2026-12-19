@@ -163,6 +163,17 @@ ALLOW = [
         ),
     },
     {
+        "component": "external-secrets",
+        "tag": "v3.0.0",
+        "reason": (
+            "Upstream's chart version and appVersion move together (chart 3.0.0 has appVersion v3.0.0), "
+            "but the image tag carries a leading `v` that the chart version does not: the chart renders "
+            "ghcr.io/external-secrets/external-secrets:v3.0.0 for the pin 3.0.0. The release is the same; "
+            "only the spelling differs. The tag is exact on purpose: at the next bump the entry stops "
+            "matching and must be re-reviewed."
+        ),
+    },
+    {
         "component": "keycloak",
         "tag": "26.6.3-0.1.2",
         "reason": (
