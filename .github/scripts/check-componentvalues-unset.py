@@ -61,6 +61,9 @@ componentValues:
     enableAdminUser: true
 """
 
+# The installer default (values.yaml componentValues.authn.loginTimes), present in every baseline.
+LOGIN_TIMES = {"loginTimes": {"namespace": "krateo-signin-times"}}
+
 _PREPARED = {"dir": None}
 
 
@@ -133,11 +136,14 @@ def main():
     if base_b is None:
         print("::error::baseline render (parent absent) failed: %s" % err)
         return 1
-    if "authn" in base_b:
-        print("::error::CONTROL FAILED -- shape B's baseline already contains componentValues.authn, "
+    # componentValues.authn is no longer absent from the baseline: values.yaml defaults
+    # authn.loginTimes.namespace (sign-in times on by default). The absent PARENT under test is authn.env,
+    # so control B asserts that, and the expectations below carry the loginTimes default alongside it.
+    if "env" in (base_b.get("authn") or {}):
+        print("::error::CONTROL FAILED -- shape B's baseline already contains componentValues.authn.env, "
               "so it does not test the absent-parent case at all")
         return 1
-    print("  ok   control B: baseline does NOT contain componentValues.authn")
+    print("  ok   control B: baseline does NOT contain componentValues.authn.env")
 
     # ---- the cases that must PRODUCE A NULL ------------------------------------------------
     cases = [
@@ -152,15 +158,15 @@ def main():
          "A: whole object -> null"),
         # THE REGRESSION TEST. The first helper emitted nothing here and the roll changed nothing.
         (VALUES_PARENT_ABSENT, ["authn.env"],
-         lambda cv: cv.get("authn") == {"env": None},
+         lambda cv: cv.get("authn") == {**LOGIN_TIMES, "env": None},
          "B: ABSENT parent -> null (the 0.3.524 case)"),
         (VALUES_PARENT_ABSENT, ["authn.env.AUTHN_DUMP_ENV"],
-         lambda cv: cv.get("authn") == {"env": {"AUTHN_DUMP_ENV": None}},
+         lambda cv: cv.get("authn") == {**LOGIN_TIMES, "env": {"AUTHN_DUMP_ENV": None}},
          "B: ABSENT parent, one leaf -> null"),
         # Idempotency: deleting an already-absent key is a no-op under RFC-7386, so re-running a
         # values file after the unset has taken effect must stay safe.
         (VALUES_PARENT_ABSENT, ["authn.env", "authn.env"],
-         lambda cv: cv.get("authn") == {"env": None},
+         lambda cv: cv.get("authn") == {**LOGIN_TIMES, "env": None},
          "B: the same path twice is idempotent"),
     ]
     for values, unset, check, label in cases:
