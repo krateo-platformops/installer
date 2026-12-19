@@ -980,7 +980,7 @@ componentValues:
   # always resolves — so a slot rename can never leave an agent pointing at nothing.
 
   # NOTE (2026-11-13): every fleet agent below NAMES the gemini-flash slot. All THREE slots resolve
-  # to the SAME model (gemini-flash, gemini-pro and gemini-flash-low -> gemini-4-helium; no
+  # to the SAME model (gemini-flash, gemini-pro and gemini-flash-low -> gemini-4-hydrogen; no
   # current-generation pro is served), so naming `gemini-pro` was a silent lever — a change to
   # models.pro.model would have relocated the whole fleet with no signal. The `gemini-pro` slot stays
   # DEFINED but UNREFERENCED (do NOT retire it) — reserved so a real reasoning tier has somewhere to
@@ -989,9 +989,24 @@ componentValues:
 
   # The model each SLOT resolves to. The agents below name slots (`gemini-flash`); this is the only
   # place the underlying model id is chosen. History: set on 2026-11-13, moving all three slots
-  # together from the chart's default `gemini-3.8-flash` to `gemini-4-hydrogen`; moved again on
-  # 2026-12-19, all three together, from `gemini-4-hydrogen` to `gemini-4-helium` (the id was
-  # approved by the owner). Only the model id changed in the second move.
+  # together from the chart's default `gemini-3.8-flash` to `gemini-4-hydrogen`. On 2026-12-19 all
+  # three were moved together to `gemini-4-helium` (released in installer 0.3.866; not a published
+  # model code), then corrected to `gemini-helium` (the published Gemini API model code; on main
+  # only, never tagged), then restored to `gemini-4-hydrogen` the same day after a real call.
+  # The call went through the gateway's Vertex endpoint in an EU location, same route and key,
+  # within seconds of each other: `gemini-4-hydrogen` answered 200; `gemini-helium` and
+  # `gemini-4-helium` both answered 404 ("Publisher model ... was not found or your project does
+  # not have access to it"). The cause is now measured. Vertex's Model Garden catalogue lists the
+  # model as `gemini-helium` (GA); `gemini-4-helium` is not listed at all. The provider's Vertex
+  # model page for it (read 2026-12-19; released 2026-12-18) lists its supported locations as the
+  # `global` endpoint and the `us` multi-region only. There is no EU location, which explains the
+  # 404 on an EU endpoint. The same page says the model is available to verified enterprise
+  # customers in select regions. So the default stays `gemini-4-hydrogen`, which the provider
+  # lists for `global`, `us` and `eu`, until the newer model is offered wherever an install's
+  # gateway points. An install whose gateway uses the `global` endpoint could set the three slots
+  # to `gemini-helium` itself, after the four checks in the note below; that is untested here.
+  # Still NOT established: whether a given project can call the model on `global` (the "verified
+  # enterprise customers" condition).
   #
   # ALL THREE, not just `flash`, and deliberately: the chart defaults every slot to the
   # same model, so moving only the referenced one would silently make `pro` and `flash-low` diverge
@@ -1004,16 +1019,14 @@ componentValues:
   # DELETION, leaving the key absent, and absent lets the chart default `low` back in). The empty
   # string is the value that reaches the chart as "no effort, the model's default".
   #
-  # How the render was verified: re-run on 2026-12-19 for `gemini-4-helium` against the pinned
-  # model-configs chart (0.1.6) on the ROUTE PATH (`agentgateway.modelRoute.enabled: true`, the
-  # only path that emits the effort), all three slots set, and again with the effort omitted:
-  #   with `reasoningEffort: ""`: renders; three ModelConfigs, each `model: gemini-4-helium`,
-  #                               none carrying an effort.
-  #   effort omitted:             refused, with the chart's message that reasoningEffort "low" is
-  #                               set but the model does not contain "gemini-3".
-  #   control, the previous id with `reasoningEffort: ""`: renders, three ModelConfigs.
-  # The original 2026-11-13 run was for `gemini-4-hydrogen` and gave the same two outcomes.
-  # So the empty string is what makes the render succeed. The model id is otherwise the only change.
+  # How the render was verified: by rendering the pinned model-configs chart (0.1.6) on the ROUTE
+  # PATH (`agentgateway.modelRoute.enabled: true`, the only path that emits the effort), all three
+  # slots set to `gemini-4-hydrogen`, and again with the effort omitted. Measured on 2026-11-13,
+  # and again as the control on 2026-12-19:
+  #   with `reasoningEffort: ""`: renders; three ModelConfigs, none carrying an effort.
+  #   effort omitted:             refused (the chart default `low` meets a non-gemini-3 model).
+  # So the empty string is what makes the render succeed. The same two outcomes were observed for
+  # both helium ids.
   #
   # `reasoningEffort` is emitted only when agentgateway's modelRoute is on, and that same branch is
   # what forces `provider: "OpenAI"` -- which is why the LIVE objects say OpenAI rather than Gemini.
@@ -1023,19 +1036,27 @@ componentValues:
   # immutability rule on `spec.model`, so this change is an ordinary update. A provider switch would
   # be the dangerous edit, not this one.
   #
-  # UNVERIFIED, AND THE ONE REAL RISK: that `gemini-4-helium` is actually served. The model id is
-  # passed through agentgateway to its upstream, and nothing in this repo or the CRD validates it --
-  # a wrong id is accepted at apply time and fails at CALL time, so every agent breaks on first use
-  # with a green install. The agreed confirmation is to roll to the demo cluster and make one agent
-  # call; do not treat a green install as evidence the id is served.
+  # MOVING TO A NEWER MODEL: `gemini-4-hydrogen` is verified served by a real call on 2026-12-19.
+  # Before changing these three values:
+  #   (a) copy the id from the provider's model page, never compose it by analogy with a sibling;
+  #   (b) confirm it with one real call through the gateway's own endpoint and location, with the
+  #       current id as the control in the same minute.
+  #       Also check the provider's model page for the LOCATIONS the model is offered in against the
+  #       location the gateway is configured for; a model can exist and still be absent from one
+  #       location;
+  #   (c) confirm the gateway's cost catalog prices the new id, or calls are metered but recorded
+  #       with no cost;
+  #   (d) only then change all three slots together.
+  # Nothing validates a model id at apply time: a wrong one installs green and fails on the first
+  # agent call.
   model-configs:
     models:
       flash:
-        model: gemini-4-helium
+        model: gemini-4-hydrogen
       pro:
-        model: gemini-4-helium
+        model: gemini-4-hydrogen
       flashLow:
-        model: gemini-4-helium
+        model: gemini-4-hydrogen
         reasoningEffort: ""
     allowSlotAliasing:
       - "flash,flashLow,pro"

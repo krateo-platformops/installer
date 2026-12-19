@@ -1,0 +1,32 @@
+# Charts that REFUSE a bare render ON PURPOSE, as a safety guard. Read by hack/chart-root-schema-gate.py.
+#
+# WHY THIS FILE EXISTS. The nightly gate renders every pinned chart's contract with no values. A chart
+# whose empty default would make it act on everything must not get a default: it refuses instead, and a
+# gate that reports that refusal as a defect is red forever, which teaches everyone to ignore it. A plain
+# exclusion would stop measuring the chart at all.
+#
+# WHAT A DECLARATION BUYS, AND WHAT IT COSTS. For each entry the gate asserts BOTH, every run:
+#   1. the guard still fires: the bare `helm template` fails AND its stderr contains `refusalContains`.
+#      A bare render that now succeeds, or fails with another message, is RED ("stale declaration").
+#   2. the chart still works: `helm template` with `minimalValues` succeeds, and the root-schema checks
+#      every other chart gets are applied (root `required` keys that minimalValues supplies count as
+#      supplied).
+# An entry for a component that is not in the pins file is RED. An entry missing or emptying `reason`,
+# `refusalContains` or `minimalValues` is RED at load. Every entry is NAMED, with its reason, in the
+# run's summary and is never folded into the pass count.
+#
+# THIS IS NOT A PLACE TO PARK A FAILING CHART. Do not add an entry to silence a red chart: a chart
+# failing for any other reason must be fixed or reported. `minimalValues` must be generic (a namespace
+# such as krateo-system is fine): no cluster names, addresses, contexts, project ids, regions,
+# usernames or emails, because this repository is public.
+components:
+  internal-ca-bundle:
+    reason: >-
+      With no target namespaces the Bundle has no namespace selector and trust-manager writes the
+      internal CA ConfigMap into EVERY namespace in the cluster. The chart therefore has no default
+      for target.namespaces and refuses to render until the operator lists the namespaces.
+    refusalContains: "internal-ca-bundle: target.namespaces is empty. List the namespaces whose workloads must trust the internal CA"
+    minimalValues:
+      target:
+        namespaces:
+          - krateo-system
