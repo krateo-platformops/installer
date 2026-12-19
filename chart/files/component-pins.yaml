@@ -11415,8 +11415,11 @@ components:
   # 2026-12-16: 0.20.2 -> 0.21.1. 0.21.1 SPECIFICALLY, NOT 0.22.0: 0.22.0 is RETRACTED by the publisher (it still pulls from the registry,
   #   which is why only the retracted list, not a probe, keeps it out) and must not be pinned.
   # PROBES chart keycloak-config-kog, oci://ghcr.io/krateo-blueprints/charts: 0.21.1 found; 0.20.2 (outgoing, positive control) found; 0.21.9999 not found.
+  # CORRECTION 2026-12-19: the 0.21.1 note above called 0.22.0 retracted by the publisher. It was not: the publisher's retracted-versions file lists no
+  #   version (0 entries, read by check-retracted-versions at its main), and .github/do-not-pin.yaml has no keycloak-config-kog entry (0). It was this
+  #   repository's own hold until componentValues declared the admission node (#1768). 0.22.0 and 0.23.0 are both pinnable; 0.24.0 is pinned because it is cumulative.
   # 2026-12-19: 0.21.1 -> 0.24.0. Chart digest sha256:80b6028d8eacdb5c2e5f2877702c6480f7ec40e434c96382e343b119091b7f9b (read from the registry).
-  #   0.22.0 and 0.23.0 were pulled and diffed as steps only; neither is pinned. Per step (values paths and schema, from the pulled charts):
+  #   0.22.0 and 0.23.0 were pulled and diffed as steps. Per step (values paths and schema, from the pulled charts):
   #   0.21.1 -> 0.22.0: +admission.enabled (default true), +admission.allowedNamespaces (default []), +admission.namespaceSelector (closed schema node);
   #     new templates/admission-policy.yaml renders a ValidatingAdmissionPolicy and its binding, ON BY DEFAULT, with four render refusals on an unusable namespaceSelector.
   #     It refuses CREATE of any object in the chart's API group outside the release namespace plus admission.allowedNamespaces and a matching namespaceSelector.
@@ -11426,6 +11429,13 @@ components:
   #     (unmanagedAttributePolicy). assets/user.yaml carries spec.attributes at 0.24.0 and does not at 0.21.1.
   #   Whole step: no values path removed, no default changed; root schema stays open, no root `required`, no if/then. Default render 82 -> 92 objects
   #   (0.22.0: 84, 0.23.0: 92, 0.24.0: 92): +2 admission, +8 for the usergroupmembership kind. With restDefinitions.usergroupmembership.enabled=false it is 84.
+  #   EXPECTED RESTARTS, from diffing the pulled charts' templates/ and assets/ (0.21.1 vs 0.24.0), to be MEASURED at the roll: the RestDefinition
+  #   templates that differ are rd-user.yaml (spec.attributes added, KeycloakUser CRD regenerated), rd-userprofile.yaml (CRD unchanged) and the new
+  #   rd-usergroupmembership.yaml; the assets that differ are user.yaml and the new usergroupmembership.yaml. The other 20 rd-*.yaml, the other 5
+  #   restactions and every other asset are byte-identical, so expect 2 existing controllers restarted (KeycloakUser, KeycloakUserProfile) + 1 new
+  #   (KeycloakUserGroupMembership); anything beyond is a finding, and an unchanged kind's controller (e.g. KeycloakClient) is the control that keeps its start time.
+  #   krateo.io/requires-oasgen-provider is '>= 1.11.0, < 2.0.0' (and -crd the same) at BOTH 0.21.1 and 0.24.0. delegation-identity.yaml and externalsecret.yaml
+  #   also differ, additively for the new kind. No snowplow restart is expected (owner's statement; not measured).
   #   Roll pass condition: KeycloakUserGroupMembershipConfiguration served and the usergroupmembership RestDefinition Ready; the KeycloakUser CRD carries spec.attributes.
   # PROBES chart keycloak-config-kog, oci://ghcr.io/krateo-blueprints/charts: 0.24.0 found; 0.21.1 (outgoing, positive control) found; 9.9.99 not found.
   version: 0.24.0
