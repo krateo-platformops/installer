@@ -762,8 +762,20 @@ component renders none of that group's kinds.
 {{- $r -}}
 {{- end -}}
 
+{{/* inst.compNamespace — the namespace a component's Composition INSTANCE lives in.
+     args: (list $top $pinNamespace)   -> the pin's `namespace` if set, else namespaces.krateo.
+     ONE definition, read by inst.ready and inst.compositionExistsAny, because compositions.yaml emits
+     `namespace: {{ $c.namespace | default namespaces.krateo }}` and the two lookups must agree with it
+     and with each other. inst.compositionExistsAny was fixed alone in #1034 and inst.ready kept its
+     own hardcoded namespaces.krateo, so a `deps` entry naming a namespace-pinned component
+     (cert-manager, kyverno) never read Ready (#1867). */}}
+{{- define "inst.compNamespace" -}}
+{{- $top := index . 0 -}}{{- $ns := index . 1 -}}
+{{- if $ns -}}{{- $ns -}}{{- else -}}{{- $top.Values.namespaces.krateo -}}{{- end -}}
+{{- end -}}
+
 {{- define "inst.ready" -}}
-{{- $top := index . 0 -}}{{- $kind := index . 1 -}}{{- $name := index . 2 -}}{{- $ver := index . 3 -}}{{- $allCRDs := index . 4 -}}
+{{- $top := index . 0 -}}{{- $kind := index . 1 -}}{{- $name := index . 2 -}}{{- $ver := index . 3 -}}{{- $allCRDs := index . 4 -}}{{- $nsArg := "" -}}{{- if gt (len .) 5 -}}{{- $nsArg = index . 5 -}}{{- end -}}{{- $ns := include "inst.compNamespace" (list $top $nsArg) -}}
 {{- $r := "" -}}
 {{/* Ask at ANY SERVED tag, not at $ver (#477, the last pinned-version site). A dep may
      legitimately live at an older served tag across a bump -- inst.emitDecision keeps it there on
@@ -775,7 +787,7 @@ component renders none of that group's kinds.
 {{- $found := "" -}}
 {{- range $t := splitList " " (include "inst.servedTags" (list $kind $allCRDs)) -}}
 {{- if and (not $found) $t -}}
-{{- $o := lookup (printf "composition.krateo.io/%s" $t) $kind $top.Values.namespaces.krateo $name -}}
+{{- $o := lookup (printf "composition.krateo.io/%s" $t) $kind $ns $name -}}
 {{- if $o -}}
 {{- $found = "true" -}}
 {{/* nil-guard: a freshly-created dep CR can exist with .status still nil (controller hasn't
@@ -798,7 +810,7 @@ component renders none of that group's kinds.
   {{- $kind := "" -}}{{- $ver := "" -}}{{- $dcomp := dict -}}
   {{- range $c := $comps -}}{{- if eq $c.name $d -}}{{- $kind = $c.kind -}}{{- $ver = $c.version -}}{{- $dcomp = $c -}}{{- end -}}{{- end -}}
   {{- if eq (include "inst.compEnabled" (list $top $dcomp)) "true" -}}
-  {{- if ne (include "inst.ready" (list $top $kind $d $ver $allCRDs)) "true" -}}{{- $all = "" -}}{{- end -}}
+  {{- if ne (include "inst.ready" (list $top $kind $d $ver $allCRDs $dcomp.namespace)) "true" -}}{{- $all = "" -}}{{- end -}}
   {{- end -}}
 {{- end -}}
 {{- $all -}}
@@ -1819,8 +1831,7 @@ overridable; all other pin fields (kind/chart/deps/tier/feature/exposure) remain
      assert the CompositionDefinition is still registered and its CRDs still present. That is
      precisely the step keycloak-provider-kog is holding in its Arm A rehearsal, and it is the only
      place this can be measured. Do not record this as verified until that step reports. */}}
-{{- $ns := index . 4 -}}
-{{- if not $ns -}}{{- $ns = $top.Values.namespaces.krateo -}}{{- end -}}
+{{- $ns := include "inst.compNamespace" (list $top (index . 4)) -}}
 {{- $found := "" -}}
 {{- range $t := splitList " " (include "inst.servedTags" (list $kind $allCRDs)) -}}
 {{- if and (not $found) $t -}}
