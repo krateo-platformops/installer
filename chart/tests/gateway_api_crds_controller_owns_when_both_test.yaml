@@ -1,0 +1,58 @@
+# With features.ingress AND features.agentGateway both on, exactly one release must install the
+# Gateway API CRDs. gateway_api_crds_single_owner_test.yaml proves the standalone gateway-api-crds
+# component steps aside (pin key unlessFeatures), but it asserts only the CompositionDefinitions. This
+# suite asserts what the agentgateway-controller COMPOSITION itself is told, because the controller is then
+# the sole owner and must keep installing the CRDs it bundles (controlPlane.gatewayApiCrds).
+#
+# compositions.yaml is lookup-gated and renders no composition under `helm template`; the fixture serves
+# the AgentgatewayController CRD at the pinned tag so the component is emitted. Every case asserts the
+# document's kind and name as a control, so none can pass on an empty render.
+suite: gateway api crds -- the controller keeps installing them when ingress and agentGateway are both on
+templates:
+  - templates/compositions.yaml
+tests:
+  - it: "agentGateway only (control) -> the controller installs the Gateway API CRDs and itself"
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.ingress: false
+      features.agentGateway: true
+    kubernetesProvider: &kp
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+      objects:
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: agentgatewaycontrollers.composition.krateo.io}
+          spec:
+            group: composition.krateo.io
+            names: {kind: AgentgatewayController}
+            versions:
+              - {name: v0-8-14, served: true}
+    asserts:
+      - equal: {path: metadata.name, value: agentgateway-controller}
+        documentSelector: {path: kind, value: AgentgatewayController}
+      - isNotEmpty: {path: spec}
+        documentSelector: {path: kind, value: AgentgatewayController}
+      - notEqual: {path: spec.controlPlane.gatewayApiCrds, value: false}
+        documentSelector: {path: kind, value: AgentgatewayController}
+      - notEqual: {path: spec.controlPlane.controller, value: false}
+        documentSelector: {path: kind, value: AgentgatewayController}
+
+  - it: "BOTH on -> the standalone component is withheld, so the controller must NOT be told to skip the CRDs"
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.ingress: true
+      features.agentGateway: true
+    kubernetesProvider: *kp
+    asserts:
+      - equal: {path: metadata.name, value: agentgateway-controller}
+        documentSelector: {path: kind, value: AgentgatewayController}
+      # THE BUG THIS SUITE PINS: with ingress on, the controller composition was forced to gatewayApiCrds=false
+      # on the premise that the standalone gateway-api-crds installs them. With agentGateway also on that
+      # component is withheld (unlessFeatures), so nothing installed the five CRDs.
+      - notEqual: {path: spec.controlPlane.gatewayApiCrds, value: false}
+        documentSelector: {path: kind, value: AgentgatewayController}
+      # The controller process itself IS still stood down: ingress's own agentgateway component provides it.
+      - equal: {path: spec.controlPlane.controller, value: false}
+        documentSelector: {path: kind, value: AgentgatewayController}
