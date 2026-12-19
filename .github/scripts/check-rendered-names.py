@@ -203,6 +203,40 @@ RENDER_VALUES = {
 # already satisfy that, so none is supplied here.
 OPT_IN_RENDER_VALUES = {
     "krateo-llm-usage-writer": {"enabled": True},
+    # backup-copy 0.2.157: `jobs` defaults to [] and the chart "renders nothing" until one job is declared
+    # (its values.yaml: "no job is configured by default, so the default render is empty"). MEASURED on the
+    # published 0.2.157 chart: `helm template` bare exits 0 with 0 objects; ONE job (below) exits 0 with a
+    # NetworkPolicy, ServiceAccount, CronJob and two Alerts, plus an ExternalSecret per endpoint that sets
+    # externalSecret.enabled. The endpoints use the reserved `.invalid` TLD and every name is a placeholder in the
+    # chart's documented shape; the egress uses a raw peer rather than an address, so no IP is written here.
+    "backup-copy": {
+        "jobs": [
+            {
+                "name": "example",
+                "layout": "barman",
+                "source": {
+                    "endpoint": "https://s3.example.invalid",
+                    "bucket": "example-source",
+                    "prefix": "example/server",
+                    "credentialsSecretRef": {"name": "example-source-s3"},
+                    "externalSecret": {
+                        "enabled": True,
+                        "storeRef": {"kind": "ClusterSecretStore", "name": "example-store"},
+                        "accessKeyIdRemoteKey": "example-access-key",
+                        "secretAccessKeyRemoteKey": "example-secret-key",
+                    },
+                    "egress": {"to": [{"podSelector": {}}]},
+                },
+                "destination": {
+                    "endpoint": "https://s3.example.invalid",
+                    "bucket": "example-destination",
+                    "prefix": "example/server",
+                    "credentialsSecretRef": {"name": "example-destination-s3"},
+                    "egress": {"to": [{"podSelector": {}}]},
+                },
+            }
+        ],
+    },
 }
 
 RFC1123_SUBDOMAIN = re.compile(r"^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$")

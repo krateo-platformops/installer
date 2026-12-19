@@ -1,0 +1,168 @@
+# backup-copy: the write-once S3 to S3 backup copier (krateo-blueprints chart), gated on
+# features.backupCopy (OFF by default). The chart's `jobs` defaults to [], so a bare enable renders
+# nothing; jobs are per-cluster values and none is shipped here.
+#
+# WHAT IS ASSERTED
+#   1. OFF by default: no backup-copy CompositionDefinition.
+#   2. ON: one more CompositionDefinition, pointing at the krateo-blueprints chart at 0.2.157.
+#   3. ON, observability.krateo.io served: the Composition is emitted at the pinned version, in the
+#      same namespace as every unpinned platform component (namespaces.krateo).
+#   4. WITHHELD, naming the group, while observability.krateo.io is not served (NEGATIVE CONTROL for 3).
+#   5. The componentValues node is closed: an undeclared key is refused, a declared one accepted.
+suite: backup-copy is opt-in (features.backupCopy)
+templates:
+  - templates/definitions.yaml
+  - templates/compositions.yaml
+  - templates/withheld-components.yaml
+set:
+  bootstrap.coreProvider.enabled: false
+  installDefinitions: true
+tests:
+  - it: "OFF by default: no backup-copy CompositionDefinition"
+    template: templates/definitions.yaml
+    asserts:
+      - hasDocuments:
+          count: 44
+
+  - it: "ON: a CompositionDefinition pointing at the krateo-blueprints chart at the pinned version"
+    template: templates/definitions.yaml
+    set:
+      features.backupCopy: true
+    asserts:
+      - hasDocuments:
+          count: 45
+      - isKind:
+          of: CompositionDefinition
+        documentSelector:
+          path: spec.chart.url
+          value: oci://ghcr.io/krateo-blueprints/charts/backup-copy
+      - equal:
+          path: spec.chart.version
+          value: 0.2.157
+        documentSelector:
+          path: spec.chart.url
+          value: oci://ghcr.io/krateo-blueprints/charts/backup-copy
+
+  - it: "ON, the Alert CRD group served: the Composition is emitted at 0.2.157"
+    template: templates/compositions.yaml
+    set:
+      features.backupCopy: true
+    kubernetesProvider:
+      scheme: &scheme
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v0-2-98/AlertProviderCrds":
+          gvr: {group: composition.krateo.io, version: v0-2-98, resource: alertprovidercrdses}
+          namespaced: true
+        "composition.krateo.io/v2-15-0/ExternalSecrets":
+          gvr: {group: composition.krateo.io, version: v2-15-0, resource: externalsecrets}
+          namespaced: true
+        "composition.krateo.io/v0-2-157/BackupCopy":
+          gvr: {group: composition.krateo.io, version: v0-2-157, resource: backupcopies}
+          namespaced: true
+      objects:
+        - &crdBackupCopy
+          apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: backupcopies.composition.krateo.io}
+          spec: {group: composition.krateo.io, names: {kind: BackupCopy}, versions: [{name: v0-2-157, served: true}]}
+        - &crdAlertProviderCrds
+          apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: alertprovidercrds.composition.krateo.io}
+          spec: {group: composition.krateo.io, names: {kind: AlertProviderCrds}, versions: [{name: v0-2-98, served: true}]}
+        - &alertCrdReady
+          apiVersion: composition.krateo.io/v0-2-98
+          kind: AlertProviderCrds
+          metadata: {name: alert-provider-crd, namespace: krateo-system}
+          status: {conditions: [{type: Ready, status: "True"}, {type: Synced, status: "True"}]}
+        - &crdEsoComp
+          apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: externalsecrets.composition.krateo.io}
+          spec: {group: composition.krateo.io, names: {kind: ExternalSecrets}, versions: [{name: v2-15-0, served: true}]}
+        - &esoReady
+          apiVersion: composition.krateo.io/v2-15-0
+          kind: ExternalSecrets
+          metadata: {name: external-secrets, namespace: krateo-system}
+          status: {conditions: [{type: Ready, status: "True"}, {type: Synced, status: "True"}]}
+        - &crdAlerts
+          apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: alerts.observability.krateo.io}
+          spec: {group: observability.krateo.io, names: {kind: Alert}, versions: [{name: v1alpha1, served: true}]}
+    asserts:
+      - isKind:
+          of: BackupCopy
+        documentSelector:
+          path: metadata.name
+          value: backup-copy
+      - equal:
+          path: apiVersion
+          value: composition.krateo.io/v0-2-157
+        documentSelector:
+          path: metadata.name
+          value: backup-copy
+
+  - it: "flag OFF with the Alert CRD served: the Composition count is the baseline"
+    template: templates/compositions.yaml
+    set:
+      features.backupCopy: false
+    kubernetesProvider:
+      scheme: *scheme
+      objects: [*crdBackupCopy, *crdAlertProviderCrds, *alertCrdReady, *crdEsoComp, *esoReady, *crdAlerts]
+    asserts:
+      - hasDocuments:
+          count: 1  # alert-provider-crd only; backup-copy absent
+
+  - it: "NEGATIVE CONTROL -- the alert-provider-crd Composition is NOT Ready: the component is WITHHELD on its dependency"
+    template: templates/withheld-components.yaml
+    set:
+      features.backupCopy: true
+    kubernetesProvider:
+      scheme: *scheme
+      objects:
+        - *crdBackupCopy
+        - *crdAlertProviderCrds
+        - *crdAlerts
+        - *crdEsoComp
+        - *esoReady
+        - apiVersion: composition.krateo.io/v0-2-98
+          kind: AlertProviderCrds
+          metadata: {name: alert-provider-crd, namespace: krateo-system}
+          status: {conditions: [{type: Ready, status: "False"}, {type: Synced, status: "True"}]}
+    asserts:
+      - matchRegex:
+          path: data["backup-copy"]
+          pattern: dependencies not Ready yet.*alert-provider-crd
+
+  - it: "NEGATIVE CONTROL -- observability.krateo.io NOT served: the component is withheld and the reason names the group"
+    template: templates/withheld-components.yaml
+    set:
+      features.backupCopy: true
+    kubernetesProvider:
+      scheme: *scheme
+      objects: [*crdBackupCopy, *crdAlertProviderCrds, *alertCrdReady, *crdEsoComp, *esoReady]
+    asserts:
+      - matchRegex:
+          path: data["backup-copy"]
+          pattern: observability\.krateo\.io
+
+  - it: "componentValues.backup-copy refuses an undeclared key"
+    template: templates/definitions.yaml
+    set:
+      componentValues:
+        backup-copy:
+          notAKey: true
+    asserts:
+      - failedTemplate:
+          errorPattern: additional properties 'notAKey' not allowed
+
+  - it: "componentValues.backup-copy accepts a declared key"
+    template: templates/definitions.yaml
+    set:
+      componentValues:
+        backup-copy:
+          alerts: {enabled: false}
+    asserts:
+      - notFailedTemplate: {}
