@@ -1,0 +1,332 @@
+# agentgateway-policies extraMcpServers / networkPolicy.mcpServers.overrides follow the installed components.
+#
+# The chart draws exactly the list it is given, so an entry that names a Service no installed component
+# creates renders an AgentgatewayBackend that is permanently Accepted=False. compositions.yaml filters the
+# list at RENDER time against inst.mcpEntryOwners, using the predicate the mcpServersEnabled derivation and
+# the MCP roll-guard hash use (not registerOnly and inst.compEnabled). Filtering at render time, not in
+# values.yaml, is what makes an Installer CR that still holds the OLD array converge: an RFC-7386 patch
+# preserves keys absent from values, so deleting the key from values.yaml would leave the old three forever.
+#
+# The builder-gate Services come from the builder-gate pin (feature: coreAgents).
+# CONTROL: every case asserts metadata.name, so an empty (withheld) render cannot pass vacuously.
+suite: agentgateway-policies MCP entries follow the installed components
+templates:
+  - templates/compositions.yaml
+tests:
+  - it: "OFF: coreAgents false -> the three builder-gate entries and their overrides are absent, the external flux entry stays"
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.agentGateway: true
+      features.coreAgents: false
+    kubernetesProvider: &kp
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v0-8-21/AgentgatewayPolicies":
+          gvr: {group: composition.krateo.io, version: v0-8-21, resource: agentgatewaypolicieses}
+          namespaced: true
+        "composition.krateo.io/v0-8-14/AgentgatewayController":
+          gvr: {group: composition.krateo.io, version: v0-8-14, resource: agentgatewaycontrollers}
+          namespaced: true
+      objects:
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: agentgatewaypolicieses.composition.krateo.io}
+          spec:
+            group: composition.krateo.io
+            names: {kind: AgentgatewayPolicies}
+            versions:
+              - {name: v0-8-21, served: true}
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: agentgatewaycontrollers.composition.krateo.io}
+          spec:
+            group: composition.krateo.io
+            names: {kind: AgentgatewayController}
+            versions:
+              - {name: v0-8-14, served: true}
+        - apiVersion: composition.krateo.io/v0-8-14
+          kind: AgentgatewayController
+          metadata: {name: agentgateway-controller, namespace: krateo-system}
+          status:
+            conditions:
+              - {type: Ready, status: "True"}
+              - {type: Synced, status: "True"}
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: agentgatewaybackends.agentgateway.dev}
+          spec:
+            group: agentgateway.dev
+            names: {kind: AgentgatewayBackend}
+            versions:
+              - {name: v1alpha1, served: true}
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: serviceaccounts.serviceaccount.authn.krateo.io}
+          spec:
+            group: serviceaccount.authn.krateo.io
+            names: {kind: ServiceAccount}
+            versions:
+              - {name: v1alpha1, served: true}
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: alerts.observability.krateo.io}
+          spec:
+            group: observability.krateo.io
+            names: {kind: Alert}
+            versions:
+              - {name: v1alpha1, served: true}
+    asserts:
+      - notFailedTemplate: {}
+      - equal:
+          path: metadata.name
+          value: agentgateway-policies
+        documentSelector: &agp
+          path: metadata.name
+          value: agentgateway-policies
+      - equal:
+          path: spec.extraMcpServers
+          value:
+            - name: flux-schema-mcp-server
+              port: 443
+              path: /mcp
+              external:
+                host: schemas.fluxoperator.dev
+                anonymousDiscovery: true
+        documentSelector: *agp
+      - notExists:
+          path: spec.networkPolicy.mcpServers.overrides.builder-gate-blueprint-builder
+        documentSelector: *agp
+      - notExists:
+          path: spec.networkPolicy.mcpServers.overrides.builder-gate-controller-builder
+        documentSelector: *agp
+      - notExists:
+          path: spec.networkPolicy.mcpServers.overrides.builder-gate-portal-builder
+        documentSelector: *agp
+  - it: "ON: coreAgents true -> all four entries and the three overrides present, byte-identical to the shipped values"
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.agentGateway: true
+      features.coreAgents: true
+    kubernetesProvider: *kp
+    asserts:
+      - notFailedTemplate: {}
+      - equal:
+          path: metadata.name
+          value: agentgateway-policies
+        documentSelector: *agp
+      - equal:
+          path: spec.extraMcpServers
+          value:
+            - name: flux-schema-mcp-server
+              port: 443
+              path: /mcp
+              external:
+                host: schemas.fluxoperator.dev
+                anonymousDiscovery: true
+            - name: builder-gate-blueprint-builder
+              port: 8080
+              path: /mcp
+              toolRules: []
+              tokenPassthrough: true
+            - name: builder-gate-controller-builder
+              port: 8080
+              path: /mcp
+              toolRules: []
+              tokenPassthrough: true
+            - name: builder-gate-portal-builder
+              port: 8080
+              path: /mcp
+              toolRules: []
+              tokenPassthrough: true
+        documentSelector: *agp
+      - exists:
+          path: spec.networkPolicy.mcpServers.overrides.builder-gate-blueprint-builder
+        documentSelector: *agp
+      - exists:
+          path: spec.networkPolicy.mcpServers.overrides.builder-gate-controller-builder
+        documentSelector: *agp
+      - exists:
+          path: spec.networkPolicy.mcpServers.overrides.builder-gate-portal-builder
+        documentSelector: *agp
+      - equal:
+          path: spec.networkPolicy.mcpServers.overrides.builder-gate-portal-builder
+          value:
+            podLabels:
+              app.kubernetes.io/instance: builder-gate-portal-builder
+        documentSelector: *agp
+  - it: "OFF with an operator-listed unknown entry -> the unknown entry survives, builder-gate ones go"
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.agentGateway: true
+      features.coreAgents: false
+      componentValues.agentgateway-policies.extraMcpServers:
+          - name: flux-schema-mcp-server
+            port: 443
+            path: /mcp
+            external:
+              host: schemas.fluxoperator.dev
+              anonymousDiscovery: true
+          - name: builder-gate-portal-builder
+            port: 8080
+            path: /mcp
+            toolRules: []
+            tokenPassthrough: true
+          - name: my-own-mcp-server
+            port: 9000
+            path: /mcp
+    kubernetesProvider: *kp
+    asserts:
+      - notFailedTemplate: {}
+      - equal:
+          path: metadata.name
+          value: agentgateway-policies
+        documentSelector: *agp
+      - equal:
+          path: spec.extraMcpServers
+          value:
+            - name: flux-schema-mcp-server
+              port: 443
+              path: /mcp
+              external:
+                host: schemas.fluxoperator.dev
+                anonymousDiscovery: true
+            - name: my-own-mcp-server
+              port: 9000
+              path: /mcp
+        documentSelector: *agp
+  - it: "CONVERGENCE: a CR that still holds the OLD four-entry array and overrides, component off -> filtered on render without editing the CR"
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.agentGateway: true
+      features.coreAgents: false
+      componentValues.agentgateway-policies.extraMcpServers:
+          - name: flux-schema-mcp-server
+            port: 443
+            path: /mcp
+            external:
+              host: schemas.fluxoperator.dev
+              anonymousDiscovery: true
+          - name: builder-gate-blueprint-builder
+            port: 8080
+            path: /mcp
+            toolRules: []
+            tokenPassthrough: true
+          - name: builder-gate-controller-builder
+            port: 8080
+            path: /mcp
+            toolRules: []
+            tokenPassthrough: true
+          - name: builder-gate-portal-builder
+            port: 8080
+            path: /mcp
+            toolRules: []
+            tokenPassthrough: true
+          - name: my-own-mcp-server
+            port: 9000
+            path: /mcp
+      componentValues.agentgateway-policies.networkPolicy.mcpServers.overrides:
+        builder-gate-blueprint-builder: {podLabels: {app.kubernetes.io/instance: builder-gate-blueprint-builder}}
+        builder-gate-controller-builder: {podLabels: {app.kubernetes.io/instance: builder-gate-controller-builder}}
+        builder-gate-portal-builder: {podLabels: {app.kubernetes.io/instance: builder-gate-portal-builder}}
+    kubernetesProvider: *kp
+    asserts:
+      - notFailedTemplate: {}
+      - equal:
+          path: metadata.name
+          value: agentgateway-policies
+        documentSelector: *agp
+      - equal:
+          path: spec.extraMcpServers
+          value:
+            - name: flux-schema-mcp-server
+              port: 443
+              path: /mcp
+              external:
+                host: schemas.fluxoperator.dev
+                anonymousDiscovery: true
+            - name: my-own-mcp-server
+              port: 9000
+              path: /mcp
+        documentSelector: *agp
+      - notExists:
+          path: spec.networkPolicy.mcpServers.overrides.builder-gate-blueprint-builder
+        documentSelector: *agp
+      - notExists:
+          path: spec.networkPolicy.mcpServers.overrides.builder-gate-controller-builder
+        documentSelector: *agp
+      - notExists:
+          path: spec.networkPolicy.mcpServers.overrides.builder-gate-portal-builder
+        documentSelector: *agp
+  - it: "CONVERGENCE, component back ON: the same old CR keeps everything"
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.agentGateway: true
+      features.coreAgents: true
+      componentValues.agentgateway-policies.extraMcpServers:
+          - name: flux-schema-mcp-server
+            port: 443
+            path: /mcp
+            external:
+              host: schemas.fluxoperator.dev
+              anonymousDiscovery: true
+          - name: builder-gate-blueprint-builder
+            port: 8080
+            path: /mcp
+            toolRules: []
+            tokenPassthrough: true
+          - name: builder-gate-controller-builder
+            port: 8080
+            path: /mcp
+            toolRules: []
+            tokenPassthrough: true
+          - name: builder-gate-portal-builder
+            port: 8080
+            path: /mcp
+            toolRules: []
+            tokenPassthrough: true
+          - name: my-own-mcp-server
+            port: 9000
+            path: /mcp
+      componentValues.agentgateway-policies.networkPolicy.mcpServers.overrides:
+        builder-gate-blueprint-builder: {podLabels: {app.kubernetes.io/instance: builder-gate-blueprint-builder}}
+        builder-gate-controller-builder: {podLabels: {app.kubernetes.io/instance: builder-gate-controller-builder}}
+        builder-gate-portal-builder: {podLabels: {app.kubernetes.io/instance: builder-gate-portal-builder}}
+    kubernetesProvider: *kp
+    asserts:
+      - notFailedTemplate: {}
+      - equal:
+          path: metadata.name
+          value: agentgateway-policies
+        documentSelector: *agp
+      - equal:
+          path: spec.extraMcpServers
+          value:
+            - name: flux-schema-mcp-server
+              port: 443
+              path: /mcp
+              external:
+                host: schemas.fluxoperator.dev
+                anonymousDiscovery: true
+            - name: builder-gate-blueprint-builder
+              port: 8080
+              path: /mcp
+              toolRules: []
+              tokenPassthrough: true
+            - name: builder-gate-controller-builder
+              port: 8080
+              path: /mcp
+              toolRules: []
+              tokenPassthrough: true
+            - name: builder-gate-portal-builder
+              port: 8080
+              path: /mcp
+              toolRules: []
+              tokenPassthrough: true
+            - name: my-own-mcp-server
+              port: 9000
+              path: /mcp
+        documentSelector: *agp
+      - exists:
+          path: spec.networkPolicy.mcpServers.overrides.builder-gate-blueprint-builder
+        documentSelector: *agp

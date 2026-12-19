@@ -703,6 +703,35 @@
 {{- end }}
 {{- if lt (len $mcpKeep) (len $mcpTable) }}{{- $_ := set $spec "mcpServersEnabled" $mcpKeep }}{{- end }}
 {{- end }}
+{{- /* agentgateway-policies extraMcpServers / networkPolicy.mcpServers.overrides: drop an entry whose backing
+       component is NOT rendered on this install. The chart draws exactly the list it is given, so an entry
+       naming a Service that no component creates renders an AgentgatewayBackend that is permanently
+       Accepted=False (mcp backendRef service not found). The user-facing list stays the source (values.yaml
+       and the Installer CR); it is FILTERED HERE, at render time, so an existing CR that still holds the
+       old array converges on the next render without any edit (an RFC-7386 patch preserves absent keys).
+       The rule is inst.mcpEntryOwners (entry name -> owning component) and the SAME predicate as the
+       mcpServersEnabled derivation above and the roll-guard hash: not registerOnly and inst.compEnabled.
+       An entry NOT in the owners table (an external server, or one the operator runs) is never dropped. */ -}}
+{{- if eq $c.name "agentgateway-policies" }}
+{{- $owners := include "inst.mcpEntryOwners" . | fromYaml }}
+{{- $live := dict }}
+{{- range $m := $components }}{{- if and (not $m.registerOnly) (eq (include "inst.compEnabled" (list $top $m)) "true") }}{{- $_ := set $live $m.name true }}{{- end }}{{- end }}
+{{- if kindIs "slice" (get $spec "extraMcpServers") }}
+{{- $kept := list }}
+{{- range $e := $spec.extraMcpServers }}
+{{- $o := "" }}{{- if kindIs "map" $e }}{{- $o = get $owners (toString (get $e "name")) }}{{- end }}
+{{- if or (not $o) (hasKey $live $o) }}{{- $kept = append $kept $e }}{{- end }}
+{{- end }}
+{{- $_ := set $spec "extraMcpServers" $kept }}
+{{- end }}
+{{- $ov := dig "networkPolicy" "mcpServers" "overrides" nil $spec }}
+{{- if kindIs "map" $ov }}
+{{- range $k := keys $ov }}
+{{- $o := get $owners $k }}
+{{- if and $o (not (hasKey $live $o)) }}{{- $_ := unset $ov $k }}{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
 {{- /* registryAuth image-pull wiring: the components that ship PRIVATE krateo-agentiko IMAGES
        (autopilot's repo-mcp-server, core-provider-agent's chart-gate-mcp-server) expose an imagePullSecrets
        knob their charts document as "wired from registryAuth". Point them at the derived (or BYO)
