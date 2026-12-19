@@ -17,10 +17,10 @@
      compressed, busybox shell) instead of alpine/k8s (~250MB compressed / 822MB unpacked). The
      smaller pull keeps every hook Job inside its activeDeadlineSeconds on fresh multi-node clusters
      where the fat image previously blew the 300s self-register/self-instance budget (#66). Pinned to
-     kubectl 1.36.x to match the installer's k8s>=1.36 floor (was 1.31, already skewed). Single source
+     kubectl 1.37.x: one minor above the installer's k8s>=1.36 floor, the most kubectl's skew policy allows (was 1.36.3; 1.31 before that, already skewed). Single source
      of truth: a pure template constant, NOT a values key, so it never has to be threaded through
      values.schema.json / the crdgen'd Installer CRD / the composition-mode CR (cf. #68). */}}
-{{- define "inst.hookImage" -}}alpine/kubectl:1.36.3{{- end -}}
+{{- define "inst.hookImage" -}}alpine/kubectl:1.37.4{{- end -}}
 
 {{/* Optional CompositionDefinition spec.chart extras (registry-level): insecureSkipVerifyTLS
      and credentials, rendered ONLY when set so the chart spec stays minimal on public
