@@ -2,7 +2,7 @@
 #
 # The chart draws exactly the list it is given, so an entry that names a Service no installed component
 # creates renders an AgentgatewayBackend that is permanently Accepted=False. compositions.yaml filters the
-# list at RENDER time against inst.mcpEntryOwners, using the predicate the mcpServersEnabled derivation and
+# list at RENDER time from componentValues.builder-gate.instances, using the predicate the mcpServersEnabled derivation and
 # the MCP roll-guard hash use (not registerOnly and inst.compEnabled). Filtering at render time, not in
 # values.yaml, is what makes an Installer CR that still holds the OLD array converge: an RFC-7386 patch
 # preserves keys absent from values, so deleting the key from values.yaml would leave the old three forever.
@@ -154,6 +154,73 @@ tests:
           value:
             podLabels:
               app.kubernetes.io/instance: builder-gate-portal-builder
+        documentSelector: *agp
+  - it: "ON with ONLY portal-builder in builder-gate's instances -> exactly one builder-gate entry and one override"
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.agentGateway: true
+      features.coreAgents: true
+      componentValues.builder-gate.instances:
+        - name: portal-builder
+          builders: [portal-builder]
+    kubernetesProvider: *kp
+    asserts:
+      - notFailedTemplate: {}
+      - equal:
+          path: metadata.name
+          value: agentgateway-policies
+        documentSelector: *agp
+      - equal:
+          path: spec.extraMcpServers
+          value:
+            - name: flux-schema-mcp-server
+              port: 443
+              path: /mcp
+              external:
+                host: schemas.fluxoperator.dev
+                anonymousDiscovery: true
+            - name: builder-gate-portal-builder
+              port: 8080
+              path: /mcp
+              toolRules: []
+              tokenPassthrough: true
+        documentSelector: *agp
+      - equal:
+          path: spec.networkPolicy.mcpServers.overrides
+          value:
+            builder-gate-portal-builder:
+              podLabels:
+                app.kubernetes.io/instance: builder-gate-portal-builder
+        documentSelector: *agp
+  - it: "ON with a NEW instance (extra-builder) -> an entry and override are generated for it and the legacy three are dropped"
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.agentGateway: true
+      features.coreAgents: true
+      componentValues.builder-gate.instances:
+        - name: extra-builder
+          builders: [extra-builder]
+    kubernetesProvider: *kp
+    asserts:
+      - notFailedTemplate: {}
+      - equal:
+          path: metadata.name
+          value: agentgateway-policies
+        documentSelector: *agp
+      - exists:
+          path: spec.networkPolicy.mcpServers.overrides.builder-gate-extra-builder
+        documentSelector: *agp
+      - contains:
+          path: spec.extraMcpServers
+          content:
+            name: builder-gate-extra-builder
+            port: 8080
+            path: /mcp
+            toolRules: []
+            tokenPassthrough: true
+        documentSelector: *agp
+      - notExists:
+          path: spec.networkPolicy.mcpServers.overrides.builder-gate-portal-builder
         documentSelector: *agp
   - it: "OFF with an operator-listed unknown entry -> the unknown entry survives, builder-gate ones go"
     set:

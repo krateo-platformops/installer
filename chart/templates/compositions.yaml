@@ -703,34 +703,50 @@
 {{- end }}
 {{- if lt (len $mcpKeep) (len $mcpTable) }}{{- $_ := set $spec "mcpServersEnabled" $mcpKeep }}{{- end }}
 {{- end }}
-{{- /* agentgateway-policies extraMcpServers / networkPolicy.mcpServers.overrides: drop an entry whose backing
-       component is NOT rendered on this install. The chart draws exactly the list it is given, so an entry
-       naming a Service that no component creates renders an AgentgatewayBackend that is permanently
-       Accepted=False (mcp backendRef service not found). The user-facing list stays the source (values.yaml
-       and the Installer CR); it is FILTERED HERE, at render time, so an existing CR that still holds the
-       old array converges on the next render without any edit (an RFC-7386 patch preserves absent keys).
-       The rule is inst.mcpEntryOwners (entry name -> owning component) and the SAME predicate as the
-       mcpServersEnabled derivation above and the roll-guard hash: not registerOnly and inst.compEnabled.
-       An entry NOT in the owners table (an external server, or one the operator runs) is never dropped. */ -}}
+{{- /* agentgateway-policies: the builder-gate MCP entries (extraMcpServers) and their containment overrides
+       (networkPolicy.mcpServers.overrides) are DERIVED from the same `instances` list the installer passes
+       to builder-gate (componentValues.builder-gate.instances), so the two cannot disagree. builder-gate
+       creates one Service builder-gate-<instance name> per instance, so an entry is BACKED only when the
+       builder-gate component is rendered on this install (not registerOnly and inst.compEnabled -- the
+       #1854 / mcpServersEnabled predicate) AND its instances list contains that name. The chart draws
+       exactly the list it is given, so an unbacked entry is a permanently Accepted=False Backend.
+       OWNED names = the three seeded legacy names plus builder-gate-<instance> for every instance. The
+       operator's/CR's list is FILTERED (an owned name that is not backed is dropped, so a CR still holding
+       the old array converges without an edit) and a missing backed entry is APPENDED with the shipped
+       fields. Names that are not owned (external flux-schema, operator-run servers) are never touched.
+       Done at render time, not in values.yaml: the self-bootstrap RFC-7386 patch preserves keys absent from values. */ -}}
 {{- if eq $c.name "agentgateway-policies" }}
-{{- $owners := include "inst.mcpEntryOwners" . | fromYaml }}
-{{- $live := dict }}
-{{- range $m := $components }}{{- if and (not $m.registerOnly) (eq (include "inst.compEnabled" (list $top $m)) "true") }}{{- $_ := set $live $m.name true }}{{- end }}{{- end }}
-{{- if kindIs "slice" (get $spec "extraMcpServers") }}
+{{- $bgOn := false }}
+{{- range $m := $components }}{{- if and (eq $m.name "builder-gate") (not $m.registerOnly) (eq (include "inst.compEnabled" (list $top $m)) "true") }}{{- $bgOn = true }}{{- end }}{{- end }}
+{{- $owned := dict }}
+{{- range $n := (include "inst.mcpEntryLegacyOwned" . | fromYamlArray) }}{{- $_ := set $owned $n true }}{{- end }}
+{{- $backed := list }}
+{{- range $i := (default list (dig "builder-gate" "instances" list (default dict $top.Values.componentValues))) }}
+{{- if and (kindIs "map" $i) (get $i "name") }}
+{{- $en := printf "builder-gate-%s" (toString (get $i "name")) }}
+{{- $_ := set $owned $en true }}
+{{- if $bgOn }}{{- $backed = append $backed $en }}{{- end }}
+{{- end }}
+{{- end }}
+{{- $backed = sortAlpha $backed }}
 {{- $kept := list }}
-{{- range $e := $spec.extraMcpServers }}
-{{- $o := "" }}{{- if kindIs "map" $e }}{{- $o = get $owners (toString (get $e "name")) }}{{- end }}
-{{- if or (not $o) (hasKey $live $o) }}{{- $kept = append $kept $e }}{{- end }}
+{{- $have := dict }}
+{{- range $e := (default list (get $spec "extraMcpServers")) }}
+{{- $en := "" }}{{- if kindIs "map" $e }}{{- $en = toString (get $e "name") }}{{- end }}
+{{- if or (not (hasKey $owned $en)) (has $en $backed) }}{{- $kept = append $kept $e }}{{- $_ := set $have $en true }}{{- end }}
 {{- end }}
-{{- $_ := set $spec "extraMcpServers" $kept }}
+{{- range $en := $backed }}
+{{- if not (hasKey $have $en) }}{{- $kept = append $kept (dict "name" $en "port" 8080 "path" "/mcp" "toolRules" (list) "tokenPassthrough" true) }}{{- end }}
 {{- end }}
-{{- $ov := dig "networkPolicy" "mcpServers" "overrides" nil $spec }}
-{{- if kindIs "map" $ov }}
-{{- range $k := keys $ov }}
-{{- $o := get $owners $k }}
-{{- if and $o (not (hasKey $live $o)) }}{{- $_ := unset $ov $k }}{{- end }}
+{{- if or (gt (len $kept) 0) (hasKey $spec "extraMcpServers") }}{{- $_ := set $spec "extraMcpServers" $kept }}{{- end }}
+{{- $np := default dict (get $spec "networkPolicy") }}
+{{- $nm := default dict (get $np "mcpServers") }}
+{{- $ov := default dict (get $nm "overrides") }}
+{{- range $k := keys $ov }}{{- if and (hasKey $owned $k) (not (has $k $backed)) }}{{- $_ := unset $ov $k }}{{- end }}{{- end }}
+{{- range $en := $backed }}
+{{- if not (hasKey $ov $en) }}{{- $_ := set $ov $en (dict "podLabels" (dict "app.kubernetes.io/instance" $en)) }}{{- end }}
 {{- end }}
-{{- end }}
+{{- if gt (len $ov) 0 }}{{- $_ := set $nm "overrides" $ov }}{{- $_ := set $np "mcpServers" $nm }}{{- $_ := set $spec "networkPolicy" $np }}{{- end }}
 {{- end }}
 {{- /* registryAuth image-pull wiring: the components that ship PRIVATE krateo-agentiko IMAGES
        (autopilot's repo-mcp-server, core-provider-agent's chart-gate-mcp-server) expose an imagePullSecrets

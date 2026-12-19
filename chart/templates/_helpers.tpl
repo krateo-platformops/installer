@@ -2330,16 +2330,13 @@ agents:
 {{- if gt (len $subAgents) 0 }}{{- toYaml $subAgents -}}{{- end }}
 {{- end -}}
 
-{{/* inst.mcpEntryOwners -- which pinned component CREATES the Service an agentgateway-policies
-     extraMcpServers entry points at. YAML map {<entry name>: <component name>}. An entry whose name is
-     not a key here is external / operator-run and is never filtered. The three builder-gate Services are
-     created per instance by the builder-gate component (pin feature: coreAgents); the names are
-     builder-gate-<instance> for the three instances values.yaml seeds. Add a row when a new in-cluster
-     entry is added to extraMcpServers. Consumed by compositions.yaml. */}}
-{{- define "inst.mcpEntryOwners" -}}
-builder-gate-blueprint-builder: builder-gate
-builder-gate-controller-builder: builder-gate
-builder-gate-portal-builder: builder-gate
+{{/* inst.mcpEntryLegacyOwned -- the builder-gate extraMcpServers names that earlier values.yaml seeded
+     literally. They stay "owned" so a CR still holding them is filtered even after an instance is
+     removed from builder-gate's instances. Consumed by compositions.yaml. */}}
+{{- define "inst.mcpEntryLegacyOwned" -}}
+- builder-gate-blueprint-builder
+- builder-gate-controller-builder
+- builder-gate-portal-builder
 {{- end -}}
 
 {{/* inst.platformRealm — the realm the portal signs into: componentValues.krateo-keycloak-realm.realm.name,
