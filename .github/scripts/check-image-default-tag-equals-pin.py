@@ -162,6 +162,32 @@ ALLOW = [
             "the image moves, the entry stops matching and must be re-reviewed."
         ),
     },
+    {
+        "component": "plugin-barman-cloud",
+        "tag": "v0.16.0",
+        "reason": (
+            "UPSTREAM chart (oci://ghcr.io/cloudnative-pg/charts), versioned on its own 0.x line while the "
+            "image it ships (ghcr.io/cloudnative-pg/plugin-barman-cloud) is the plugin's release, and "
+            "appVersion tracks the IMAGE, not the chart: chart 0.9.0 renders v0.16.0 (appVersion v0.16.0), "
+            "chart 0.8.0 rendered v0.15.0. The chart derives the tag from appVersion (image.tag is empty by "
+            "default), so there is no `image` default to keep in step; the sidecar image rides in a "
+            "ConfigMap (SIDECAR_IMAGE) at the same appVersion. The tag is exact on purpose: when the image "
+            "moves, the entry stops matching and must be re-reviewed."
+        ),
+    },
+    {
+        "component": "keycloak",
+        "tag": "26.6.3-0.1.2",
+        "reason": (
+            "The Keycloak SERVER image is versioned independently of the chart: the chart is on its own 0.x line while the image it renders "
+            "(ghcr.io/krateo-blueprints/krateo-keycloak) is a Keycloak server build tagged "
+            "<keycloak version>-<build revision>, and appVersion is not the chart version. The image "
+            "and its digest are byte-identical in chart 0.5.3, 0.5.4, 0.6.0 and 0.7.0, so this predates the "
+            "0.7.0 pin; the gate only sees it now because it inspects only pins CHANGED against the "
+            "base ref and the tag is a server build, not a release of the chart. The tag is exact on "
+            "purpose: when the image moves, the entry stops matching and must be re-reviewed."
+        ),
+    },
 ]
 
 
