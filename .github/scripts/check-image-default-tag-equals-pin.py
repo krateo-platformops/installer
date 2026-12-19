@@ -450,7 +450,7 @@ def _set_path(d, parts, value):
     d[parts[-1]] = value
 
 
-def build_values(pin, items, defaults, namespace, exposure, rel_path=""):
+def build_values(pin, items, defaults, namespace, exposure, rel_path="", realm_cfg_name=""):
     """Values to render `pin` with. Returns (values, derived, synthetic, error).
     1. schema defaults (what the installer declares); 2. internalPeerUrls DERIVED exactly as
     chart/templates/compositions.yaml does (svc = entry.service or peer.svcMatch; port = shared exposure.port
@@ -489,6 +489,31 @@ def build_values(pin, items, defaults, namespace, exposure, rel_path=""):
                           ("auth.bootstrap.namespace", namespace)):
             _set_path(vals, path.split("."), val)
             derived.append("%s=%s" % (path, val))
+    if pin["name"] == "identity-lifecycle":
+        # MIRRORS compositions.yaml's `if eq $c.name "identity-lifecycle"` + inst.idlConfigRefs (_helpers.tpl): while the
+        # realm component is a pin that is not registerOnly, the installer forces <feature>.kog.configurationRef to
+        # name = componentValues['krateo-keycloak-realm'].configuration.name (non-empty string) else `keycloak-admin`,
+        # namespace = the realm pin's `namespace` else namespaces.krateo. It applies to groupMemberships unless
+        # groupMemberships.enabled is explicitly false, and to agentClientRequests while its `enabled` is true.
+        # NOT mirrored: inst.compEnabled (this gate renders every changed pin as if its feature were on, as it does
+        # for every other chart) and the installer's refusals (a differing explicit value; no realm component and no
+        # explicit value) -- with no realm pin nothing is derived here and the chart's own refusal is what is reported.
+        # BOUND to chart/tests/idl_configuration_ref_derivation_test.yaml by --self-test: drift from the installer fails there.
+        realm = by.get("krateo-keycloak-realm")
+        if realm and not realm.get("registerOnly"):
+            rname = realm_cfg_name if isinstance(realm_cfg_name, str) and realm_cfg_name else "keycloak-admin"
+            rns = realm.get("namespace") or namespace
+            gm = vals.get("groupMemberships") if isinstance(vals.get("groupMemberships"), dict) else {}
+            acr = vals.get("agentClientRequests") if isinstance(vals.get("agentClientRequests"), dict) else {}
+            gm_off = "enabled" in gm and str(gm.get("enabled")).lower() == "false"
+            acr_on = str(acr.get("enabled", False)).lower() == "true"
+            for feat, applies in (("groupMemberships", not gm_off), ("agentClientRequests", acr_on)):
+                if not applies:
+                    continue
+                for leaf, val in (("name", rname), ("namespace", rns)):
+                    path = "%s.kog.configurationRef.%s" % (feat, leaf)
+                    _set_path(vals, path.split("."), val)
+                    derived.append("%s=%s" % (path, val))
     for e in SYNTHETIC:
         if e["component"] != pin["name"]:
             continue
@@ -612,7 +637,8 @@ def run_chart_side(pins_path, base_ref, schema=None, only=None):
     def fetch(pin):
         base = deep_merge(((top.get("componentValues") or {}).get(pin["name"]) or {}), schema_defaults(schema or {}, pin["name"]))
         rel = (((top.get("componentValues") or {}).get("keycloak") or {}).get("keycloak") or {}).get("http", {}).get("relativePath", "")
-        vals, derived, synth, err = build_values(pin, items, base, namespace, exposure, rel)
+        rcfg = (((top.get("componentValues") or {}).get("krateo-keycloak-realm") or {}).get("configuration") or {}).get("name", "")
+        vals, derived, synth, err = build_values(pin, items, base, namespace, exposure, rel, rcfg)
         if err:
             return {"render_err": err}
         vy = (top.get("componentValues") or {}).get(pin["name"])
@@ -914,6 +940,58 @@ def self_test():
             ":8080/keycloak/realms/master/protocol/openid-connect/token")
     bad += 0 if ok else 1
     print("  %-4s faithful: keycloak-config-kog's three installer-derived values (relativePath trimmed of a trailing slash)%s" % ("ok" if ok else "FAIL", "" if ok else "  <-- %r" % (v,)))
+    il, rl = {"name": "identity-lifecycle"}, {"name": "krateo-keycloak-realm"}
+    def _refs(v):
+        return {f: ((v.get(f) or {}).get("kog") or {}).get("configurationRef") for f in ("groupMemberships", "agentClientRequests")}
+    cases = (
+        ("default: groupMemberships derived (keycloak-admin, namespaces.krateo), agentClientRequests untouched",
+         [il, rl], {}, "ns-a", "", {"groupMemberships": {"name": "keycloak-admin", "namespace": "ns-a"}, "agentClientRequests": None}),
+        ("the realm's configuration.name override and the realm pin's own namespace are followed",
+         [il, dict(rl, namespace="realm-ns")], {}, "ns-a", "realm-admin",
+         {"groupMemberships": {"name": "realm-admin", "namespace": "realm-ns"}, "agentClientRequests": None}),
+        ("groupMemberships.enabled false derives nothing; agentClientRequests.enabled true derives its own pair",
+         [il, rl], {"groupMemberships": {"enabled": False}, "agentClientRequests": {"enabled": True}}, "ns-a", "",
+         {"groupMemberships": None, "agentClientRequests": {"name": "keycloak-admin", "namespace": "ns-a"}}),
+        ("no realm pin: nothing is derived (the chart's own refusal is then what the gate reports)",
+         [il], {}, "ns-a", "", {"groupMemberships": None, "agentClientRequests": None}),
+        ("a registerOnly realm pin is not a rendered realm: nothing is derived",
+         [il, dict(rl, registerOnly=True)], {}, "ns-a", "", {"groupMemberships": None, "agentClientRequests": None}),
+    )
+    for label, its_, dflt, ns_, rcn, want in cases:
+        v, d, _, err = build_values(il, its_, dflt, ns_, {}, "", rcn)
+        ok = err is None and _refs(v) == want and len(d) == 2 * sum(1 for x in want.values() if x)
+        bad += 0 if ok else 1
+        print("  %-4s faithful: identity-lifecycle configurationRef -- %s%s" % ("ok" if ok else "FAIL", label, "" if ok else "  <-- %r" % (_refs(v),)))
+    idl_fx = pathlib.Path("chart/tests/idl_configuration_ref_derivation_test.yaml")
+    if idl_fx.is_file():
+        # BIND to the installer's own unit test, as for internalPeerUrls below: every case that renders with the realm
+        # component on and asserts a configurationRef leaf must come out of MY mirror with the same string.
+        suite = yaml.safe_load(idl_fx.read_text(encoding="utf-8")) or {}
+        pre = "componentValues.identity-lifecycle."
+        bound, wrong = 0, []
+        for t in suite.get("tests") or []:
+            st = t.get("set") or {}
+            asserts = [a_ for a_ in (t.get("asserts") or []) if isinstance(a_, dict)]
+            if any("failedTemplate" in a_ for a_ in asserts) or st.get("features.keycloak") is not True:
+                continue
+            want = {a_["equal"]["path"][len("spec."):]: a_["equal"]["value"] for a_ in asserts
+                    if isinstance(a_.get("equal"), dict) and ".kog.configurationRef." in str(a_["equal"].get("path", ""))}
+            if not want:
+                continue
+            dflt = {}
+            for k_, v_ in st.items():
+                if k_.startswith(pre):
+                    _set_path(dflt, k_[len(pre):].split("."), v_)
+            _, dv, _, e2 = build_values(il, [il, rl], dflt, st.get("namespaces.krateo", "krateo-system"), {}, "",
+                                        st.get("componentValues.krateo-keycloak-realm.configuration.name", ""))
+            got = dict(x.split("=", 1) for x in dv)
+            bound += 1
+            if e2 or any(got.get(k_) != v_ for k_, v_ in want.items()):
+                wrong.append((str(t.get("it", "?"))[:44], want, got, e2))
+        ok = bound >= 4 and not wrong
+        bad += 0 if ok else 1
+        print("  %-4s my identity-lifecycle configurationRef mirror matches ALL %d rendering cases in the installer's own unit test%s" % (
+            "ok" if ok else "FAIL", bound, "" if ok else "  <-- bound=%d wrong=%r" % (bound, wrong)))
     ok = deep_merge({"a": {"x": 1, "l": [1]}}, {"a": {"y": 2, "l": [2]}}) == {"a": {"x": 1, "y": 2, "l": [2]}}
     bad += 0 if ok else 1
     print("  %-4s faithful: values.yaml defaults merge under schema defaults (dicts merge, lists replace)" % ("ok" if ok else "FAIL"))
@@ -956,7 +1034,7 @@ def self_test():
         top_ = yaml.safe_load(vy.read_text(encoding="utf-8")) or {}
         short = []
         for c in its:
-            if c.get("internalPeerUrls") or c.get("name") == "keycloak-config-kog":
+            if c.get("internalPeerUrls") or c.get("name") in ("keycloak-config-kog", "identity-lifecycle"):
                 _, dv, _, _ = build_values(c, its, {}, top_["namespaces"]["krateo"], top_.get("exposure") or {}, "")
                 short += [(c["name"], x) for x in dv if len(x.split("=", 1)[1]) < MIN_DERIVED_LEN]
         ok = not short
