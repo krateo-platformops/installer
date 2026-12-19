@@ -113,7 +113,11 @@ def main():
                 print("::error::check-%s.py: %s" % (gate, f))
         else:
             print("ok   check-%s.py" % gate)
-    print("%d of %d gate(s) refuse an unknown argument and print usage on --help" % (len(STRICT) - bad, len(STRICT)))
+    print("%d of %d gate(s) refuse an unknown argument; %d of those %d phase-1 gate(s) also print usage on "
+          "--help and refuse an abbreviation (the other %d are held to refusal only: phase 1 leaves their "
+          "--help as it was)" % (len(STRICT) - bad, len(STRICT),
+                                 sum(1 for g, f in results if g in PHASE1 and not f), len(PHASE1),
+                                 len(ALREADY_STRICT)))
     return 1 if bad else 0
 
 
