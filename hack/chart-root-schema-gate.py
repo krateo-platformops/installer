@@ -38,15 +38,30 @@ A chart may legitimately close a SUB-object (`rdc`, `image`). This gate only exa
 
 USAGE
   chart-root-schema-gate.py --pins <component-pins.yaml> [--only <name>]... [--all]
-                            [--repo-default <oci://...>] [--self-test]
+                            [--repo-default <oci://...>] [--refusals <file>] [--self-test]
+
+DELIBERATE REFUSALS. A chart may refuse a bare render ON PURPOSE, as a safety guard: a chart whose
+empty default would make it act on everything (internal-ca-bundle with no target namespaces writes
+a CA ConfigMap into EVERY namespace) fails its render with a sentence instead. That refusal is the
+chart working, and it must not get a default. Such a chart is declared as DATA in --refusals
+(default .github/chart-deliberate-refusals.yaml) with a `reason`, a `refusalContains` substring of
+its own refusal message and the `minimalValues` that make it valid. For each declared chart the gate
+asserts BOTH, and either failing is a REFUSE:
+  1. the guard still fires: a bare `helm template` fails AND its stderr contains refusalContains;
+     a bare render that now succeeds, or fails with another message, means the declaration is STALE;
+  2. the chart still works: `helm template` with minimalValues succeeds, and the same root-schema
+     checks every other chart gets are applied, with the root `required` keys that minimalValues
+     supplies counted as supplied (that is what the declaration says the operator must do).
+Every declared chart is NAMED, with its reason, in a separate section of the summary and is never
+folded into the pass count. No chart is named in this code; the declaration file holds the names.
 
 EXIT CODES
   0  every chart examined leaves its root permissive
-  2  WITHHELD -- nothing was examined, or a chart could not be pulled. A gate that examined
-     nothing must never report a pass.
-  3  a chart's root schema would reject injected values: the roll is refused
+  2  WITHHELD -- nothing was examined, a chart could not be pulled, or the declaration file is
+     missing or malformed. A gate that examined nothing must never report a pass.
+  3  a chart's root schema would reject injected values, or a declaration is stale: refused
 """
-import argparse, json, pathlib, shutil, subprocess, sys, tempfile
+import argparse, json, os, pathlib, shutil, subprocess, sys, tempfile
 
 try:
     import yaml
@@ -82,7 +97,7 @@ MISSING_SCHEMA_EXEMPT = {}
 # behaviour is pinned by fixtures that inject their own entry rather than relying on this table.
 
 
-def verdict(schema, defaults=None, cv_props=None, name=None):
+def verdict(schema, defaults=None, cv_props=None, name=None, supplied=None):
     """(ok, reason). Only the ROOT is examined; a closed sub-object is legitimate.
 
     THE `defaults` EXEMPTION WAS WRONG AND THIS IS THE CORRECTION. This function used to read:
@@ -114,6 +129,11 @@ def verdict(schema, defaults=None, cv_props=None, name=None):
 
     `defaults` is still accepted and still REPORTED, because knowing which keys the chart defaults
     is useful when deciding what the installer should declare. It no longer excuses anything.
+
+    `supplied` is the set of root keys a DELIBERATE-REFUSAL declaration's minimalValues provides.
+    It excuses exactly one thing: a root `required` key that componentValues declares and can
+    express but gives NO default, because the chart must not have one (the declaration says the
+    operator has to set it). It does not excuse an undeclared key or an inexpressible one.
     """
     if schema is None:
         if name in MISSING_SCHEMA_EXEMPT:
@@ -144,7 +164,7 @@ def verdict(schema, defaults=None, cv_props=None, name=None):
             missing = [k for k in req if k not in detail]
             inexpr = [k for k in req if k in detail and detail[k]["inexpressible"]]
             nodefault = [k for k in req if k in detail and not detail[k]["inexpressible"]
-                         and not detail[k]["default"]]
+                         and not detail[k]["default"] and k not in (supplied or ())]
             if missing:
                 bad.append(f"root required keys componentValues does not declare at all: {missing}")
             if inexpr:
@@ -290,6 +310,121 @@ def pull(repo, name, version, into):
         return None, f"values.schema.json is not valid JSON: {e}"
 
 
+DEFAULT_REFUSALS = pathlib.Path(__file__).resolve().parent.parent / ".github" / "chart-deliberate-refusals.yaml"
+REFUSAL_FIELDS = ("reason", "refusalContains", "minimalValues")
+
+
+class DeclarationError(Exception):
+    """The declaration file is missing or malformed: the gate cannot run, which is never a pass."""
+
+
+def load_refusals(path):
+    """{component: {reason, refusalContains, minimalValues}}. Raises DeclarationError, never skips.
+
+    A declaration with a missing or empty field is refused here, at load time, so the file cannot
+    become a place to park a chart without saying why and without saying what valid input is.
+    """
+    path = pathlib.Path(path)
+    if not path.is_file():
+        raise DeclarationError(f"declaration file {path} does not exist")
+    try:
+        doc = yaml.safe_load(path.read_text())
+    except Exception as e:
+        raise DeclarationError(f"{path} is not valid YAML: {e}")
+    if not isinstance(doc, dict) or set(doc) != {"components"}:
+        raise DeclarationError(f"{path}: top level must be exactly one key, `components`")
+    comps = doc["components"]
+    if comps is None:
+        comps = {}
+    if not isinstance(comps, dict):
+        raise DeclarationError(f"{path}: `components` must be a mapping of component name -> entry")
+    errs = []
+    for name, ent in comps.items():
+        if not isinstance(ent, dict):
+            errs.append(f"{name}: entry must be a mapping")
+            continue
+        for extra in sorted(set(ent) - set(REFUSAL_FIELDS)):
+            errs.append(f"{name}: unknown field {extra!r}")
+        for f in REFUSAL_FIELDS:
+            v = ent.get(f)
+            if f == "minimalValues":
+                if not isinstance(v, dict) or not v:
+                    errs.append(f"{name}: `minimalValues` is required and must be a non-empty mapping")
+            elif not isinstance(v, str) or not v.strip():
+                errs.append(f"{name}: `{f}` is required and must be a non-empty string")
+    if errs:
+        raise DeclarationError(f"{path}: " + "; ".join(errs))
+    return comps
+
+
+def stale_declarations(refusals, pin_names):
+    """Declared components that are not in the pins file. Judged against the FULL pin set; main()
+    applies it on whole-pins runs only (see there)."""
+    return sorted(set(refusals) - set(pin_names))
+
+
+def helm_template(chart_dir, values=None, workdir=None):
+    """(rc, stderr). A missing helm is rc 127, which no assertion can mistake for a refusal."""
+    cmd = ["helm", "template", "gate-probe", str(chart_dir)]
+    if values is not None:
+        vf = pathlib.Path(workdir or tempfile.gettempdir()) / "minimal-values.yaml"
+        vf.write_text(yaml.safe_dump(values))
+        cmd += ["-f", str(vf)]
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+    except FileNotFoundError:
+        return 127, "helm not found"
+    except subprocess.TimeoutExpired:
+        return 124, "helm template timed out"
+    return r.returncode, r.stderr
+
+
+def _squash(text):
+    return " ".join(str(text).split())
+
+
+def assess_declared(name, chart_dir, schema, defaults, deps, cv, decl):
+    """List of problems for one DECLARED chart; empty means both assertions hold.
+
+    Asserts BOTH, because each alone is hollow. The guard alone says nothing about whether the chart
+    works when used correctly; the working render alone would let a chart that silently lost its
+    guard (bare render now succeeds and acts on everything) keep passing under a stale declaration.
+    """
+    problems = []
+    rc, err = helm_template(chart_dir)
+    if rc == 0:
+        problems.append(f"STALE DECLARATION: the bare render now SUCCEEDS, so the guard no longer "
+                        f"fires (or the chart gained a default). Re-examine {name}: if the refusal "
+                        f"was removed deliberately, delete its declaration; if not, the chart has "
+                        f"lost its safety guard")
+    elif _squash(decl["refusalContains"]) not in _squash(err):
+        last = (err.strip().splitlines() or ["<no stderr>"])[0][:200]
+        problems.append(f"STALE DECLARATION: the bare render fails but NOT with the declared "
+                        f"message {decl['refusalContains']!r} (rc={rc}; first stderr line: {last}). "
+                        f"The chart changed; re-examine {name} before touching the declaration")
+    minimal = decl["minimalValues"]
+    with tempfile.TemporaryDirectory(prefix="declared-values-") as wd:
+        rc, err = helm_template(chart_dir, minimal, wd)
+    if rc != 0:
+        last = (err.strip().splitlines() or ["<no stderr>"])[0][:200]
+        problems.append(f"the render with minimalValues FAILS (rc={rc}: {last}); the chart does not "
+                        f"work even with the declared input")
+    # Keys minimalValues sets must be keys the installer can emit, or the declaration describes an
+    # input no installation can actually give the chart.
+    if cv is not None:
+        undeclared = sorted(k for k in minimal if k not in cv)
+        if undeclared:
+            problems.append(f"minimalValues sets root keys componentValues does not declare: {undeclared}")
+    # The same root-schema checks every other chart gets, with the keys the declaration supplies.
+    good, reason = verdict(schema, defaults, cv, name, supplied=set(minimal))
+    if not good:
+        problems.append(reason)
+    dgood, dreason = dependency_problems(schema, deps)
+    if not dgood:
+        problems.append(dreason)
+    return problems
+
+
 # (schema, defaults, expected-ok)
 SELF_TEST = [
     # THE CORRECTION, with each case's premise taken from the real schemas rather than invented.
@@ -345,12 +480,68 @@ SELF_TEST = [
 ]
 
 
+def pulled_dir(into, chart):
+    """Where pull() left the chart: the same lookup pull() itself does. pull()'s return shape is
+    deliberately unchanged -- check-pr-pins-root-schema.py's planted control fakes it."""
+    d = into / chart
+    if d.is_dir():
+        return d
+    found = [q for q in into.iterdir() if q.is_dir()]
+    return found[0] if found else d
+
+
+def examine_chart(name, version, got, cv, decl, chart_dir=None):
+    """(lines, problems) for one pulled chart. `decl` is its declaration, or None for an
+    undeclared chart, which is judged exactly as it always was: schema verdict plus dependency keys.
+    """
+    schema, defaults, deps = got
+    if schema == "NO_SCHEMA":
+        schema = None
+    lines, problems = [], []
+    if decl is not None:
+        problems = assess_declared(name, chart_dir, schema, defaults, deps, cv, decl)
+        return lines, problems
+    good, reason = verdict(schema, defaults, cv, name)
+    if good:
+        lines.append(f"  ok   {name:<26} {version:<10} {reason}")
+    else:
+        problems.append(reason)
+    if schema is not None:
+        # Separate check: verdict() reasons about the schema alone and cannot see that helm
+        # validates it against COALESCED values. A closed root missing a dependency key passes
+        # above and then fails every install.
+        dgood, dreason = dependency_problems(schema, deps)
+        if not dgood:
+            problems.append(dreason)
+    return lines, problems
+
+
+def declared_summary(declared_report, stale, refusals_path):
+    """Summary lines naming EVERY declared chart with its reason. Never folded into a pass count."""
+    summary = ["", "DECLARED DELIBERATE REFUSALS (not part of the pass count; each asserted twice: "
+               "the bare render still refuses with the declared message, and the render with "
+               "minimalValues works):"]
+    if not declared_report:
+        summary.append("  none examined in this run")
+    for name, version, reason, problems in declared_report:
+        summary.append(f"  {'RED ' if problems else 'ok  '} {name} {version}")
+        summary.append(f"       reason: {_squash(reason)}")
+        for pr in problems:
+            summary.append(f"       RED: {pr}")
+    for n in stale:
+        summary.append(f"  RED  {n}: declared in {refusals_path} but NOT in the pins file -- a stale "
+                       f"entry; delete the declaration")
+    return summary
+
+
 def main(argv):
-    ap = argparse.ArgumentParser()
+    ap = argparse.ArgumentParser(allow_abbrev=False)
     ap.add_argument("--pins")
     ap.add_argument("--only", action="append", default=[])
     ap.add_argument("--all", action="store_true")
     ap.add_argument("--repo-default", default="oci://ghcr.io/krateo-platformops/charts")
+    ap.add_argument("--refusals", default=str(DEFAULT_REFUSALS),
+                    help="declaration file of charts that refuse a bare render on purpose")
     ap.add_argument("--self-test", action="store_true")
     args = ap.parse_args(argv)
 
@@ -371,8 +562,19 @@ def main(argv):
     if not args.pins:
         print("WITHHELD: --pins is required unless --self-test")
         return 2
+    try:
+        refusals = load_refusals(args.refusals)
+    except DeclarationError as e:
+        print(f"WITHHELD: the deliberate-refusal declarations cannot be loaded: {e}")
+        return 2
     pins = yaml.safe_load(pathlib.Path(args.pins).read_text())
-    comps = pins.get("components") or []
+    all_comps = pins.get("components") or []
+    comps = all_comps
+    # A dangling declaration is judged on a whole-pins run only. With --only the caller is gating a
+    # SUBSET against a pins file that need not be the repo's (check-pr-pins-root-schema plants a toy
+    # one); the repo's own file is held against the repo's pins by selftest-chart-root-schema-gate.py,
+    # which runs on every PR, and by the nightly --all.
+    stale = [] if args.only else stale_declarations(refusals, [c["name"] for c in all_comps])
     if args.only:
         comps = [c for c in comps if c["name"] in set(args.only)]
     elif not args.all:
@@ -385,6 +587,7 @@ def main(argv):
 
     tmp = pathlib.Path(tempfile.mkdtemp(prefix="root-schema-gate-"))
     refused, unreadable, examined = [], [], 0
+    declared_report = []  # (name, version, reason, problems)
     try:
         for c in comps:
             name, version = c["name"], str(c.get("version") or "")
@@ -399,34 +602,33 @@ def main(argv):
             if err:
                 unreadable.append((name, err))
                 continue
-            schema, defaults, deps = got
-            if schema == "NO_SCHEMA":
-                examined += 1
-                good, reason = verdict(None, defaults, componentvalues_props(name), name)
-                if good:
-                    print(f"  ok   {name:<26} {version:<10} {reason}")
-                else:
-                    print(f"  REFUSE {name:<24} {version:<10} {reason}")
-                    refused.append((name, version, reason))
-                continue
             examined += 1
-            good, reason = verdict(schema, defaults, componentvalues_props(name), name)
-            if good:
-                print(f"  ok   {name:<26} {version:<10} {reason}")
-            else:
-                print(f"  REFUSE {name:<24} {version:<10} {reason}")
-                refused.append((name, version, reason))
-            # Separate check: verdict() reasons about the schema alone and cannot see that helm
-            # validates it against COALESCED values. A closed root missing a dependency key
-            # passes above and then fails every install.
-            dgood, dreason = dependency_problems(schema, deps)
-            if not dgood:
-                print(f"  REFUSE {name:<24} {version:<10} {dreason}")
-                refused.append((name, version, dreason))
+            decl = refusals.get(name)
+            lines, problems = examine_chart(name, version, got, componentvalues_props(name), decl,
+                                           pulled_dir(into, chart))
+            for ln in lines:
+                print(ln)
+            if decl is not None:
+                declared_report.append((name, version, decl["reason"], problems))
+                continue
+            for pr in problems:
+                print(f"  REFUSE {name:<24} {version:<10} {pr}")
+                refused.append((name, version, pr))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
-    print(f"\ncharts examined: {examined}   unreadable: {len(unreadable)}   refused: {len(refused)}")
+    declared_bad = [d for d in declared_report if d[3]]
+    plain = examined - len(declared_report)
+    plain_bad = len({n for n, _, _ in refused})
+    print(f"\ncharts examined: {examined}   unreadable: {len(unreadable)}   refused: {len(refused)}"
+          f"   passed (undeclared): {plain - plain_bad}   declared deliberate refusals: "
+          f"{len(declared_report)}")
+    summary = declared_summary(declared_report, stale, args.refusals)
+    print("\n".join(summary))
+    sf = os.environ.get("GITHUB_STEP_SUMMARY")
+    if sf:
+        with open(sf, "a") as fh:
+            fh.write("\n".join(summary) + "\n")
     if unreadable:
         for n, e in unreadable:
             print(f"  could not examine {n}: {e}")
@@ -435,12 +637,15 @@ def main(argv):
     if not examined:
         print("WITHHELD: zero charts examined.")
         return 2
-    if refused:
-        print("\nREFUSED: these charts constrain their ROOT and will reject values that "
-              "core-provider injects. chart-inspector returns 500 while templating and the "
-              "composition never deploys -- deterministically, not intermittently.")
-        for n, v, r in refused:
-            print(f"  {n} {v}: {r}")
+    if refused or declared_bad or stale:
+        if refused:
+            print("\nREFUSED: these charts constrain their ROOT and will reject values that "
+                  "core-provider injects. chart-inspector returns 500 while templating and the "
+                  "composition never deploys -- deterministically, not intermittently.")
+            for n, v, r in refused:
+                print(f"  {n} {v}: {r}")
+        if declared_bad or stale:
+            print("\nREFUSED: a deliberate-refusal declaration does not hold (see above).")
         return 3
     return 0
 
