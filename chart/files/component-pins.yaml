@@ -11228,6 +11228,63 @@ components:
   # CNPG stays on, 057 has both false so it stays off -- exactly today on both.
   alsoFeatures:
   - cloudnativePg
+- name: plugin-barman-cloud
+  # NEW COMPONENT, OFF by default (features.cnpgBackups). CloudNativePG's barman-cloud backup plugin
+  # (CNPG-I): the ObjectStore CRD (barmancloud.cnpg.io), the plugin Deployment and Service, and a
+  # cert-manager Issuer plus two Certificates for the plugin's mTLS with the operator.
+  # UPSTREAM CHART, not a krateo mirror, following cloudnative-pg: oci://ghcr.io/cloudnative-pg/charts/
+  # plugin-barman-cloud 0.9.0 (appVersion v0.16.0), verified by pulling it: OCI digest
+  # sha256:d34ada2eedffaee9153c6ae31e0e5b93fd28765cc8fba7c5fb45d4ed6b60df1a. Controls: 0.8.0 (v0.15.0)
+  # pulls, 9.9.9 is "not found" (a missing tag, not an auth failure). There is no krateo-owned package
+  # for it, so the upstream repo is deliberate and not a fallback.
+  #
+  # NAMESPACE. No `namespace:` here, exactly like cloudnative-pg, so both resolve to namespaces.krateo.
+  # The plugin MUST run in the operator's namespace (the operator reaches it by the barman-cloud
+  # Service and the certificates are issued there). Deriving it the same way keeps the two together
+  # without naming a namespace. Do NOT set componentValues.plugin-barman-cloud.namespaceOverride.
+  #
+  # NEEDS (and does not bring) cert-manager and the CloudNativePG operator >= 1.30 (cloudnative-pg
+  # 0.29.1 is appVersion 1.30.1). How each is declared, and why they differ:
+  #   cloudnative-pg  -> `deps` (ORDER: the plugin waits for the operator's Composition to be Ready
+  #                      when that component is enabled) AND requiresApiGroups postgresql.cnpg.io
+  #                      (the plugin's ClusterRole targets it; the group is also served by a
+  #                      hand-installed operator, which `deps` cannot see).
+  #   cert-manager    -> requiresApiGroups cert-manager.io ONLY, NOT `deps: [cert-manager]`. The
+  #                      chart renders an Issuer and two Certificates, so the group must be served.
+  #                      `deps: [cert-manager]` is a TRAP, measured with the unit suite: inst.ready
+  #                      looks a dep's Composition up in namespaces.krateo, but cert-manager's
+  #                      Composition lives in ITS pinned namespace (`namespace: cert-manager`), so
+  #                      with ingress=true the lookup never finds it and the plugin is withheld for
+  #                      ever with a Ready cert-manager ("dependencies not Ready yet"). No other
+  #                      pin deps on a namespace-pinned component, which is why nothing hit it
+  #                      before. Same shape as trust-manager and cert-manager-issuers, and it keeps
+  #                      working over 057's HAND-INSTALLED cert-manager, which `deps` would not see.
+  # It does not enable either: cert-manager stays on ingress/internalTls and the operator on
+  # keycloak/cloudnativePg. With a prerequisite absent the plugin is WITHHELD and says so.
+  #
+  # CRDs. The chart ships objectstores.barmancloud.cnpg.io under templates/crds/ wrapped in
+  # `{{- if .Values.crds.create }}` (like cloudnative-pg and external-secrets), so helm upgrades them,
+  # and annotates it helm.sh/resource-policy: keep, so a release uninstall leaves it (and every
+  # ObjectStore) in place. Left at the chart default; nothing special done.
+  #
+  # RENDERED AT DEFAULTS (helm template, 0.9.0): ServiceAccount, ConfigMap (SIDECAR_IMAGE), CRD,
+  # ClusterRole + ClusterRoleBinding, Role + RoleBinding (leader election: configmaps, leases, events),
+  # Service (barman-cloud:9090), Deployment (Recreate, 1 replica), two Certificates, one Issuer.
+  # The ClusterRole is the broad part: secrets create/delete/get/list/watch CLUSTER-WIDE,
+  # roles/rolebindings create/get/list/patch/update/watch, objectstores (+finalizers, status) and
+  # postgresql.cnpg.io backups get/list/watch + clusters/finalizers update.
+  kind: PluginBarmanCloud
+  chart: plugin-barman-cloud
+  repo: oci://ghcr.io/cloudnative-pg/charts
+  version: 0.9.0
+  upstream: true
+  tier: platform
+  feature: cnpgBackups
+  deps:
+  - cloudnative-pg
+  requiresApiGroups:
+  - cert-manager.io
+  - postgresql.cnpg.io
 - name: external-secrets
   # NEW COMPONENT, wired 2026-11-11 for demo Phase 2. PROVIDES external-secrets.io and
   # generators.external-secrets.io, both consumed by keycloak-config-kog. UPSTREAM CHART from

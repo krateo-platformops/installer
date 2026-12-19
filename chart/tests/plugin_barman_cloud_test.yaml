@@ -1,0 +1,195 @@
+# plugin-barman-cloud: CloudNativePG's barman-cloud backup plugin, pinned straight from upstream,
+# gated on features.cnpgBackups (OFF by default).
+#
+# WHAT IS ASSERTED
+#   1. OFF by default: no CompositionDefinition and no Composition for it.
+#   2. ON: the CompositionDefinition points at the upstream chart at the pinned version, and the
+#      Composition is emitted in the SAME namespace as cloudnative-pg (neither pin carries
+#      `namespace`, so both resolve to namespaces.krateo -- the plugin must run in the operator's
+#      namespace).
+#   3. WITHHELD, with the reason named, while a prerequisite is missing: the operator's Composition
+#      not Ready (NEGATIVE CONTROL for the "emitted" case, so that case is not passing vacuously),
+#      cert-manager.io not served, postgresql.cnpg.io not served.
+#   4. `deps` is [cloudnative-pg] ONLY. inst.ready looks a dep's Composition up in namespaces.krateo,
+#      but cert-manager's Composition lives in its own pinned namespace, so `deps: [cert-manager]`
+#      holds the plugin back for ever on any cluster that enables the installer's cert-manager
+#      (features.ingress). The "emitted" case runs with features.ingress ON and a Ready cert-manager
+#      Composition in its own namespace precisely so that re-adding that dep turns it red.
+#      cert-manager is covered by requiresApiGroups: [cert-manager.io] instead.
+suite: plugin-barman-cloud is opt-in (features.cnpgBackups) and installs beside cloudnative-pg
+templates:
+  - templates/definitions.yaml
+  - templates/compositions.yaml
+  - templates/withheld-components.yaml
+set:
+  bootstrap.coreProvider.enabled: false
+  installDefinitions: true
+tests:
+  - it: "OFF by default (features.cnpgBackups false in the chart defaults): the CompositionDefinition count is the baseline"
+    template: templates/definitions.yaml
+    asserts:
+      - hasDocuments:
+          count: 44
+
+  - it: "ON: one more CompositionDefinition, pointing at the upstream chart at the pinned version"
+    template: templates/definitions.yaml
+    set:
+      features.cnpgBackups: true
+    asserts:
+      - hasDocuments:
+          count: 45
+      - isKind:
+          of: CompositionDefinition
+        documentSelector:
+          path: spec.chart.url
+          value: oci://ghcr.io/cloudnative-pg/charts/plugin-barman-cloud
+      - equal:
+          path: spec.chart.version
+          value: 0.9.0
+        documentSelector:
+          path: spec.chart.url
+          value: oci://ghcr.io/cloudnative-pg/charts/plugin-barman-cloud
+
+  # ---- the Composition layer ----------------------------------------------------------------
+  # Fixture objects are anchored so each case can leave one out.
+  - it: "ON, operator Ready, both API groups served: the plugin Composition is emitted in cloudnative-pg's namespace (features.ingress ON, cert-manager Ready in its own namespace)"
+    template: templates/compositions.yaml
+    set:
+      features.cnpgBackups: true
+      features.cloudnativePg: true
+      features.ingress: true
+    kubernetesProvider:
+      scheme: &scheme
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v0-9-0/PluginBarmanCloud":
+          gvr: {group: composition.krateo.io, version: v0-9-0, resource: pluginbarmanclouds}
+          namespaced: true
+        "composition.krateo.io/v0-29-1/CloudnativePg":
+          gvr: {group: composition.krateo.io, version: v0-29-1, resource: cloudnativepgs}
+          namespaced: true
+        "composition.krateo.io/v0-10-0/CertManager":
+          gvr: {group: composition.krateo.io, version: v0-10-0, resource: certmanagers}
+          namespaced: true
+      objects:
+        - &crdPlugin
+          apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: pluginbarmanclouds.composition.krateo.io}
+          spec: {group: composition.krateo.io, names: {kind: PluginBarmanCloud}, versions: [{name: v0-9-0, served: true}]}
+        - &crdCnpgComp
+          apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: cloudnativepgs.composition.krateo.io}
+          spec: {group: composition.krateo.io, names: {kind: CloudnativePg}, versions: [{name: v0-29-1, served: true}]}
+        - &crdCertComp
+          apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: certmanagers.composition.krateo.io}
+          spec: {group: composition.krateo.io, names: {kind: CertManager}, versions: [{name: v0-10-0, served: true}]}
+        - &crdCertManagerIo
+          apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: certificates.cert-manager.io}
+          spec: {group: cert-manager.io, names: {kind: Certificate}, versions: [{name: v1, served: true}]}
+        - &crdCnpgIo
+          apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: clusters.postgresql.cnpg.io}
+          spec: {group: postgresql.cnpg.io, names: {kind: Cluster}, versions: [{name: v1, served: true}]}
+        - &cnpgReady
+          apiVersion: composition.krateo.io/v0-29-1
+          kind: CloudnativePg
+          metadata: {name: cloudnative-pg, namespace: krateo-system}
+          status: {conditions: [{type: Ready, status: "True"}, {type: Synced, status: "True"}]}
+        - &certReady
+          apiVersion: composition.krateo.io/v0-10-0
+          kind: CertManager
+          metadata: {name: cert-manager, namespace: cert-manager}
+          status: {conditions: [{type: Ready, status: "True"}, {type: Synced, status: "True"}]}
+    asserts:
+      - hasDocuments:
+          count: 3
+      - isKind:
+          of: PluginBarmanCloud
+        documentSelector:
+          path: metadata.name
+          value: plugin-barman-cloud
+      - equal:
+          path: apiVersion
+          value: composition.krateo.io/v0-9-0
+        documentSelector:
+          path: metadata.name
+          value: plugin-barman-cloud
+      - equal:
+          path: metadata.namespace
+          value: krateo-system
+        documentSelector:
+          path: metadata.name
+          value: plugin-barman-cloud
+      - equal:
+          path: metadata.namespace
+          value: krateo-system
+        documentSelector:
+          path: metadata.name
+          value: cloudnative-pg
+
+  - it: "flag OFF with every prerequisite present: no plugin Composition (2 documents, against 3 with the flag on)"
+    template: templates/compositions.yaml
+    set:
+      features.cnpgBackups: false
+      features.cloudnativePg: true
+      features.ingress: true
+    kubernetesProvider:
+      scheme: *scheme
+      objects: [*crdPlugin, *crdCnpgComp, *crdCertComp, *crdCertManagerIo, *crdCnpgIo, *cnpgReady, *certReady]
+    asserts:
+      - hasDocuments:
+          count: 2
+
+  - it: "NEGATIVE CONTROL -- the operator's Composition is NOT Ready: the plugin is WITHHELD on its dependency"
+    template: templates/withheld-components.yaml
+    set:
+      features.cnpgBackups: true
+      features.cloudnativePg: true
+    kubernetesProvider:
+      scheme: *scheme
+      objects:
+        - *crdPlugin
+        - *crdCnpgComp
+        - *crdCertManagerIo
+        - *crdCnpgIo
+        - apiVersion: composition.krateo.io/v0-29-1
+          kind: CloudnativePg
+          metadata: {name: cloudnative-pg, namespace: krateo-system}
+          status: {conditions: [{type: Ready, status: "False"}, {type: Synced, status: "True"}]}
+    asserts:
+      - matchRegex:
+          path: data["plugin-barman-cloud"]
+          pattern: dependencies not Ready yet.*cloudnative-pg
+
+  - it: "cert-manager.io NOT served: the plugin is withheld and the reason names the group"
+    template: templates/withheld-components.yaml
+    set:
+      features.cnpgBackups: true
+      features.cloudnativePg: true
+    kubernetesProvider:
+      scheme: *scheme
+      objects: [*crdPlugin, *crdCnpgComp, *crdCnpgIo, *cnpgReady]
+    asserts:
+      - matchRegex:
+          path: data["plugin-barman-cloud"]
+          pattern: cert-manager\.io
+
+  - it: "postgresql.cnpg.io NOT served: the plugin is withheld and the reason names the group"
+    template: templates/withheld-components.yaml
+    set:
+      features.cnpgBackups: true
+      features.cloudnativePg: true
+    kubernetesProvider:
+      scheme: *scheme
+      objects: [*crdPlugin, *crdCnpgComp, *crdCertManagerIo, *cnpgReady]
+    asserts:
+      - matchRegex:
+          path: data["plugin-barman-cloud"]
+          pattern: postgresql\.cnpg\.io
