@@ -7308,6 +7308,43 @@ components:
   - otel-collector-deployment
   tier: observability
   feature: portal
+- name: otel-collector-export
+  # NEW COMPONENT, LANDS DARK (features.otelExport, default false). Nothing is installed by this pin until an install opts in,
+  # and nothing leaves a cluster until that install ALSO sets componentValues.otel-collector-export.destinations.
+  # The egress OpenTelemetry collector: the platform's own telemetry is published from here to one or more external OTLP
+  # endpoints. Published from krateo-platformops/observability tag 3.1.180; chart 0.1.0, appVersion 0.158.0, which is the upstream
+  # otel/opentelemetry-collector-contrib image tag (the chart builds no image of its own).
+  #
+  # MEASURED, not taken from the release note (helm pull + helm template, default registry):
+  #   five objects, ALL with the FIXED name `krateo-otel-export` whatever the release name is: NetworkPolicy, ServiceAccount,
+  #     ConfigMap, Service, Deployment (a PodDisruptionBudget only with replicaCount > 1). Nothing cluster-scoped, no RBAC,
+  #     no CRD, no hook, no `lookup`. Two releases in one namespace would collide, so there is exactly one instance.
+  #   NO `enabled` KEY, and the render REFUSES an empty `destinations` list (templates/deployment.yaml:1). So the installer
+  #     must never emit it without destinations: the guard is in templates/feature-dependencies.yaml, which fails the
+  #     installer render naming componentValues['otel-collector-export'].destinations, with no fallback value.
+  #   the chart's values.yaml carries no `required` at the root that the installer's closed node would trip over.
+  #   image: otel/opentelemetry-collector-contrib:0.158.0 (appVersion, tag left empty), which is NOT a krateo-platformops image,
+  #     so check-image-default-tag-equals-pin has nothing to compare and no ALLOW entry is needed (as the sibling collectors
+  #     otel-collector-daemonset and -tailsampling, which carry appVersion 0.158.0 too).
+  #
+  # DEPS: NONE, deliberately. inst.depsReady is an ORDERING constraint (the component waits until each dep composition is Ready,
+  #   and SKIPS a dep whose own feature is off); it expresses neither a data flow nor a hard requirement. This collector needs
+  #   nothing else at runtime: it renders only core kinds, reads no ClickHouse table and no CRD, and it is the senders
+  #   (otel-collector-daemonset, -deployment, -tailsampling) that point at IT through their config.exportCollector.endpoint, not
+  #   the reverse. A dep on otel-collector-daemonset (as krateo-audit-worm has, for a TABLE that collector creates) would only
+  #   delay the egress collector behind a feature (`portal`) it does not use. The opposite edge, the three senders waiting for
+  #   this one, would change three other pins and is not warranted either: a sender whose export copy has nowhere to go drops
+  #   that copy at once (no retry, a 2s timeout, a 100-batch queue) and its ClickHouse write is untouched.
+  # THE SENDERS ARE NOT WIRED BY THE INSTALLER. exportCollector.endpoint on the three collectors stays an explicit
+  #   componentValues choice (krateo-otel-export.<namespace>.svc:4317, and :4319 for audit): see the PR for why it is not derived.
+  #
+  # PROBES chart otel-collector-export, default registry: 0.1.0 found, sha256:598f55e86f3463ec0d9f7a891a7f08ed429c10a843dce83e488a611adf232798;
+  #   9.9.9 not found. There is NO outgoing version (first release), so there is no positive control from the same chart; the
+  #   control that the registry path itself resolves is the pinned sibling krateo-slo-rollup 0.1.6 in the same registry.
+  kind: OtelCollectorExport
+  version: 0.1.0
+  tier: observability
+  feature: otelExport
 # 0.1.4 (2026-11-06, repo tag 3.1.43, observability#105). Verified published; 9.9.9 control fails.
 # WHY URGENT, from its owner: the audit verifier has given NO VERDICT on krateo-057 since
 # 2026-11-01 17:02 UTC -- every run hits its 120s activeDeadlineSeconds. 0.1.4 fixes that; CI ran

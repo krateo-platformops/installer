@@ -28,6 +28,12 @@
      policy is sync. domainFilters is read AFTER the derivation from exposure.baseDomain
      (inst.externalDnsEffective), so only a cluster with no baseDomain and no explicit filter is refused.
      There is deliberately no fallback to "every zone".
+     ---- features.otelExport -> a non-empty componentValues['otel-collector-export'].destinations ----
+     The otel-collector-export chart has no `enabled` key and REFUSES to render with an empty `destinations` list (nothing would be
+     exported, and an install that looks configured must not be silent). Emitting the component without destinations would therefore
+     hand the refusal to core-provider, where it surfaces late and far from the cause. Arms ONLY when features.otelExport is true
+     and fails, naming the leaf, when destinations is absent, null or an empty list. There is deliberately no fallback destination:
+     where telemetry leaves the cluster to is the operator's decision and no value here could be correct for them.
 */}}
 {{- $cv := .Values.componentValues | default dict }}
 {{- $se := dig "krateo-scheduled-export" "sink" "externalSecret" dict $cv }}
@@ -52,5 +58,11 @@
 {{- if or (not $ed.txtOwnerId) (not $ed.domainFilters) }}
 {{- fail (printf "installer: features.externalDns is true with policy sync, but txtOwnerId=%q and the effective domainFilters=%v. external-dns under sync deletes records, so it needs BOTH a non-empty txtOwnerId (ownership: it only touches records it created) and a non-empty domainFilters (scope: not every zone the token can see). Set externalDns.txtOwnerId, and either exposure.baseDomain (domainFilters is derived from it) or an explicit externalDns.domainFilters. See #729." $ed.txtOwnerId $ed.domainFilters) }}
 {{- end }}
+{{- end }}
+{{- end }}
+{{- if eq (toString .Values.features.otelExport) "true" }}
+{{- $dest := dig "otel-collector-export" "destinations" list $cv }}
+{{- if not $dest }}
+{{- fail "installer: features.otelExport is true, but componentValues['otel-collector-export'].destinations is empty or unset. The otel-collector-export chart refuses to render without at least one destination (name, endpoint and the signals it takes), so the installer refuses first, here, naming the leaf. There is no default destination: set componentValues['otel-collector-export'].destinations, or leave features.otelExport false. Enabling the feature sends telemetry outside the cluster once a sender's exportCollector.endpoint points at it." }}
 {{- end }}
 {{- end }}
