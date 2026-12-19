@@ -985,6 +985,20 @@
      to prevent, reported as success by every signal (new Secret created, authn Ready, clean boot).
      keyGeneration is the single lever; while it is engaged it owns both derived fields. */ -}}
 {{- if eq $c.name "authn" -}}
+{{- /* loginTimes.namespace (authn 0.68.0+, ON BY DEFAULT here -- see values.yaml componentValues.authn.loginTimes). The
+       authn chart CREATES that namespace and gives its ServiceAccount a Role there over ConfigMaps, Roles and
+       RoleBindings, so the namespace must be a DEDICATED one that does not pre-exist. Refused here, before the
+       composition is rendered, rather than left to fail inside the chart (or, worse, to succeed): */ -}}
+{{- $ltCv := default dict (index (default dict $top.Values.componentValues) "authn") -}}
+{{- $ltNs := (default dict (index $ltCv "loginTimes")).namespace | default "" | toString -}}
+{{- if hasKey (default dict (index $ltCv "env")) "AUTHN_LOGIN_TIMES_NAMESPACE" -}}
+{{- fail "installer: componentValues.authn.env.AUTHN_LOGIN_TIMES_NAMESPACE is set, and the authn chart refuses that key whenever it is present (it renders AUTHN_LOGIN_TIMES_NAMESPACE itself from loginTimes.namespace, and a ConfigMap cannot hold the key twice). Remove it and set componentValues.authn.loginTimes.namespace instead (\"\" turns sign-in times off)." -}}
+{{- end -}}
+{{- if $ltNs -}}
+{{- if or (eq $ltNs (toString $top.Release.Namespace)) (eq $ltNs (toString $top.Values.namespaces.krateo)) (eq $ltNs (toString $c.namespace)) -}}
+{{- fail (printf "installer: componentValues.authn.loginTimes.namespace is %q, which is the installer's own namespace or the authn component's namespace. The authn chart creates that namespace and grants its ServiceAccount a Role there over ConfigMaps, Roles and RoleBindings, which would be broad in a namespace that holds the platform; and a namespace that already exists cannot be adopted by Helm. Use a dedicated, not-yet-existing namespace (the default is krateo-signin-times), or \"\" to turn sign-in times off." $ltNs) -}}
+{{- end -}}
+{{- end -}}
 {{- $keyGen := ((($top.Values.authn).jwt).keyGeneration) | default 1 | int -}}
 {{- if gt $keyGen 1 -}}
 {{- $_ := include "inst.forcePath" (dict "target" $spec "path" (list "jwt" "signKeySecretName") "value" (include "inst.authnSigningKeySecretName" (list $keyGen))) -}}
