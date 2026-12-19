@@ -299,6 +299,12 @@ CD_FAILED_REASONS = ("Unavailable", "RemoteChartUnreachable", "SchemaDefaultCont
                      # changes no definition's failed/not-failed status.
                      "ChartUnreadable", "ScaledToZeroUndeclared", "ControllerRolloutFailed",
                      "ControllerNotRunning", "ServedVersionRefused",
+                     # core-provider 2.13.178, mirrored 2026-12-19 IN LOCKSTEP with
+                     # ready-reasons.yaml compositionDefinition.failed. Ready=False, parent verdict
+                     # failed, Indefinite: the composition CRD write is over the size budget and is
+                     # refused before any write. Before this a CD reading it was UNCLASSIFIED (loud),
+                     # so this widens what the tool names; it changes no definition's pass/fail status.
+                     "CompositionCRDTooLarge",
                      # core-provider 2.13.167, mirrored 2026-12-09 IN LOCKSTEP with
                      # ready-reasons.yaml compositionDefinition.failed (check-roll-snapshot asserts
                      # equality). Three Ready=False rows, parent verdict failed, all indefinite.
