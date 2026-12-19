@@ -46,6 +46,11 @@
      also has to satisfy agentgateway-policies' three requiresApiGroups and its Ready dep. The
      component's own block below reuses the same helper and writes the four leaves. */}}
 {{- $_ := include "inst.mcpEntryOauth" $ }}
+{{/* features.breakGlass: the values break-glass, authn and agentgateway-policies must agree on, derived and refused ONCE here
+     (inst.breakGlass), so a refusal fires whether or not the component is emitted this pass. The emit blocks below only write
+     what it returns. */}}
+{{- $bgd := include "inst.breakGlass" (list $top $components) | fromJson }}
+{{- $annd := include "inst.announcements" (list $top $components) | fromJson }}
 {{/* LIST all CRDs ONCE and thread the slice into the gating helpers, instead of each inst.crdExists
      re-LISTing all CRDs per component/dep — see inst.crdExists (D9). */}}
 {{- $allCRDs := (lookup "apiextensions.k8s.io/v1" "CustomResourceDefinition" "" "").items }}
@@ -301,6 +306,30 @@
 {{- $_ := include "inst.forcePath" (dict "target" $spec "path" (list (index $row 1) "kog" "configurationRef" "namespace") "value" $e.namespace) }}
 {{- end }}
 {{- end }}
+{{- end }}
+{{- /* features.breakGlass (see inst.breakGlass): authn's privileged-access exchange. credentialsNamespace is what turns it on, and
+       certGroupPrefix must equal break-glass's own; both come from componentValues['break-glass']. authn outlives the feature, so
+       this is the SYMMETRIC form: the OFF arm writes an explicit null (a merge patch preserves an omitted key, so a value written
+       while the feature was on would otherwise outlive it). A null LOSES to an explicit componentValues value of the same leaf, and
+       an explicit credentialsNamespace with the feature off was refused by the helper. */}}
+{{- if eq $c.name "authn" }}
+{{- include "inst.forceOrClear" (dict "target" $spec "path" (list "pam" "credentialsNamespace") "value" $bgd.namespace "on" $bgd.on) }}
+{{- include "inst.forceOrClear" (dict "target" $spec "path" (list "pam" "certGroupPrefix") "value" $bgd.prefix "on" $bgd.on) }}
+{{- end }}
+{{- /* break-glass itself (emitted only with its feature, so a plain forcePath: the pin is withdrawn with the feature). forcePath
+       BEFORE the componentValues merge, so the derived value is authoritative. The two source leaves are written explicitly too,
+       so the chart's own defaults are never relied on. */}}
+{{- if and (eq $c.name "break-glass") $bgd.on }}
+{{- include "inst.forcePath" (dict "target" $spec "path" (list "certGroupPrefix") "value" $bgd.prefix) }}
+{{- include "inst.forcePath" (dict "target" $spec "path" (list "credentialsNamespace") "value" $bgd.namespace) }}
+{{- include "inst.forcePath" (dict "target" $spec "path" (list "authn" "serviceAccount" "name") "value" $bgd.authnSA.name) }}
+{{- include "inst.forcePath" (dict "target" $spec "path" (list "authn" "serviceAccount" "namespace") "value" $bgd.authnSA.namespace) }}
+{{- include "inst.forcePath" (dict "target" $spec "path" (list "pamHop" "serviceAccount" "name") "value" $bgd.pamHopSA.name) }}
+{{- include "inst.forcePath" (dict "target" $spec "path" (list "pamHop" "serviceAccount" "namespace") "value" $bgd.pamHopSA.namespace) }}
+{{- /* The admin page: on exactly when features.breakGlass AND features.portal are on. The pin's requiresFeatures [portal] withholds
+       break-glass without the second, so wherever this block runs for an installed component both hold; the value is written as
+       the conjunction anyway so it never says more than the two switches do. */}}
+{{- include "inst.forcePath" (dict "target" $spec "path" (list "portal" "enabled") "value" (and $bgd.on (eq (include "inst.featureEnabled" (list $top "portal")) "true"))) }}
 {{- end }}
 {{- if $c.consumer }}
 {{- $cfg := dict }}
@@ -702,6 +731,24 @@
 {{- end }}
 {{- end }}
 {{- if lt (len $mcpKeep) (len $mcpTable) }}{{- $_ := set $spec "mcpServersEnabled" $mcpKeep }}{{- end }}
+{{- end }}
+{{- /* features.announcements: ONE SOURCE (inst.announcements) for the namespace of the announcements RESTActions. Runs AFTER the
+       componentValues merge and fills only what is ABSENT (hasKey), so an operator's explicit value -- on the component or on a page slot --
+       always wins. announcements: platformNamespace, so the chart renders its RESTActions where the slots point. The two pages: both
+       apiRef leaves or neither -- with the component not rendered (feature off, portal off, registerOnly) the slot is left exactly as the
+       operator wrote it, never filled. Names are the chart's own RESTAction names (announcements-home, announcements-service). */}}
+{{- if $annd.on }}
+{{- if eq $c.name "announcements" }}
+{{- include "inst.fillPath" (dict "target" $spec "path" (list "platformNamespace") "value" $annd.namespace) }}
+{{- end }}
+{{- if eq $c.name "dashboard-page" }}
+{{- include "inst.fillPath" (dict "target" $spec "path" (list "announcements" "apiRef" "name") "value" "announcements-home") }}
+{{- include "inst.fillPath" (dict "target" $spec "path" (list "announcements" "apiRef" "namespace") "value" $annd.namespace) }}
+{{- end }}
+{{- if eq $c.name "compositions-page" }}
+{{- include "inst.fillPath" (dict "target" $spec "path" (list "announcements" "apiRef" "name") "value" "announcements-service") }}
+{{- include "inst.fillPath" (dict "target" $spec "path" (list "announcements" "apiRef" "namespace") "value" $annd.namespace) }}
+{{- end }}
 {{- end }}
 {{- /* agentgateway-policies: the builder-gate MCP entries (extraMcpServers) and their containment overrides
        (networkPolicy.mcpServers.overrides) are DERIVED from the same `instances` list the installer passes

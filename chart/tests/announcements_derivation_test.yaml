@@ -1,0 +1,181 @@
+# features.announcements: the component and the two page slots it feeds (inst.announcements).
+#
+# WHAT IS ASSERTED. With the feature ON and the component rendered (not registerOnly, inst.compEnabled) the installer writes
+# dashboard-page announcements.apiRef = {announcements-home, <platform namespace>} and compositions-page announcements.apiRef =
+# {announcements-service, <same>}; OFF it writes neither; an operator's explicit value is kept; and announcements carries the
+# platformNamespace the slots point at. The two RESTAction names are the announcements chart's own (templates/restaction-home.yaml and
+# restaction-service.yaml at 0.2.153).
+#
+# FIXTURE. The REAL pins are used (`components:` can only override version/registerOnly/tier/repo/chart of a pinned component). The three
+# components already exist as compositions at their pinned versions, so the deps gate's already-a-composition escape applies, and the
+# two API groups the announcements pin requires are served. The operator-value cases carry a value no derivation could produce.
+# NEGATIVE CONTROL (run by the author, not part of the suite): replacing the inst.announcements call by {on: false} fails CASE 2, 3, 4
+# and 5; removing the three fillPath blocks fails the same four.
+suite: announcements derivation (features.announcements)
+templates:
+  - templates/compositions.yaml
+tests:
+  - it: "CASE 1 OFF (the default) -- neither slot is written and no Announcements object exists"
+    set: &off
+      bootstrap.coreProvider.enabled: false
+      features.portal: true
+    kubernetesProvider: &fixture
+      scheme: &scheme
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v1-8-308/DashboardPage":
+          gvr: {group: composition.krateo.io, version: v1-8-308, resource: dashboardpages}
+          namespaced: true
+        "composition.krateo.io/v1-8-308/CompositionsPage":
+          gvr: {group: composition.krateo.io, version: v1-8-308, resource: compositionspages}
+          namespaced: true
+        "composition.krateo.io/v1-12-93/Snowplow":
+          gvr: {group: composition.krateo.io, version: v1-12-93, resource: snowplows}
+          namespaced: true
+        "composition.krateo.io/v0-2-153/Announcements":
+          gvr: {group: composition.krateo.io, version: v0-2-153, resource: announcements}
+          namespaced: true
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: dashboardpages.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: DashboardPage}, versions: [{name: v1-8-308, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: compositionspages.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: CompositionsPage}, versions: [{name: v1-8-308, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: announcements.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: Announcements}, versions: [{name: v0-2-153, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: flexes.widgets.templates.krateo.io}, spec: {group: widgets.templates.krateo.io, names: {kind: Flex}, versions: [{name: v1beta1, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: restactions.templates.krateo.io}, spec: {group: templates.krateo.io, names: {kind: RESTAction}, versions: [{name: v1, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: snowplows.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: Snowplow}, versions: [{name: v1-12-93, served: true}]}}
+        - apiVersion: composition.krateo.io/v1-12-93
+          kind: Snowplow
+          metadata: {name: snowplow, namespace: krateo-system}
+          status: {conditions: [{type: Ready, status: "True"}, {type: Synced, status: "True"}]}
+        - apiVersion: composition.krateo.io/v1-8-308
+          kind: DashboardPage
+          metadata: {name: dashboard-page, namespace: krateo-system}
+          status: {conditions: [{type: Ready, status: "True"}, {type: Synced, status: "True"}]}
+        - apiVersion: composition.krateo.io/v1-8-308
+          kind: CompositionsPage
+          metadata: {name: compositions-page, namespace: krateo-system}
+          status: {conditions: [{type: Ready, status: "True"}, {type: Synced, status: "True"}]}
+        - apiVersion: composition.krateo.io/v0-2-153
+          kind: Announcements
+          metadata: {name: announcements, namespace: krateo-system}
+          status: {conditions: [{type: Ready, status: "True"}, {type: Synced, status: "True"}]}
+    asserts:
+      - notFailedTemplate: {}
+      - notExists: {path: spec.announcements}
+        documentSelector: {path: kind, value: DashboardPage}
+      - notExists: {path: spec.announcements}
+        documentSelector: {path: kind, value: CompositionsPage}
+      - containsDocument: {kind: Announcements, apiVersion: composition.krateo.io/v0-2-153, name: announcements, namespace: krateo-system, any: true}
+        not: true
+
+  - it: "CASE 2 ON -- both slots are written, in the platform namespace, with the chart's own RESTAction names"
+    set: &on
+      <<: *off
+      features.announcements: true
+    kubernetesProvider: *fixture
+    asserts:
+      - notFailedTemplate: {}
+      - equal: {path: spec.announcements.apiRef, value: {name: announcements-home, namespace: krateo-system}}
+        documentSelector: {path: kind, value: DashboardPage}
+      - equal: {path: spec.announcements.apiRef, value: {name: announcements-service, namespace: krateo-system}}
+        documentSelector: {path: kind, value: CompositionsPage}
+      - equal: {path: spec.platformNamespace, value: krateo-system}
+        documentSelector: {path: kind, value: Announcements}
+
+  - it: "CASE 3 ON with a platform namespace chosen on the component -- the slots follow it"
+    set:
+      <<: *on
+      componentValues.announcements.platformNamespace: ops-notices
+    kubernetesProvider: *fixture
+    asserts:
+      - equal: {path: spec.announcements.apiRef.namespace, value: ops-notices}
+        documentSelector: {path: kind, value: DashboardPage}
+      - equal: {path: spec.announcements.apiRef.namespace, value: ops-notices}
+        documentSelector: {path: kind, value: CompositionsPage}
+      - equal: {path: spec.platformNamespace, value: ops-notices}
+        documentSelector: {path: kind, value: Announcements}
+
+  - it: "CASE 4 ON with a non-default namespaces.krateo -- the slots and the component follow it"
+    set:
+      <<: *on
+      namespaces.krateo: ops-system
+    kubernetesProvider:
+      scheme: 
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v1-8-308/DashboardPage":
+          gvr: {group: composition.krateo.io, version: v1-8-308, resource: dashboardpages}
+          namespaced: true
+        "composition.krateo.io/v1-8-308/CompositionsPage":
+          gvr: {group: composition.krateo.io, version: v1-8-308, resource: compositionspages}
+          namespaced: true
+        "composition.krateo.io/v1-12-93/Snowplow":
+          gvr: {group: composition.krateo.io, version: v1-12-93, resource: snowplows}
+          namespaced: true
+        "composition.krateo.io/v0-2-153/Announcements":
+          gvr: {group: composition.krateo.io, version: v0-2-153, resource: announcements}
+          namespaced: true
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: dashboardpages.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: DashboardPage}, versions: [{name: v1-8-308, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: compositionspages.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: CompositionsPage}, versions: [{name: v1-8-308, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: announcements.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: Announcements}, versions: [{name: v0-2-153, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: flexes.widgets.templates.krateo.io}, spec: {group: widgets.templates.krateo.io, names: {kind: Flex}, versions: [{name: v1beta1, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: restactions.templates.krateo.io}, spec: {group: templates.krateo.io, names: {kind: RESTAction}, versions: [{name: v1, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: snowplows.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: Snowplow}, versions: [{name: v1-12-93, served: true}]}}
+        - apiVersion: composition.krateo.io/v1-12-93
+          kind: Snowplow
+          metadata: {name: snowplow, namespace: ops-system}
+          status: {conditions: [{type: Ready, status: "True"}, {type: Synced, status: "True"}]}
+        - apiVersion: composition.krateo.io/v1-8-308
+          kind: DashboardPage
+          metadata: {name: dashboard-page, namespace: ops-system}
+          status: {conditions: [{type: Ready, status: "True"}, {type: Synced, status: "True"}]}
+        - apiVersion: composition.krateo.io/v1-8-308
+          kind: CompositionsPage
+          metadata: {name: compositions-page, namespace: ops-system}
+          status: {conditions: [{type: Ready, status: "True"}, {type: Synced, status: "True"}]}
+        - apiVersion: composition.krateo.io/v0-2-153
+          kind: Announcements
+          metadata: {name: announcements, namespace: ops-system}
+          status: {conditions: [{type: Ready, status: "True"}, {type: Synced, status: "True"}]}
+    asserts:
+      - equal: {path: spec.announcements.apiRef.namespace, value: ops-system}
+        documentSelector: {path: kind, value: DashboardPage}
+      - equal: {path: spec.platformNamespace, value: ops-system}
+        documentSelector: {path: kind, value: Announcements}
+
+  - it: "CASE 5 ON with an explicit operator slot -- the operator's value is kept, the other page is still derived"
+    set:
+      <<: *on
+      componentValues.dashboard-page.announcements.apiRef: {name: custom-home, namespace: custom-ns}
+    kubernetesProvider: *fixture
+    asserts:
+      - equal: {path: spec.announcements.apiRef, value: {name: custom-home, namespace: custom-ns}}
+        documentSelector: {path: kind, value: DashboardPage}
+      - equal: {path: spec.announcements.apiRef, value: {name: announcements-service, namespace: krateo-system}}
+        documentSelector: {path: kind, value: CompositionsPage}
+
+  - it: "CASE 6 feature ON but portal OFF -- announcements and the pages are withheld, so no slot is written"
+    set:
+      <<: *off
+      features.announcements: true
+      features.portal: false
+    kubernetesProvider: *fixture
+    asserts:
+      - notFailedTemplate: {}
+      - containsDocument: {kind: Announcements, apiVersion: composition.krateo.io/v0-2-153, name: announcements, namespace: krateo-system, any: true}
+        not: true
+      - containsDocument: {kind: DashboardPage, apiVersion: composition.krateo.io/v1-8-308, name: dashboard-page, namespace: krateo-system, any: true}
+        not: true
+
+  - it: "CASE 7 feature ON but announcements demoted to registerOnly -- never rendered, so neither page slot is written"
+    set:
+      <<: *off
+      features.announcements: true
+      components: [{"name": "announcements", "registerOnly": true}]
+    kubernetesProvider: *fixture
+    asserts:
+      - notFailedTemplate: {}
+      - notExists: {path: spec.announcements}
+        documentSelector: {path: kind, value: DashboardPage}
+      - notExists: {path: spec.announcements}
+        documentSelector: {path: kind, value: CompositionsPage}
