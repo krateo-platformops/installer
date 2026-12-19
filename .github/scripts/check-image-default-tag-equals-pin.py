@@ -164,12 +164,12 @@ ALLOW = [
     },
     {
         "component": "cloudnative-pg",
-        "tag": "1.30.2",
+        "tag": "1.31.0",
         "reason": (
-            "The chart is versioned on a 0.x line (0.29.2) while the operator image it ships "
+            "The chart is versioned on a 0.x line (0.30.0) while the operator image it ships "
             "(ghcr.io/cloudnative-pg/cloudnative-pg) is on the separate 1.x line, and appVersion tracks the "
-            "IMAGE, not the chart: chart 0.29.1 rendered 1.30.1, chart 0.29.2 renders 1.30.2 (appVersion "
-            "1.30.2). The tag is exact on purpose: when the operator moves, the entry stops matching and "
+            "IMAGE, not the chart: chart 0.29.1 rendered 1.30.1, chart 0.30.0 renders 1.31.0 (appVersion "
+            "1.31.0). The tag is exact on purpose: when the operator moves, the entry stops matching and "
             "must be re-reviewed."
         ),
     },
