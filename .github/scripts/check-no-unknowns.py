@@ -67,6 +67,11 @@ DECLARED_OPEN = {
         "Kubernetes networking/v1 NetworkPolicyPeer, spliced verbatim by the chart. Typing it here "
         "would re-declare a Kubernetes API type and reject valid values. Path-exact, not a name "
         "match (#1638)",
+    "/properties/componentValues/properties/agentgateway-policies/properties/pamHop/properties/networkPolicy/properties/extraAllowedFrom/items":
+        "agentgateway-policies pamHop.networkPolicy.extraAllowedFrom: each element is a "
+        "Kubernetes networking/v1 NetworkPolicyPeer, spliced verbatim by the chart. Typing it here "
+        "would re-declare a Kubernetes API type and reject valid values. Path-exact, not a name "
+        "match; same reasoning as realtimeRelayHop.networkPolicy.extraAllowedFrom",
     "/properties/core-provider":
         "bootstrap subchart passthrough — core-provider's own values surface, not ours to enumerate",
     "/properties/core-provider-crds":

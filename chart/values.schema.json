@@ -8195,6 +8195,168 @@
               },
               "type": "object"
             },
+            "pamHop": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "Privileged-access Kubernetes proxy: the cert-replay-hop image in HOP_MODE=pam as its own Deployment, with its gateway route, route-scoped strict JWT and authorization, and NetworkPolicy. Default OFF: nothing renders and an unchanged install renders identically. No Role or RoleBinding is rendered; another chart must grant the hop's ServiceAccount read access to the credential Secrets and to the cluster-scoped grants. Declared here ahead of the chart pin so that a CR can carry the block without it being pruned silently. Arrays below (extraAllowedFrom, tolerations, env, pullSecrets) are NOT typo guards on the CR path: item closure is dropped by CRD generation.",
+              "properties": {
+                "enabled": {
+                  "type": "boolean",
+                  "description": "true renders the hop (ServiceAccount, TLS Secret, CA ConfigMap, Service, Deployment), its backend, the route on the TLS platform listener, the route-scoped JWT and authorization policies and, with networkPolicy, its NetworkPolicy. Fails the render without a platformRoutes TLS listener or without jwt.enabled. AUDIT CONSTRAINT: at chart 0.8.20 the privileged-access hop writes one structured log line per request WITHOUT the caller's identity; it does not write canonical audit records and does not record sessions. Keep it disabled on any cluster where privileged sessions are expected to be audited, until a later chart version that emits audit records. Default is off."
+                },
+                "audience": {
+                  "type": "string",
+                  "minLength": 1,
+                  "pattern": "^[A-Za-z0-9._:/@-]{1,253}$",
+                  "description": "The required aud of the token: exactly one audience, equal to this. Never empty (the hop refuses to start without it)."
+                },
+                "issuer": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "Required iss of the token. Never empty: an empty issuer does not disable the check, the hop refuses to start."
+                },
+                "pathPrefix": {
+                  "type": "string",
+                  "pattern": "^/[A-Za-z0-9._~-]+(/[A-Za-z0-9._~-]+)*$",
+                  "description": "Gateway path prefix of the route. Starts with /, no trailing slash, not /. The route strips it before the hop sees the request."
+                },
+                "credentialNamespace": {
+                  "type": "string",
+                  "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
+                  "description": "DNS-1123 label: the namespace of the credential Secrets the hop reads with get. The hop gets no RBAC from this chart. Ideally a dedicated namespace holding nothing else."
+                },
+                "cacheMaxEntries": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "description": "Bound on the hop's certificate cache (one entry per credential Secret). The oldest-read entry is evicted when full."
+                },
+                "jwksURL": {
+                  "type": "string",
+                  "description": "authn JWKS URL. Empty = derived from jwt.jwks (service, namespace, port, path)."
+                },
+                "replicas": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "service": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "port": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 65535
+                    }
+                  }
+                },
+                "image": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "description": "The hop image. PRIVATE: requires an operator-supplied pull secret, with no installer default. Not usable on clusters without private ghcr.io/krateo-agentiko pulls. An ImagePullBackOff here is a pull failure, not a hop failure.",
+                  "properties": {
+                    "repository": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "tag": {
+                      "type": "string",
+                      "description": "Empty = the chart's appVersion."
+                    },
+                    "pullPolicy": {
+                      "type": "string"
+                    },
+                    "pullSecrets": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                          "name": {
+                            "type": "string"
+                          }
+                        }
+                      },
+                      "description": "Operator-supplied image-pull secrets, no installer default. Private image: requires a pull secret; not usable on clusters without private ghcr.io/krateo-agentiko pulls. An ImagePullBackOff here is a pull failure, not a hop failure. Item closure does not survive on the CR path: the Installer CRD generator drops additionalProperties:false from array items, so a mistyped item key is not refused there (the chart's own schema refuses it at render)."
+                    }
+                  }
+                },
+                "resources": {
+                  "type": "object",
+                  "description": "Container resources."
+                },
+                "env": {
+                  "type": "array",
+                  "items": {
+                    "type": "object"
+                  },
+                  "description": "Extra container env. The chart refuses, at render, the fixed variable names it sets itself. No envFrom or valueFrom support. Item closure does not survive on the CR path: the Installer CRD generator drops additionalProperties:false from array items, so a mistyped item key is not refused there (the chart's own schema refuses it at render)."
+                },
+                "nodeSelector": {
+                  "type": "object"
+                },
+                "tolerations": {
+                  "type": "array",
+                  "items": {
+                    "type": "object"
+                  },
+                  "description": "Pod tolerations. Item closure does not survive on the CR path: the Installer CRD generator drops additionalProperties:false from array items, so a mistyped item key is not refused there (the chart's own schema refuses it at render)."
+                },
+                "affinity": {
+                  "type": "object"
+                },
+                "networkPolicy": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "description": "Ingress only from the gateway pods; egress only to the apiserver, authn JWKS and DNS. Rendered only while the global networkPolicy.enabled is true. Setting pamHop.networkPolicy.enabled false (or the global networkPolicy.enabled false) trades away the egress restriction; it is not a way past the empty-apiserverCIDRs refusal.",
+                  "properties": {
+                    "enabled": {
+                      "type": "boolean"
+                    },
+                    "apiserverCIDRs": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "pattern": "^[0-9a-fA-F:.]+/[0-9]{1,3}$"
+                      },
+                      "description": "Operator-supplied, no installer default: the apiserver's address after service NAT (the endpoints of the kubernetes Service in the cluster in question). Required while the policy renders; the render fails when empty."
+                    },
+                    "apiserverPorts": {
+                      "type": "array",
+                      "items": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 65535
+                      },
+                      "minItems": 1
+                    },
+                    "jwksPodLabels": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "string"
+                      },
+                      "description": "Labels of the authn pods serving JWKS, in the JWKS namespace."
+                    },
+                    "dnsNamespace": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "dnsPodLabels": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "string"
+                      }
+                    },
+                    "extraAllowedFrom": {
+                      "type": "array",
+                      "items": {
+                        "type": "object"
+                      },
+                      "description": "Extra ingress from peers, each a full NetworkPolicyPeer, appended verbatim. Item closure does not survive on the CR path: the Installer CRD generator drops additionalProperties:false from array items, so a mistyped item key is not refused there (the chart's own schema refuses it at render)."
+                    }
+                  }
+                }
+              }
+            },
             "platformRoutes": {
               "description": "exposure.type=Gateway + exposure.gatewayMode=path only: the portal-stack route table the installer computes and injects onto this composition (one entry per exposed component with a gatewayPath — frontend/authn/snowplow/sse-proxy — all on the single platform-http listener at exposure.platformPort). The agentgateway-policies chart programs the listener + one route per entry from it. The installer fills this fill-if-absent, so an explicit override here WINS; leave it unset to let the installer compute it. Inert outside path mode.",
               "items": {
