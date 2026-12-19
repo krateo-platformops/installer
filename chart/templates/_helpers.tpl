@@ -1957,6 +1957,84 @@ the surgical upgrade patch — so the two paths cannot drift.
    | toJson -}}
 {{- end -}}
 
+{{/* inst.idlConfigRefs -- the KEYCLOAK CONFIGURATION identity-lifecycle's GroupMemberships (and, when on, its
+     AgentClientRequests) must reference, DERIVED from the realm component rather than copied.
+       args: (list $top $components)
+       returns JSON {"gm": {"apply","derive","name","namespace"}, "acr": {...}}
+                 apply   the reference is needed (see below)
+                 derive  the installer writes name/namespace (the realm component is rendered)
+
+     WHY. identity-lifecycle 0.12.0 refuses to render without groupMemberships.kog.configurationRef.{name,namespace}
+     (no default), and the object it names is the KeycloakUserGroupMembershipConfiguration that krateo-keycloak-realm
+     renders (0.17.0), named by the realm's own `configuration.name`, in the realm's release namespace. The same chart names EVERY
+     Keycloak*Configuration from that one key, which is why agentClientRequests.kog.configurationRef (the
+     KeycloakClientEnablementConfiguration) is the same pair.
+
+     R, the realm is rendered here: the realm pin exists, is not registerOnly, and inst.compEnabled -- the same test the
+     mcpServersEnabled derivation uses. It deliberately does not read inst.emitDecision: whether the objects are emitted THIS pass
+     is a timing question, while a reference must not flicker with it.
+
+     NAME  componentValues['krateo-keycloak-realm'].configuration.name when set and non-empty, else the literal `keycloak-admin`.
+           The literal MIRRORS the realm chart's own default (values.yaml configuration.name, the same at every realm release
+           0.7.5 to 0.17.0); the chart owner treats changing it as breaking. It is a copy, and no gate compares it with the pinned
+           realm chart's default today: a realm release that changes that default must be followed by this literal in the same change.
+     NS    the namespace the realm composition is rendered into: the pin's `namespace`, else namespaces.krateo -- the same
+           expression the emit block uses, never a literal.
+
+     APPLIES TO  groupMemberships.kog.configurationRef unless componentValues['identity-lifecycle'].groupMemberships.enabled
+                 is explicitly false; agentClientRequests.kog.configurationRef while agentClientRequests.enabled is true
+                 (the expression inst.kogUrls uses for allowedNamespaces).
+     R true   write NAME/NS. An explicit leaf EQUAL to the derived one is allowed; one that DIFFERS is refused, naming the leaf and both
+              values. Empty string and null count as absent (a leaf must be a non-empty string to count as set).
+     R false  nothing is derived. If a needed reference does not have BOTH leaves set explicitly the render is REFUSED; set explicitly,
+              it is passed through. No fallback value: a copied default is a second source that drifts silently. */}}
+{{- define "inst.idlConfigRefs" -}}
+{{- $top := index . 0 -}}
+{{- $components := index . 1 -}}
+{{- $cvs := (default dict $top.Values.componentValues) -}}
+{{- $idl := (index $cvs "identity-lifecycle" | default dict) -}}
+{{- $rcv := (index $cvs "krateo-keycloak-realm" | default dict) -}}
+{{- $realmNS := "" -}}
+{{- $r := false -}}
+{{- range $m := $components -}}
+{{- if and (eq $m.name "krateo-keycloak-realm") (not $m.registerOnly) (eq (include "inst.compEnabled" (list $top $m)) "true") -}}
+{{- $r = true -}}
+{{- $realmNS = ($m.namespace | default $top.Values.namespaces.krateo) -}}
+{{- end -}}
+{{- end -}}
+{{- $name := "keycloak-admin" -}}
+{{- $cfgName := dig "configuration" "name" "" $rcv -}}
+{{- if and (kindIs "string" $cfgName) (ne $cfgName "") -}}{{- $name = $cfgName -}}{{- end -}}
+{{- $gmOff := and (hasKey (default dict (index $idl "groupMemberships")) "enabled") (eq (toString (dig "groupMemberships" "enabled" "" $idl)) "false") -}}
+{{- $acrOn := eq (toString (dig "agentClientRequests" "enabled" false $idl)) "true" -}}
+{{- $out := dict -}}
+{{- range $row := list (list "gm" "groupMemberships" (not $gmOff)) (list "acr" "agentClientRequests" $acrOn) -}}
+{{- $key := index $row 0 -}}{{- $feat := index $row 1 -}}{{- $apply := index $row 2 -}}
+{{- $e := dict "apply" $apply "derive" false "name" "" "namespace" "" -}}
+{{- if $apply -}}
+{{- $ref := dig $feat "kog" "configurationRef" (dict) $idl -}}
+{{- $want := dict "name" $name "namespace" $realmNS -}}
+{{- $set := 0 -}}
+{{- range $leaf := list "name" "namespace" -}}
+{{- $v := index $ref $leaf -}}
+{{- if and (kindIs "string" $v) (ne $v "") -}}
+{{- $set = add1 $set -}}
+{{- if and $r (ne $v (index $want $leaf)) -}}
+{{- fail (printf "installer: componentValues.identity-lifecycle.%s.kog.configurationRef.%s is %q but the realm component renders the Configuration as %q (name from componentValues.krateo-keycloak-realm.configuration.name, default keycloak-admin; namespace the realm composition's). The reference is derived from the realm component: remove the identity-lifecycle value, or change the realm's configuration.name." $feat $leaf $v (index $want $leaf)) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- if $r -}}
+{{- $_ := set $e "derive" true -}}{{- $_ := set $e "name" $name -}}{{- $_ := set $e "namespace" $realmNS -}}
+{{- else if lt $set 2 -}}
+{{- fail (printf "installer: identity-lifecycle needs the keycloak Configuration named by %s.kog.configurationRef (identity-lifecycle group memberships need a Configuration), and the realm component krateo-keycloak-realm that would render it is not installed here, so it cannot be derived. Set componentValues.identity-lifecycle.%s.kog.configurationRef.name and .namespace explicitly, or turn the feature off. There is deliberately no default." $feat $feat) -}}
+{{- end -}}
+{{- end -}}
+{{- $_ := set $out $key $e -}}
+{{- end -}}
+{{- $out | toJson -}}
+{{- end -}}
+
 
 {{/* inst.reservedNames -- the platform's own component names, for blueprint-rollout's `reservedNames`.
      args: (list $top)  ->  JSON list of names, sorted.
