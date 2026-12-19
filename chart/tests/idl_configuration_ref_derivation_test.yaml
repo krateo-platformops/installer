@@ -1,0 +1,172 @@
+# identity-lifecycle's keycloak Configuration references, DERIVED from the realm component (inst.idlConfigRefs).
+#
+# identity-lifecycle 0.12.0 refuses to render without groupMemberships.kog.configurationRef.{name,namespace}; the object they name is
+# the KeycloakUserGroupMembershipConfiguration krateo-keycloak-realm renders from its own `configuration.name` (default keycloak-admin)
+# in its release namespace. The installer writes both leaves from the realm component, refuses an explicit value that differs, and
+# refuses (no fallback) when the reference is needed and the realm component is not installed and nothing is set explicitly.
+#
+# FIXTURE: identity-lifecycle is served at its pinned tag and ALREADY EXISTS as a Composition, so the deps gate takes its `$exists`
+# escape (check-test-fixture-served-tags requires the tag to follow the pin). The realm component is "rendered" here when
+# features.keycloak is on (inst.compEnabled); it is not emitted, which is not what the derivation reads.
+suite: identity-lifecycle configuration reference derivation
+templates:
+  - templates/compositions.yaml
+tests:
+  - it: "CASE 1 -- default: both leaves derived (keycloak-admin, the realm namespace) on the IdentityLifecycle spec"
+    set: &base
+      bootstrap.coreProvider.enabled: false
+      features.identityLifecycle: true
+      features.keycloak: true
+    kubernetesProvider: &fixture
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v0-12-0/IdentityLifecycle":
+          gvr: {group: composition.krateo.io, version: v0-12-0, resource: identitylifecycles}
+          namespaced: true
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: identitylifecycles.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: IdentityLifecycle}, versions: [{name: v0-12-0, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: clusterpolicies.policies.kyverno.io}, spec: {group: policies.kyverno.io, names: {kind: ClusterPolicy}, versions: [{name: v1, served: true}]}}
+        - {apiVersion: composition.krateo.io/v0-12-0, kind: IdentityLifecycle, metadata: {name: identity-lifecycle, namespace: krateo-system}}
+    asserts:
+      - notFailedTemplate: {}
+      - equal: {path: spec.groupMemberships.kog.configurationRef.name, value: keycloak-admin}
+        documentSelector: {path: kind, value: IdentityLifecycle}
+      - equal: {path: spec.groupMemberships.kog.configurationRef.namespace, value: krateo-system}
+        documentSelector: {path: kind, value: IdentityLifecycle}
+      - notExists: {path: spec.agentClientRequests.kog}
+        documentSelector: {path: kind, value: IdentityLifecycle}
+
+  - it: "CASE 2 -- the realm's configuration.name override is followed"
+    set:
+      <<: *base
+      componentValues.krateo-keycloak-realm.configuration.name: realm-admin
+    kubernetesProvider: *fixture
+    asserts:
+      - notFailedTemplate: {}
+      - equal: {path: spec.groupMemberships.kog.configurationRef.name, value: realm-admin}
+        documentSelector: {path: kind, value: IdentityLifecycle}
+      - equal: {path: spec.groupMemberships.kog.configurationRef.namespace, value: krateo-system}
+        documentSelector: {path: kind, value: IdentityLifecycle}
+
+  - it: "CASE 3 -- a non-default namespaces.krateo is followed"
+    set:
+      <<: *base
+      namespaces.krateo: other-ns
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v0-12-0/IdentityLifecycle":
+          gvr: {group: composition.krateo.io, version: v0-12-0, resource: identitylifecycles}
+          namespaced: true
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: identitylifecycles.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: IdentityLifecycle}, versions: [{name: v0-12-0, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: clusterpolicies.policies.kyverno.io}, spec: {group: policies.kyverno.io, names: {kind: ClusterPolicy}, versions: [{name: v1, served: true}]}}
+        - {apiVersion: composition.krateo.io/v0-12-0, kind: IdentityLifecycle, metadata: {name: identity-lifecycle, namespace: other-ns}}
+    asserts:
+      - notFailedTemplate: {}
+      - equal: {path: spec.groupMemberships.kog.configurationRef.namespace, value: other-ns}
+        documentSelector: {path: kind, value: IdentityLifecycle}
+      - equal: {path: spec.groupMemberships.kog.configurationRef.name, value: keycloak-admin}
+        documentSelector: {path: kind, value: IdentityLifecycle}
+
+  - it: "CASE 4 -- an explicit value EQUAL to the derived one renders, each leaf once"
+    set:
+      <<: *base
+      componentValues.identity-lifecycle.groupMemberships.kog.configurationRef.name: keycloak-admin
+      componentValues.identity-lifecycle.groupMemberships.kog.configurationRef.namespace: krateo-system
+    kubernetesProvider: *fixture
+    asserts:
+      - notFailedTemplate: {}
+      - equal: {path: spec.groupMemberships.kog.configurationRef.name, value: keycloak-admin}
+        documentSelector: {path: kind, value: IdentityLifecycle}
+      - equal: {path: spec.groupMemberships.kog.configurationRef.namespace, value: krateo-system}
+        documentSelector: {path: kind, value: IdentityLifecycle}
+
+  - it: "CASE 5 FALSIFIER -- an explicit name that differs is refused, naming the leaf and both values"
+    set:
+      <<: *base
+      componentValues.identity-lifecycle.groupMemberships.kog.configurationRef.name: something-else
+    kubernetesProvider: *fixture
+    asserts:
+      - failedTemplate:
+          errorPattern: 'componentValues.identity-lifecycle.groupMemberships.kog.configurationRef.name is "something-else" but the realm component renders the Configuration as "keycloak-admin"'
+
+  - it: "CASE 6 FALSIFIER -- an explicit namespace that differs is refused, naming the leaf and both values"
+    set:
+      <<: *base
+      componentValues.identity-lifecycle.groupMemberships.kog.configurationRef.namespace: elsewhere
+    kubernetesProvider: *fixture
+    asserts:
+      - failedTemplate:
+          errorPattern: 'componentValues.identity-lifecycle.groupMemberships.kog.configurationRef.namespace is "elsewhere" but the realm component renders the Configuration as "krateo-system"'
+
+  - it: "CASE 7 -- groupMemberships.enabled false derives nothing and renders"
+    set:
+      <<: *base
+      componentValues.identity-lifecycle.groupMemberships.enabled: false
+    kubernetesProvider: *fixture
+    asserts:
+      - notFailedTemplate: {}
+      - notExists: {path: spec.groupMemberships.kog}
+        documentSelector: {path: kind, value: IdentityLifecycle}
+      - equal: {path: spec.groupMemberships.enabled, value: false}
+        documentSelector: {path: kind, value: IdentityLifecycle}
+
+  - it: "CASE 8 -- agentClientRequests enabled derives its reference too"
+    set:
+      <<: *base
+      componentValues.identity-lifecycle.agentClientRequests.enabled: true
+      componentValues.identity-lifecycle.accessRequest.namespace: krateo-access-requests
+    kubernetesProvider: *fixture
+    asserts:
+      - notFailedTemplate: {}
+      - equal: {path: spec.agentClientRequests.kog.configurationRef.name, value: keycloak-admin}
+        documentSelector: {path: kind, value: IdentityLifecycle}
+      - equal: {path: spec.agentClientRequests.kog.configurationRef.namespace, value: krateo-system}
+        documentSelector: {path: kind, value: IdentityLifecycle}
+
+  - it: "CASE 8b FALSIFIER -- agentClientRequests enabled with a differing explicit name is refused, naming the leaf"
+    set:
+      <<: *base
+      componentValues.identity-lifecycle.agentClientRequests.enabled: true
+      componentValues.identity-lifecycle.accessRequest.namespace: krateo-access-requests
+      componentValues.identity-lifecycle.agentClientRequests.kog.configurationRef.name: other
+    kubernetesProvider: *fixture
+    asserts:
+      - failedTemplate:
+          errorPattern: 'componentValues.identity-lifecycle.agentClientRequests.kog.configurationRef.name is "other"'
+
+  - it: "CASE 9 -- realm component not installed, nothing set explicitly: refused with the reason, naming the feature"
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.identityLifecycle: true
+    kubernetesProvider: *fixture
+    asserts:
+      - failedTemplate:
+          errorPattern: 'the realm component krateo-keycloak-realm that would render it is not installed here.*groupMemberships.kog.configurationRef'
+
+  - it: "CASE 10 -- realm component not installed, both leaves set explicitly: passed through"
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.identityLifecycle: true
+      componentValues.identity-lifecycle.groupMemberships.kog.configurationRef.name: my-admin
+      componentValues.identity-lifecycle.groupMemberships.kog.configurationRef.namespace: my-ns
+    kubernetesProvider: *fixture
+    asserts:
+      - notFailedTemplate: {}
+      - equal: {path: spec.groupMemberships.kog.configurationRef.name, value: my-admin}
+        documentSelector: {path: kind, value: IdentityLifecycle}
+      - equal: {path: spec.groupMemberships.kog.configurationRef.namespace, value: my-ns}
+        documentSelector: {path: kind, value: IdentityLifecycle}
+
+  - it: "CASE 11 FALSIFIER -- realm component not installed, only one leaf set: refused"
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.identityLifecycle: true
+      componentValues.identity-lifecycle.groupMemberships.kog.configurationRef.name: my-admin
+    kubernetesProvider: *fixture
+    asserts:
+      - failedTemplate:
+          errorPattern: 'groupMemberships.kog.configurationRef'
