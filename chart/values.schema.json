@@ -11447,6 +11447,45 @@
               },
               "type": "object"
             },
+            "pam": {
+              "type": "object",
+              "title": "Break-glass exchange",
+              "additionalProperties": false,
+              "description": "POST /pam/exchange: a person's fresh step-up token for one approved Grant's credential (a client certificate in the Secret pam-<grant>) and a short token for audience krateo-pam. Off unless credentialsNamespace is set. With it authn gets get on grants.breakglass.krateo.io (cluster-scoped) and get/create on Secrets in that namespace only; the namespace must exist. Unset, the whole node is off. NO schema default on purpose: crdgen writes schema defaults into every CR and the CR beats the chart's values.yaml, so a default would invent a value no one wrote. Declared here because componentValues.authn is a closed node: an undeclared key is PRUNED by the Installer CRD while kubectl still reports success.",
+              "properties": {
+                "credentialsNamespace": {
+                  "type": "string",
+                  "title": "Credentials namespace",
+                  "description": "The namespace of the credential Secrets pam-<grant>. A DNS-1123 label; empty turns the exchange off. Off unless set: empty leaves the exchange off.",
+                  "pattern": "^$|^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+                  "maxLength": 63
+                },
+                "certSubjectPrefix": {
+                  "type": "string",
+                  "title": "Certificate subject prefix",
+                  "description": "The certificate's CN is this prefix followed by the username. Must start with the reserved krateo:pam:. Off unless set: nothing is rendered, and authn uses its own default.",
+                  "pattern": "^krateo:pam:.*$"
+                },
+                "certGroupPrefix": {
+                  "type": "string",
+                  "title": "Certificate group prefix",
+                  "description": "The certificate's O is exactly one value: this prefix, the Grant's name, a colon and the Grant's UID (so a re-created Grant never re-binds an old certificate's group). Must start with the reserved krateo:pam:. Off unless set: nothing is rendered, and authn uses its own default.",
+                  "pattern": "^krateo:pam:.*$"
+                },
+                "stepUpMaxAge": {
+                  "type": "string",
+                  "title": "Step-up max age",
+                  "description": "How old the step-up's auth_time may be at the exchange: a positive Go duration. Off unless set: nothing is rendered, and authn uses its own default.",
+                  "pattern": "^[0-9]+(\\.[0-9]+)?(ns|us|ms|s|m|h)([0-9]+(\\.[0-9]+)?(ns|us|ms|s|m|h))*$"
+                },
+                "tokenTTL": {
+                  "type": "string",
+                  "title": "Token TTL",
+                  "description": "The longest life of the exchange's token; never past the Grant. A positive Go duration. Off unless set: nothing is rendered, and authn uses its own default.",
+                  "pattern": "^[0-9]+(\\.[0-9]+)?(ns|us|ms|s|m|h)([0-9]+(\\.[0-9]+)?(ns|us|ms|s|m|h))*$"
+                }
+              }
+            },
             "podAnnotations": {
               "additionalProperties": {
                 "type": "string"
@@ -13188,6 +13227,310 @@
             }
           },
           "title": "builders-page values",
+          "type": "object"
+        },
+        "break-glass": {
+          "additionalProperties": false,
+          "description": "Four-eyes, time-bound privileged access to the cluster API (chart break-glass 0.2.149, behind features.breakGlass, default off). Mirrors the chart's own values.schema.json at 0.2.149 with these deliberate differences: `global` is closed with the typed keys tenant-admission uses (the chart leaves it open and the no-unknowns gate refuses that); `controller.resources` is typed as ResourceRequirements (the chart leaves it an open object); `certGroupPrefix` and `credentialsNamespace` carry an installer default and are the ONE SOURCE of values that must agree across components (see below). The installer chooses no other value: the chart's own defaults for every other key (adminGroup, stepUpGroup, stepUpAcr, defaultDuration, controller, portal.*) stand when a key is absent, and none is copied here. DERIVED, NOT SETTABLE (deliberately undeclared, so the installer CR cannot carry them and the closed schema refuses them): `pamHop.serviceAccount.{name,namespace}` (the agentgateway-policies release fullname + -pam-hop, in that composition's namespace), `authn.serviceAccount.{name,namespace}` (the ServiceAccount the authn composition runs as), and `portal.enabled` (on with the feature, which needs features.portal). DELIBERATELY ABSENT: `testing` (any key; testing.allowShortDurations lets a grant last 10s and exists for a live test only, never for an installer-managed install) and `csrApproverUsers` (extra identities allowed to approve kube-apiserver-client CSRs: authn must stay the only approver such certificates can come from, so the installer offers no way to widen it). With features.breakGlass on, certGroupPrefix and credentialsNamespace are written by the installer into BOTH this component and authn's `pam` (authn.pam.certGroupPrefix, authn.pam.credentialsNamespace), authn's exchange is turned on in the same render, and an explicit authn.pam value that disagrees is refused. `scopes` has NO default: with the feature on and scopes unset or empty the render is refused, because the chart's own default offers cluster-admin and an operator must choose what a grant may ask for.",
+          "properties": {
+            "global": {
+              "additionalProperties": false,
+              "description": "Context keys the composition-dynamic-controller injects when this chart installs as a component (plumbing InjectGlobalValues), plus the helm-standard imageRegistry override.",
+              "properties": {
+                "compositionApiVersion": {
+                  "type": "string"
+                },
+                "compositionGroup": {
+                  "type": "string"
+                },
+                "compositionId": {
+                  "type": "string"
+                },
+                "compositionInstalledVersion": {
+                  "type": "string"
+                },
+                "compositionKind": {
+                  "type": "string"
+                },
+                "compositionName": {
+                  "type": "string"
+                },
+                "compositionNamespace": {
+                  "type": "string"
+                },
+                "compositionResource": {
+                  "type": "string"
+                },
+                "gracefullyPaused": {
+                  "enum": [
+                    "true",
+                    "false"
+                  ],
+                  "type": "string"
+                },
+                "imageRegistry": {
+                  "type": "string"
+                },
+                "krateoNamespace": {
+                  "type": "string"
+                }
+              },
+              "title": "Global values (injected by the Krateo composition engine)",
+              "type": "object"
+            },
+            "adminGroup": {
+              "type": "string",
+              "minLength": 1,
+              "not": {
+                "pattern": "^system:"
+              },
+              "title": "Admin group",
+              "description": "The one group that may request a grant and, as a DIFFERENT member who also carries stepUpGroup, approve, deny or revoke one. Not a system: group. No installer default: the chart's own default stands when absent. Declared as a plain value: the installer holds an admin group list (adminsGroups) but it is a list used by another feature, so there is no single source to derive this one string from."
+            },
+            "certGroupPrefix": {
+              "type": "string",
+              "pattern": "^krateo:pam:\\S*$",
+              "default": "krateo:pam:",
+              "title": "Certificate group prefix",
+              "description": "The prefix of the group the controller binds while a grant is Active: <prefix><grant name>:<grant uid>. ONE SOURCE: the installer writes this value into this component and into authn's pam.certGroupPrefix, so the two cannot differ (if they did, no issued certificate would match any binding). Must begin with krateo:pam:. The default mirrors the chart's own default."
+            },
+            "credentialsNamespace": {
+              "type": "string",
+              "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+              "maxLength": 63,
+              "default": "krateo-pam-credentials",
+              "title": "Credentials namespace",
+              "description": "The namespace the PAM gateway's credential Secrets (pam-<grant>) live in; the break-glass chart creates it. ONE SOURCE: the installer writes this value into this component and into authn's pam.credentialsNamespace, which is also what turns authn's exchange on. A DNS-1123 label (authn's own rule, stricter than the chart's minLength 1). The default mirrors the chart's own default."
+            },
+            "stepUpAcr": {
+              "type": "string",
+              "pattern": "^[^\\s;]*$",
+              "title": "Step-up acr",
+              "description": "The ID-token acr value that earns stepUpGroup; no whitespace and no semicolon. Empty: the refusal text carries no step-up marker. No installer default. Declared as a plain value: the installer maps acr to group in gatedActions.acrGroups and the realm component holds stepUp.acrValues, but neither is a single source for this one leaf."
+            },
+            "stepUpGroup": {
+              "type": "string",
+              "minLength": 1,
+              "not": {
+                "pattern": "^system:"
+              },
+              "title": "Step-up group",
+              "description": "The group authn puts on a user who re-authenticated at the step-up level; an approver must carry it. Not a system: group. No installer default. Plain value, as stepUpAcr."
+            },
+            "defaultDuration": {
+              "type": "string",
+              "pattern": "^([0-9]+h)?([0-9]+m)?([0-9]+s)?$",
+              "minLength": 2,
+              "title": "Default duration",
+              "description": "The duration a request carries when it names none: a Go duration of h, m and s, at most 4h (the chart refuses a longer one). No installer default."
+            },
+            "scopes": {
+              "type": "array",
+              "minItems": 1,
+              "title": "Scopes",
+              "description": "What a grant may ask for: a fixed set of NAMED scopes, each either an elevated ClusterRole (bound by a ClusterRoleBinding) or a Role in one namespace (bound by a RoleBinding there). The controller holds `bind` on exactly these. REQUIRED when features.breakGlass is on, NO DEFAULT: the render is refused when this is unset or empty, because the chart's own default offers cluster-admin and the operator must choose deliberately. Item shape is exactly the chart's: a name and exactly one of clusterRole or role. (Item closure and the exactly-one rule are enforced by the chart at render; the Installer CRD drops item closure of arrays.)",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "name"
+                ],
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+                    "maxLength": 63,
+                    "description": "The scope's name, a DNS-1123 label; what a grant's spec.scope names."
+                  },
+                  "clusterRole": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "An elevated ClusterRole bound by a ClusterRoleBinding. Exactly one of clusterRole or role."
+                  },
+                  "role": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "namespace",
+                      "name"
+                    ],
+                    "description": "A Role in one namespace, bound by a RoleBinding there. Exactly one of clusterRole or role.",
+                    "properties": {
+                      "namespace": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "name": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    }
+                  }
+                },
+                "oneOf": [
+                  {
+                    "required": [
+                      "clusterRole"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "role"
+                    ]
+                  }
+                ]
+              }
+            },
+            "controller": {
+              "type": "object",
+              "additionalProperties": false,
+              "title": "Controller",
+              "description": "The controller (one replica, a reconcile loop over live reads). No installer default for any key.",
+              "properties": {
+                "image": {
+                  "type": "string",
+                  "pattern": ":[0-9A-Za-z._-]+$",
+                  "not": {
+                    "pattern": ":latest$"
+                  },
+                  "description": "Any image with bash, kubectl and jq that runs as non-root on a read-only root filesystem. Pinned, never :latest."
+                },
+                "intervalSeconds": {
+                  "type": "integer",
+                  "minimum": 2,
+                  "description": "Seconds between reconcile passes."
+                },
+                "resources": {
+                  "description": "Resource requests and limits of the controller container (the Kubernetes ResourceRequirements shape). Applied as a whole.",
+                  "properties": {
+                    "claims": {
+                      "description": "Claims lists the names of resources, defined in spec.resourceClaims,\nthat are used by this container.\n\nThis field depends on the\nDynamicResourceAllocation feature gate.\n\nThis field is immutable. It can only be set for containers.",
+                      "items": {
+                        "description": "ResourceClaim references one entry in PodSpec.ResourceClaims.",
+                        "properties": {
+                          "name": {
+                            "description": "Name must match the name of one entry in pod.spec.resourceClaims of\nthe Pod where this field is used. It makes that resource available\ninside a container.",
+                            "type": "string"
+                          },
+                          "request": {
+                            "description": "Request is the name chosen for a request in the referenced claim.\nIf empty, everything from the claim is made available, otherwise\nonly the result of this request.",
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "name"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array",
+                      "x-kubernetes-list-map-keys": [
+                        "name"
+                      ],
+                      "x-kubernetes-list-type": "map"
+                    },
+                    "limits": {
+                      "additionalProperties": {
+                        "anyOf": [
+                          {
+                            "type": "integer"
+                          },
+                          {
+                            "type": "string"
+                          }
+                        ],
+                        "pattern": "^(\\+|-)?(([0-9]+(\\.[0-9]*)?)|(\\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\\+|-)?(([0-9]+(\\.[0-9]*)?)|(\\.[0-9]+))))?$",
+                        "x-kubernetes-int-or-string": true
+                      },
+                      "description": "Limits describes the maximum amount of compute resources allowed.\nMore info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/",
+                      "type": "object"
+                    },
+                    "requests": {
+                      "additionalProperties": {
+                        "anyOf": [
+                          {
+                            "type": "integer"
+                          },
+                          {
+                            "type": "string"
+                          }
+                        ],
+                        "pattern": "^(\\+|-)?(([0-9]+(\\.[0-9]*)?)|(\\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\\+|-)?(([0-9]+(\\.[0-9]*)?)|(\\.[0-9]+))))?$",
+                        "x-kubernetes-int-or-string": true
+                      },
+                      "description": "Requests describes the minimum amount of compute resources required.\nIf Requests is omitted for a container, it defaults to Limits if that is explicitly specified,\notherwise to an implementation-defined value. Requests cannot exceed Limits.\nMore info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/",
+                      "type": "object"
+                    }
+                  },
+                  "type": "object"
+                }
+              }
+            },
+            "portal": {
+              "type": "object",
+              "additionalProperties": false,
+              "title": "Admin page",
+              "description": "The admin page \"Break-glass access\" (portal widgets, RESTActions and RBAC). `enabled` is NOT declared: the installer turns it on exactly when features.breakGlass and features.portal are both on. No installer default for any key here.",
+              "properties": {
+                "namespace": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "Namespace of the page objects (the platform namespace)."
+                },
+                "adminGroups": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "description": "Groups that may open the page. Empty: the admin group. system: groups and * are refused by the chart."
+                },
+                "durations": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": {
+                    "type": "string",
+                    "pattern": "^([0-9]+h)?([0-9]+m)?([0-9]+s)?$",
+                    "minLength": 2
+                  },
+                  "description": "The durations the request form offers (Go durations, each from the shortest grant to 4h; defaultDuration must be one of them)."
+                },
+                "maxRows": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 1000,
+                  "description": "The most grants the list returns (newest first)."
+                },
+                "nav": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "description": "The sidebar entry.",
+                  "properties": {
+                    "path": {
+                      "type": "string",
+                      "pattern": "^/"
+                    },
+                    "group": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "label": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "icon": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "order": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "title": "Break-glass",
           "type": "object"
         },
         "cert-manager": {
@@ -37365,6 +37708,12 @@
           "description": "Opt-in blueprint sandbox (chart blueprint-sandbox, from oci://ghcr.io/krateo-blueprints/charts): namespaced test runs of a blueprint with quota, network policy and a verdict. Declared so the key is settable on the Installer CR; its settings are componentValues.blueprint-sandbox. No default here, so an unset flag stays off.",
           "type": "boolean"
         },
+        "breakGlass": {
+          "default": false,
+          "description": "Opt-in. Installs break-glass (componentValues.break-glass): four-eyes, time-bound privileged access to the cluster API through the PAM gateway. Default false, and a release carrying it is inert until a cluster turns it on. Needs features.portal (authn is the identity service that issues the credential) and authn at 0.74.0 or later. With it on the installer turns on authn's break-glass exchange in the same render (authn.pam.credentialsNamespace and authn.pam.certGroupPrefix, written from componentValues.break-glass) and REFUSES the render when componentValues.break-glass.scopes is unset or empty, or when an explicit componentValues.authn.pam value disagrees. With it off, an explicit componentValues.authn.pam.credentialsNamespace is refused: authn would write credentials into a namespace only the break-glass chart creates.",
+          "title": "Break-glass",
+          "type": "boolean"
+        },
         "capabilityRoles": {
           "default": false,
           "description": "Install krateo-capability-roles: the capability catalog's aggregating ClusterRoles, its Capabilities & roles settings page (Form/Table/Flex/PageHeader + a RESTAction), and optionally the tenant-reader Kyverno policies. OFF by default. ADOPTION TARGET: this chart is already hand-installed on krateo-demo at 0.6.2, so enabling it there is a takeover of an existing release, not a fresh install. REQUIRES KYVERNO AT THE CHART DEFAULTS. Two independent switches each render policies.kyverno.io/v1 objects: componentValues['krateo-capability-roles'].tenantReader.enabled (values.yaml:132, default true; templates/tenant-reader-policies.yaml:40) and tenantAdmin.enabled (values.yaml:174, default true; templates/tenant-admin-policies.yaml:49). Measured at 0.7.4: defaults render 5 policies.kyverno.io/v1 objects; tenantReader.enabled=false leaves 3 (tenantAdmin alone is enough to need Kyverno); tenantAdmin.enabled=false leaves 2; both false renders 0. The pin DECLARES requiresApiGroups [policies.kyverno.io]: on a cluster serving no policies.kyverno.io CRD the whole component (RBAC and widgets included) is withheld, and the Kyverno-free configuration (both flags false) is not installable. The earlier reasons against it are false: 057 serves 11 policies.kyverno.io CRDs (2026-12-08), and at 0.7.4 tenantAdmin alone renders Kyverno objects.",
@@ -37757,6 +38106,7 @@
           "blueprintContract",
           "blueprintRollout",
           "blueprintSandbox",
+          "breakGlass",
           "capabilityRoles",
           "cloudnativePg",
           "codegenAgents",

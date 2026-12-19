@@ -2037,6 +2037,118 @@ the surgical upgrade patch — so the two paths cannot drift.
 {{- end -}}
 
 
+{{/* inst.breakGlass -- features.breakGlass: ONE SOURCE for every value break-glass, authn and agentgateway-policies must agree on.
+       args: (list $top $components)
+       returns JSON {"on", "prefix", "namespace", "authnSA": {"name","namespace"}, "pamHopSA": {"name","namespace"}}
+       (only "on" when the feature is off). Resolved ONCE before the component loop in compositions.yaml, so a refusal fires
+       whether or not break-glass is emitted this pass, and the emit blocks only WRITE what this returns.
+
+     WHY. break-glass 0.2.149 and authn 0.74.0 each carry a copy of the group prefix and the credentials namespace. If the two
+     differ, authn issues a certificate whose group no binding names (it fails closed: nobody gets access) or writes credentials
+     into a namespace nobody reads, and every component reports Ready. They are therefore not two settings: the source is
+     componentValues['break-glass'] (certGroupPrefix, credentialsNamespace, each with an installer SCHEMA default, so the value has
+     exactly one home), and the installer writes BOTH sides from it with inst.forcePath (break-glass) and inst.forceOrClear (authn,
+     whose component outlives the feature, so the OFF arm writes an explicit null). Neither chart's own default is relied on.
+
+     ON  (features.breakGlass true), REFUSED when
+           - the effective authn version is below 0.74.0 (the first chart declaring pam.*; below it componentValues.authn.pam is
+             pruned and the exchange never turns on). The break-glass chart declares no krateo.io/requires-authn annotation, so
+             check-chart-requires-floors cannot see this floor and it is enforced here, as the mcpServersEnabled version gate is;
+           - componentValues['break-glass'].scopes is unset or empty (NO default: the chart's own default offers cluster-admin);
+           - certGroupPrefix or credentialsNamespace is unset (the installer schema defaults both, so unset means the CR was not
+             defaulted; there is deliberately no second copy of the default here);
+           - an explicit componentValues.authn.pam.credentialsNamespace or .certGroupPrefix DIFFERS from the source (an equal one
+             passes, as a CR that pins what it would have been given must keep rendering).
+         authn.pam.credentialsNamespace is what turns authn's exchange on, so writing it IS "forced on in the same render".
+         features.breakGlass WITHOUT features.portal is NOT refused: the pin's requiresFeatures [portal] withholds break-glass, exactly as
+         authn (feature portal) is not installed, and refusing it would make the feature-render sweep (one feature off from an all-on
+         baseline) fail on the portal-off arm.
+     OFF, REFUSED when componentValues.authn.pam.credentialsNamespace is set and non-empty: it turns the exchange on, and authn
+         would write credentials into a namespace only the break-glass chart creates.
+
+     DERIVED (never settable: the closed componentValues node does not declare them, so the Installer CR cannot carry them)
+       authnSA   name: the ServiceAccount the authn chart runs as. Mirrors authn 0.74.0 templates/_helpers.tpl
+                 authn.serviceAccountName = serviceAccount.name, else authn.fullname = fullnameOverride, else the release name when it
+                 contains the chart's name (nameOverride, default the chart name), else <release>-<name>, each trunc 63 + trimSuffix -.
+                 The release name is the composition name ($c.name, krateo.io/release-name).
+                 namespace: the namespace the authn composition is rendered into: the pin's `namespace`, else namespaces.krateo --
+                 the same expression the emit block (compositions.yaml) uses, never a literal.
+       pamHopSA  name: <agentgateway-policies fullname>-pam-hop. Mirrors agentgateway-policies 0.8.19 templates/_helpers.tpl
+                 agentgateway-policies.fullname = fullnameOverride, else nameOverride, else the chart name (release-name independent),
+                 trunc 63 + trimSuffix -. The `-pam-hop` suffix is the break-glass chart's own stated form ("<gateway release
+                 fullname>-pam-hop", pamHop.serviceAccount.name in its values.yaml): agentgateway-policies 0.8.19 renders no such
+                 ServiceAccount yet (its pamHop is declared ahead of the chart), so binding RBAC to it before it exists is intended.
+                 namespace: that composition's namespace, as above. Nothing of agentgateway-policies is set or touched here.
+     MIRRORED LITERALS (chart default or template text copied here; register them in check-chart-default-mirrors when it lands):
+       `-pam-hop` (break-glass values.yaml pamHop.serviceAccount.name, expected form) and the two fullname algorithms above. */}}
+{{- define "inst.breakGlass" -}}
+{{- $top := index . 0 -}}
+{{- $components := index . 1 -}}
+{{- $cvs := (default dict $top.Values.componentValues) -}}
+{{- $bg := (index $cvs "break-glass" | default dict) -}}
+{{- $authnCV := (index $cvs "authn" | default dict) -}}
+{{- $pam := (dig "pam" (dict) $authnCV) -}}
+{{- $on := eq (include "inst.featureEnabled" (list $top "breakGlass")) "true" -}}
+{{- if not $on -}}
+{{- $own := dig "credentialsNamespace" "" $pam -}}
+{{- if and (kindIs "string" $own) (ne $own "") -}}
+{{- fail (printf "installer: componentValues.authn.pam.credentialsNamespace is %q but features.breakGlass is false. authn's break-glass exchange is turned on by features.breakGlass, which writes this leaf from componentValues['break-glass'].credentialsNamespace. Set on its own it would make authn create credential Secrets in a namespace that only the break-glass chart creates, and nothing here would have created it. Turn features.breakGlass on, or remove the authn value." $own) -}}
+{{- end -}}
+{{- dict "on" false | toJson -}}
+{{- else -}}
+{{- $scopes := index $bg "scopes" -}}
+{{- if or (not (kindIs "slice" $scopes)) (eq (len $scopes) 0) -}}
+{{- fail "installer: features.breakGlass is true but componentValues['break-glass'].scopes is unset or empty. The scopes are what a grant may ask for, and the chart's own default offers cluster-admin, so there is deliberately no installer default: the operator must choose them (each a name and exactly one of clusterRole or role{namespace,name})." -}}
+{{- end -}}
+{{- $src := dict "certGroupPrefix" "" "credentialsNamespace" "" -}}
+{{- range $leaf := (list "certGroupPrefix" "credentialsNamespace") -}}
+{{- $v := index $bg $leaf -}}
+{{- if or (not (kindIs "string" $v)) (eq $v "") -}}
+{{- fail (printf "installer: features.breakGlass is true but componentValues['break-glass'].%s is unset or empty. It is the one source of this value for break-glass and authn, and the installer schema defaults it, so an unset leaf means the CR carries no defaulted break-glass node. Set it explicitly (the schema's default is the chart's own)." $leaf) -}}
+{{- end -}}
+{{- $_ := set $src $leaf $v -}}
+{{- end -}}
+{{- range $leaf := (list "certGroupPrefix" "credentialsNamespace") -}}
+{{- $v := dig $leaf "" $pam -}}
+{{- if and (kindIs "string" $v) (ne $v "") (ne $v (index $src $leaf)) -}}
+{{- fail (printf "installer: componentValues.authn.pam.%s is %q but componentValues['break-glass'].%s is %q. features.breakGlass writes authn's value from the break-glass one, because the two must be byte-identical (otherwise authn issues certificates no binding names, or writes credentials where nothing reads them) and two sources are how one of them drifts. Remove the authn value, or change the break-glass one." $leaf $v $leaf (index $src $leaf)) -}}
+{{- end -}}
+{{- end -}}
+{{- $authn := dict -}}
+{{- $agp := dict -}}
+{{- range $m := $components -}}
+{{- if eq $m.name "authn" -}}{{- $authn = $m -}}{{- end -}}
+{{- if eq $m.name "agentgateway-policies" -}}{{- $agp = $m -}}{{- end -}}
+{{- end -}}
+{{- if or (not (get $authn "name")) (not (get $agp "name")) -}}
+{{- fail "installer: features.breakGlass derives ServiceAccount references from the authn and agentgateway-policies pins, and one of them is not a pinned component." -}}
+{{- end -}}
+{{- if not (semverCompare ">=0.74.0" (toString $authn.version)) -}}
+{{- fail (printf "installer: features.breakGlass needs authn 0.74.0 or later (the first chart that declares pam.*); the effective authn version is %s, where componentValues.authn.pam is pruned and the exchange would never turn on." (toString $authn.version)) -}}
+{{- end -}}
+{{- /* authn: serviceAccount.name, else fullname (fullnameOverride, else the release name when it contains the chart name, else release-chart). */ -}}
+{{- $authnRelease := toString $authn.name -}}
+{{- $authnChart := (dig "nameOverride" "" $authnCV) | default ($authn.chart | default $authn.name) | toString -}}
+{{- $authnFull := "" -}}
+{{- if (dig "fullnameOverride" "" $authnCV) -}}
+{{- $authnFull = (dig "fullnameOverride" "" $authnCV) | toString | trunc 63 | trimSuffix "-" -}}
+{{- else if contains $authnChart $authnRelease -}}
+{{- $authnFull = $authnRelease | trunc 63 | trimSuffix "-" -}}
+{{- else -}}
+{{- $authnFull = printf "%s-%s" $authnRelease $authnChart | trunc 63 | trimSuffix "-" -}}
+{{- end -}}
+{{- $authnSAName := (dig "serviceAccount" "name" "" $authnCV) | default $authnFull -}}
+{{- /* agentgateway-policies: fullnameOverride, else nameOverride, else the chart name. */ -}}
+{{- $agpCV := (index $cvs "agentgateway-policies" | default dict) -}}
+{{- $agpName := (dig "nameOverride" "" $agpCV) | default ($agp.chart | default $agp.name) | toString | trunc 63 | trimSuffix "-" -}}
+{{- $agpFull := (dig "fullnameOverride" "" $agpCV) | default $agpName | toString | trunc 63 | trimSuffix "-" -}}
+{{- dict "on" true "prefix" (index $src "certGroupPrefix") "namespace" (index $src "credentialsNamespace")
+     "authnSA" (dict "name" $authnSAName "namespace" ($authn.namespace | default $top.Values.namespaces.krateo))
+     "pamHopSA" (dict "name" (printf "%s-pam-hop" $agpFull) "namespace" ($agp.namespace | default $top.Values.namespaces.krateo))
+   | toJson -}}
+{{- end -}}
+{{- end -}}
+
 {{/* inst.reservedNames -- the platform's own component names, for blueprint-rollout's `reservedNames`.
      args: (list $top)  ->  JSON list of names, sorted.
 

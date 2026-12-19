@@ -58,6 +58,11 @@ def render(chart_dir, features):
     # sweep; supply them for every render so the ON half of the externalDns case is still producible. They
     # change nothing the sweep compares: they only fill values the external-dns component already carries.
     args += ["--set", "externalDns.txtOwnerId=ci-render", "--set", "externalDns.domainFilters[0]=ci.example.test"]
+    # features.breakGlass refuses the render without componentValues['break-glass'].scopes (no installer default: the chart's own offers
+    # cluster-admin) and without the two source leaves the installer SCHEMA defaults (helm applies no schema default, an apiserver does).
+    # Placeholder choices, supplied for every render so the ON half of the breakGlass case is producible; with the feature off they are unread.
+    args += ["--set", "componentValues.break-glass.scopes[0].name=ci-render", "--set", "componentValues.break-glass.scopes[0].clusterRole=view",
+             "--set", "componentValues.break-glass.certGroupPrefix=krateo:pam:", "--set", "componentValues.break-glass.credentialsNamespace=ci-render-credentials"]
     p = subprocess.run(args, capture_output=True, text=True)
     if p.returncode != 0:
         print(f"::error::render failed for features={features}")

@@ -1,0 +1,270 @@
+# features.breakGlass: ONE SOURCE for every value break-glass, authn and agentgateway-policies must agree on (inst.breakGlass, written by
+# compositions.yaml through inst.forcePath / inst.forceOrClear, BEFORE the componentValues merge).
+#
+# The group prefix and the credentials namespace live in componentValues['break-glass'] (the installer schema defaults them) and the
+# installer writes BOTH the break-glass leaf and authn's pam leaf from that one value, so that authn issues a certificate whose group a
+# binding names and writes it where the PAM gateway reads. authn's pam.credentialsNamespace is what turns its exchange on. An explicit
+# authn value that disagrees is refused, naming the leaf and both values; with the feature OFF an explicit one that turns the exchange on
+# is refused too. The two ServiceAccount references (authn's, the PAM gateway's) are derived, never literals. scopes has NO default.
+#
+# FIXTURE. authn and break-glass are both "already compositions" (the deps gate's `$exists` escape), served at the version the suite
+# pins through `components:` so the suite does not move when the authn pin does. The render does not read the CRD defaults of the
+# installer schema (helm applies none), so every ON case sets the two source leaves the way a defaulted CR carries them.
+suite: break-glass derivation (features.breakGlass)
+templates:
+  - templates/compositions.yaml
+tests:
+  - it: "CASE 1 OFF (the default) -- no BreakGlass object, and authn carries no pam value"
+    set: &off
+      bootstrap.coreProvider.enabled: false
+      features.portal: true
+      components: &comps [{"name": "authn", "version": "0.74.0"}, {"name": "authn-crd", "version": "0.74.0"}]
+    kubernetesProvider: &fixture
+      scheme: &scheme
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v0-74-0/Authn":
+          gvr: {group: composition.krateo.io, version: v0-74-0, resource: authns}
+          namespaced: true
+        "composition.krateo.io/v0-74-0/AuthnCrds":
+          gvr: {group: composition.krateo.io, version: v0-74-0, resource: authncrdses}
+          namespaced: true
+        "composition.krateo.io/v0-2-149/BreakGlass":
+          gvr: {group: composition.krateo.io, version: v0-2-149, resource: breakglasses}
+          namespaced: true
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: authns.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: Authn}, versions: [{name: v0-74-0, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: authncrdses.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: AuthnCrds}, versions: [{name: v0-74-0, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: breakglasses.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: BreakGlass}, versions: [{name: v0-2-149, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: flexes.widgets.templates.krateo.io}, spec: {group: widgets.templates.krateo.io, names: {kind: Flex}, versions: [{name: v1beta1, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: restactions.templates.krateo.io}, spec: {group: templates.krateo.io, names: {kind: RESTAction}, versions: [{name: v1, served: true}]}}
+        - apiVersion: composition.krateo.io/v0-74-0
+          kind: AuthnCrds
+          metadata: {name: authn-crd, namespace: krateo-system}
+          status: {conditions: [{type: Ready, status: "True"}, {type: Synced, status: "True"}]}
+        - apiVersion: composition.krateo.io/v0-74-0
+          kind: Authn
+          metadata: {name: authn, namespace: krateo-system}
+          status: {conditions: [{type: Ready, status: "True"}, {type: Synced, status: "True"}]}
+        - apiVersion: composition.krateo.io/v0-2-149
+          kind: BreakGlass
+          metadata: {name: break-glass, namespace: krateo-system}
+          status: {conditions: [{type: Ready, status: "True"}, {type: Synced, status: "True"}]}
+    asserts:
+      - notFailedTemplate: {}
+      - exists: {path: spec.pam.credentialsNamespace}
+        documentSelector: {path: kind, value: Authn}
+      - equal: {path: spec.pam.credentialsNamespace, value: null}
+        documentSelector: {path: kind, value: Authn}
+      - equal: {path: spec.pam.certGroupPrefix, value: null}
+        documentSelector: {path: kind, value: Authn}
+      - containsDocument: {kind: BreakGlass, apiVersion: composition.krateo.io/v0-2-149, name: break-glass, namespace: krateo-system, any: true}
+        not: true
+
+  - it: "CASE 2 ON -- both sides carry the same prefix and namespace, authn's exchange is on, both ServiceAccount references are derived"
+    set: &on
+      <<: *off
+      features.breakGlass: true
+      componentValues.break-glass.certGroupPrefix: "krateo:pam:"
+      componentValues.break-glass.credentialsNamespace: krateo-pam-credentials
+      componentValues.break-glass.scopes: [{name: view, clusterRole: view}]
+    kubernetesProvider: *fixture
+    asserts:
+      - notFailedTemplate: {}
+      - equal: {path: spec.certGroupPrefix, value: "krateo:pam:"}
+        documentSelector: {path: kind, value: BreakGlass}
+      - equal: {path: spec.credentialsNamespace, value: krateo-pam-credentials}
+        documentSelector: {path: kind, value: BreakGlass}
+      - equal: {path: spec.pam.certGroupPrefix, value: "krateo:pam:"}
+        documentSelector: {path: kind, value: Authn}
+      - equal: {path: spec.pam.credentialsNamespace, value: krateo-pam-credentials}
+        documentSelector: {path: kind, value: Authn}
+      - equal: {path: spec.authn.serviceAccount.name, value: authn}
+        documentSelector: {path: kind, value: BreakGlass}
+      - equal: {path: spec.authn.serviceAccount.namespace, value: krateo-system}
+        documentSelector: {path: kind, value: BreakGlass}
+      - equal: {path: spec.pamHop.serviceAccount.name, value: agentgateway-policies-pam-hop}
+        documentSelector: {path: kind, value: BreakGlass}
+      - equal: {path: spec.pamHop.serviceAccount.namespace, value: krateo-system}
+        documentSelector: {path: kind, value: BreakGlass}
+      - equal: {path: spec.portal.enabled, value: true}
+        documentSelector: {path: kind, value: BreakGlass}
+      - equal: {path: spec.scopes, value: [{name: view, clusterRole: view}]}
+        documentSelector: {path: kind, value: BreakGlass}
+      # positive control for CASE 1's `not: true`: the same selector DOES match here
+      - containsDocument: {kind: BreakGlass, apiVersion: composition.krateo.io/v0-2-149, name: break-glass, namespace: krateo-system, any: true}
+
+  - it: "CASE 3 -- an override of the prefix and namespace on the break-glass side is followed on the authn side"
+    set:
+      <<: *on
+      componentValues.break-glass.certGroupPrefix: "krateo:pam:team-a:"
+      componentValues.break-glass.credentialsNamespace: other-credentials
+    kubernetesProvider: *fixture
+    asserts:
+      - notFailedTemplate: {}
+      - equal: {path: spec.certGroupPrefix, value: "krateo:pam:team-a:"}
+        documentSelector: {path: kind, value: BreakGlass}
+      - equal: {path: spec.pam.certGroupPrefix, value: "krateo:pam:team-a:"}
+        documentSelector: {path: kind, value: Authn}
+      - equal: {path: spec.credentialsNamespace, value: other-credentials}
+        documentSelector: {path: kind, value: BreakGlass}
+      - equal: {path: spec.pam.credentialsNamespace, value: other-credentials}
+        documentSelector: {path: kind, value: Authn}
+
+  - it: "CASE 4 -- an explicit authn value EQUAL to the derived one renders"
+    set:
+      <<: *on
+      componentValues.authn.pam.certGroupPrefix: "krateo:pam:"
+      componentValues.authn.pam.credentialsNamespace: krateo-pam-credentials
+    kubernetesProvider: *fixture
+    asserts:
+      - notFailedTemplate: {}
+      - equal: {path: spec.pam.credentialsNamespace, value: krateo-pam-credentials}
+        documentSelector: {path: kind, value: Authn}
+
+  - it: "CASE 5 FALSIFIER -- an authn credentialsNamespace that disagrees is refused, naming the leaf and both values"
+    set:
+      <<: *on
+      componentValues.authn.pam.credentialsNamespace: elsewhere
+    kubernetesProvider: *fixture
+    asserts:
+      - failedTemplate:
+          errorPattern: 'componentValues.authn.pam.credentialsNamespace is "elsewhere" but componentValues\[.break-glass.\].credentialsNamespace is "krateo-pam-credentials"'
+
+  - it: "CASE 6 FALSIFIER -- an authn certGroupPrefix that disagrees is refused, naming the leaf and both values"
+    set:
+      <<: *on
+      componentValues.authn.pam.certGroupPrefix: "krateo:pam:other:"
+    kubernetesProvider: *fixture
+    asserts:
+      - failedTemplate:
+          errorPattern: 'componentValues.authn.pam.certGroupPrefix is "krateo:pam:other:" but componentValues\[.break-glass.\].certGroupPrefix is "krateo:pam:"'
+
+  - it: "CASE 7 FALSIFIER -- ON with scopes unset is refused, naming the leaf and that there is no default"
+    set:
+      <<: *off
+      features.breakGlass: true
+      componentValues.break-glass.certGroupPrefix: "krateo:pam:"
+      componentValues.break-glass.credentialsNamespace: krateo-pam-credentials
+    kubernetesProvider: *fixture
+    asserts:
+      - failedTemplate:
+          errorPattern: 'componentValues\[.break-glass.\].scopes is unset or empty.*no installer default'
+
+  # CASE 8 (scopes: []) is not a render case: the installer schema carries the chart's minItems 1, so helm refuses the values before any
+  # template runs ("minItems: got 0, want 1"). inst.breakGlass still refuses an empty list, as defence in depth for a CR the CRD did not
+  # validate; that arm cannot be reached from values and is therefore not asserted here.
+
+  - it: "CASE 9 FALSIFIER -- OFF with authn pam explicitly on is refused, naming the leaf and the feature that turns it on"
+    set:
+      <<: *off
+      componentValues.authn.pam.credentialsNamespace: krateo-pam-credentials
+    kubernetesProvider: *fixture
+    asserts:
+      - failedTemplate:
+          errorPattern: 'componentValues.authn.pam.credentialsNamespace is "krateo-pam-credentials" but features.breakGlass is false.*turned on by features.breakGlass'
+
+  - it: "CASE 10 -- a non-default namespaces.krateo is followed by both ServiceAccount references"
+    set:
+      <<: *on
+      namespaces.krateo: other-ns
+    kubernetesProvider:
+      scheme: *scheme
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: authns.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: Authn}, versions: [{name: v0-74-0, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: authncrdses.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: AuthnCrds}, versions: [{name: v0-74-0, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: breakglasses.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: BreakGlass}, versions: [{name: v0-2-149, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: flexes.widgets.templates.krateo.io}, spec: {group: widgets.templates.krateo.io, names: {kind: Flex}, versions: [{name: v1beta1, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: restactions.templates.krateo.io}, spec: {group: templates.krateo.io, names: {kind: RESTAction}, versions: [{name: v1, served: true}]}}
+        - apiVersion: composition.krateo.io/v0-74-0
+          kind: AuthnCrds
+          metadata: {name: authn-crd, namespace: other-ns}
+          status: {conditions: [{type: Ready, status: "True"}, {type: Synced, status: "True"}]}
+        - apiVersion: composition.krateo.io/v0-74-0
+          kind: Authn
+          metadata: {name: authn, namespace: other-ns}
+          status: {conditions: [{type: Ready, status: "True"}, {type: Synced, status: "True"}]}
+        - apiVersion: composition.krateo.io/v0-2-149
+          kind: BreakGlass
+          metadata: {name: break-glass, namespace: other-ns}
+          status: {conditions: [{type: Ready, status: "True"}, {type: Synced, status: "True"}]}
+    asserts:
+      - notFailedTemplate: {}
+      - equal: {path: spec.authn.serviceAccount.namespace, value: other-ns}
+        documentSelector: {path: kind, value: BreakGlass}
+      - equal: {path: spec.pamHop.serviceAccount.namespace, value: other-ns}
+        documentSelector: {path: kind, value: BreakGlass}
+
+  - it: "CASE 11 -- authn's own naming overrides are followed (serviceAccount.name beats fullnameOverride beats the release name)"
+    set:
+      <<: *on
+      componentValues.authn.fullnameOverride: authn-full
+    kubernetesProvider: *fixture
+    asserts:
+      - equal: {path: spec.authn.serviceAccount.name, value: authn-full}
+        documentSelector: {path: kind, value: BreakGlass}
+
+  - it: "CASE 11b -- an explicit authn serviceAccount.name wins over fullnameOverride"
+    set:
+      <<: *on
+      componentValues.authn.fullnameOverride: authn-full
+      componentValues.authn.serviceAccount.name: authn-sa
+    kubernetesProvider: *fixture
+    asserts:
+      - equal: {path: spec.authn.serviceAccount.name, value: authn-sa}
+        documentSelector: {path: kind, value: BreakGlass}
+
+  - it: "CASE 12 -- agentgateway-policies' fullnameOverride and nameOverride are followed, fullnameOverride first"
+    set:
+      <<: *on
+      componentValues.agentgateway-policies.nameOverride: gw
+    kubernetesProvider: *fixture
+    asserts:
+      - equal: {path: spec.pamHop.serviceAccount.name, value: gw-pam-hop}
+        documentSelector: {path: kind, value: BreakGlass}
+
+  - it: "CASE 12b -- fullnameOverride beats nameOverride"
+    set:
+      <<: *on
+      componentValues.agentgateway-policies.nameOverride: gw
+      componentValues.agentgateway-policies.fullnameOverride: gw-full
+    kubernetesProvider: *fixture
+    asserts:
+      - equal: {path: spec.pamHop.serviceAccount.name, value: gw-full-pam-hop}
+        documentSelector: {path: kind, value: BreakGlass}
+
+  - it: "CASE 13 FALSIFIER -- an authn below 0.74.0 is refused: below it the pam values are pruned and the exchange never turns on"
+    set:
+      <<: *on
+      components: [{"name": "authn", "version": "0.73.0"}, {"name": "authn-crd", "version": "0.73.0"}]
+    kubernetesProvider: *fixture
+    asserts:
+      - failedTemplate:
+          errorPattern: 'features.breakGlass needs authn 0.74.0 or later.*effective authn version is 0.73.0'
+
+  - it: "CASE 14 -- features.breakGlass without features.portal is not a refusal: the pin's requiresFeatures withholds break-glass, as authn is withheld"
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.breakGlass: true
+      componentValues.break-glass.certGroupPrefix: "krateo:pam:"
+      componentValues.break-glass.credentialsNamespace: krateo-pam-credentials
+      componentValues.break-glass.scopes: [{name: view, clusterRole: view}]
+      components: *comps
+    kubernetesProvider:
+      scheme: *scheme
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: breakglasses.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: BreakGlass}, versions: [{name: v0-2-149, served: true}]}}
+    asserts:
+      - notFailedTemplate: {}
+      - containsDocument: {kind: BreakGlass, apiVersion: composition.krateo.io/v0-2-149, name: break-glass, namespace: krateo-system, any: true}
+        not: true
+
+  - it: "CASE 15 FALSIFIER -- the source leaves unset (a CR that was not defaulted) are refused, naming the leaf; no second copy of the default"
+    set:
+      <<: *off
+      features.breakGlass: true
+      componentValues.break-glass.scopes: [{name: view, clusterRole: view}]
+    kubernetesProvider: *fixture
+    asserts:
+      - failedTemplate:
+          errorPattern: "componentValues\\['break-glass'\\].certGroupPrefix is unset or empty"
