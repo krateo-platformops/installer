@@ -38,8 +38,13 @@ componentValues surface for that component, which is what verdict() now decides 
 It imports the real module rather than reimplementing the rules.
 """
 import importlib.util
+import json
 import pathlib
+import shutil
 import sys
+import tempfile
+
+import yaml
 
 HACK = pathlib.Path(__file__).resolve().parents[2] / "hack" / "chart-root-schema-gate.py"
 spec = importlib.util.spec_from_file_location("gate", HACK)
@@ -172,6 +177,135 @@ DEP_CASES = [
      [{"name": "kyverno", "version": "3.9.2"}], True, "declares all 1"),
 ]
 
+
+# ---------------------------------------------------------------------------------------------
+# DELIBERATE REFUSALS. Local fixture charts, rendered by the real `helm template`, driven through
+# the same functions main() calls (load_refusals, stale_declarations, examine_chart,
+# declared_summary). Offline: nothing is pulled. Each fixture asserts an OUTCOME, and the suite
+# refuses to pass without both outcomes among them.
+MSG = "fixture: the target list is empty, refusing to act on every namespace"
+CV_TARGET = {"target": {"default": False, "inexpressible": False}}
+GUARD_TPL = ('{{- if not .Values.target.namespaces }}{{ fail "' + MSG + '" }}{{ end }}\n'
+             "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: x\ndata:\n  ns: {{ join \",\" .Values.target.namespaces | quote }}\n")
+OTHER_TPL = '{{- if not .Values.target.namespaces }}{{ fail "a completely different sentence" }}{{ end }}\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: x\n'
+OPEN_TPL = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: x\n"
+ALWAYS_FAILS_TPL = '{{ fail "' + MSG + '" }}\n'
+TARGET_REQUIRED = {"type": "object", "additionalProperties": False, "required": ["target"],
+                   "properties": {"global": {"type": "object"},
+                                  "target": {"type": "object",
+                                             "properties": {"namespaces": {"type": "array"}}}}}
+OPEN_SCHEMA = {"type": "object", "properties": {"global": {"type": "object"}}}
+
+
+def make_chart(root, name, schema, tpl, values):
+    d = pathlib.Path(root) / name
+    (d / "templates").mkdir(parents=True)
+    (d / "Chart.yaml").write_text(f"apiVersion: v2\nname: {name}\nversion: 0.0.1\n")
+    (d / "values.yaml").write_text(yaml.safe_dump(values))
+    (d / "values.schema.json").write_text(json.dumps(schema))
+    (d / "templates" / "x.yaml").write_text(tpl)
+    return d
+
+
+def examine(root, name, schema, tpl, values, cv, decl):
+    d = make_chart(root, name, schema, tpl, values)
+    return gate.examine_chart(name, "0.0.1", (schema, values, []), cv, decl, d)
+
+
+def decl(**over):
+    base = {"reason": "fixture: acting on every namespace is unsafe", "refusalContains": MSG,
+            "minimalValues": {"target": {"namespaces": ["fixture-ns"]}}}
+    base.update(over)
+    return base
+
+
+def deliberate_refusal_fixtures():
+    """-> (failures, outcome lines). Each fixture: (label, want RED?, got RED?, note)."""
+    failures, outcomes = [], []
+    if shutil.which("helm") is None:
+        return ["helm is not installed: the deliberate-refusal fixtures render real charts and "
+                "cannot be skipped, because a skipped fixture reads as a pass"], []
+    root = tempfile.mkdtemp(prefix="refusal-fixtures-")
+    try:
+        def record(label, want_red, problems, extra_ok=True, note=""):
+            red = bool(problems)
+            good = red == want_red and extra_ok
+            outcomes.append(f"  {'ok  ' if good else 'FAIL'} {label}: {'RED' if red else 'pass'} "
+                            f"(want {'RED' if want_red else 'pass'}){note}")
+            if not good:
+                failures.append(f"[refusal] {label}: red={red}, wanted {want_red}; {problems}")
+
+        # a. undeclared chart, bare render OK -> pass
+        _, pr = examine(root, "fx-a", OPEN_SCHEMA, OPEN_TPL, {}, set(), None)
+        record("a. undeclared, bare render OK", False, pr)
+        # b. undeclared chart whose bare render is refused -> RED (pre-existing behaviour; control)
+        _, pr = examine(root, "fx-b", TARGET_REQUIRED, GUARD_TPL, {"target": {"namespaces": []}},
+                        CV_TARGET, None)
+        record("b. undeclared, bare render refused (negative control)", True, pr)
+        # c. declared, refuses with the declared message, minimal values render -> pass, NAMED
+        _, pr = examine(root, "fx-c", TARGET_REQUIRED, GUARD_TPL, {"target": {"namespaces": []}},
+                        CV_TARGET, decl())
+        summ = "\n".join(gate.declared_summary([("fx-c", "0.0.1", decl()["reason"], pr)], [], "f"))
+        named = "fx-c" in summ and "acting on every namespace is unsafe" in summ
+        record("c. declared, guard fires, minimal render works", False, pr, named,
+               "" if named else "  [summary does not name the component and its reason]")
+        # d. declared chart that NO LONGER refuses -> RED stale
+        _, pr = examine(root, "fx-d", OPEN_SCHEMA, OPEN_TPL, {"target": {"namespaces": []}}, CV_TARGET, decl())
+        record("d. declared, no longer refuses", True, pr, any("STALE DECLARATION" in x for x in pr))
+        # e. declared chart that refuses with a DIFFERENT message -> RED
+        _, pr = examine(root, "fx-e", TARGET_REQUIRED, OTHER_TPL, {"target": {"namespaces": []}},
+                        CV_TARGET, decl())
+        record("e. declared, refuses with a different message", True, pr,
+               any("NOT with the declared message" in x for x in pr))
+        # f. declared chart whose minimal-values render fails -> RED
+        _, pr = examine(root, "fx-f", TARGET_REQUIRED, ALWAYS_FAILS_TPL, {"target": {"namespaces": []}},
+                        CV_TARGET, decl())
+        record("f. declared, minimal-values render fails", True, pr,
+               any("minimalValues FAILS" in x for x in pr))
+        # g. declaration for a component absent from the pins -> RED
+        stale = gate.stale_declarations({"fx-ghost": decl(), "fx-a": decl()}, ["fx-a"])
+        record("g. declaration for a component not in the pins", True, stale, stale == ["fx-ghost"])
+        # h. entry with an empty reason -> RED at load (and the other fields, so no field is a gap)
+        for field, bad in (("reason", "  "), ("refusalContains", ""), ("minimalValues", {})):
+            f = pathlib.Path(root) / f"decl-{field}.yaml"
+            f.write_text(yaml.safe_dump({"components": {"fx-h": decl(**{field: bad})}}))
+            try:
+                gate.load_refusals(f)
+                err = []
+            except gate.DeclarationError as e:
+                err = [str(e)] if field in str(e) else []
+            label = "h. entry with empty `%s`" % field
+            record(label, True, err)
+        f = pathlib.Path(root) / "decl-missing.yaml"
+        d = decl(); del d["reason"]
+        f.write_text(yaml.safe_dump({"components": {"fx-h": d}}))
+        try:
+            gate.load_refusals(f); err = []
+        except gate.DeclarationError as e:
+            err = [str(e)]
+        record("h. entry missing `reason` entirely", True, err)
+        # and a well-formed file must load, or the load-time refusals prove nothing
+        f = pathlib.Path(root) / "decl-ok.yaml"
+        f.write_text(yaml.safe_dump({"components": {"fx-ok": decl()}}))
+        try:
+            gate.load_refusals(f); err = []
+        except gate.DeclarationError as e:
+            err = [str(e)]
+        record("h'. well-formed file loads (control)", False, err)
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+    # The real declaration file must load, and must declare only what the pins contain.
+    try:
+        real = gate.load_refusals(gate.DEFAULT_REFUSALS)
+        pins = yaml.safe_load((HACK.parents[1] / "chart" / "files" / "component-pins.yaml").read_text())
+        ghosts = gate.stale_declarations(real, [c["name"] for c in pins["components"]])
+        if ghosts:
+            failures.append(f"[refusal] the repo's declaration file names components not in the pins: {ghosts}")
+    except gate.DeclarationError as e:
+        failures.append(f"[refusal] the repo's own declaration file does not load: {e}")
+    return failures, outcomes
+
+
 def main():
     failures = []
     for case in CASES:
@@ -204,6 +338,11 @@ def main():
     if "ALWAYS coalesces" in r_cond:
         failures.append("[dep] a CONDITIONAL miss is reported as failing every install: " + r_cond)
 
+    rf, outcomes = deliberate_refusal_fixtures()
+    failures.extend(rf)
+    print("selftest-chart-root-schema-gate: deliberate-refusal fixtures")
+    print("\n".join(outcomes))
+
     # The suite must exercise both verdicts, or it proves only one half.
     verdicts = {c[3] for c in CASES}
     if verdicts != {True, False}:
@@ -220,7 +359,7 @@ def main():
             print(f"  {f}")
         return 1
     print(f"selftest-chart-root-schema-gate: OK — {len(CASES)} verdict + {len(DEP_CASES)} dependency "
-          f"cases, both verdicts reached, "
+          f"cases, {len(outcomes)} deliberate-refusal fixture outcomes, both verdicts reached, "
           f"self-test green")
     print("selftest-chart-root-schema-gate: this is a SELF-TEST of the gate's verdict function "
           "against fixtures; it does NOT check the repo's pins.")
