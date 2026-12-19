@@ -63,6 +63,11 @@ def render(chart_dir, features):
     # Placeholder choices, supplied for every render so the ON half of the breakGlass case is producible; with the feature off they are unread.
     args += ["--set", "componentValues.break-glass.scopes[0].name=ci-render", "--set", "componentValues.break-glass.scopes[0].clusterRole=view",
              "--set", "componentValues.break-glass.certGroupPrefix=krateo:pam:", "--set", "componentValues.break-glass.credentialsNamespace=ci-render-credentials"]
+    # features.otelExport is REFUSED without a destination (templates/feature-dependencies.yaml): the otel-collector-export chart has no
+    # `enabled` key and fails on an empty list. Same reasoning as externalDns above: not a feature, so it cannot come from the sweep;
+    # supplied for every render so the ON half is producible. With the feature off it sets only a componentValues leaf nothing reads.
+    args += ["--set", "componentValues.otel-collector-export.destinations[0].name=ci-render",
+             "--set", "componentValues.otel-collector-export.destinations[0].endpoint=https://otlp.example.invalid:4318"]
     p = subprocess.run(args, capture_output=True, text=True)
     if p.returncode != 0:
         print(f"::error::render failed for features={features}")

@@ -378,6 +378,12 @@ SYNTHETIC = [
      "reason": "which exports exist is the operator's content: declared in the installer's schema with no default, opt-in via "
                "features.scheduledExport, never derived; the chart refuses an empty list. Feeds CronJob/RBAC objects; the image "
                "is the chart's own."},
+    {"component": "otel-collector-export", "path": "destinations",
+     "value": [{"name": "gate-synthetic-placeholder", "endpoint": "https://gate-synthetic-placeholder.invalid:4318"}],
+     "reason": "where the telemetry is published to is the operator's content: declared in the installer's schema with no default, "
+               "opt-in via features.otelExport, never derived, and the chart refuses an empty list (and the installer refuses "
+               "the feature without destinations). Feeds the collector's exporter config and a NetworkPolicy, never an image; "
+               "the image is the upstream collector at the chart's appVersion."},
     {"component": "internal-ca-bundle", "path": "target.namespaces", "value": ["gate-synthetic-placeholder"],
      "reason": "the namespaces that must trust the internal CA are the operator's choice: the installer's schema defaults "
                "the list to EMPTY and the installer itself refuses internalTls with an empty list rather than deriving one. "

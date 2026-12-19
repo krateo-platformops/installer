@@ -460,6 +460,11 @@
                   "description": "Turns the agent-client request surface on. Leave unset to take the chart's value."
                 }
               }
+            },
+            "publicRequestAddress": {
+              "description": "The full address of the public request-access page, shown with a copy button when nothing is waiting (\"People ask for access at ...\"). Empty or absent shows the page's path on this portal, /request-access. No schema default: the default lives in values.yaml.",
+              "title": "publicRequestAddress",
+              "type": "string"
             }
           }
         },
@@ -12875,6 +12880,22 @@
               },
               "title": "readerGroups",
               "type": "array"
+            },
+            "onboarding": {
+              "description": "Where the blueprint onboarding records live: the ConfigMaps `blueprint-record-<name>`, created by acmp's blueprint-rollout chart. The blueprint page reads its own record there, as the caller, for the certification evidence panel; a caller who may not read it sees no panel. Must match the portal chart's `onboarding.recordsNamespace`. No schema default: the default lives here.",
+              "properties": {
+                "grantEvidenceRead": {
+                  "description": "Render the Role that lets readerGroups read a blueprint's own onboarding record as evidence: `get` only (no list, no write) on configmaps in the records namespace, which holds onboarding records only. The blueprint-rollout ConfigMap is NOT granted (it carries other blueprints' stages and tenants). Off until the records namespace exists (the installer turns it on with blueprint-rollout). No schema default: the default lives in values.yaml.",
+                  "title": "grantEvidenceRead",
+                  "type": "boolean"
+                },
+                "recordsNamespace": {
+                  "title": "recordsNamespace",
+                  "type": "string"
+                }
+              },
+              "title": "onboarding",
+              "type": "object"
             }
           },
           "title": "blueprints-page values",
@@ -13224,6 +13245,18 @@
               },
               "title": "readerGroups",
               "type": "array"
+            },
+            "docsNamespace": {
+              "description": "The namespace of the ConfigMap `portal-docs-links` (the portal's release namespace), whose key `builderGuideUrl` the Blueprint Builder's first-use state links when it starts with http:// or https://. Must match the portal chart's release namespace. No schema default: the chart default lives in values.yaml.",
+              "minLength": 1,
+              "title": "docsNamespace",
+              "type": "string"
+            },
+            "recordsNamespace": {
+              "description": "The namespace of the onboarding records (ConfigMaps `blueprint-record-<name>`), which the Blueprint Builder hub reads to say which registered blueprints were approved here. Must match the portal chart's `onboarding.recordsNamespace`. No schema default: the chart default lives in values.yaml.",
+              "minLength": 1,
+              "title": "recordsNamespace",
+              "type": "string"
             }
           },
           "title": "builders-page values",
@@ -16289,6 +16322,39 @@
                   "type": "boolean"
                 }
               }
+            },
+            "announcements": {
+              "title": "announcements",
+              "type": "object",
+              "additionalProperties": false,
+              "description": "The announcements slot: the RESTAction that serves the platform team's notices (an outage, a maintenance, a new blueprint). Its answer is `{count, items[], announcementsError}`, each item with `severity` (info, warning, error), `title` and `text` (literals), optionally `titleKey`/`titleParams` and `textKey`/`textParams` (catalog messages that replace them), already ordered by severity then start. Unset (the default), the page draws no announcements and is unchanged. No default on purpose: an install says who serves them.",
+              "properties": {
+                "apiRef": {
+                  "title": "apiRef",
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "description": "`name` and `namespace` of the announcements RESTAction. Both are needed to turn the slot on; leave it empty to leave it off."
+                }
+              }
+            },
+            "layout": {
+              "title": "layout",
+              "type": "object",
+              "additionalProperties": false,
+              "description": "Where each person's saved dashboard layout lives: one ConfigMap per person in this namespace, named `dashboard-` and the first 16 hex characters of the SHA-256 of their username, holding the layout in `data[\"layout.json\"]`. The Pin action on a composition's page adds the composition to that layout's `pinned` list, which the dashboard's Pinned card shows. MUST match the dashboard-page chart's `layout.namespace`. This chart never creates the namespace, the ConfigMaps or the Roles; where nothing provisions them the Pin action says personalization is not enabled. No schema default: the default lives here.",
+              "properties": {
+                "namespace": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "The namespace that holds the per-person layout ConfigMaps."
+                }
+              }
+            },
+            "marketplacePageNamespace": {
+              "description": "The namespace the marketplace-page chart installs its page objects into: the composition page's Marketplace entry is a link only for a caller who may list the pages there (a SelfSubjectAccessReview as the caller). MUST match the marketplace-page chart's namespace. No schema default: the default lives here.",
+              "type": "string"
             }
           },
           "title": "compositions-page values",
@@ -17177,6 +17243,34 @@
               },
               "title": "readerGroups",
               "type": "array"
+            },
+            "announcements": {
+              "title": "announcements",
+              "type": "object",
+              "additionalProperties": false,
+              "description": "The announcements slot: the RESTAction that serves the platform team's notices (an outage, a maintenance, a new blueprint). Its answer is `{count, items[], announcementsError}`, each item with `severity` (info, warning, error), `title` and `text` (literals), optionally `titleKey`/`titleParams` and `textKey`/`textParams` (catalog messages that replace them), already ordered by severity then start. Unset (the default), the page draws no announcements and is unchanged. No default on purpose: an install says who serves them.",
+              "properties": {
+                "apiRef": {
+                  "title": "apiRef",
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "description": "`name` and `namespace` of the announcements RESTAction. Both are needed to turn the slot on; leave it empty to leave it off."
+                }
+              }
+            },
+            "loginTimes": {
+              "title": "loginTimes",
+              "type": "object",
+              "additionalProperties": false,
+              "description": "Where authn records each person's sign-in times: one ConfigMap per person in this namespace, named `login-times-` and the first 16 hex characters of the SHA-256 of their username (the layout ConfigMap's hash), with `previousLogin` and `lastLogin` (RFC 3339, UTC; `previousLogin` is empty on a first login). The person may only `get` it. \"Since your previous sign-in\" on the dashboard reads it as the person. MUST match authn's chart value for the same namespace (authn#204). NO DEFAULT: empty skips the read and the dashboard shows no line. No schema default.",
+              "properties": {
+                "namespace": {
+                  "type": "string",
+                  "description": "The namespace that holds the per-person login-times ConfigMaps."
+                }
+              }
             }
           },
           "title": "dashboard-page values",
@@ -23086,6 +23180,53 @@
                     "type": "string"
                   }
                 },
+                "bruteForce": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "enabled": {
+                      "type": [
+                        "boolean",
+                        "null"
+                      ]
+                    },
+                    "permanentLockout": {
+                      "type": [
+                        "boolean",
+                        "null"
+                      ]
+                    },
+                    "failureFactor": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "waitIncrementSeconds": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "maxFailureWaitSeconds": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "minimumQuickLoginWaitSeconds": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "quickLoginCheckMilliSeconds": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "maxDeltaTimeSeconds": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "maxTemporaryLockouts": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  },
+                  "description": "Brute-force detection. enabled unset renders nothing; true or false renders bruteForceProtected. The other keys apply only with enabled: true. New in krateo-keycloak-realm 0.18.0. Mirrors the chart's own values.schema.json for the node: types, enums, patterns and bounds. NO DEFAULT HERE on purpose: a `default:` in this schema is written into every Installer CR and would invent a value with no source; the chart's own values.yaml carries the defaults (unset)."
+                },
                 "displayName": {
                   "type": "string"
                 },
@@ -23147,6 +23288,54 @@
                     }
                   }
                 },
+                "passwordPolicy": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "minLength": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "upperCase": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "lowerCase": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "digits": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "specialChars": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "history": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "expireDays": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "notUsername": {
+                      "type": "boolean"
+                    },
+                    "notEmail": {
+                      "type": "boolean"
+                    },
+                    "extra": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    }
+                  },
+                  "description": "Realm password policy, rendered by the chart as Keycloak's policy expression. Unset (0 / false / empty) renders nothing. New in krateo-keycloak-realm 0.18.0. Mirrors the chart's own values.schema.json for the node: types, enums, patterns and bounds. NO DEFAULT HERE on purpose: a `default:` in this schema is written into every Installer CR and would invent a value with no source; the chart's own values.yaml carries the defaults (unset)."
+                },
                 "registrationAllowed": {
                   "description": "Self-registration. Off in the demo design: accounts are created only through an administrator-approved joiner flow.",
                   "type": "boolean"
@@ -23174,6 +23363,28 @@
                 },
                 "resetPasswordAllowed": {
                   "type": "boolean"
+                },
+                "sessions": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "ssoSessionIdleTimeout": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "description": "SSO session idle timeout in seconds. 0 = unset (the realm keeps what it holds)."
+                    },
+                    "ssoSessionMaxLifespan": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "description": "SSO session maximum lifespan in seconds. 0 = unset (the realm keeps what it holds)."
+                    },
+                    "accessTokenLifespan": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "description": "Access token lifespan in seconds. 0 = unset (the realm keeps what it holds)."
+                    }
+                  },
+                  "description": "SSO session caps and access token lifespan, in seconds. 0 = unset: nothing is rendered. New in krateo-keycloak-realm 0.18.0. Mirrors the chart's own values.schema.json for the node: types, enums, patterns and bounds. NO DEFAULT HERE on purpose: a `default:` in this schema is written into every Installer CR and would invent a value with no source; the chart's own values.yaml carries the defaults (unset)."
                 },
                 "smtp": {
                   "additionalProperties": false,
@@ -23329,6 +23540,280 @@
               },
               "title": "Realm users",
               "type": "array"
+            },
+            "identityProviders": {
+              "type": "array",
+              "description": "Upstream OIDC or SAML identity providers this realm brokers sign-in from, with their mappers. Empty renders nothing. New in krateo-keycloak-realm 0.18.0. Mirrors the chart's own values.schema.json for the node: types, enums, patterns and bounds. NO DEFAULT HERE on purpose: a `default:` in this schema is written into every Installer CR and would invent a value with no source; the chart's own values.yaml carries the defaults (unset). Needs keycloak-config-kog >= 0.10.0 serving the KeycloakIdentityProvider kinds when non-empty.",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "alias",
+                  "providerId"
+                ],
+                "properties": {
+                  "alias": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 63,
+                    "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+                    "description": "The provider's alias in the realm, unique, immutable after create."
+                  },
+                  "providerId": {
+                    "type": "string",
+                    "enum": [
+                      "oidc",
+                      "saml"
+                    ]
+                  },
+                  "displayName": {
+                    "type": "string"
+                  },
+                  "enabled": {
+                    "type": "boolean"
+                  },
+                  "trustEmail": {
+                    "type": "boolean"
+                  },
+                  "storeToken": {
+                    "type": "boolean"
+                  },
+                  "linkOnly": {
+                    "type": "boolean"
+                  },
+                  "hideOnLogin": {
+                    "type": "boolean"
+                  },
+                  "firstBrokerLoginFlowAlias": {
+                    "type": "string"
+                  },
+                  "syncMode": {
+                    "type": "string",
+                    "enum": [
+                      "IMPORT",
+                      "LEGACY",
+                      "FORCE"
+                    ],
+                    "description": "The provider's sync mode for the users it brokers."
+                  },
+                  "clientSecretRef": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "name",
+                      "key"
+                    ],
+                    "description": "The oidc client secret, by reference only: a key in a Secret in the release namespace. Never a value.",
+                    "properties": {
+                      "name": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 253,
+                        "pattern": "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$"
+                      },
+                      "key": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 253,
+                        "pattern": "^[-._a-zA-Z0-9]+$"
+                      }
+                    }
+                  },
+                  "oidc": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "clientId": {
+                        "type": "string"
+                      },
+                      "clientAuthMethod": {
+                        "type": "string"
+                      },
+                      "issuer": {
+                        "type": "string"
+                      },
+                      "authorizationUrl": {
+                        "type": "string"
+                      },
+                      "tokenUrl": {
+                        "type": "string"
+                      },
+                      "jwksUrl": {
+                        "type": "string"
+                      },
+                      "userInfoUrl": {
+                        "type": "string"
+                      },
+                      "logoutUrl": {
+                        "type": "string"
+                      },
+                      "defaultScope": {
+                        "type": "string"
+                      },
+                      "validateSignature": {
+                        "type": "boolean"
+                      },
+                      "useJwksUrl": {
+                        "type": "boolean"
+                      },
+                      "pkceEnabled": {
+                        "type": "boolean"
+                      },
+                      "backchannelSupported": {
+                        "type": "boolean"
+                      }
+                    },
+                    "description": "Protocol settings of an oidc provider; each is rendered into the provider's config only when set."
+                  },
+                  "saml": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "entityId": {
+                        "type": "string"
+                      },
+                      "idpEntityId": {
+                        "type": "string"
+                      },
+                      "singleSignOnServiceUrl": {
+                        "type": "string"
+                      },
+                      "singleLogoutServiceUrl": {
+                        "type": "string"
+                      },
+                      "signingCertificate": {
+                        "type": "string"
+                      },
+                      "nameIDPolicyFormat": {
+                        "type": "string"
+                      },
+                      "principalType": {
+                        "type": "string"
+                      },
+                      "validateSignature": {
+                        "type": "boolean"
+                      },
+                      "wantAuthnRequestsSigned": {
+                        "type": "boolean"
+                      },
+                      "wantAssertionsSigned": {
+                        "type": "boolean"
+                      },
+                      "wantAssertionsEncrypted": {
+                        "type": "boolean"
+                      },
+                      "postBindingAuthnRequest": {
+                        "type": "boolean"
+                      },
+                      "postBindingResponse": {
+                        "type": "boolean"
+                      },
+                      "backchannelSupported": {
+                        "type": "boolean"
+                      }
+                    },
+                    "description": "Protocol settings of a saml provider; each is rendered into the provider's config only when set. signingCertificate is the upstream's public certificate."
+                  },
+                  "config": {
+                    "type": "object",
+                    "additionalProperties": {
+                      "type": "string"
+                    },
+                    "description": "Any other provider setting, Keycloak's names, string values. A clientSecret key is refused."
+                  },
+                  "mappers": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "name",
+                        "type"
+                      ],
+                      "properties": {
+                        "name": {
+                          "type": "string",
+                          "minLength": 1,
+                          "description": "Mapper name, unique within its provider."
+                        },
+                        "type": {
+                          "type": "string",
+                          "minLength": 1,
+                          "description": "The mapper id Keycloak registers for the provider's type (identityProviderMapper), e.g. oidc-advanced-group-idp-mapper. Keycloak accepts an unknown id at creation and fails every sign-in."
+                        },
+                        "syncMode": {
+                          "type": "string",
+                          "enum": [
+                            "IMPORT",
+                            "LEGACY",
+                            "FORCE",
+                            "INHERIT"
+                          ],
+                          "description": "FORCE re-applies the mapping at every sign-in."
+                        },
+                        "group": {
+                          "type": "string",
+                          "minLength": 1,
+                          "description": "A groups[] name, or a full path starting with / whose top group is in groups[]. Rendered into config.group as a path."
+                        },
+                        "claims": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": [
+                              "key",
+                              "value"
+                            ],
+                            "properties": {
+                              "key": {
+                                "type": "string",
+                                "minLength": 1
+                              },
+                              "value": {
+                                "type": "string"
+                              }
+                            }
+                          },
+                          "description": "oidc: claim/value pairs the advanced group mapper selects on (rendered as config.claims, JSON)."
+                        },
+                        "attributes": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": [
+                              "key",
+                              "value"
+                            ],
+                            "properties": {
+                              "key": {
+                                "type": "string",
+                                "minLength": 1
+                              },
+                              "value": {
+                                "type": "string"
+                              }
+                            }
+                          },
+                          "description": "saml: attribute/value pairs the advanced group mapper selects on (rendered as config.attributes, JSON)."
+                        },
+                        "regex": {
+                          "type": "boolean",
+                          "description": "Whether claim or attribute values are regular expressions. Default false."
+                        },
+                        "config": {
+                          "type": "object",
+                          "additionalProperties": {
+                            "type": "string"
+                          },
+                          "description": "Any other mapper setting, Keycloak's names, string values."
+                        }
+                      }
+                    }
+                  }
+                }
+              }
             }
           },
           "title": "Keycloak realm, groups and the portal OIDC client",
@@ -26758,6 +27243,18 @@
               },
               "title": "readerGroups",
               "type": "array"
+            },
+            "onboarding": {
+              "description": "Where the blueprint onboarding records live: the ConfigMaps `blueprint-record-<name>`, created by acmp's blueprint-rollout chart. The entry page and the grid read them as the caller to say whether a blueprint is Approved here; a caller who may not read them sees it as not shown, never as a refusal. Must match the portal chart's `onboarding.recordsNamespace`. No schema default: the default lives here.",
+              "properties": {
+                "recordsNamespace": {
+                  "description": "Namespace holding the blueprint-record-<name> ConfigMaps.",
+                  "title": "recordsNamespace",
+                  "type": "string"
+                }
+              },
+              "title": "onboarding",
+              "type": "object"
             }
           },
           "title": "marketplace-page values",
@@ -28119,6 +28616,11 @@
               },
               "title": "readerGroups",
               "type": "array"
+            },
+            "telemetryDocsUrl": {
+              "description": "Optional URL of the page that tells an admin how the platform's telemetry (the OTel to ClickHouse pipeline the Telemetry and Traces tabs read) is configured. When set, a failed Telemetry or Traces tab offers \"How telemetry is configured\" beside Retry; empty hides the link. No default: there is no public address for it to assume.",
+              "title": "telemetryDocsUrl",
+              "type": "string"
             }
           },
           "title": "observability-page values",
@@ -30288,6 +30790,61 @@
                   "description": "Group names, in the order the sidebar draws them."
                 }
               }
+            },
+            "compositions": {
+              "title": "compositions",
+              "type": "object",
+              "additionalProperties": false,
+              "description": "Where the compositions-page chart installs its page objects (its own `namespace`): the header's Create composition button opens that chart's blueprint picker from there. Must match the compositions-page chart's `namespace`. No schema default: the default lives in values.yaml.",
+              "properties": {
+                "pageNamespace": {
+                  "type": "string",
+                  "minLength": 1,
+                  "title": "pageNamespace",
+                  "description": "The namespace of the compositions-page chart's page objects (compositions-picker)."
+                }
+              }
+            },
+            "groups": {
+              "title": "groups",
+              "type": "object",
+              "additionalProperties": false,
+              "description": "The group names the portal's own role bindings grant to, each role a LIST of names, as the identity provider's `groups` claim spells them (a list so an install can carry the bare name and the full path at once while it moves from one to the other; one Group subject per name): `admins` (cluster-admin, the read and write bindings, and the basic `admin` user's groups), `devs` (the sample developer persona's bindings and its `cyberjoker` user's groups) and `sre` (the incident responder). An identity provider that sends full paths sets them here ([\"/admins\"]). No schema default: the default lives in values.yaml.",
+              "properties": {
+                "admins": {
+                  "type": "array",
+                  "minItems": 1,
+                  "uniqueItems": true,
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "title": "admins",
+                  "description": "The groups bound to cluster-admin (enableAdminUser), to the read role (adminGroupReadAccess) and to the write roles (adminGroupWriteAccess); the basic `admin` user belongs to all of them."
+                },
+                "devs": {
+                  "type": "array",
+                  "minItems": 1,
+                  "uniqueItems": true,
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "title": "devs",
+                  "description": "The groups the sample developer persona's namespace-scoped bindings grant to; the `cyberjoker` user belongs to all of them."
+                },
+                "sre": {
+                  "type": "array",
+                  "minItems": 1,
+                  "uniqueItems": true,
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "title": "sre",
+                  "description": "The groups bound to the incident responder role."
+                }
+              }
             }
           },
           "type": "object"
@@ -30366,6 +30923,19 @@
               "description": "Display name of the platform tenant — shown in the sider tenant chip and the page eyebrows (dashboard greeting, compositions, observability). A deployer-set label, not derived data; defaults to krateo-enterprise.",
               "title": "tenant",
               "type": "string"
+            },
+            "creatorStamp": {
+              "type": "object",
+              "additionalProperties": false,
+              "title": "creatorStamp",
+              "description": "Stamp who created an Agent: a Kyverno mutate policy writes `krateo.io/created-by` (the request's userInfo.username) on every Agent CREATE, so the agent page can say \"by <person>\". Needs Kyverno installed; the ClusterPolicy renders only when enabled. No schema default: the default lives in values.yaml.",
+              "properties": {
+                "enabled": {
+                  "type": "boolean",
+                  "title": "enabled",
+                  "description": "Render the Kyverno ClusterPolicy."
+                }
+              }
             }
           },
           "title": "portal-agents values",
@@ -31015,6 +31585,36 @@
                   "description": "The value of listedAnnotation that makes the Marketplace list a chart."
                 }
               }
+            },
+            "groups": {
+              "title": "groups",
+              "type": "object",
+              "additionalProperties": false,
+              "description": "The group names the Settings pages compare with and write, each role a LIST of names (an install can carry the bare name and the full path at once while it moves from one to the other), as the identity provider's `groups` claim spells them: `admins` (the groups bound to cluster-admin: the Users form's Administrator choice, and the admin confirmation) and `devs` (the Developer choice). They MUST equal the portal chart's groups.admins and groups.devs. The Users forms write the whole list of the chosen role into the user's groups. No schema default: the default lives in values.yaml.",
+              "properties": {
+                "admins": {
+                  "type": "array",
+                  "minItems": 1,
+                  "uniqueItems": true,
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "title": "admins",
+                  "description": "The groups bound to cluster-admin."
+                },
+                "devs": {
+                  "type": "array",
+                  "minItems": 1,
+                  "uniqueItems": true,
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "title": "devs",
+                  "description": "The Developer choice's groups."
+                }
+              }
             }
           },
           "title": "settings-page values",
@@ -31098,6 +31698,20 @@
                   "type": "string",
                   "title": "Service",
                   "description": "What the requester is asking access to, as it reads inside the generic consent sentence: \"... my request for access to <service>\". Used only while processingConsent is not set."
+                }
+              }
+            },
+            "confirmation": {
+              "title": "confirmation",
+              "type": "object",
+              "additionalProperties": false,
+              "description": "How many already-taken usernames one confirmation link accepts before it stops (identity-lifecycle `confirmation.maxFinalSubmits`, default 3). The confirm page says it before the person runs into it. Must equal the intake's own setting: the page only states it, the intake enforces it. No schema default: the default lives in values.yaml.",
+              "properties": {
+                "maxFinalSubmits": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "title": "maxFinalSubmits",
+                  "description": "Taken usernames one link accepts."
                 }
               }
             }
@@ -37896,6 +38510,12 @@
           "title": "User layouts",
           "type": "boolean"
         },
+        "otelExport": {
+          "default": false,
+          "description": "Opt-in egress collector (component otel-collector-export): publishes the platform's own telemetry (logs, metrics, traces, and audit records as an opt-in) to one or more EXTERNAL OTLP endpoints. OFF by default; enabling it installs one Deployment, Service (krateo-otel-export), ConfigMap, ServiceAccount and NetworkPolicy in the component's namespace. The render is REFUSED unless componentValues.otel-collector-export.destinations lists at least one destination (the chart itself refuses an empty list; there is no fallback). Nothing is sent anywhere until a sender's config.exportCollector.endpoint (otel-collector-daemonset, -deployment, -tailsampling) points at the collector, and what leaves is decided by that component's scope and networkPolicy.egress, which the installer user sets: egress entries must list the real destination's address ranges.",
+          "title": "OTel export collector",
+          "type": "boolean"
+        },
         "otelGateway": {
           "type": "boolean",
           "title": "OTel collector gateway",
@@ -38122,6 +38742,7 @@
           "keycloak",
           "oasgenProvider",
           "openstack",
+          "otelExport",
           "otelGateway",
           "portal",
           "portalRollup",

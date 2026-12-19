@@ -2442,6 +2442,15 @@ agents:
 {{- if gt (len $subAgents) 0 }}{{- toYaml $subAgents -}}{{- end }}
 {{- end -}}
 
+{{/* inst.mcpEntryLegacyOwned -- the builder-gate extraMcpServers names that earlier values.yaml seeded
+     literally. They stay "owned" so a CR still holding them is filtered even after an instance is
+     removed from builder-gate's instances. Consumed by compositions.yaml. */}}
+{{- define "inst.mcpEntryLegacyOwned" -}}
+- builder-gate-blueprint-builder
+- builder-gate-controller-builder
+- builder-gate-portal-builder
+{{- end -}}
+
 {{/* inst.platformRealm — the realm the portal signs into: componentValues.krateo-keycloak-realm.realm.name,
      default krateo. The one place that default is written. args: $top. */}}
 {{- define "inst.platformRealm" -}}

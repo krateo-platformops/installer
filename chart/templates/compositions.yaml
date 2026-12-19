@@ -105,15 +105,19 @@
 {{/* MCP-backend roll-guard hash (#116). Rolling an MCP-server version in an installer roll rolls that
      server's pod, but the agentgateway proxy pod does NOT cycle (its Service is flipped in place), so
      the proxy pins a DEAD backend AND every consumer agent's MCP session (pinned through the proxy)
-     goes stale — a prod outage. Fix: hash every MCP-backend component's <name>:<version> and stamp the
+     goes stale — a prod outage. Fix: hash every RENDERED MCP-backend component's <name>:<version> and stamp the
      SAME hash on BOTH the proxy pod template (agentgateway-policies gateway.mcpBackendHash) and every
      agent pod (componentValues.<agent>.rollGuard env), so proxy + fleet roll together and re-resolve /
      re-init. Backend set = pins carrying `mcpBackend: true` (kagent for kagent-tools; repo/config-refs/
      clickhouse MCP servers; core-provider-agent which bundles the chart-gate MCP). sortAlpha keeps it
-     order-stable. Empty set (agent-less install) => "" => nothing stamped, byte-identical; a non-MCP
-     version bump leaves the hash unchanged (no needless roll). */}}
+     order-stable. RENDERED = not registerOnly and inst.compEnabled -- the same test as the
+     agentgateway-policies mcpServersEnabled derivation below, and deliberately NOT the emit decision
+     (a hash must not move with emission timing). A backend that is not rendered on this install has
+     no pod to re-resolve, so a version move of its pin must not replace the proxy (#1852).
+     Empty set (no MCP backend rendered) => "" => nothing stamped on every render of that
+     configuration, byte-identical; a non-MCP version bump leaves the hash unchanged (no needless roll). */}}
 {{- $mcpParts := list }}
-{{- range $m := $components }}{{- if $m.mcpBackend }}{{- $mcpParts = append $mcpParts (printf "%s:%s" $m.name (toString $m.version)) }}{{- end }}{{- end }}
+{{- range $m := $components }}{{- if and $m.mcpBackend (not $m.registerOnly) (eq (include "inst.compEnabled" (list $top $m)) "true") }}{{- $mcpParts = append $mcpParts (printf "%s:%s" $m.name (toString $m.version)) }}{{- end }}{{- end }}
 {{- $mcpHash := "" }}
 {{- if gt (len $mcpParts) 0 }}{{- $mcpHash = $mcpParts | sortAlpha | join "," | sha256sum | trunc 16 }}{{- end }}
 {{- range $c := $components }}
@@ -726,6 +730,51 @@
 {{- end }}
 {{- end }}
 {{- if lt (len $mcpKeep) (len $mcpTable) }}{{- $_ := set $spec "mcpServersEnabled" $mcpKeep }}{{- end }}
+{{- end }}
+{{- /* agentgateway-policies: the builder-gate MCP entries (extraMcpServers) and their containment overrides
+       (networkPolicy.mcpServers.overrides) are DERIVED from the same `instances` list the installer passes
+       to builder-gate (componentValues.builder-gate.instances), so the two cannot disagree. builder-gate
+       creates one Service builder-gate-<instance name> per instance, so an entry is BACKED only when the
+       builder-gate component is rendered on this install (not registerOnly and inst.compEnabled -- the
+       #1854 / mcpServersEnabled predicate) AND its instances list contains that name. The chart draws
+       exactly the list it is given, so an unbacked entry is a permanently Accepted=False Backend.
+       OWNED names = the three seeded legacy names plus builder-gate-<instance> for every instance. The
+       operator's/CR's list is FILTERED (an owned name that is not backed is dropped, so a CR still holding
+       the old array converges without an edit) and a missing backed entry is APPENDED with the shipped
+       fields. Names that are not owned (external flux-schema, operator-run servers) are never touched.
+       Done at render time, not in values.yaml: the self-bootstrap RFC-7386 patch preserves keys absent from values. */ -}}
+{{- if eq $c.name "agentgateway-policies" }}
+{{- $bgOn := false }}
+{{- range $m := $components }}{{- if and (eq $m.name "builder-gate") (not $m.registerOnly) (eq (include "inst.compEnabled" (list $top $m)) "true") }}{{- $bgOn = true }}{{- end }}{{- end }}
+{{- $owned := dict }}
+{{- range $n := (include "inst.mcpEntryLegacyOwned" . | fromYamlArray) }}{{- $_ := set $owned $n true }}{{- end }}
+{{- $backed := list }}
+{{- range $i := (default list (dig "builder-gate" "instances" list (default dict $top.Values.componentValues))) }}
+{{- if and (kindIs "map" $i) (get $i "name") }}
+{{- $en := printf "builder-gate-%s" (toString (get $i "name")) }}
+{{- $_ := set $owned $en true }}
+{{- if $bgOn }}{{- $backed = append $backed $en }}{{- end }}
+{{- end }}
+{{- end }}
+{{- $backed = sortAlpha $backed }}
+{{- $kept := list }}
+{{- $have := dict }}
+{{- range $e := (default list (get $spec "extraMcpServers")) }}
+{{- $en := "" }}{{- if kindIs "map" $e }}{{- $en = toString (get $e "name") }}{{- end }}
+{{- if or (not (hasKey $owned $en)) (has $en $backed) }}{{- $kept = append $kept $e }}{{- $_ := set $have $en true }}{{- end }}
+{{- end }}
+{{- range $en := $backed }}
+{{- if not (hasKey $have $en) }}{{- $kept = append $kept (dict "name" $en "port" 8080 "path" "/mcp" "toolRules" (list) "tokenPassthrough" true) }}{{- end }}
+{{- end }}
+{{- if or (gt (len $kept) 0) (hasKey $spec "extraMcpServers") }}{{- $_ := set $spec "extraMcpServers" $kept }}{{- end }}
+{{- $np := default dict (get $spec "networkPolicy") }}
+{{- $nm := default dict (get $np "mcpServers") }}
+{{- $ov := default dict (get $nm "overrides") }}
+{{- range $k := keys $ov }}{{- if and (hasKey $owned $k) (not (has $k $backed)) }}{{- $_ := unset $ov $k }}{{- end }}{{- end }}
+{{- range $en := $backed }}
+{{- if not (hasKey $ov $en) }}{{- $_ := set $ov $en (dict "podLabels" (dict "app.kubernetes.io/instance" $en)) }}{{- end }}
+{{- end }}
+{{- if gt (len $ov) 0 }}{{- $_ := set $nm "overrides" $ov }}{{- $_ := set $np "mcpServers" $nm }}{{- $_ := set $spec "networkPolicy" $np }}{{- end }}
 {{- end }}
 {{- /* registryAuth image-pull wiring: the components that ship PRIVATE krateo-agentiko IMAGES
        (autopilot's repo-mcp-server, core-provider-agent's chart-gate-mcp-server) expose an imagePullSecrets

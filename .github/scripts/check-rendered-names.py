@@ -122,6 +122,15 @@ RENDER_VALUES = {
     #
     # The organisation here is a PROBE, not 057's. 057's real entry lives on 057's CR only, because
     # an organisation names a customer's namespace and its end user's token. See chart/values.yaml.
+    # otel-collector-export 0.1.0. Fails closed: the chart has no `enabled` key and templates/deployment.yaml:1 aborts with
+    # "destinations is empty", so the bare render exits 1 and this gate could never clear the chart. The installer's own guard
+    # (features.otelExport + componentValues['otel-collector-export'].destinations, templates/feature-dependencies.yaml) refuses
+    # earlier, so the chart is never reached with an empty list. A placeholder destination in the chart's documented shape; the
+    # host is the reserved .invalid TLD, not a real receiver. The rendered object names are FIXED (krateo-otel-export), so what this
+    # gate records does not depend on the value.
+    "otel-collector-export": {
+        "destinations": [{"name": "probe", "endpoint": "https://otlp.example.invalid:4318"}]
+    },
     "zendesk-kog": {"zendesk": {"baseUrl": "https://krateo.zendesk.com"}},
     "zendesk-organisations": {
         "organisations": [
