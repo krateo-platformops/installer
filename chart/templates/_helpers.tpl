@@ -1976,8 +1976,9 @@ the surgical upgrade patch — so the two paths cannot drift.
 
      NAME  componentValues['krateo-keycloak-realm'].configuration.name when set and non-empty, else the literal `keycloak-admin`.
            The literal MIRRORS the realm chart's own default (values.yaml configuration.name, the same at every realm release
-           0.7.5 to 0.17.0); the chart owner treats changing it as breaking. It is a copy, and no gate compares it with the pinned
-           realm chart's default today: a realm release that changes that default must be followed by this literal in the same change.
+           0.7.5 to 0.17.0); the chart owner treats changing it as breaking. It is a copy, and check-chart-default-mirrors
+           (.github/scripts, table MIRRORS) compares it with the pinned realm chart's default on every run, and asserts this
+           literal is still here: change both together, or the gate is red.
      NS    the namespace the realm composition is rendered into: the pin's `namespace`, else namespaces.krateo -- the same
            expression the emit block uses, never a literal.
 
