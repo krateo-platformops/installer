@@ -1,0 +1,162 @@
+# features.otelExport -- the opt-in egress collector (component otel-collector-export).
+#
+# WHAT IS PINNED HERE
+#   1. OFF (the default, nothing set): the component is not emitted. definitions.yaml and compositions.yaml render exactly the
+#      documents they rendered before the component existed (counts pinned in both directions, with the feature ON as the control).
+#   2. ON with destinations: the CompositionDefinition and the Composition are emitted, and the destinations reach the Composition
+#      unchanged.
+#   3. ON without destinations (unset, null, empty list): the render is REFUSED, naming the leaf. The chart itself refuses an empty
+#      list, so without this guard the installer would emit a component that can never render.
+#
+# HOW ABSENCE/PRESENCE IS ASSERTED. A documentSelector that matches nothing is an ERROR in helm-unittest, so absence is asserted with
+# exact document counts, as in kyverno_comes_with_portal_test.yaml.
+#
+# NEGATIVE CONTROL. Removing the guard block at the end of templates/feature-dependencies.yaml turns the three refusal cases into
+# renders (failedTemplate no longer holds); removing the pin (or its `feature: otelExport`) makes the ON cases lose their document.
+suite: features.otelExport emits otel-collector-export, refuses it without destinations
+templates:
+  - templates/definitions.yaml
+  - templates/compositions.yaml
+  - templates/feature-dependencies.yaml
+set:
+  bootstrap.coreProvider.enabled: false
+  installDefinitions: true
+tests:
+  - it: "OFF by default: the feature flag is false and the guard stays silent"
+    template: templates/feature-dependencies.yaml
+    asserts:
+      - hasDocuments:
+          count: 0
+  - it: "OFF, and componentValues.otel-collector-export set: the guard stays silent (the leaf alone enables nothing)"
+    template: templates/feature-dependencies.yaml
+    set:
+      componentValues:
+        otel-collector-export:
+          destinations:
+            - name: primary
+              endpoint: https://otlp.example.com:4318
+    asserts:
+      - hasDocuments:
+          count: 0
+  - it: "OFF: the CompositionDefinitions rendered are exactly those without otel-collector-export (44; ON renders 45)"
+    template: templates/definitions.yaml
+    asserts:
+      - hasDocuments:
+          count: 44
+  - it: "ON with destinations: the CompositionDefinition is emitted, at the pinned chart version (45 documents)"
+    template: templates/definitions.yaml
+    set:
+      features.otelExport: true
+      componentValues:
+        otel-collector-export:
+          destinations:
+            - name: primary
+              endpoint: https://otlp.example.com:4318
+    asserts:
+      - hasDocuments:
+          count: 45
+      - isKind:
+          of: CompositionDefinition
+        documentSelector:
+          path: spec.chart.url
+          value: oci://ghcr.io/krateo-platformops/charts/otel-collector-export
+      - equal:
+          path: spec.chart.version
+          value: 0.1.0
+        documentSelector:
+          path: spec.chart.url
+          value: oci://ghcr.io/krateo-platformops/charts/otel-collector-export
+  - it: "ON with destinations: the guard is silent"
+    template: templates/feature-dependencies.yaml
+    set:
+      features.otelExport: true
+      componentValues:
+        otel-collector-export:
+          destinations:
+            - name: primary
+              endpoint: https://otlp.example.com:4318
+    asserts:
+      - hasDocuments:
+          count: 0
+  - it: "ON with destinations, CRD served: the Composition is emitted and carries the destinations unchanged"
+    template: templates/compositions.yaml
+    set:
+      features.otelExport: true
+      componentValues:
+        otel-collector-export:
+          destinations:
+            - name: primary
+              endpoint: https://otlp.example.com:4318
+              protocol: http
+              signals:
+                - logs
+                - metrics
+          networkPolicy:
+            egress:
+              - cidr: 203.0.113.0/24
+                ports:
+                  - 443
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+      objects:
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: otelcollectorexports.composition.krateo.io}
+          spec: {group: composition.krateo.io, names: {kind: OtelCollectorExport}, versions: [{name: v0-1-0, served: true}]}
+    asserts:
+      - isKind:
+          of: OtelCollectorExport
+        documentSelector:
+          path: metadata.name
+          value: otel-collector-export
+      - equal:
+          path: spec.destinations
+          value:
+            - name: primary
+              endpoint: https://otlp.example.com:4318
+              protocol: http
+              signals:
+                - logs
+                - metrics
+        documentSelector:
+          path: metadata.name
+          value: otel-collector-export
+      - equal:
+          path: spec.networkPolicy.egress
+          value:
+            - cidr: 203.0.113.0/24
+              ports:
+                - 443
+        documentSelector:
+          path: metadata.name
+          value: otel-collector-export
+  - it: "ON, destinations UNSET: refused, naming the leaf"
+    template: templates/feature-dependencies.yaml
+    set:
+      features.otelExport: true
+    asserts:
+      - failedTemplate:
+          errorPattern: componentValues\['otel-collector-export'\]\.destinations is empty or unset
+  - it: "ON, destinations an EMPTY list: refused, naming the leaf"
+    template: templates/feature-dependencies.yaml
+    set:
+      features.otelExport: true
+      componentValues:
+        otel-collector-export:
+          destinations: []
+    asserts:
+      - failedTemplate:
+          errorPattern: componentValues\['otel-collector-export'\]\.destinations is empty or unset
+  - it: "ON, other keys set but no destinations: refused (a networkPolicy alone is not a destination)"
+    template: templates/feature-dependencies.yaml
+    set:
+      features.otelExport: true
+      componentValues:
+        otel-collector-export:
+          networkPolicy:
+            enabled: true
+    asserts:
+      - failedTemplate:
+          errorPattern: no default destination

@@ -488,3 +488,87 @@ families:
         - "opentelemetry-collector/resources"
         - "opentelemetry-collector/rewriteDeprecatedComponentNames"
         - "opentelemetry-collector/service"
+
+  - id: otel-export-global-injected-no-reader
+    verdict: INTENTIONAL
+    reason: >-
+      The root `global` key of the egress collector chart exists only so its own
+      additionalProperties:false schema accepts the `global` block the chart runtime injects at install
+      time. No template reads it, so there is nothing for an operator to set.
+    evidence: >-
+      helm pull oci://ghcr.io/krateo-platformops/charts/otel-collector-export --version 0.1.0.
+      values.yaml carries `global: {}` and no template references `.Values.global` (grep over the
+      extracted tree: 0 matches); Chart.yaml lists no dependencies. values.schema.json declares
+      `global` as an open object.
+    keys:
+      otel-collector-export:
+        - "<root>/global"
+
+  - id: otel-export-image-is-the-chart-appversion
+    verdict: INTENTIONAL
+    reason: >-
+      The collector holds the destinations' credentials and is the only workload that sends telemetry
+      outside the cluster, so the image it runs is not a per-cluster knob: an empty `image.tag`
+      resolves to the chart's appVersion, which is the upstream contrib collector version the chart
+      was built and tested against. Making repository, tag and pull secrets settable through the
+      Installer CR would let a CR re-point that workload at another image without a chart release.
+      imagePullSecrets only matters for a mirrored image, so it follows the image.
+    evidence: >-
+      otel-collector-export 0.1.0: values.yaml image.repository otel/opentelemetry-collector-contrib,
+      image.tag "" ("Empty = the chart's appVersion"), appVersion 0.158.0; helm template renders
+      otel/opentelemetry-collector-contrib:0.158.0. values.yaml imagePullSecrets is []. The chart's
+      values.schema.json declares image (closed: repository, tag, pullPolicy) and imagePullSecrets
+      (array of open objects).
+    keys:
+      otel-collector-export:
+        - "<root>/image"
+        - "<root>/imagePullSecrets"
+
+  - id: otel-export-pod-hardening-and-ingress-trust
+    verdict: INTENTIONAL
+    reason: >-
+      Three keys decide the security posture of the egress collector, and the chart ships them
+      hardened on purpose: podSecurityContext and securityContext (non-root user 10001, read-only
+      root filesystem, all capabilities dropped, RuntimeDefault seccomp) and
+      networkPolicy.extraIngress, which is appended as raw NetworkPolicy ingress rules and so is an
+      unvalidated passthrough into the trust boundary that decides who may send telemetry in. The
+      installer exposes the validated parts (networkPolicy.enabled, peers[].podSelector.matchLabels,
+      egress) and leaves these to a chart release.
+    evidence: >-
+      otel-collector-export 0.1.0 values.yaml: podSecurityContext {runAsNonRoot, runAsUser 10001,
+      runAsGroup 10001, fsGroup 10001, seccompProfile RuntimeDefault}; securityContext
+      {runAsNonRoot, runAsUser 10001, allowPrivilegeEscalation false, readOnlyRootFilesystem true,
+      capabilities drop ALL}; networkPolicy.extraIngress [] ("Further ingress rules, as written in a
+      NetworkPolicy"). values.schema.json declares all three as open objects or arrays of open
+      objects.
+    keys:
+      otel-collector-export:
+        - "<root>/podSecurityContext"
+        - "<root>/securityContext"
+        - "networkPolicy/extraIngress"
+
+  - id: otel-export-placement-and-capacity-minimal-surface
+    verdict: INTENTIONAL
+    reason: >-
+      Placement (affinity, nodeSelector, tolerations, priorityClassName), pod annotations, replicaCount
+      and resources are generic pod plumbing, not part of what makes the export collector work. The
+      installer's surface for this component is deliberately minimal (destinations, scope,
+      networkPolicy, delivery), as declared when the node was added. Capacity is also coupled to the
+      chart's own limits: memory_limiter sits at 80% of the memory limit, so a free-standing
+      resources override changes where the collector starts refusing data. Declaring one of these
+      keys later is a pure schema addition, and this ruling is then removed with it.
+    evidence: >-
+      otel-collector-export 0.1.0 values.yaml: affinity {}, nodeSelector {}, tolerations [],
+      priorityClassName "", podAnnotations {}, replicaCount 1, resources limits cpu 1 / memory 512Mi
+      and requests cpu 100m / memory 128Mi, with the comment "memory_limiter sits at 80% of the
+      memory limit (spike 25%)". The chart's values.schema.json declares each of the eight (types and
+      minimum: 0 on replicaCount); templates/pdb.yaml renders only with replicaCount above 1.
+    keys:
+      otel-collector-export:
+        - "<root>/affinity"
+        - "<root>/nodeSelector"
+        - "<root>/tolerations"
+        - "<root>/priorityClassName"
+        - "<root>/podAnnotations"
+        - "<root>/replicaCount"
+        - "<root>/resources"
