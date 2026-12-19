@@ -1,0 +1,142 @@
+# authn loginTimes.namespace is ON BY DEFAULT: the dashboard's "last sign-in" line.
+#
+# ONE source: componentValues.authn.loginTimes.namespace in values.yaml (default krateo-signin-times). It reaches
+# the authn composition through the ordinary componentValues merge, and reaches an EXISTING install on its next roll
+# because components-patch.json is built from .Values.componentValues and merge-patched onto the CR on every upgrade.
+#
+# An explicit "" turns it off and is HONOURED: helm keeps "" as a value (only null deletes a default key), the patch
+# writes "", and authn renders nothing for an empty namespace. The refusals mirror the authn chart's own, earlier:
+# the env key (the chart refuses it whenever present) and a namespace that is the installer's / authn's own (the
+# chart's Role there is broad over ConfigMaps, Roles and RoleBindings).
+#
+# Same fixture as authn_previous_keys_test.yaml (compositions.yaml is lookup-gated). On an authn pin bump change the
+# two strings carrying authn's OWN pinned version and nothing else.
+suite: authn loginTimes.namespace default, off-switch and refusals
+templates:
+  - templates/compositions.yaml
+tests:
+  - it: "the default renders krateo-signin-times into the authn composition (and values.yaml is the one source)"
+    set:
+      features.portal: true
+      bootstrap.coreProvider.enabled: false
+    kubernetesProvider: &prov
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "v1/Secret":
+          gvr: {version: v1, group: "", resource: secrets}
+          namespaced: true
+        "composition.krateo.io/v0-52-0/AuthnCrds":
+          gvr: {group: composition.krateo.io, version: v0-52-0, resource: authncrdses}
+          namespaced: true
+      objects: &objs
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: authns.composition.krateo.io}
+          spec:
+            group: composition.krateo.io
+            names: {kind: Authn}
+            versions: [{name: v0-74-0, served: true}]
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: authncrdses.composition.krateo.io}
+          spec:
+            group: composition.krateo.io
+            names: {kind: AuthnCrds}
+            versions: [{name: v0-52-0, served: true}]
+        - apiVersion: composition.krateo.io/v0-52-0
+          kind: AuthnCrds
+          metadata: {name: authn-crd, namespace: krateo-system}
+          status:
+            conditions:
+              - {type: Ready, status: "True"}
+              - {type: Synced, status: "True"}
+        # all three generations' Secrets exist, so a case that omits one is omitting it for a
+        # reason the template decided, not because the fixture lacked it
+        - apiVersion: v1
+          kind: Secret
+          metadata: {name: authn-jwt-signing-key, namespace: krateo-system}
+          data: {private.pem: Zm9v}
+        - apiVersion: v1
+          kind: Secret
+          metadata: {name: authn-jwt-signing-key-2, namespace: krateo-system}
+          data: {private.pem: Zm9v}
+        - apiVersion: v1
+          kind: Secret
+          metadata: {name: authn-jwt-signing-key-3, namespace: krateo-system}
+          data: {private.pem: Zm9v}
+    asserts:
+      - notFailedTemplate: {}
+      - equal:
+          path: spec.loginTimes.namespace
+          value: krateo-signin-times
+        documentSelector: {path: kind, value: Authn}
+
+  - it: "an explicit other dedicated name passes through"
+    set:
+      features.portal: true
+      bootstrap.coreProvider.enabled: false
+      componentValues.authn.loginTimes.namespace: my-signin-times
+    kubernetesProvider: *prov
+    asserts:
+      - notFailedTemplate: {}
+      - equal:
+          path: spec.loginTimes.namespace
+          value: my-signin-times
+        documentSelector: {path: kind, value: Authn}
+
+  - it: "an explicit empty string turns it off and is NOT replaced by the default"
+    set:
+      features.portal: true
+      bootstrap.coreProvider.enabled: false
+      componentValues.authn.loginTimes.namespace: ""
+    kubernetesProvider: *prov
+    asserts:
+      - notFailedTemplate: {}
+      - equal:
+          path: spec.loginTimes.namespace
+          value: ""
+        documentSelector: {path: kind, value: Authn}
+
+  - it: "env.AUTHN_LOGIN_TIMES_NAMESPACE is refused, naming both leaves"
+    set:
+      features.portal: true
+      bootstrap.coreProvider.enabled: false
+      componentValues.authn.env.AUTHN_LOGIN_TIMES_NAMESPACE: other-ns
+    kubernetesProvider: *prov
+    asserts:
+      - failedTemplate:
+          errorPattern: "componentValues.authn.env.AUTHN_LOGIN_TIMES_NAMESPACE is set.*set componentValues.authn.loginTimes.namespace instead"
+
+  - it: "env refused even with the off-switch (the chart refuses the key whenever present)"
+    set:
+      features.portal: true
+      bootstrap.coreProvider.enabled: false
+      componentValues.authn.loginTimes.namespace: ""
+      componentValues.authn.env.AUTHN_LOGIN_TIMES_NAMESPACE: other-ns
+    kubernetesProvider: *prov
+    asserts:
+      - failedTemplate:
+          errorPattern: "AUTHN_LOGIN_TIMES_NAMESPACE is set"
+
+  - it: "a value equal to the installer's namespaces.krateo is refused, with the reason"
+    set:
+      features.portal: true
+      bootstrap.coreProvider.enabled: false
+      componentValues.authn.loginTimes.namespace: krateo-system
+    kubernetesProvider: *prov
+    asserts:
+      - failedTemplate:
+          errorPattern: "componentValues.authn.loginTimes.namespace is \\\"krateo-system\\\".*broad"
+
+  - it: "a value equal to the Helm release namespace is refused"
+    release:
+      namespace: release-ns
+    set:
+      features.portal: true
+      bootstrap.coreProvider.enabled: false
+      componentValues.authn.loginTimes.namespace: release-ns
+    kubernetesProvider: *prov
+    asserts:
+      - failedTemplate:
+          errorPattern: "componentValues.authn.loginTimes.namespace is .*release-ns.*installer's own namespace"
