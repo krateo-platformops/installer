@@ -331,14 +331,36 @@ def self_test():
     return 1 if fails else 0
 
 
+def _parse_args(argv):
+    """Strict argv (#1814): an unrecognised argument is REFUSED (exit 2) instead of ignored, and
+    `--help` prints usage and exits 0 without running the gate. Abbreviations are off, so a prefix of a
+    flag is not a flag."""
+    import argparse
+    ap = argparse.ArgumentParser(prog="check-deliberate-ready.py", allow_abbrev=False,
+                                 description='deliberate-ready gate. With no arguments, checks the pinned plumbing tag against the snapshot.')
+    ap.add_argument("--self-test", action="store_true", help="run the gate's built-in self-test and exit")
+    ap.add_argument("--drift", action="store_true", help="drift mode: compare the snapshot against a digest (network unless --resolve-tag)")
+    ap.add_argument("--digest", metavar="DIGEST", help="digest to compare against (a probe; required with --tag)")
+    ap.add_argument("--resolve-tag", metavar="DIGEST", help="with --drift: use this as the resolved tag digest instead of fetching")
+    ap.add_argument("--tag", metavar="TAG", help="probe another tag (requires --digest)")
+    a = ap.parse_args(argv)
+    # A flag that the chosen mode would never read must not be accepted and discarded.
+    if a.resolve_tag is not None and not a.drift:
+        ap.error("--resolve-tag only applies with --drift")
+    if a.digest is not None and not (a.drift or a.tag is not None):
+        ap.error("--digest only applies with --tag or --drift")
+    return a
+
+
 def main(argv):
-    if "--self-test" in argv:
+    args = _parse_args(argv)
+    if args.self_test:
         return self_test()
     tag, digest = PLUMBING_TAG, PLUMBING_DIGEST
-    if "--drift" in argv:
-        if "--digest" in argv:  # a probe: compare against another digest (proves the alarm fires)
-            digest = argv[argv.index("--digest") + 1]
-        res = argv[argv.index("--resolve-tag") + 1] if "--resolve-tag" in argv else None
+    if args.drift:
+        if args.digest is not None:  # a probe: compare against another digest (proves the alarm fires)
+            digest = args.digest
+        res = args.resolve_tag
         try:
             dsrc = open(ROLL_SNAPSHOT, encoding="utf-8").read()
         except OSError as e:
@@ -348,15 +370,13 @@ def main(argv):
         for l in lines:
             print(("::error::check-deliberate-ready[drift]: " + l) if code else l)
         return code
-    if "--tag" in argv:
-        i = argv.index("--tag")
-        tag = argv[i + 1] if i + 1 < len(argv) else ""
-        if "--digest" not in argv:
+    if args.tag is not None:
+        tag = args.tag
+        if args.digest is None:
             print("::error::check-deliberate-ready: --tag requires --digest (a probe at another tag "
                   "must name the digest it expects)")
             return 2
-        j = argv.index("--digest")
-        digest = argv[j + 1] if j + 1 < len(argv) else ""
+        digest = args.digest
     if not tag or not digest:
         print("::error::check-deliberate-ready: empty tag or digest")
         return 2

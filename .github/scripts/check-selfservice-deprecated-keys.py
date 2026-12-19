@@ -190,7 +190,19 @@ def self_test():
     return 1 if bad else 0
 
 
+def _parse_args(argv):
+    """Strict argv (#1814): an unrecognised argument is REFUSED (exit 2) instead of ignored, and
+    `--help` prints usage and exits 0 without running the gate. Abbreviations are off, so a prefix of a
+    flag is not a flag."""
+    import argparse
+    ap = argparse.ArgumentParser(prog="check-selfservice-deprecated-keys.py", allow_abbrev=False,
+                                 description='selfservice-deprecated-keys gate. With no arguments, runs the gate.')
+    ap.add_argument("--self-test", action="store_true", help="run the gate's built-in self-test and exit")
+    return ap.parse_args(argv)
+
+
 if __name__ == "__main__":
+    _parse_args(sys.argv[1:])
     if "--self-test" in sys.argv:
         sys.exit(self_test())
     sys.exit(run(SCHEMA, VALUES))
