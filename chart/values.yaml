@@ -980,7 +980,7 @@ componentValues:
   # always resolves — so a slot rename can never leave an agent pointing at nothing.
 
   # NOTE (2026-11-13): every fleet agent below NAMES the gemini-flash slot. All THREE slots resolve
-  # to the SAME model (gemini-flash, gemini-pro and gemini-flash-low -> gemini-4-helium; no
+  # to the SAME model (gemini-flash, gemini-pro and gemini-flash-low -> gemini-helium; no
   # current-generation pro is served), so naming `gemini-pro` was a silent lever — a change to
   # models.pro.model would have relocated the whole fleet with no signal. The `gemini-pro` slot stays
   # DEFINED but UNREFERENCED (do NOT retire it) — reserved so a real reasoning tier has somewhere to
@@ -989,9 +989,11 @@ componentValues:
 
   # The model each SLOT resolves to. The agents below name slots (`gemini-flash`); this is the only
   # place the underlying model id is chosen. History: set on 2026-11-13, moving all three slots
-  # together from the chart's default `gemini-3.8-flash` to `gemini-4-hydrogen`; moved again on
-  # 2026-12-19, all three together, from `gemini-4-hydrogen` to `gemini-4-helium` (the id was
-  # approved by the owner). Only the model id changed in the second move.
+  # together from the chart's default `gemini-3.8-flash` to `gemini-4-hydrogen`. On 2026-12-19 all
+  # three were moved together to `gemini-4-helium` (released in installer 0.3.866) and corrected
+  # the same day to `gemini-helium`, because `gemini-4-helium` is not a published model code:
+  # Google's Gemini API model page gives the code as `gemini-helium`. Installer 0.3.866 therefore
+  # carries the unpublished id `gemini-4-helium` as its default.
   #
   # ALL THREE, not just `flash`, and deliberately: the chart defaults every slot to the
   # same model, so moving only the referenced one would silently make `pro` and `flash-low` diverge
@@ -1004,16 +1006,17 @@ componentValues:
   # DELETION, leaving the key absent, and absent lets the chart default `low` back in). The empty
   # string is the value that reaches the chart as "no effort, the model's default".
   #
-  # How the render was verified: re-run on 2026-12-19 for `gemini-4-helium` against the pinned
-  # model-configs chart (0.1.6) on the ROUTE PATH (`agentgateway.modelRoute.enabled: true`, the
-  # only path that emits the effort), all three slots set, and again with the effort omitted:
-  #   with `reasoningEffort: ""`: renders; three ModelConfigs, each `model: gemini-4-helium`,
-  #                               none carrying an effort.
+  # How the render was verified: by rendering the pinned model-configs chart (0.1.6) on the ROUTE
+  # PATH (`agentgateway.modelRoute.enabled: true`, the only path that emits the effort), all three
+  # slots set, and again with the effort omitted. Measured on 2026-12-19 for `gemini-4-helium`
+  # (NOT the current value) and on 2026-11-13 for `gemini-4-hydrogen`, with the same outcomes:
+  #   with `reasoningEffort: ""`: renders; three ModelConfigs, none carrying an effort.
   #   effort omitted:             refused, with the chart's message that reasoningEffort "low" is
   #                               set but the model does not contain "gemini-3".
-  #   control, the previous id with `reasoningEffort: ""`: renders, three ModelConfigs.
-  # The original 2026-11-13 run was for `gemini-4-hydrogen` and gave the same two outcomes.
-  # So the empty string is what makes the render succeed. The model id is otherwise the only change.
+  # So the empty string is what makes the render succeed. For `gemini-helium` the check MUST be
+  # re-run; result: NOT YET MEASURED (to be recorded here before merge). Reasoning, not a
+  # measurement: the rule only asks whether the id contains `gemini-3`, and `gemini-helium` does not,
+  # exactly as neither earlier id did.
   #
   # `reasoningEffort` is emitted only when agentgateway's modelRoute is on, and that same branch is
   # what forces `provider: "OpenAI"` -- which is why the LIVE objects say OpenAI rather than Gemini.
@@ -1023,19 +1026,22 @@ componentValues:
   # immutability rule on `spec.model`, so this change is an ordinary update. A provider switch would
   # be the dangerous edit, not this one.
   #
-  # UNVERIFIED, AND THE ONE REAL RISK: that `gemini-4-helium` is actually served. The model id is
-  # passed through agentgateway to its upstream, and nothing in this repo or the CRD validates it --
-  # a wrong id is accepted at apply time and fails at CALL time, so every agent breaks on first use
-  # with a green install. The agreed confirmation is to roll to the demo cluster and make one agent
-  # call; do not treat a green install as evidence the id is served.
+  # UNVERIFIED, AND THE ONE REAL RISK: that `gemini-helium` is actually served. The id is taken
+  # from Google's Gemini API documentation; no Vertex AI page read states a model id or a location
+  # for this model. The model id is passed through agentgateway to its upstream, and nothing in
+  # this repo or the CRD validates it -- a wrong id is accepted at apply time and fails at CALL
+  # time, so every agent breaks on first use with a green install. The agreed confirmation is a
+  # real call against the gateway's Vertex endpoint BEFORE any cluster's agents are moved to this
+  # id; a green install is not evidence the id is served. Lesson: a model id is copied from the
+  # provider's model page, never composed by analogy with a sibling's id.
   model-configs:
     models:
       flash:
-        model: gemini-4-helium
+        model: gemini-helium
       pro:
-        model: gemini-4-helium
+        model: gemini-helium
       flashLow:
-        model: gemini-4-helium
+        model: gemini-helium
         reasoningEffort: ""
     allowSlotAliasing:
       - "flash,flashLow,pro"
