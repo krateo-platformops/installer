@@ -58,7 +58,7 @@ MERGE_TARGETS = ("origin/main", "main")
 # the entry is stale. Values that silently substitute for a guard are worse than no entry.
 RENDER_VALUES = {
     "internal-ca-bundle": {"target": {"namespaces": ["krateo-system"]}},
-    # break-glass 0.2.149. Fails closed: the template aborts ("pamHop.serviceAccount.name is required ...") while that name is empty, and the chart
+    # break-glass 0.2.151. Fails closed: the template aborts ("pamHop.serviceAccount.name is required ...") while that name is empty, and the chart
     # deliberately has no default for it, so the bare render exits 1. In the installer the name is derived (inst.breakGlass) and never set by hand;
     # the placeholder below is only a non-empty name in the chart's documented form so the render can be judged.
     "break-glass": {"pamHop": {"serviceAccount": {"name": "example-pam-hop"}}},

@@ -2043,7 +2043,7 @@ the surgical upgrade patch — so the two paths cannot drift.
        (only "on" when the feature is off). Resolved ONCE before the component loop in compositions.yaml, so a refusal fires
        whether or not break-glass is emitted this pass, and the emit blocks only WRITE what this returns.
 
-     WHY. break-glass 0.2.149 and authn 0.74.0 each carry a copy of the group prefix and the credentials namespace. If the two
+     WHY. break-glass 0.2.151 and authn 0.74.0 each carry a copy of the group prefix and the credentials namespace. If the two
      differ, authn issues a certificate whose group no binding names (it fails closed: nobody gets access) or writes credentials
      into a namespace nobody reads, and every component reports Ready. They are therefore not two settings: the source is
      componentValues['break-glass'] (certGroupPrefix, credentialsNamespace, each with an installer SCHEMA default, so the value has
@@ -2148,6 +2148,26 @@ the surgical upgrade patch — so the two paths cannot drift.
    | toJson -}}
 {{- end -}}
 {{- end -}}
+
+{{/* ---------------------------------------------------------------------------------------
+     inst.announcements -- the ONE place that says whether announcements is rendered on this
+     install and in which namespace its RESTActions live.
+     args: (list $top $components). Returns JSON {on: bool, namespace: string}.
+
+     on = the component is in the list, is not registerOnly and inst.compEnabled -- the
+     same predicate as the mcpServersEnabled / builder-gate derivations (#1854), so the page
+     slots never point at RESTActions that no composition will create. namespace = the
+     operator's componentValues.announcements.platformNamespace, else namespaces.krateo: the
+     namespace the chart renders the RESTActions into (its platformNamespace), so the slots
+     and the chart cannot disagree. Read from the operator's own values, not from $spec.
+     --------------------------------------------------------------------------------------- */}}
+{{- define "inst.announcements" -}}
+{{- $top := index . 0 -}}{{- $components := index . 1 -}}
+{{- $on := false -}}
+{{- range $m := $components }}{{- if and (eq $m.name "announcements") (not $m.registerOnly) (eq (include "inst.compEnabled" (list $top $m)) "true") }}{{- $on = true }}{{- end }}{{- end -}}
+{{- $ns := dig "announcements" "platformNamespace" "" (default dict $top.Values.componentValues) -}}
+{{- dict "on" $on "namespace" ($ns | default $top.Values.namespaces.krateo) | toJson -}}
+{{- end }}
 
 {{/* inst.reservedNames -- the platform's own component names, for blueprint-rollout's `reservedNames`.
      args: (list $top)  ->  JSON list of names, sorted.

@@ -50,6 +50,7 @@
      (inst.breakGlass), so a refusal fires whether or not the component is emitted this pass. The emit blocks below only write
      what it returns. */}}
 {{- $bgd := include "inst.breakGlass" (list $top $components) | fromJson }}
+{{- $annd := include "inst.announcements" (list $top $components) | fromJson }}
 {{/* LIST all CRDs ONCE and thread the slice into the gating helpers, instead of each inst.crdExists
      re-LISTing all CRDs per component/dep — see inst.crdExists (D9). */}}
 {{- $allCRDs := (lookup "apiextensions.k8s.io/v1" "CustomResourceDefinition" "" "").items }}
@@ -730,6 +731,24 @@
 {{- end }}
 {{- end }}
 {{- if lt (len $mcpKeep) (len $mcpTable) }}{{- $_ := set $spec "mcpServersEnabled" $mcpKeep }}{{- end }}
+{{- end }}
+{{- /* features.announcements: ONE SOURCE (inst.announcements) for the namespace of the announcements RESTActions. Runs AFTER the
+       componentValues merge and fills only what is ABSENT (hasKey), so an operator's explicit value -- on the component or on a page slot --
+       always wins. announcements: platformNamespace, so the chart renders its RESTActions where the slots point. The two pages: both
+       apiRef leaves or neither -- with the component not rendered (feature off, portal off, registerOnly) the slot is left exactly as the
+       operator wrote it, never filled. Names are the chart's own RESTAction names (announcements-home, announcements-service). */}}
+{{- if $annd.on }}
+{{- if eq $c.name "announcements" }}
+{{- include "inst.fillPath" (dict "target" $spec "path" (list "platformNamespace") "value" $annd.namespace) }}
+{{- end }}
+{{- if eq $c.name "dashboard-page" }}
+{{- include "inst.fillPath" (dict "target" $spec "path" (list "announcements" "apiRef" "name") "value" "announcements-home") }}
+{{- include "inst.fillPath" (dict "target" $spec "path" (list "announcements" "apiRef" "namespace") "value" $annd.namespace) }}
+{{- end }}
+{{- if eq $c.name "compositions-page" }}
+{{- include "inst.fillPath" (dict "target" $spec "path" (list "announcements" "apiRef" "name") "value" "announcements-service") }}
+{{- include "inst.fillPath" (dict "target" $spec "path" (list "announcements" "apiRef" "namespace") "value" $annd.namespace) }}
+{{- end }}
 {{- end }}
 {{- /* agentgateway-policies: the builder-gate MCP entries (extraMcpServers) and their containment overrides
        (networkPolicy.mcpServers.overrides) are DERIVED from the same `instances` list the installer passes

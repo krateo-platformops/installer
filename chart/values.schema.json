@@ -13264,7 +13264,7 @@
         },
         "break-glass": {
           "additionalProperties": false,
-          "description": "Four-eyes, time-bound privileged access to the cluster API (chart break-glass 0.2.149, behind features.breakGlass, default off). Mirrors the chart's own values.schema.json at 0.2.149 with these deliberate differences: `global` is closed with the typed keys tenant-admission uses (the chart leaves it open and the no-unknowns gate refuses that); `controller.resources` is typed as ResourceRequirements (the chart leaves it an open object); `certGroupPrefix` and `credentialsNamespace` carry an installer default and are the ONE SOURCE of values that must agree across components (see below). The installer chooses no other value: the chart's own defaults for every other key (adminGroup, stepUpGroup, stepUpAcr, defaultDuration, controller, portal.*) stand when a key is absent, and none is copied here. DERIVED, NOT SETTABLE (deliberately undeclared, so the installer CR cannot carry them and the closed schema refuses them): `pamHop.serviceAccount.{name,namespace}` (the agentgateway-policies release fullname + -pam-hop, in that composition's namespace), `authn.serviceAccount.{name,namespace}` (the ServiceAccount the authn composition runs as), and `portal.enabled` (on with the feature, which needs features.portal). DELIBERATELY ABSENT: `testing` (any key; testing.allowShortDurations lets a grant last 10s and exists for a live test only, never for an installer-managed install) and `csrApproverUsers` (extra identities allowed to approve kube-apiserver-client CSRs: authn must stay the only approver such certificates can come from, so the installer offers no way to widen it). With features.breakGlass on, certGroupPrefix and credentialsNamespace are written by the installer into BOTH this component and authn's `pam` (authn.pam.certGroupPrefix, authn.pam.credentialsNamespace), authn's exchange is turned on in the same render, and an explicit authn.pam value that disagrees is refused. `scopes` has NO default: with the feature on and scopes unset or empty the render is refused, because the chart's own default offers cluster-admin and an operator must choose what a grant may ask for.",
+          "description": "Four-eyes, time-bound privileged access to the cluster API (chart break-glass 0.2.151, behind features.breakGlass, default off). Mirrors the chart's own values.schema.json at 0.2.149 with these deliberate differences: `global` is closed with the typed keys tenant-admission uses (the chart leaves it open and the no-unknowns gate refuses that); `controller.resources` is typed as ResourceRequirements (the chart leaves it an open object); `certGroupPrefix` and `credentialsNamespace` carry an installer default and are the ONE SOURCE of values that must agree across components (see below). The installer chooses no other value: the chart's own defaults for every other key (adminGroups, stepUpGroup, stepUpAcr, defaultDuration, controller, portal.*) stand when a key is absent, and none is copied here. DERIVED, NOT SETTABLE (deliberately undeclared, so the installer CR cannot carry them and the closed schema refuses them): `pamHop.serviceAccount.{name,namespace}` (the agentgateway-policies release fullname + -pam-hop, in that composition's namespace), `authn.serviceAccount.{name,namespace}` (the ServiceAccount the authn composition runs as), and `portal.enabled` (on with the feature, which needs features.portal). DELIBERATELY ABSENT: `testing` (any key; testing.allowShortDurations lets a grant last 10s and exists for a live test only, never for an installer-managed install) and `csrApproverUsers` (extra identities allowed to approve kube-apiserver-client CSRs: authn must stay the only approver such certificates can come from, so the installer offers no way to widen it). With features.breakGlass on, certGroupPrefix and credentialsNamespace are written by the installer into BOTH this component and authn's `pam` (authn.pam.certGroupPrefix, authn.pam.credentialsNamespace), authn's exchange is turned on in the same render, and an explicit authn.pam value that disagrees is refused. `scopes` has NO default: with the feature on and scopes unset or empty the render is refused, because the chart's own default offers cluster-admin and an operator must choose what a grant may ask for.",
           "properties": {
             "global": {
               "additionalProperties": false,
@@ -13311,14 +13311,15 @@
               "title": "Global values (injected by the Krateo composition engine)",
               "type": "object"
             },
-            "adminGroup": {
-              "type": "string",
-              "minLength": 1,
-              "not": {
-                "pattern": "^system:"
+            "adminGroups": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "string",
+                "minLength": 1
               },
-              "title": "Admin group",
-              "description": "The one group that may request a grant and, as a DIFFERENT member who also carries stepUpGroup, approve, deny or revoke one. Not a system: group. No installer default: the chart's own default stands when absent. Declared as a plain value: the installer holds an admin group list (adminsGroups) but it is a list used by another feature, so there is no single source to derive this one string from."
+              "title": "Admin groups",
+              "description": "Who may request a grant and, as a DIFFERENT member who also carries stepUpGroup, approve, deny or revoke one: a member of ANY of these groups (a list, so two spellings of one group, such as `admins` and `/admins`, are accepted together while a platform moves from one to the other). At least one entry; the chart refuses system:*, krateo:* and * at render. No installer default: the chart's own default ([admins]) stands when absent. Declared as plain values: the installer holds an admin group list (adminsGroups) used by another feature, but it is not a single source for this one."
             },
             "certGroupPrefix": {
               "type": "string",
@@ -13515,7 +13516,7 @@
                     "type": "string",
                     "minLength": 1
                   },
-                  "description": "Groups that may open the page. Empty: the admin group. system: groups and * are refused by the chart."
+                  "description": "Groups that may open the page. Empty: the admin groups. system: groups and * are refused by the chart."
                 },
                 "durations": {
                   "type": "array",
@@ -13564,6 +13565,173 @@
             }
           },
           "title": "Break-glass",
+          "type": "object"
+        },
+        "announcements": {
+          "additionalProperties": false,
+          "description": "Platform- and tenant-scoped announcements (chart announcements 0.2.151, behind features.announcements, default off): the Announcement CRD, RBAC, the RESTActions announcements-home and announcements-service and the admin page. Mirrors the chart's own values.schema.json at 0.2.151 with one deliberate difference: `global` is closed with the typed keys tenant-admission uses (the chart leaves it open and the no-unknowns gate refuses that). The chart's own defaults (platformNamespace krateo-system, portal.enabled true, maxItems 50, readerGroups, adminGroups, tenantCapability, nav) are deliberately NOT copied, because crdgen materialises installer-schema defaults into every CR and the CR beats the chart's values. The installer chooses ONE value: with the feature on it writes platformNamespace (componentValues.announcements.platformNamespace when set, else namespaces.krateo) into this component and into the dashboard-page and compositions-page `announcements.apiRef` slots, so the pages point at the namespace the RESTActions are really in. An item-level closure of arrays is dropped by CRD generation.",
+          "properties": {
+            "global": {
+              "additionalProperties": false,
+              "description": "Context keys the composition-dynamic-controller injects when this chart installs as a component (plumbing InjectGlobalValues), plus the helm-standard imageRegistry override.",
+              "properties": {
+                "compositionApiVersion": {
+                  "type": "string"
+                },
+                "compositionGroup": {
+                  "type": "string"
+                },
+                "compositionId": {
+                  "type": "string"
+                },
+                "compositionInstalledVersion": {
+                  "type": "string"
+                },
+                "compositionKind": {
+                  "type": "string"
+                },
+                "compositionName": {
+                  "type": "string"
+                },
+                "compositionNamespace": {
+                  "type": "string"
+                },
+                "compositionResource": {
+                  "type": "string"
+                },
+                "gracefullyPaused": {
+                  "enum": [
+                    "true",
+                    "false"
+                  ],
+                  "type": "string"
+                },
+                "imageRegistry": {
+                  "type": "string"
+                },
+                "krateoNamespace": {
+                  "type": "string"
+                }
+              },
+              "title": "Global values (injected by the Krateo composition engine)",
+              "type": "object"
+            },
+            "platformNamespace": {
+              "type": "string",
+              "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+              "maxLength": 63,
+              "title": "Platform namespace",
+              "description": "The namespace whose Announcements apply to everyone; the RESTActions and the platform Role live here. Also the namespace the installer points the dashboard and compositions pages' announcements slots at. Unset: the installer uses namespaces.krateo."
+            },
+            "readerGroups": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "not": {
+                  "enum": [
+                    "*"
+                  ]
+                }
+              },
+              "description": "Groups that may read Announcements in the platform namespace and call the RESTActions."
+            },
+            "adminGroups": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "not": {
+                  "enum": [
+                    "*",
+                    "system:authenticated",
+                    "system:unauthenticated"
+                  ]
+                }
+              },
+              "description": "Groups that may create, update, patch and delete Announcements in any namespace."
+            },
+            "tenantCapability": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "How a tenant reads Announcements in its own namespace.",
+              "properties": {
+                "aggregateTo": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
+                  },
+                  "description": "Aggregating roles the tenant read ClusterRole joins. Empty renders no such ClusterRole."
+                }
+              }
+            },
+            "portal": {
+              "type": "object",
+              "additionalProperties": false,
+              "title": "Admin page",
+              "description": "The admin page \"Announcements\".",
+              "properties": {
+                "enabled": {
+                  "type": "boolean",
+                  "description": "Render the admin page (portal widgets, RESTActions and RBAC). Needs the portal's widget CRDs."
+                },
+                "namespace": {
+                  "type": "string",
+                  "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?)?$",
+                  "maxLength": 63,
+                  "description": "Namespace of the page objects. Empty: the platform namespace."
+                },
+                "adminGroups": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "not": {
+                      "enum": [
+                        "*",
+                        "system:authenticated",
+                        "system:unauthenticated"
+                      ]
+                    }
+                  },
+                  "description": "Groups that may open the page. Empty: adminGroups."
+                },
+                "nav": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "description": "The sidebar entry.",
+                  "properties": {
+                    "path": {
+                      "type": "string",
+                      "pattern": "^/"
+                    },
+                    "group": {
+                      "type": "string"
+                    },
+                    "label": {
+                      "type": "string"
+                    },
+                    "icon": {
+                      "type": "string"
+                    },
+                    "order": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            },
+            "maxItems": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200,
+              "description": "The most items one RESTAction returns."
+            }
+          },
+          "title": "Announcements",
           "type": "object"
         },
         "cert-manager": {
@@ -38305,6 +38473,12 @@
           "description": "Opt-in agent gateway: an agentgateway data plane in front of the kagent fleet (components agentgateway-controller + agentgateway-policies, from oci://ghcr.io/krateo-agentiko/charts), giving JWT authentication and per-user RBAC over which agent a caller may reach, which MCP tools it may run and which sub-agents it may delegate to. A valid token becomes mandatory on every agent endpoint, so it never turns on through an upgrade. Needs coreAgents and an issuer whose JWKS the gateway trusts (authn, via portal, by default). Every setting is the policies chart's own: componentValues.agentgateway-policies.",
           "type": "boolean"
         },
+        "announcements": {
+          "default": false,
+          "title": "Announcements",
+          "type": "boolean",
+          "description": "Opt-in. Installs announcements (componentValues.announcements): platform- and tenant-scoped notices (maintenance, incidents) served by two RESTActions, with an admin page. Default false, and a release carrying it is inert until a cluster turns it on. Needs features.portal. With it on (and the component rendered) the installer sets the dashboard-page and compositions-page `announcements.apiRef` slots to the RESTActions announcements-home and announcements-service in the platform namespace, unless the operator set either slot; with it off it sets neither."
+        },
         "auditWorm": {
           "default": false,
           "description": "Opt-in tamper-EVIDENT mirror of the krateo_audit table (component krateo-audit-worm). The audit table is ordinary ClickHouse, so anyone who can write it can rewrite it; this maintains a separate WORM copy plus a hash-chained seal, and a verifier that reports RED when the chain breaks or the materialized view is dropped. A reset chain stays tampered permanently rather than re-sealing clean. Default false: it needs the krateo_audit table, which only exists once the daemonset collector's clickhouse/audit exporter has created it, and the seal Job fails loudly and retries on its next schedule until then.",
@@ -38722,6 +38896,7 @@
           "accessReview",
           "adminAuditRead",
           "agentGateway",
+          "announcements",
           "auditWorm",
           "blueprintContract",
           "blueprintRollout",
