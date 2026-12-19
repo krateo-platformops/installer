@@ -136,6 +136,16 @@ RENDER_VALUES = {
     "krateo-keycloak-realm": {
         "parentClient": {"redirectUris": ["https://cmp.example.com/auth?kind=oidc"]}
     },
+    # identity-lifecycle 0.12.0: groupMemberships is enabled by default and its
+    # kog.configurationRef.{name,namespace} have no default, so the template aborts at deployment.yaml:68
+    # ("groupMemberships.kog.configurationRef.name is required"). The bare render exits 1, which this gate
+    # checks before it uses the entry. The reference is a PROBE in the chart's documented shape; the
+    # installer derives the real one from the realm component (inst.idlConfigRefs), never from here.
+    "identity-lifecycle": {
+        "groupMemberships": {
+            "kog": {"configurationRef": {"name": "probe-configuration", "namespace": "probe"}}
+        }
+    },
     # builder-gate has ALWAYS required this -- gate.yaml:27 fails with ".Values.instances is empty,
     # so this chart would render NOTHING and report success". VERIFIED AGAINST THE OUTGOING PIN:
     # 1.8.45 fails with the identical message, so this is not a 1.8.46 regression.

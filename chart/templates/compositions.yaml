@@ -289,6 +289,19 @@
 {{- if eq $c.name "identity-lifecycle" }}
 {{- include "inst.forceOrClear" (dict "target" $spec "path" (list "accessRequest" "enabled") "value" true "on" (eq (include "inst.featureEnabled" (list $top "accessRequests")) "true")) }}
 {{- end }}
+{{- /* identity-lifecycle's keycloak Configuration references (groupMemberships, agentClientRequests), DERIVED from the realm
+       component by inst.idlConfigRefs (see there for the rules). forcePath BEFORE the componentValues merge, so the derived value
+       is authoritative; a differing explicit value was already refused by the helper. */}}
+{{- if eq $c.name "identity-lifecycle" }}
+{{- $refs := include "inst.idlConfigRefs" (list $top $components) | fromJson }}
+{{- range $row := list (list "gm" "groupMemberships") (list "acr" "agentClientRequests") }}
+{{- $e := index $refs (index $row 0) }}
+{{- if $e.derive }}
+{{- $_ := include "inst.forcePath" (dict "target" $spec "path" (list (index $row 1) "kog" "configurationRef" "name") "value" $e.name) }}
+{{- $_ := include "inst.forcePath" (dict "target" $spec "path" (list (index $row 1) "kog" "configurationRef" "namespace") "value" $e.namespace) }}
+{{- end }}
+{{- end }}
+{{- end }}
 {{- if $c.consumer }}
 {{- $cfg := dict }}
 {{- range $d := $components }}
@@ -605,6 +618,24 @@
 {{- if eq $c.name "krateo-keycloak-realm" }}
 {{- if and $top.Values.groupsFullPathTransition (not $top.Values.groupsFullPath) }}
 {{- fail "installer: groupsFullPathTransition is true but groupsFullPath is false. The dual window only means something while moving TO full-path groups; set groupsFullPath: true as well, or unset the transition." }}
+{{- end }}
+{{- /* THE ROOT SWITCH IS THE SINGLE SOURCE. componentValues['krateo-keycloak-realm'] declares the same two keys (the realm
+       chart's own), so without this a cluster could set groupsFullPath there while the root switch is false: the realm
+       would emit full paths while selfservice and child-sso-federation, fed from the root, still expect bare names, and
+       nothing would refuse. A componentValues value that DIFFERS from the root of the same name is refused; the SAME
+       value is allowed, and absent (or an explicit null) is allowed. hasKey, not truthiness, so an explicit `false`
+       there while the root is true is refused rather than silently overridden by the forcePath below.
+       Read from $top.Values.componentValues, the operator's own values: $spec (where the merge happens, further down) is a
+       separate dict that this block never reads, so the later merge cannot change what is compared. */}}
+{{- $rcv := default dict (index (default dict $top.Values.componentValues) "krateo-keycloak-realm") }}
+{{- range $k := list "groupsFullPath" "groupsFullPathTransition" }}
+{{- if and (hasKey $rcv $k) (not (kindIs "invalid" (index $rcv $k))) }}
+{{- $rootV := toString (index $top.Values $k) }}
+{{- $cvV := toString (index $rcv $k) }}
+{{- if ne $cvV $rootV }}
+{{- fail (printf "installer: componentValues.krateo-keycloak-realm.%s is %s but the root %s is %s. The root switch is the single source for the realm, selfservice and child-sso-federation, so a value here that differs from it is refused. Set the root key %s and remove the componentValues one." $k $cvV $k $rootV $k) }}
+{{- end }}
+{{- end }}
 {{- end }}
 {{- if $top.Values.groupsFullPath }}
 {{- $_ := include "inst.forcePath" (dict "target" $spec "path" (list "groupsFullPath") "value" true) }}
