@@ -68,7 +68,7 @@ def main() -> int:
         print("::error::helm-unittest is not installed, so these suites CANNOT run. FAILING rather "
               "than skipping: compositions.yaml is lookup-gated and this plugin is the only thing "
               "that can render it. Install: helm plugin install "
-              "https://github.com/helm-unittest/helm-unittest --version 1.2.1")
+              "https://github.com/helm-unittest/helm-unittest --version 1.3.0")
         return 1
 
     work = pathlib.Path(tempfile.mkdtemp(prefix="chart-unittests-"))
