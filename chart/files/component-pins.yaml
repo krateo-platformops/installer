@@ -64,7 +64,10 @@ components:
   # values.schema.json identical. No CRD is added, tightened or loosened by this pin.
   # PROBES oci://ghcr.io/krateo-platformops/charts (default registry): chart authn-crds 0.74.0 found (digest prefix 6ea7c8f0, equal to the
   #   publisher's); 0.70.0 (outgoing, positive control) found; 9.9.9 not found; 0.71.0, 0.72.0 and 0.73.0 also found (not pinned).
-  version: 0.74.0
+  # 2026-12-19: 0.74.0 -> 0.76.0, LOCKSTEP with authn (0.75.0 published, NOT pinned). DIFFED by pulling both charts: `diff -r` shows only
+  # Chart.yaml version/annotations differ; all CRD templates, values and schema are BYTE-IDENTICAL. No CRD change.
+  # PROBES: chart authn-crds 0.76.0 found, digest sha256:db53a321ee3cec30d465913176098e6db3404dd735d21a43db370259e755a621; 0.74.0 (positive control) found; 9.9.9 not found.
+  version: 0.76.0
   tier: platform
   feature: portal
 - name: oasgen-provider-crd
@@ -1191,7 +1194,23 @@ components:
   #   0.70.0 (outgoing, positive control) found; 9.9.9 not found; 0.71.0, 0.72.0 and 0.73.0 also found (not pinned).
   #   Image ghcr.io/krateo-platformops/authn (docker manifest inspect): 0.74.0 resolves (linux/amd64 and linux/arm64); 0.70.0 resolves; 9.9.99 manifest unknown.
   #   values.yaml sets no image tag, so the default tag is appVersion (0.74.0).
-  version: 0.74.0
+  # 2026-12-19: 0.74.0 -> 0.76.0 (0.75.0 is published, NOT pinned). DIFFED by pulling both published charts and `diff -r`:
+  # ADDS audienceExchange, OFF by default. values.yaml gains `audienceExchange.audiences: []`; with no audiences the new template
+  # audience-exchange.yaml renders NOTHING, no AUTHN_AUDIENCE_EXCHANGE_FILE key, no volume, no mount, no checksum annotation, no
+  # route (POST /exchange not served). Only when an audience is set: a ConfigMap <fullname>-audience-exchange, a read-only mount at
+  # /etc/authn/audience-exchange, a checksum/audience-exchange pod annotation (a change rolls the pod) and the env key above.
+  # GUARD: env.AUTHN_AUDIENCE_EXCHANGE_FILE fails the render ("set audienceExchange.audiences instead").
+  # Chart values.schema.json gains audienceExchange (additionalProperties false; audiences[] maxItems 32, items {audience (required,
+  # 1-253 chars, no whitespace), ttl, stepUpMaxAge (Go durations)}); declared in componentValues.authn here, WITHOUT the chart's
+  # `default: []` (a schema default would be written onto the Installer CR and beat the chart's values.yaml).
+  # NO other change: templates configmap/deployment differ only inside the audienceExchange guards; no RBAC, no Chart.yaml requires-*
+  # annotation, no image-tag or other default change. The image tag follows appVersion (0.76.0).
+  # Default render (helm template, defaults) differs from 0.74.0 only by chart/version labels, the image tag, one added YAML COMMENT line in the
+  # ConfigMap (data keys identical; it moves checksum/configmap) -- the Deployment restarts once for the image.
+  # Authn audiences are a person-facing step-up exchange; THIS PIN SETS NONE. Turning it on is a separate decision.
+  # PROBES oci://ghcr.io/krateo-platformops/charts: chart authn 0.76.0 found, digest sha256:55c6bdcec3ab8d4f579c0fb34791caee1df33781b19db2e3b1e00272212acdc3;
+  #   0.74.0 (outgoing, positive control) found; 9.9.9 not found.
+  version: 0.76.0
   # 0.27.3 -> 0.31.0, SKIPPING SIX RELEASES, all published in the two days before this pin.
   # I first wrote this pin as 0.30.0 -> 0.31.0 and the assertion in my own edit script caught it:
   # 0.30.0 was a0-openstack's per-cluster .Values.components[] override, NOT the fleet pin. The
