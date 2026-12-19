@@ -101,15 +101,19 @@
 {{/* MCP-backend roll-guard hash (#116). Rolling an MCP-server version in an installer roll rolls that
      server's pod, but the agentgateway proxy pod does NOT cycle (its Service is flipped in place), so
      the proxy pins a DEAD backend AND every consumer agent's MCP session (pinned through the proxy)
-     goes stale — a prod outage. Fix: hash every MCP-backend component's <name>:<version> and stamp the
+     goes stale — a prod outage. Fix: hash every RENDERED MCP-backend component's <name>:<version> and stamp the
      SAME hash on BOTH the proxy pod template (agentgateway-policies gateway.mcpBackendHash) and every
      agent pod (componentValues.<agent>.rollGuard env), so proxy + fleet roll together and re-resolve /
      re-init. Backend set = pins carrying `mcpBackend: true` (kagent for kagent-tools; repo/config-refs/
      clickhouse MCP servers; core-provider-agent which bundles the chart-gate MCP). sortAlpha keeps it
-     order-stable. Empty set (agent-less install) => "" => nothing stamped, byte-identical; a non-MCP
-     version bump leaves the hash unchanged (no needless roll). */}}
+     order-stable. RENDERED = not registerOnly and inst.compEnabled -- the same test as the
+     agentgateway-policies mcpServersEnabled derivation below, and deliberately NOT the emit decision
+     (a hash must not move with emission timing). A backend that is not rendered on this install has
+     no pod to re-resolve, so a version move of its pin must not replace the proxy (#1852).
+     Empty set (no MCP backend rendered) => "" => nothing stamped on every render of that
+     configuration, byte-identical; a non-MCP version bump leaves the hash unchanged (no needless roll). */}}
 {{- $mcpParts := list }}
-{{- range $m := $components }}{{- if $m.mcpBackend }}{{- $mcpParts = append $mcpParts (printf "%s:%s" $m.name (toString $m.version)) }}{{- end }}{{- end }}
+{{- range $m := $components }}{{- if and $m.mcpBackend (not $m.registerOnly) (eq (include "inst.compEnabled" (list $top $m)) "true") }}{{- $mcpParts = append $mcpParts (printf "%s:%s" $m.name (toString $m.version)) }}{{- end }}{{- end }}
 {{- $mcpHash := "" }}
 {{- if gt (len $mcpParts) 0 }}{{- $mcpHash = $mcpParts | sortAlpha | join "," | sha256sum | trunc 16 }}{{- end }}
 {{- range $c := $components }}
