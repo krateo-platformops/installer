@@ -597,21 +597,26 @@ def self_test(pages, cvschema):
     return fails
 
 
+def _parse_args(argv):
+    """Strict argv (#1814): an unrecognised argument is REFUSED (exit 2) instead of ignored, and
+    `--help` prints usage and exits 0 without running the gate. Abbreviations are off, so a prefix of a
+    flag is not a flag."""
+    import argparse
+    ap = argparse.ArgumentParser(prog="check-readergroups-subset.py", allow_abbrev=False,
+                                 description="readergroups-subset gate. With no arguments, checks the installer's own defaults against the baseline ratchet; with a cluster values FILE, judges that file strictly.")
+    ap.add_argument("--self-test", action="store_true", help="run the gate's built-in self-test and exit")
+    ap.add_argument("--chart-defaults-file", metavar="FILE", help="read chart defaults from this JSON file instead of pulling charts")
+    ap.add_argument("--baseline", metavar="FILE", help="baseline file (default: the repo baseline)")
+    ap.add_argument("--expect", type=int, metavar="N", help="with --write-baseline: the entry count the new baseline must have")
+    ap.add_argument("--write-baseline", action="store_true", help="REWRITE the baseline from the installer's own defaults")
+    ap.add_argument("cluster_values", nargs="?", help="a cluster's componentValues file, judged strictly (no baseline)")
+    return ap.parse_args(argv)
+
+
 def main(argv):
-    args, i, cfile, bfile, expect = [], 0, None, BASELINE, None
-    while i < len(argv):
-        if argv[i] == "--chart-defaults-file":
-            cfile = argv[i + 1]
-            i += 1
-        elif argv[i] == "--baseline":
-            bfile = argv[i + 1]
-            i += 1
-        elif argv[i] == "--expect":
-            expect = int(argv[i + 1])
-            i += 1
-        elif not argv[i].startswith("--"):
-            args.append(argv[i])
-        i += 1
+    pa = _parse_args(argv)
+    args = [pa.cluster_values] if pa.cluster_values is not None else []
+    cfile, bfile, expect = pa.chart_defaults_file, (pa.baseline if pa.baseline is not None else BASELINE), pa.expect
     try:
         cvschema = load_schema()
         pages, problems = classify(schema_sites(cvschema))
@@ -623,7 +628,7 @@ def main(argv):
     if problems:
         print("REFUSED:\n  " + "\n  ".join(problems))
         return 2
-    if "--self-test" in argv:
+    if pa.self_test:
         fails = self_test(pages, cvschema)
         if fails:
             print("SELF-TEST FAILED:\n  " + "\n  ".join(fails))
@@ -641,7 +646,7 @@ def main(argv):
         print("REFUSED: cannot resolve chart defaults (no values-only fallback): %s" % e)
         return 2
     res = check(Resolver(cluster, installer, cvschema, ch), pages)
-    if "--write-baseline" in argv:
+    if pa.write_baseline:
         if args:
             print("REFUSED: --write-baseline records the installer's own defaults; pass no cluster file")
             return 2

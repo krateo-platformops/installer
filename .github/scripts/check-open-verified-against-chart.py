@@ -267,5 +267,17 @@ def self_test() -> int:
     return 1 if bad else 0
 
 
+def _parse_args(argv):
+    """Strict argv (#1814): an unrecognised argument is REFUSED (exit 2) instead of ignored, and
+    `--help` prints usage and exits 0 without running the gate. Abbreviations are off, so a prefix of a
+    flag is not a flag."""
+    import argparse
+    ap = argparse.ArgumentParser(prog="check-open-verified-against-chart.py", allow_abbrev=False,
+                                 description='open-node-verified-against-chart gate. With no arguments, runs the gate.')
+    ap.add_argument("--self-test", action="store_true", help="run the gate's built-in self-test and exit")
+    return ap.parse_args(argv)
+
+
 if __name__ == "__main__":
-    sys.exit(self_test() if "--self-test" in sys.argv else main())
+    _args = _parse_args(sys.argv[1:])
+    sys.exit(self_test() if _args.self_test else main())
