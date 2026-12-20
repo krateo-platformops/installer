@@ -831,7 +831,7 @@ components:
   #   differing has no valid reading -- which is why the pairing is now a DECLARED version line in
   #   .github/pin-version-lines.yaml rather than a convention. Minimum for 1.12.71: CRD content
   #   >= 1.12.65; pin 1.12.71/1.12.71 together.
-  version: 1.12.93
+  version: 1.12.95
   tier: platform
   feature: portal
 # 0.35.4 (2026-11-05, authn main 75aedb1): owner re-diffed both charts against 0.34.0 and
@@ -2254,7 +2254,7 @@ components:
   # Also needs frontend >= 1.8.37 for the fix to be complete; this repo pins the frontend line at
   # 1.8.44, so that half is already satisfied -- asserted here so the next reader does not have to
   # re-derive it.
-  version: 1.12.93
+  version: 1.12.95
   deps:
   - snowplow-crd
   - authn
@@ -13317,8 +13317,12 @@ components:
 # portal.enabled, the admin page. Chart from oci://ghcr.io/krateo-blueprints/charts with explicit `chart:` (copied shape: tenant-admission).
 # This change carries the schema as well (features.breakGlass, componentValues.break-glass) and the derivations in templates/_helpers.tpl
 # (inst.breakGlass) that keep break-glass, authn and agentgateway-policies in agreement; see there.
-# `deps: [authn]` is ORDERING ONLY and skips a dep whose feature is off (authn is `feature: portal`), so `requiresFeatures: [portal]` says what
-# deps cannot: no authn, no break-glass. features.breakGlass without features.portal is therefore silently inert, not refused (a refusal would fail the
+# NO `deps`. break-glass does not need authn RUNNING: it only derives authn's ServiceAccount NAME for its CSR policy (inst.breakGlass), and it CREATES the
+# credentials Namespace that authn's pam Role needs. A `deps: [authn]` here was a deadlock: with features.breakGlass on the installer writes authn's pam values,
+# authn's Role create fails until that namespace exists, so authn is unhealthy, and the emit gate (inst.emitDecision -> inst.depsReady) never emits the BreakGlass
+# composition that creates it. The real ordering is authn AFTER break-glass, and it is not expressed as a dep of authn either: depsReady omits a dependent
+# whose dep is unhealthy, so a dep of authn on break-glass would have the installer drop authn whenever break-glass wobbles. `requiresFeatures: [portal]` says
+# what deps cannot: no authn, no break-glass. features.breakGlass without features.portal is therefore silently inert, not refused (a refusal would fail the
 # feature-render sweep, which turns one feature off from an all-on baseline).
 # authn FLOOR >= 0.74.0 (the first release whose chart declares pam.*; below it componentValues.authn.pam is pruned and the exchange never
 # turns on). The break-glass chart carries NO `krateo.io/requires-authn` annotation, so check-chart-requires-floors cannot see this floor;
@@ -13334,8 +13338,6 @@ components:
   requiresApiGroups:
   - widgets.templates.krateo.io
   - templates.krateo.io
-  deps:
-  - authn
   requiresFeatures:
   - portal
   tier: platform
