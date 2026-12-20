@@ -1,0 +1,104 @@
+# componentValues.cmp-usage-collector.samples and .lease (cmp-usage-collector 0.11.0) are nodes of a CLOSED schema: an
+# undeclared key is pruned silently on the way into the Installer CR. Each emission case pairs with a case that refuses an
+# unknown key under the node, so a pass cannot come from a schema that validated nothing.
+# No default is mirrored: a value set here is the only way a key reaches the composition.
+#
+# FIXTURE: cmp-usage-collector is served at its pinned tag and ALREADY EXISTS as a Composition, as does showback (its
+# dependency), so the deps gate takes its `$exists` escape; check-test-fixture-served-tags requires the tags to follow the pins.
+suite: componentValues.cmp-usage-collector samples and lease reach the CmpUsageCollector composition
+templates:
+  - templates/compositions.yaml
+tests:
+  - it: "samples.enabled and samples.concurrency set in componentValues land in the emitted CmpUsageCollector spec"
+    set:
+      features.showback: true
+      bootstrap.coreProvider.enabled: false
+      componentValues:
+        cmp-usage-collector:
+          samples:
+            enabled: true
+            concurrency: 8
+    kubernetesProvider: &fixture
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v0-11-0/CmpUsageCollector":
+          gvr: {group: composition.krateo.io, version: v0-11-0, resource: cmpusagecollectors}
+          namespaced: true
+        "composition.krateo.io/v0-12-9/Showback":
+          gvr: {group: composition.krateo.io, version: v0-12-9, resource: showbacks}
+          namespaced: true
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: cmpusagecollectors.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: CmpUsageCollector}, versions: [{name: v0-11-0, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: showbacks.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: Showback}, versions: [{name: v0-12-9, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: clusterpolicies.policies.kyverno.io}, spec: {group: policies.kyverno.io, names: {kind: ClusterPolicy}, versions: [{name: v1, served: true}]}}
+        - {apiVersion: composition.krateo.io/v0-12-9, kind: Showback, metadata: {name: showback, namespace: krateo-system}}
+        - {apiVersion: composition.krateo.io/v0-11-0, kind: CmpUsageCollector, metadata: {name: cmp-usage-collector, namespace: krateo-system}}
+    asserts:
+      - notFailedTemplate: {}
+      - equal: {path: spec.samples.enabled, value: true}
+        documentSelector: {path: kind, value: CmpUsageCollector}
+      - equal: {path: spec.samples.concurrency, value: 8}
+        documentSelector: {path: kind, value: CmpUsageCollector}
+
+  - it: "lease.enabled and the three lease durations set in componentValues land in the emitted spec"
+    set:
+      features.showback: true
+      bootstrap.coreProvider.enabled: false
+      componentValues:
+        cmp-usage-collector:
+          lease:
+            enabled: false
+            duration: 30s
+            renewDeadline: 20s
+            retryPeriod: 5s
+    kubernetesProvider: *fixture
+    asserts:
+      - notFailedTemplate: {}
+      - equal: {path: spec.lease.enabled, value: false}
+        documentSelector: {path: kind, value: CmpUsageCollector}
+      - equal: {path: spec.lease.duration, value: 30s}
+        documentSelector: {path: kind, value: CmpUsageCollector}
+      - equal: {path: spec.lease.renewDeadline, value: 20s}
+        documentSelector: {path: kind, value: CmpUsageCollector}
+      - equal: {path: spec.lease.retryPeriod, value: 5s}
+        documentSelector: {path: kind, value: CmpUsageCollector}
+
+  - it: "an unknown key under samples is refused"
+    set:
+      features.showback: true
+      bootstrap.coreProvider.enabled: false
+      componentValues:
+        cmp-usage-collector:
+          samples:
+            zzProbeNotAKey: true
+    kubernetesProvider: *fixture
+    asserts:
+      - failedTemplate:
+          errorPattern: "cmp-usage-collector|samples|zzProbeNotAKey"
+
+  - it: "an unknown key under lease is refused"
+    set:
+      features.showback: true
+      bootstrap.coreProvider.enabled: false
+      componentValues:
+        cmp-usage-collector:
+          lease:
+            zzProbeNotAKey: true
+    kubernetesProvider: *fixture
+    asserts:
+      - failedTemplate:
+          errorPattern: "cmp-usage-collector|lease|zzProbeNotAKey"
+
+  - it: "samples.concurrency below 1 is refused"
+    set:
+      features.showback: true
+      bootstrap.coreProvider.enabled: false
+      componentValues:
+        cmp-usage-collector:
+          samples:
+            concurrency: 0
+    kubernetesProvider: *fixture
+    asserts:
+      - failedTemplate:
+          errorPattern: "cmp-usage-collector|samples|concurrency"
