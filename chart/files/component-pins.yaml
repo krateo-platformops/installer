@@ -7965,7 +7965,15 @@ components:
 # fleet from every feature-enabled agent.
 - name: kagent-crds
   kind: KagentCrds
-  version: 0.1.6
+  # 0.1.7 (chart digest sha256:3d01663bd919ca4148c9760024eca5c498e620350bd270600d2b5fa2247c56e1) moves
+  # the wrapped upstream kagent-crds 0.10.1 -> 0.10.7 and CHANGES NO CRD: `diff -rq` of the two untarred
+  # charts lists only Chart.yaml, Chart.lock, the sub-chart's Chart.yaml/Chart.lock/values.yaml and one
+  # NEW template, substrate-disabled.yaml, which renders nothing unless substrate.enabled is set (it
+  # then `fail`s; nothing here sets it). All 8 CRD manifests are byte-identical, so storedVersions is
+  # unchanged (v1alpha2 is the storage version on both) and a plain helm rollback to 0.1.6 is safe.
+  # values.yaml and values.schema.json of the wrapper are byte-identical. Pinned WITH kagent 0.1.32,
+  # same appVersion; the two stay independent version lines (.github/pin-crd-independent-lines.yaml).
+  version: 0.1.7
   # resources: per-Kind override, 2026-11-15. observability's 7-day container
   #   working-set max for this cdc was 133.6 MiB on 60s samples, so treat it as a FLOOR
   #   rather than a peak. 160Mi is that x1.15 rounded up to 16Mi (core-provider's method).
@@ -8041,7 +8049,31 @@ components:
   # UPSTREAM CAVEAT: kagent appends -full to the tag for agents needing the sandbox runtime, which no
   # digest-pinned tag survives. Triggers: top-level spec.skills, spec.declarative.executeCodeBlocks
   # true, or a BYO sandbox config. spec.declarative.a2aConfig.skills is NOT a trigger.
-  version: 0.1.31
+  # 0.1.32 (chart digest sha256:234ecac5933b5115132ef1771bd74580845a66d9f02f0d0033197e84c3b75179)
+  # moves the wrapped upstream kagent 0.10.1 -> 0.10.7 (controller, ui and the vendored kagent-tools
+  # sub-chart 0.2.1 -> 0.3.2). NO new wrapper values key: the wrapper values.schema.json is
+  # byte-identical to 0.1.31 and the installer sets no new key. What CHANGES at runtime, from
+  # `helm template` of both charts with the chart's own defaults (27 objects each, diff after
+  # normalising the version strings):
+  #   * TOOL_REFRESH_INTERVAL 60s -> 10m (wrapper sets controller.toolRefreshInterval; issue #23):
+  #     MCP tool re-discovery runs every 10 minutes instead of every minute. A tool set added to an
+  #     already-registered RemoteMCPServer is picked up up to 10 minutes later; a new or changed
+  #     RemoteMCPServer is still reconciled at once.
+  #   * kagent-tools image ghcr.io/kagent-dev/kagent/tools 0.3.1 -> 0.3.2 (explicit tag pin in the
+  #     wrapper; the per-user path keeps its own digest-pinned krateo build, perUserRbac.toolImage).
+  #   * controller and ui images 0.10.1 -> 0.10.7. The Go AGENT image is UNCHANGED: GO_IMAGE_TAG still
+  #     v0.10.1-krateo.5@sha256:27fc8e72...881f4 (the controller keeps a digest-pinned tag verbatim), so
+  #     controller 0.10.7 runs agents built from 0.10.1. No krateo -full image exists, so no agent may
+  #     use declarative skills.
+  #   * the kagent-tools Deployment gains PROMETHEUS_URL/USERNAME/PASSWORD and GRAFANA_URL/API_KEY env
+  #     entries (chart defaults, cluster-local URLs, empty credentials) and the ui gains KAGENT_NAMESPACE.
+  #   * upstream adds fullDigest keys (agentImage, goAgentImage), tools PDB/global.* knobs, a
+  #     substrate-disabled guard; none is set here and the CRD schema is unchanged.
+  # ROLLBACK to 0.1.31 is a plain helm rollback: the kagent-crds CRDs are byte-identical between 0.1.6
+  # and 0.1.7 (storedVersions unchanged), so nothing in the CRD layer needs to move back.
+  # Rolling this restarts the kagent controller, ui and tools pods; mcpBackend: true changes the
+  # roll-guard hash (kagent:<version>), so the agentgateway proxy and every agent pod roll with it (#116).
+  version: 0.1.32
   mcpBackend: true  # #116 roll-guard: hashed into gateway.mcpBackendHash + every agent rollGuard
   repo: oci://ghcr.io/krateo-agentiko/charts
   deps:
