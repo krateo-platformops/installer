@@ -11427,6 +11427,53 @@ components:
   requiresApiGroups:
   - cert-manager.io
   - postgresql.cnpg.io
+- name: backup-copy
+  # NEW COMPONENT, OFF by default (features.backupCopy). Write-once S3 to S3 backup copier: one CronJob
+  # per entry of `jobs` copies a barman-cloud backup set (or any prefix of write-once objects) to a
+  # destination bucket that refuses overwrite and delete, verifying every object. Per job the chart
+  # renders a CronJob, a ServiceAccount-bound NetworkPolicy and two Alerts, plus an optional
+  # ExternalSecret per endpoint. KRATEO-BLUEPRINTS chart (selfservice line), NOT upstream: pulled from
+  # oci://ghcr.io/krateo-blueprints/charts/backup-copy 0.2.159 (bumped from 0.2.157: adds the copier inventory subcommand restore-check needs; values and schema are identical). Controls: 0.2.157 pulls,
+  # 9.9.9 is "not found" (a missing tag, not an auth failure), and the chart is NOT in
+  # krateo-platformops/charts (0.2.157 "not found" there), so the repo key below is the authority.
+  # The copier image ghcr.io/krateo-blueprints/backup-copier is tagged with the chart version
+  # (image.tag empty = .Chart.Version): 0.2.159.
+  #
+  # JOBS ARE BOUNDED (schema maxItems 16, plus maxLength on the free strings and minLength 1 on
+  # externalSecret.storeRef.name): without a bound the Kubernetes CEL cost estimator assumes unbounded
+  # jobs[] and refuses to generate the Installer CRD (estimated rule cost exceeds budget, from the
+  # externalSecret if/then). Measured: maxItems 1..32 each generate. Do not remove without re-measuring
+  # the generated CRD.
+  # NO JOB BY DEFAULT. `jobs` defaults to [] so the default render is EMPTY; bucket names, endpoints,
+  # prefixes, credential Secret names and egress CIDRs have no default and are the operator's, set per
+  # cluster through componentValues.backup-copy.jobs. Nothing cluster-specific lives in this repo.
+  #
+  # TIER platform and NO `namespace:`, like plugin-barman-cloud: the CronJobs run in the Composition's
+  # namespace (namespaces.krateo). The Alerts go to the chart's alerts.namespace (krateo-system, the
+  # one the alert provider reads); that is a chart value, left at its default.
+  #
+  # NEEDS (and does not bring) the alert provider's CRD, and optionally ESO:
+  #   alert-provider-crd -> `deps` (ORDER, when the portal feature that owns it is enabled) AND
+  #                         requiresApiGroups observability.krateo.io (the chart renders
+  #                         observability.krateo.io/v1alpha1 Alert; `deps` only orders and is SKIPPED
+  #                         when that component's feature is off, so the group is the render-time guard,
+  #                         exactly as krateo-audit-worm does). Set componentValues.backup-copy.alerts.enabled
+  #                         false on a cluster with no alert provider.
+  #   external-secrets   -> `deps` ONLY (ORDER, when ESO is enabled). NOT requiresApiGroups: the
+  #                         ExternalSecret is rendered only for an endpoint with externalSecret.enabled
+  #                         (default false), and a hard group requirement would withhold the component
+  #                         on clusters that reference plain Secrets and never use ESO.
+  kind: BackupCopy
+  chart: backup-copy
+  repo: oci://ghcr.io/krateo-blueprints/charts
+  version: 0.2.159
+  tier: platform
+  feature: backupCopy
+  deps:
+  - alert-provider-crd
+  - external-secrets
+  requiresApiGroups:
+  - observability.krateo.io
 - name: external-secrets
   # NEW COMPONENT, wired 2026-11-11 for demo Phase 2. PROVIDES external-secrets.io and
   # generators.external-secrets.io, both consumed by keycloak-config-kog. UPSTREAM CHART from
