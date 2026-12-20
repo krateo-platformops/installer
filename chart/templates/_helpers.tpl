@@ -2067,7 +2067,7 @@ the surgical upgrade patch — so the two paths cannot drift.
        (only "on" when the feature is off). Resolved ONCE before the component loop in compositions.yaml, so a refusal fires
        whether or not break-glass is emitted this pass, and the emit blocks only WRITE what this returns.
 
-     WHY. break-glass 0.2.153 and authn 0.74.0 each carry a copy of the group prefix and the credentials namespace. If the two
+     WHY. break-glass 0.2.158 and authn 0.74.0 each carry a copy of the group prefix and the credentials namespace. If the two
      differ, authn issues a certificate whose group no binding names (it fails closed: nobody gets access) or writes credentials
      into a namespace nobody reads, and every component reports Ready. They are therefore not two settings: the source is
      componentValues['break-glass'] (certGroupPrefix, credentialsNamespace, each with an installer SCHEMA default, so the value has
