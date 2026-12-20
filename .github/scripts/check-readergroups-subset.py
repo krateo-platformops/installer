@@ -169,6 +169,11 @@ EXCLUDED = {
         "agentiko-mcp-server 0.3.1 templates/events-restactions.yaml: Role `get` on one "
         "RESTAction per group (event subscription), not portal-page visibility"
     ),
+    ("announcements",): (
+        "announcements 0.2.153 templates/rbac.yaml: Role `get,list,watch` on Announcements and `get` on the two announcements "
+        "RESTActions in the platform namespace, one RoleBinding subject per group (default system:authenticated): who may READ "
+        "the notices, not who may open a portal page; the admin page's own readers are portal.adminGroups, a separate key"
+    ),
 }
 # hardcoded shell grants: group -> portal flag. Defaults come from the effective value of the flag
 # (cluster values, then installer schema default, then the portal chart's own default).
