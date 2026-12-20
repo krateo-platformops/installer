@@ -116,3 +116,42 @@ tests:
     asserts:
       - failedTemplate:
           errorPattern: 'groups-full-path is set to something other than'
+
+  # llm-key-grace-window / llm-key-refresh-interval (selfservice 0.2.153+ reads both from this ConfigMap).
+  # The template passes every key through, so these tests prove the pass-through for the two keys and that
+  # neither appears when unset (no default is injected), and that the closed schema accepts exactly the shape.
+  - it: "CASE K1: llm-key-grace-window and llm-key-refresh-interval render as quoted strings when set"
+    set:
+      bootstrap.coreProvider.enabled: false
+      selfservicePlatform:
+        ingress-domain: cmp.krateo.dev
+        llm-key-grace-window: 1h30m
+        llm-key-refresh-interval: "0"
+    asserts:
+      - equal: {path: 'data.llm-key-grace-window', value: 1h30m}
+      - equal: {path: 'data.llm-key-refresh-interval', value: "0"}
+
+  - it: "CASE K2 FALSIFIER: neither key is rendered when unset (the chart injects no default)"
+    set:
+      bootstrap.coreProvider.enabled: false
+      selfservicePlatform:
+        ingress-domain: cmp.krateo.dev
+    asserts:
+      - notExists: {path: 'data.llm-key-grace-window'}
+      - notExists: {path: 'data.llm-key-refresh-interval'}
+
+  - it: "CASE K3 FALSIFIER: a value that is not 0 or h/m/s parts is refused by the schema"
+    set:
+      bootstrap.coreProvider.enabled: false
+      selfservicePlatform:
+        llm-key-grace-window: 24 hours
+    asserts:
+      - failedTemplate: {}
+
+  - it: "CASE K4 FALSIFIER: the refresh interval shape is checked too"
+    set:
+      bootstrap.coreProvider.enabled: false
+      selfservicePlatform:
+        llm-key-refresh-interval: weekly
+    asserts:
+      - failedTemplate: {}
