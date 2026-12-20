@@ -1902,7 +1902,8 @@ the surgical upgrade patch — so the two paths cannot drift.
        baseUrl, tokenEndpoint, bootstrapNamespace   derived from namespaces.krateo and
                                                     keycloak.keycloak.http.relativePath.
        deriveAllowedNamespaces                      bool: true when identity-lifecycle's
-                                                    agentClientRequests.enabled is true.
+                                                    accessRequest.enabled OR agentClientRequests.enabled
+                                                    is true.
        allowedNamespaces                            the list forcePath writes to
                                                     admission.allowedNamespaces: the operator's own
                                                     list plus identity-lifecycle.accessRequest.namespace,
@@ -1911,8 +1912,8 @@ the surgical upgrade patch — so the two paths cannot drift.
                                                     emits nothing for uniqueItems (0 occurrences across
                                                     the served Installer CRD), so the template is the
                                                     only place it can happen.
-     REFUSES THE RENDER when agentClientRequests.enabled is true and accessRequest.namespace is absent
-     or empty (see the comment at the check below). Gated on the flag: flag false or absent never fails.
+     REFUSES THE RENDER when either flag is true and accessRequest.namespace is absent or empty (see the
+     comment at the check below). Gated on the flags: both false or absent never fails.
 
      EXTRACTED SO IT CAN BE TESTED, exactly as inst.platformRoutes was. The derivation lived inline
      in compositions.yaml, and that file emits a component only when all its `deps` are Ready
@@ -1938,23 +1939,35 @@ the surgical upgrade patch — so the two paths cannot drift.
 {{- $rel := trimSuffix "/" (dig "keycloak" "keycloak" "http" "relativePath" "" (default dict $top.Values.componentValues)) -}}
 {{- $cvs := (default dict $top.Values.componentValues) -}}
 {{- $idl := (index $cvs "identity-lifecycle" | default dict) -}}
-{{- /* admission.allowedNamespaces: the namespace identity-lifecycle's access requests live in, DERIVED
-       from componentValues.identity-lifecycle.accessRequest.namespace and only while
-       agentClientRequests.enabled is true. Flag false/absent -> nothing derived; flag true with the
-       source absent or empty -> the render FAILS (no fallback value). The operator's own list is kept and the
-       result is deduplicated here, because the CRD cannot enforce uniqueness (crdgen emits nothing
-       for uniqueItems). The chart separately adds the release namespace. */ -}}
+{{- /* admission.allowedNamespaces: every namespace identity-lifecycle creates keycloak.ogen.krateo.io
+       objects in, DERIVED from componentValues.identity-lifecycle.accessRequest.namespace.
+       identity-lifecycle creates them there through three paths: (a) APPROVING an access request creates
+       a GroupMembership in the request's namespace, whose controller creates a KeycloakUserGroupMembership
+       in that same namespace; (b) group ADOPTION creates adopted-* GroupMemberships in
+       accessRequest.namespace, with the same consequence; (c) agentClientRequests (which itself requires
+       accessRequest) creates a KeycloakClientEnablement there. So the namespace is derived when
+       accessRequest.enabled OR agentClientRequests.enabled is true. (Memberships of realm users[].groups
+       live in the release namespace, which the chart already allows, so nothing is derived for them.)
+       Both flags false/absent -> nothing derived; a flag true with the source absent or empty -> the
+       render FAILS (no fallback value). The identity-lifecycle COMPONENT is deliberately not tested for
+       enablement: this helper sees only the values, and the componentValues leaves are the operator's
+       declaration that the feature is on; an extra allowed namespace is harmless, a missing one is a
+       denial at use time. The operator's own list is kept and the result is deduplicated here, because
+       the CRD cannot enforce uniqueness (crdgen emits nothing for uniqueItems). The chart separately
+       adds the release namespace. */ -}}
 {{- $arNs := dig "accessRequest" "namespace" "" $idl -}}
 {{- $own := dig "admission" "allowedNamespaces" (list) (index $cvs "keycloak-config-kog" | default dict) -}}
 {{- $allowed := dict "derive" false "list" $own -}}
-{{- if eq (toString (dig "agentClientRequests" "enabled" false $idl)) "true" -}}
-{{- /* REFUSE rather than skip. With the feature on and the namespace unset, identity-lifecycle still
-       creates its KeycloakClientEnablement objects in ITS OWN chart-default namespace, which would then
-       be missing from admission.allowedNamespaces and DENIED by the admission policy at use time: a
-       feature the operator just switched on would fail later, elsewhere, for a reason pointing at
-       neither. No default is written here: a copied namespace would be a value with no source. */ -}}
+{{- $arOn := eq (toString (dig "accessRequest" "enabled" false $idl)) "true" -}}
+{{- $acrOn := eq (toString (dig "agentClientRequests" "enabled" false $idl)) "true" -}}
+{{- if or $arOn $acrOn -}}
+{{- /* REFUSE rather than skip. With a feature on and the namespace unset, identity-lifecycle still
+       creates its objects in ITS OWN chart-default namespace, which would then be missing from
+       admission.allowedNamespaces and DENIED by the admission policy at use time: a feature the operator
+       just switched on would fail later, elsewhere, for a reason pointing at neither. No default is
+       written here: a copied namespace would be a value with no source. */ -}}
 {{- if or (not (kindIs "string" $arNs)) (eq $arNs "") -}}
-{{- fail "installer: componentValues.identity-lifecycle.agentClientRequests.enabled is true, so keycloak-config-kog's admission.allowedNamespaces is derived from componentValues.identity-lifecycle.accessRequest.namespace, and that leaf is unset or empty. Set it explicitly: the allow-list cannot be derived without it, and leaving it unset would let identity-lifecycle create objects in a namespace the admission policy denies. There is deliberately no default." -}}
+{{- fail (printf "installer: componentValues.identity-lifecycle.%s.enabled is true, so keycloak-config-kog's admission.allowedNamespaces is derived from componentValues.identity-lifecycle.accessRequest.namespace, and that leaf is unset or empty. Set it explicitly: identity-lifecycle creates keycloak.ogen.krateo.io objects (GroupMemberships and their KeycloakUserGroupMemberships, KeycloakClientEnablements) in that namespace, and leaving it unset would let it create them in a namespace the admission policy denies. There is deliberately no default." (ternary "accessRequest" "agentClientRequests" $arOn)) -}}
 {{- end -}}
 {{- $_ := set $allowed "derive" true -}}
 {{- $_ := set $allowed "list" (concat $own (list $arNs) | uniq | sortAlpha) -}}
@@ -1995,7 +2008,7 @@ the surgical upgrade patch — so the two paths cannot drift.
 
      APPLIES TO  groupMemberships.kog.configurationRef unless componentValues['identity-lifecycle'].groupMemberships.enabled
                  is explicitly false; agentClientRequests.kog.configurationRef while agentClientRequests.enabled is true
-                 (the expression inst.kogUrls uses for allowedNamespaces).
+                 (one of the two flags inst.kogUrls derives allowedNamespaces from).
      R true   write NAME/NS. An explicit leaf EQUAL to the derived one is allowed; one that DIFFERS is refused, naming the leaf and both
               values. Empty string and null count as absent (a leaf must be a non-empty string to count as set).
      R false  nothing is derived. If a needed reference does not have BOTH leaves set explicitly the render is REFUSED; set explicitly,
