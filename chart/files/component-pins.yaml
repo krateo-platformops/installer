@@ -64,7 +64,10 @@ components:
   # values.schema.json identical. No CRD is added, tightened or loosened by this pin.
   # PROBES oci://ghcr.io/krateo-platformops/charts (default registry): chart authn-crds 0.74.0 found (digest prefix 6ea7c8f0, equal to the
   #   publisher's); 0.70.0 (outgoing, positive control) found; 9.9.9 not found; 0.71.0, 0.72.0 and 0.73.0 also found (not pinned).
-  version: 0.74.0
+  # 2026-12-19: 0.74.0 -> 0.76.0, LOCKSTEP with authn (0.75.0 published, NOT pinned). DIFFED by pulling both charts: `diff -r` shows only
+  # Chart.yaml version/annotations differ; all CRD templates, values and schema are BYTE-IDENTICAL. No CRD change.
+  # PROBES: chart authn-crds 0.76.0 found, digest sha256:db53a321ee3cec30d465913176098e6db3404dd735d21a43db370259e755a621; 0.74.0 (positive control) found; 9.9.9 not found.
+  version: 0.76.0
   tier: platform
   feature: portal
 - name: oasgen-provider-crd
@@ -116,7 +119,13 @@ components:
   # 0.28.1: co-versioned with oasgen-provider. Same k8s >= 1.36 floor; carries no part of the
   # regression fix, which is provider-side only.
   # 0.64.0: moves with the oasgen line (one tag publishes all three charts).
-  version: 1.11.0
+  # 1.11.0 -> 1.17.0, the whole oasgen line (one tag publishes oasgen-provider, oasgen-provider-crds and controller-render-service; same-version-line).
+  # Probed: 1.17.0 and 1.11.0 (outgoing, positive control) resolve for all three charts; 9.9.9 not found for all three. Digests are in the PR body.
+  # oasgen-provider-crds: the RestDefinition CRD gains spec.resource.verbsDescription[].pagination.offsetLimit (and the same under correlation.observe.pagination),
+  #   plus pageNumber.response.header.absentMeans: 28 new schema paths, none removed, one served/stored version (v1alpha1). CEL rules 80 -> 82: the pagination
+  #   response rule goes from 'at most one of header or body' to 'exactly one' (a pageNumber response declaring NEITHER is now refused), and a new rule
+  #   requires the offsetLimit block when type is offsetLimit. No x-kubernetes-map-type in any of the three charts.
+  version: 1.17.0
   tier: platform
   feature: oasgenProvider
   # 1.6.67: BYTE-IDENTICAL to the 1.6.66 copy taken when 1.6.66 was rolled — verified against LIVE,
@@ -558,7 +567,13 @@ components:
   # 0.12.7 -> 0.12.8: values key set unchanged from 0.12.7, so componentValues.showback needs no schema change. Adds a custom date range
   # (RangePicker) on both cost pages, which requires frontend >= 1.8.221.
   # PROBES oci://ghcr.io/krateo-platformops/charts/showback: 0.12.8 resolves; 0.12.7 (positive control) resolves; 9.9.9 not found.
-  version: 0.12.8
+  # 0.12.8 -> 0.12.9 (start-up waits for ClickHouse instead of crash-looping): values/schema/templates diffed by pulling both charts.
+  # Leaf key set unchanged, schema identical, templates byte-identical, Chart.yaml differs only in version/appVersion (floors unchanged:
+  # frontend >= 1.8.221). values.yaml differs in two DEFAULTS only: image.tag 0.12.8 -> 0.12.9 and load.image (opt-in pricelist loader,
+  # load.enabled false) curlimages/curl:8.11.1 -> curlimages/curl:8.24.0 (now pinned by digest; digest in the PR body).
+  # PROBES oci://ghcr.io/krateo-platformops/charts/showback: 0.12.9 resolves; 0.12.8 (outgoing, positive control) resolves; 9.9.9 not found. Digests, and the
+  #   publisher-stated image digest (not re-resolved here), are in the PR body.
+  version: 0.12.9
 - name: demo-pricing
   # NEW COMPONENT, behind the EXISTING features.showback flag (no new flag): a price list and meter catalog has no purpose
   # without the showback ledger that rates against it. PIN 0.1.3 (0.1.2 and 0.1.1 also resolve; 0.1.3 carries the provenance annotations pin-ci reads and 0.1.2 does not; values and schema are leaf-identical to 0.1.2).
@@ -1205,7 +1220,23 @@ components:
   #   0.70.0 (outgoing, positive control) found; 9.9.9 not found; 0.71.0, 0.72.0 and 0.73.0 also found (not pinned).
   #   Image ghcr.io/krateo-platformops/authn (docker manifest inspect): 0.74.0 resolves (linux/amd64 and linux/arm64); 0.70.0 resolves; 9.9.99 manifest unknown.
   #   values.yaml sets no image tag, so the default tag is appVersion (0.74.0).
-  version: 0.74.0
+  # 2026-12-19: 0.74.0 -> 0.76.0 (0.75.0 is published, NOT pinned). DIFFED by pulling both published charts and `diff -r`:
+  # ADDS audienceExchange, OFF by default. values.yaml gains `audienceExchange.audiences: []`; with no audiences the new template
+  # audience-exchange.yaml renders NOTHING, no AUTHN_AUDIENCE_EXCHANGE_FILE key, no volume, no mount, no checksum annotation, no
+  # route (POST /exchange not served). Only when an audience is set: a ConfigMap <fullname>-audience-exchange, a read-only mount at
+  # /etc/authn/audience-exchange, a checksum/audience-exchange pod annotation (a change rolls the pod) and the env key above.
+  # GUARD: env.AUTHN_AUDIENCE_EXCHANGE_FILE fails the render ("set audienceExchange.audiences instead").
+  # Chart values.schema.json gains audienceExchange (additionalProperties false; audiences[] maxItems 32, items {audience (required,
+  # 1-253 chars, no whitespace), ttl, stepUpMaxAge (Go durations)}); declared in componentValues.authn here, WITHOUT the chart's
+  # `default: []` (a schema default would be written onto the Installer CR and beat the chart's values.yaml).
+  # NO other change: templates configmap/deployment differ only inside the audienceExchange guards; no RBAC, no Chart.yaml requires-*
+  # annotation, no image-tag or other default change. The image tag follows appVersion (0.76.0).
+  # Default render (helm template, defaults) differs from 0.74.0 only by chart/version labels, the image tag, one added YAML COMMENT line in the
+  # ConfigMap (data keys identical; it moves checksum/configmap) -- the Deployment restarts once for the image.
+  # Authn audiences are a person-facing step-up exchange; THIS PIN SETS NONE. Turning it on is a separate decision.
+  # PROBES oci://ghcr.io/krateo-platformops/charts: chart authn 0.76.0 found, digest sha256:55c6bdcec3ab8d4f579c0fb34791caee1df33781b19db2e3b1e00272212acdc3;
+  #   0.74.0 (outgoing, positive control) found; 9.9.9 not found.
+  version: 0.76.0
   # 0.27.3 -> 0.31.0, SKIPPING SIX RELEASES, all published in the two days before this pin.
   # I first wrote this pin as 0.30.0 -> 0.31.0 and the assertion in my own edit script caught it:
   # 0.30.0 was a0-openstack's per-cluster .Values.components[] override, NOT the fleet pin. The
@@ -6017,7 +6048,10 @@ components:
   #   not render (oasgen#628). Declared in componentValues in THIS SAME CHANGE: the node is closed,
   #   so a split would prune maxBodyMiB silently while kubectl printed "patched".
   #   The bounds are mirrored; the chart's `default: 4` deliberately is NOT.
-  version: 1.11.0
+  # 1.11.0 -> 1.17.0, the whole oasgen line (one tag publishes oasgen-provider, oasgen-provider-crds and controller-render-service; same-version-line).
+  # Probed: 1.17.0 and 1.11.0 (outgoing, positive control) resolve for all three charts; 9.9.9 not found for all three. Digests are in the PR body.
+  # controller-render-service: Chart.yaml only (image is oasgen's, driven by appVersion).
+  version: 1.17.0
   tier: platform
   feature: portal
   chart: controller-render-service
@@ -6247,7 +6281,11 @@ components:
   #   tests and source reading only.
   #   rest-dynamic-controller is deliberately NOT pinned: its image tag derives from the chart's
   #   appVersion, so pinning the chart pins the image by construction.
-  version: 1.11.0
+  # 1.11.0 -> 1.17.0, the whole oasgen line (one tag publishes oasgen-provider, oasgen-provider-crds and controller-render-service; same-version-line).
+  # Probed: 1.17.0 and 1.11.0 (outgoing, positive control) resolve for all three charts; 9.9.9 not found for all three. Digests are in the PR body.
+  # oasgen-provider: values.yaml differs in comments only (no new key, no default change), templates identical, no krateo.io/requires-* annotation in any of the three charts.
+  #   Behaviour is in the image: every generated rest-dynamic-controller re-renders on the roll. oasgen docs/log.md lists 1.17.0 -> 1.11.0 as a safe rollback; never roll back to <= 1.8.1.
+  version: 1.17.0
   # 0.43.0, NOT the 0.42.0 this PR first proposed. The two extra releases are correctness fixes a
   # consumer feels, both reported by the openstack-nova-operator-kog session and CLOSED upstream:
   #   #322 a populated spec object compared EQUAL to an EMPTY remote object, so
@@ -11466,7 +11504,7 @@ components:
   #   26.8.3 operator crash-loops without the two NEW CRDs (keycloakoidcclients, keycloaksamlclients,
   #   v2alpha1, kept on uninstall) that keycloak-operator 0.10.0 ships. Server image krateo-keycloak:26.8.3-0.1.3.
   #   Blueprint tag 0.10.0 at 8d73808. No new values keys in either chart (values diff: image tag only).
-  version: 0.10.0
+  version: 0.11.0
   upstream: true
   tier: platform
   feature: keycloak
@@ -11560,7 +11598,15 @@ components:
   #   are cluster infrastructure and not installed by this pin. The chart refuses, at render,
   #   externalSecret together with s3.*/google.* Secret references; its schema carries no
   #   anyOf/oneOf/if rule for that, so the installer node cannot express it either.
-  version: 0.10.0
+  # 0.11.0 (from 0.10.0): same Keycloak 26.8.3; blueprint tag 0.11.0 at 8337ed1. keycloak-operator moves with it (one release line;
+  #   the operator chart differs from 0.10.0 in Chart.yaml ONLY). Two NEW features, both OFF by default, 32 new schema leaves, declared
+  #   closed in componentValues.keycloak.db.cloudnativepg with NOTHING set: backup.objectStore.alerts.{enabled,interval,failureThreshold,
+  #   absenceWindow,runbook} (two observability Alerts on WAL archiving; needs the alert-provider CRD, not installed by this chart) and
+  #   recovery.source.store.* (a recovery-only ObjectStore <cluster>-recovery-source, read-only, never used for archiving).
+  #   PROBES oci://ghcr.io/krateo-blueprints/charts: keycloak 0.11.0 and keycloak-operator 0.11.0 resolve; 0.10.0 (outgoing, positive control) resolves;
+  #   9.9.9 not found for both. Digests are in the PR body.
+  #   No krateo.io/requires-* annotation in either chart. With the default values a render is unchanged (both features off).
+  version: 0.11.0
   upstream: true
   requiresApiGroups:
   - k8s.keycloak.org
