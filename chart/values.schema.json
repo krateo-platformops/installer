@@ -10480,6 +10480,12 @@
             "config": {
               "additionalProperties": false,
               "properties": {
+                "analysisTimeout": {
+                  "description": "alert-provider 0.2.101+. Go duration (e.g. 30m, 2h) that bounds one analysis call. A call past it is cancelled and is a transient failure (\"timed out after <d>\"), retried analysisRetries times; then the incident is closed as a failed analysis and the slot is freed. \"0\" disables the bound. The chart's own default is 30m; NO default is declared here, because a default on an installer schema key propagates into the composition CR.",
+                  "pattern": "^(0|([0-9]+(\\.[0-9]+)?(ns|us|µs|ms|s|m|h))+)$",
+                  "title": "RCA call timeout",
+                  "type": "string"
+                },
                 "authnUrl": {
                   "description": "Base URL of authn, where the service exchanges its ServiceAccount token for a Krateo JWT that authenticates its A2A calls through the agent gateway. Empty disables it. With features.agentGateway the installer fills it with authn's in-cluster Service.",
                   "title": "authn URL",
@@ -15688,7 +15694,7 @@
               "additionalProperties": false,
               "default": {
                 "repository": "ghcr.io/krateo-platformops/cmp-usage-collector",
-                "tag": "0.8.3"
+                "tag": "0.9.0"
               },
               "description": "The chart makes `image` root-REQUIRED with repository and tag required inside it, so the DEFAULT IS ON THIS OBJECT (a default on the children alone is never applied while `image` itself is absent). The values equal the chart's own values.yaml at the pinned version. COUPLED TO THE PIN BY HAND, and check-image-default-tag-equals-pin now enforces it (it refused the 0.8.1 pin until this tag moved): image.tag follows the chart version, so a pin bump that leaves this default behind keeps the OLD image running under the new chart. Move this tag in the same PR as every cmp-usage-collector pin bump. The tag cannot be dropped from the default instead: crdgen keeps `required` (and the chart's tag minLength 1) in the composition CRD and the CR is built from componentValues, never from the chart's values.yaml, so an `image` without a tag, or with an empty one, is refused.",
               "properties": {
@@ -21314,6 +21320,10 @@
                         }
                       },
                       "type": "object"
+                    },
+                    "toolRefreshInterval": {
+                      "description": "How often kagent-controller re-discovers the tools of every RemoteMCPServer, as a Go duration string (upstream controller.toolRefreshInterval, rendered as TOOL_REFRESH_INTERVAL and read by the controller flag --tool-refresh-interval). No default here: the chart owns the default (10m since 0.1.32; upstream's own is 60s).",
+                      "type": "string"
                     }
                   },
                   "type": "object"
@@ -22000,6 +22010,52 @@
                               "uniqueItems": true,
                               "description": "Names of base backups to request once; each renders a Backup <clusterName>-<name> (method plugin), kept on removal."
                             },
+                            "alerts": {
+                              "type": "object",
+                              "description": "Alerts on the WAL archiving (Alert of alert-provider; its CRD is not installed by this chart). Rendered only with objectStore.enabled.",
+                              "properties": {
+                                "enabled": {
+                                  "type": "boolean"
+                                },
+                                "interval": {
+                                  "type": "string",
+                                  "enum": [
+                                    "1m",
+                                    "5m",
+                                    "15m",
+                                    "30m",
+                                    "1h",
+                                    "6h",
+                                    "12h",
+                                    "1d"
+                                  ],
+                                  "description": "Evaluation window of the failures alert."
+                                },
+                                "failureThreshold": {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "description": "Failed archive attempts in interval at which the failures alert fires."
+                                },
+                                "absenceWindow": {
+                                  "type": "string",
+                                  "enum": [
+                                    "15m",
+                                    "30m",
+                                    "1h",
+                                    "6h",
+                                    "12h",
+                                    "1d"
+                                  ],
+                                  "description": "The stopped alert fires when no WAL file was archived in this window; must exceed CloudNativePG's archive_timeout (5min)."
+                                },
+                                "runbook": {
+                                  "type": "string",
+                                  "maxLength": 3000,
+                                  "description": "Replaces the chart's runbook of both alerts when set."
+                                }
+                              },
+                              "additionalProperties": false
+                            },
                             "scheduledBackup": {
                               "type": "object",
                               "properties": {
@@ -22079,6 +22135,226 @@
                               "type": "string",
                               "pattern": "^[A-Za-z0-9._-]*$",
                               "description": "The source's folder in the store; empty = the main clusterName."
+                            },
+                            "store": {
+                              "type": "object",
+                              "description": "A second, recovery-only ObjectStore (<clusterName>-recovery-source) rendered for recovery.source to read from: a restore from a copy of the archive in another bucket. Never used for archiving, no retention. Credentials are Secret references only; there is deliberately no field for a literal secret.",
+                              "properties": {
+                                "enabled": {
+                                  "type": "boolean"
+                                },
+                                "destinationPath": {
+                                  "type": "string",
+                                  "pattern": "^((s3|gs)://[^\\s]+)?$",
+                                  "description": "s3://bucket/path or gs://bucket/path. Required when enabled."
+                                },
+                                "endpointURL": {
+                                  "type": "string",
+                                  "pattern": "^(https?://[^\\s]+)?$",
+                                  "description": "Endpoint of an S3-compatible store that is not AWS."
+                                },
+                                "externalSecret": {
+                                  "type": "object",
+                                  "description": "Produce the credential Secret from an External Secrets Operator ExternalSecret (external-secrets.io/v1) named <clusterName>-recovery-source-credentials. Mutually exclusive with the s3.* / google.* Secret references (enforced at render).",
+                                  "properties": {
+                                    "enabled": {
+                                      "type": "boolean"
+                                    },
+                                    "refreshInterval": {
+                                      "type": "string",
+                                      "pattern": "^([0-9]+(ns|us|ms|s|m|h))+$",
+                                      "description": "How often ESO re-reads the remote secret, e.g. 1h."
+                                    },
+                                    "secretStoreRef": {
+                                      "type": "object",
+                                      "properties": {
+                                        "kind": {
+                                          "type": "string",
+                                          "enum": [
+                                            "ClusterSecretStore",
+                                            "SecretStore"
+                                          ]
+                                        },
+                                        "name": {
+                                          "type": "string",
+                                          "description": "Required when enabled."
+                                        }
+                                      },
+                                      "additionalProperties": false
+                                    },
+                                    "s3": {
+                                      "type": "object",
+                                      "properties": {
+                                        "accessKeyId": {
+                                          "type": "object",
+                                          "description": "Remote key of the access key id.",
+                                          "properties": {
+                                            "key": {
+                                              "type": "string",
+                                              "description": "The REMOTE key in the secret store."
+                                            },
+                                            "property": {
+                                              "type": "string",
+                                              "description": "Optional property (field) of the remote secret."
+                                            }
+                                          },
+                                          "additionalProperties": false
+                                        },
+                                        "secretAccessKey": {
+                                          "type": "object",
+                                          "description": "Remote key of the secret access key.",
+                                          "properties": {
+                                            "key": {
+                                              "type": "string",
+                                              "description": "The REMOTE key in the secret store."
+                                            },
+                                            "property": {
+                                              "type": "string",
+                                              "description": "Optional property (field) of the remote secret."
+                                            }
+                                          },
+                                          "additionalProperties": false
+                                        },
+                                        "region": {
+                                          "type": "object",
+                                          "description": "Optional remote key of the region.",
+                                          "properties": {
+                                            "key": {
+                                              "type": "string",
+                                              "description": "The REMOTE key in the secret store."
+                                            },
+                                            "property": {
+                                              "type": "string",
+                                              "description": "Optional property (field) of the remote secret."
+                                            }
+                                          },
+                                          "additionalProperties": false
+                                        }
+                                      },
+                                      "additionalProperties": false
+                                    },
+                                    "google": {
+                                      "type": "object",
+                                      "properties": {
+                                        "applicationCredentials": {
+                                          "type": "object",
+                                          "description": "Remote key of the service-account JSON key.",
+                                          "properties": {
+                                            "key": {
+                                              "type": "string",
+                                              "description": "The REMOTE key in the secret store."
+                                            },
+                                            "property": {
+                                              "type": "string",
+                                              "description": "Optional property (field) of the remote secret."
+                                            }
+                                          },
+                                          "additionalProperties": false
+                                        }
+                                      },
+                                      "additionalProperties": false
+                                    }
+                                  },
+                                  "additionalProperties": false
+                                },
+                                "s3AddressingStyle": {
+                                  "type": "string",
+                                  "enum": [
+                                    "",
+                                    "auto",
+                                    "virtual",
+                                    "path"
+                                  ],
+                                  "description": "Passed to the plugin's s3AddressingStyle (path for stores that need path-style). Empty = the plugin default."
+                                },
+                                "s3": {
+                                  "type": "object",
+                                  "properties": {
+                                    "accessKeyId": {
+                                      "type": "object",
+                                      "description": "Secret reference for the access key id",
+                                      "properties": {
+                                        "name": {
+                                          "type": "string",
+                                          "description": "Secret name"
+                                        },
+                                        "key": {
+                                          "type": "string",
+                                          "description": "key within the Secret"
+                                        }
+                                      },
+                                      "additionalProperties": false
+                                    },
+                                    "secretAccessKey": {
+                                      "type": "object",
+                                      "description": "Secret reference for the secret access key",
+                                      "properties": {
+                                        "name": {
+                                          "type": "string",
+                                          "description": "Secret name"
+                                        },
+                                        "key": {
+                                          "type": "string",
+                                          "description": "key within the Secret"
+                                        }
+                                      },
+                                      "additionalProperties": false
+                                    },
+                                    "region": {
+                                      "type": "object",
+                                      "description": "Optional Secret reference for the region",
+                                      "properties": {
+                                        "name": {
+                                          "type": "string",
+                                          "description": "Secret name"
+                                        },
+                                        "key": {
+                                          "type": "string",
+                                          "description": "key within the Secret"
+                                        }
+                                      },
+                                      "additionalProperties": false
+                                    }
+                                  },
+                                  "additionalProperties": false
+                                },
+                                "google": {
+                                  "type": "object",
+                                  "properties": {
+                                    "applicationCredentials": {
+                                      "type": "object",
+                                      "description": "Secret reference for the service-account JSON key",
+                                      "properties": {
+                                        "name": {
+                                          "type": "string",
+                                          "description": "Secret name"
+                                        },
+                                        "key": {
+                                          "type": "string",
+                                          "description": "key within the Secret"
+                                        }
+                                      },
+                                      "additionalProperties": false
+                                    },
+                                    "gkeEnvironment": {
+                                      "type": "boolean",
+                                      "description": "Use the GKE workload identity instead of a key. Mutually exclusive with applicationCredentials."
+                                    }
+                                  },
+                                  "additionalProperties": false
+                                },
+                                "sidecar": {
+                                  "type": "object",
+                                  "properties": {
+                                    "checksumsWhenRequired": {
+                                      "type": "boolean",
+                                      "description": "Set AWS_REQUEST_CHECKSUM_CALCULATION and AWS_RESPONSE_CHECKSUM_VALIDATION to when_required on the plugin sidecar (ObjectStore instanceSidecarConfiguration.env), for S3-compatible stores that reject boto3's default checksums (e.g. Google Cloud Storage's interoperability endpoint)."
+                                    }
+                                  },
+                                  "additionalProperties": false
+                                }
+                              },
+                              "additionalProperties": false
                             }
                           },
                           "additionalProperties": false
@@ -22491,6 +22767,26 @@
                       "title": "Kind",
                       "description": "Kubernetes kind for the generated CRD.",
                       "default": "KeycloakClientOptionalClientScope"
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                "clientdefaultclientscope": {
+                  "type": "object",
+                  "title": "Client default client scope",
+                  "description": "KeycloakClientDefaultClientScope RestDefinition: one client scope assigned to one client as a default scope. Lifecycle verbs are delegated to Snowplow RESTActions because Keycloak ignores defaultClientScopes on a client update and addresses the assignment only by server UUIDs.",
+                  "properties": {
+                    "enabled": {
+                      "type": "boolean",
+                      "title": "Enabled",
+                      "description": "Emit the KeycloakClientDefaultClientScope RestDefinition plus its backing RESTActions.",
+                      "default": true
+                    },
+                    "kind": {
+                      "type": "string",
+                      "title": "Kind",
+                      "description": "Kubernetes kind for the generated CRD.",
+                      "default": "KeycloakClientDefaultClientScope"
                     }
                   },
                   "additionalProperties": false
@@ -23716,6 +24012,15 @@
                   "description": "Render the client, its secret and the role mapping. Chart default false.",
                   "title": "Enabled",
                   "type": "boolean"
+                },
+                "extraDefaultClientScopes": {
+                  "description": "Client scopes assigned to identity-lifecycle's client as DEFAULT scopes, one KeycloakClientDefaultClientScope each (keycloak-config-kog >= 0.26.0). Keycloak >= 26.8.2 answers 401 on the Admin REST API to a token without the built-in `kc-admin-api` scope, which only admin-cli and the admin console get, so keep it there; set [] on Keycloak < 26.8.2, which has no such scope. New in krateo-keycloak-realm 0.19.0. Mirrors the chart's own values.schema.json for the node: type, items and minLength. NO DEFAULT HERE on purpose: a `default:` in this schema is written into every Installer CR and would invent a value with no source; the chart's own values.yaml carries the default ([kc-admin-api]). `uniqueItems` (chart: true) is deliberately absent because a CRD rejects it; the chart refuses a duplicate or empty entry at render time.",
+                  "items": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "title": "Extra default client scopes",
+                  "type": "array"
                 },
                 "roleClientId": {
                   "description": "clientId of the client that owns the roles. Chart default realm-management.",
