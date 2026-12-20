@@ -268,3 +268,36 @@ tests:
     asserts:
       - failedTemplate:
           errorPattern: "componentValues\\['break-glass'\\].certGroupPrefix is unset or empty"
+
+  - it: "CASE 16 REGRESSION -- break-glass is emitted while authn is NOT Ready: it must not depend on authn (deadlock: authn's pam Role needs the namespace only break-glass creates)"
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.portal: true
+      features.breakGlass: true
+      componentValues.break-glass.certGroupPrefix: "krateo:pam:"
+      componentValues.break-glass.credentialsNamespace: krateo-pam-credentials
+      componentValues.break-glass.scopes: [{name: view, clusterRole: view}]
+      components: *comps
+    kubernetesProvider:
+      scheme: *scheme
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: authns.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: Authn}, versions: [{name: v0-74-0, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: authncrdses.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: AuthnCrds}, versions: [{name: v0-74-0, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: breakglasses.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: BreakGlass}, versions: [{name: v0-2-158, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: flexes.widgets.templates.krateo.io}, spec: {group: widgets.templates.krateo.io, names: {kind: Flex}, versions: [{name: v1beta1, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: restactions.templates.krateo.io}, spec: {group: templates.krateo.io, names: {kind: RESTAction}, versions: [{name: v1, served: true}]}}
+        - apiVersion: composition.krateo.io/v0-74-0
+          kind: AuthnCrds
+          metadata: {name: authn-crd, namespace: krateo-system}
+          status: {conditions: [{type: Ready, status: "True"}, {type: Synced, status: "True"}]}
+        # authn is UNHEALTHY, exactly as measured live (its pam Role cannot be created: the credentials namespace does not exist). NO BreakGlass object exists
+        # either, so the `composition already exists` escape of the emit gate cannot rescue the render: only the absence of a dep on authn can.
+        - apiVersion: composition.krateo.io/v0-74-0
+          kind: Authn
+          metadata: {name: authn, namespace: krateo-system}
+          status: {conditions: [{type: Ready, status: "False"}, {type: Synced, status: "True"}]}
+    asserts:
+      - notFailedTemplate: {}
+      # CONTROL: authn is emitted too (it has its own deps and is unaffected), so the render is not empty.
+      - containsDocument: {kind: Authn, apiVersion: composition.krateo.io/v0-74-0, name: authn, namespace: krateo-system, any: true}
+      - containsDocument: {kind: BreakGlass, apiVersion: composition.krateo.io/v0-2-158, name: break-glass, namespace: krateo-system, any: true}
