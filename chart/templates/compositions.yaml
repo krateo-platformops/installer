@@ -690,6 +690,31 @@
 {{- $_ := include "inst.forcePath" (dict "target" $spec "path" (list "reservedNames") "value" (include "inst.reservedNames" (list $top) | fromJsonArray)) -}}
 {{- end -}}
 {{- end -}}
+{{- /* selfservice-status vclusterCompositionVersion: DERIVED from the EFFECTIVE `vcluster` component entry
+       ($components, i.e. the pin list after appends and overrides, the same list every CompositionDefinition is
+       emitted from). core-provider serves the vcluster composition at composition.krateo.io/v<major>-<minor>-<patch>
+       of that entry's version, and the selfservice-status RESTAction reads exactly that apiVersion. Left to hand,
+       a vcluster version bump leaves the RESTAction reading an apiVersion that is no longer served and the stage
+       fails silently (continueOnError). Same helper-free conversion as inst.apiVersion / inst.crdExists
+       (dots -> dashes, prefixed v), so the two cannot disagree on the format.
+       AGREE, NOT FILL and NOT FORCE (the realm / mcpEntry.oauth posture for a value two charts must hold byte for
+       byte): a componentValues value that DIFFERS from the derivation is refused, naming both; an EQUAL one passes,
+       so a cluster that already hand-pins the right string keeps rendering. Compared against $top.Values, the
+       operator's own values, because $spec is not merged yet. No vcluster entry => nothing is written and the
+       chart's own default applies, so a render without vcluster is byte-identical. forcePath onto $spec BEFORE the
+       componentValues merge below. */ -}}
+{{- if eq $c.name "selfservice-status" }}
+{{- range $vc := $components }}
+{{- if eq $vc.name "vcluster" }}
+{{- $vcWant := printf "v%s" ($vc.version | toString | replace "." "-") }}
+{{- $vcHave := dig "selfservice-status" "vclusterCompositionVersion" nil (default dict $top.Values.componentValues) }}
+{{- if and (not (kindIs "invalid" $vcHave)) (ne (toString $vcHave) $vcWant) }}
+{{- fail (printf "installer: componentValues.selfservice-status.vclusterCompositionVersion is %q but the effective vcluster component is version %s, which core-provider serves as %q. selfservice-status reads the vcluster composition at that apiVersion, so a different value reads a version that is not served and the stage fails silently. Remove the override to take the derived value, or change the vcluster component version." (toString $vcHave) (toString $vc.version) $vcWant) }}
+{{- end }}
+{{- $_ := include "inst.forcePath" (dict "target" $spec "path" (list "vclusterCompositionVersion") "value" $vcWant) }}
+{{- end }}
+{{- end }}
+{{- end }}
 {{- $custom := default dict (index ($top.Values.componentValues | default dict) $c.name) }}
 {{- $spec = merge $spec (deepCopy $custom) }}
 {{- /* agentgateway-policies mcpServersEnabled: the chart renders a FIXED list of 7 `mcpServers` entries,
@@ -971,7 +996,13 @@
      caused it (inst.forceOrClear): an installer that stopped writing `false` would leave the
      controller and the Gateway API CRDs uninstalled by anyone. */ -}}
 {{- if eq $c.name "agentgateway-controller" -}}
-{{- $_ := include "inst.forceOrClear" (dict "target" $spec "path" (list "controlPlane" "gatewayApiCrds") "value" false "on" $top.Values.features.ingress) -}}
+{{- /* gatewayApiCrds is stood down ONLY while the standalone gateway-api-crds component is the one that
+     renders the five CRDs. With features.agentGateway also on, that component is withheld
+     (unlessFeatures) and this controller is the sole owner, so forcing false here would leave NOTHING
+     installing them. The test is the component's own enabled-and-rendered decision, not a feature flag. */ -}}
+{{- $gwCrdsStandalone := "" -}}
+{{- range $m := $components }}{{- if and (eq $m.name "gateway-api-crds") (not $m.registerOnly) (eq (include "inst.compEnabled" (list $top $m)) "true") }}{{- $gwCrdsStandalone = "true" -}}{{- end }}{{- end -}}
+{{- $_ := include "inst.forceOrClear" (dict "target" $spec "path" (list "controlPlane" "gatewayApiCrds") "value" false "on" $gwCrdsStandalone) -}}
 {{- $_ := include "inst.forceOrClear" (dict "target" $spec "path" (list "controlPlane" "controller") "value" false "on" $top.Values.features.ingress) -}}
 {{- end -}}
 {{- if eq $c.name "agentgateway-policies" -}}

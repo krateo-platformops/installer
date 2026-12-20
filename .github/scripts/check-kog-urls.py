@@ -150,7 +150,8 @@ def main():
                   "(baseUrl %s, bootstrapNamespace %s)" % (got.get("baseUrl"), got.get("bootstrapNamespace")))
 
         # admission.allowedNamespaces: derived from identity-lifecycle.accessRequest.namespace, gated on
-        # identity-lifecycle.agentClientRequests.enabled. Nothing derived when gated off or source absent.
+        # identity-lifecycle.accessRequest.enabled OR agentClientRequests.enabled. Nothing derived when
+        # both are off; either on with the source absent or empty is REFUSED.
         def adm(idl, kog=None):
             cv = {"identity-lifecycle": idl}
             if kog is not None:
@@ -166,14 +167,17 @@ def main():
              False, []),
             ("FALSIFIER gate OFF (false), namespace absent -> renders, nothing derived",
              {"agentClientRequests": {"enabled": False}}, None, False, []),
-            ("FALSIFIER gate ABSENT, accessRequest present without namespace (demo shape) -> renders",
-             {"accessRequest": {"enabled": True}}, None, False, []),
+            ("FALSIFIER accessRequest.enabled false, agentClientRequests absent -> nothing derived",
+             {"accessRequest": {"enabled": False, "namespace": "ar-ns"}}, None, False, []),
+            ("accessRequest.enabled alone, namespace set -> derived",
+             {"accessRequest": {"enabled": True, "namespace": "ar-ns"}}, None, True, ["ar-ns"]),
             ("gate ON, operator list merged, deduplicated, sorted",
              {"agentClientRequests": {"enabled": True}, "accessRequest": {"namespace": "ar-ns"}},
              {"admission": {"allowedNamespaces": ["zz", "ar-ns", "aa"]}}, True, ["aa", "ar-ns", "zz"]),
         ]
         for label, idl in [
             ("gate ON, namespace ABSENT", {"agentClientRequests": {"enabled": True}}),
+            ("accessRequest.enabled ON, namespace ABSENT", {"accessRequest": {"enabled": True}}),
             ("gate ON, namespace EMPTY string",
              {"agentClientRequests": {"enabled": True}, "accessRequest": {"namespace": ""}}),
         ]:
