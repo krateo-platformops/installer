@@ -1246,6 +1246,15 @@ overridable; all other pin fields (kind/chart/deps/tier/feature/exposure) remain
 {{- range $k := (list "version" "registerOnly" "tier" "repo" "chart" "upgradePolicy" "upgradeToVersion") -}}
 {{- if hasKey $o $k -}}{{- $_ := set $fields $k (index $o $k) -}}{{- end -}}
 {{- end -}}
+{{/* requiresApiGroups / requiresKinds are TIGHTEN-ONLY: a value is UNIONED with the pin's list when
+     the override is applied below, never substituted, so a values file can add a requirement and can
+     never remove one (an empty, null or absent value leaves the pin's list intact). They are kept
+     out of $fields for that reason and carried in their own map. */}}
+{{- $tight := dict -}}
+{{- range $k := (list "requiresApiGroups" "requiresKinds") -}}
+{{- if and (hasKey $o $k) (kindIs "slice" (index $o $k)) (index $o $k) -}}{{- $_ := set $tight $k (index $o $k) -}}{{- end -}}
+{{- end -}}
+{{- if $tight -}}{{- $_ := set $fields "__tighten" $tight -}}{{- end -}}
 {{- $_ := set $ov (toString $o.name) $fields -}}
 {{- else if hasKey $retired (toString $o.name) -}}
 {{/* RETIRED name (files/retired-components.yaml): its pin was deleted when its feature was
@@ -1273,7 +1282,13 @@ overridable; all other pin fields (kind/chart/deps/tier/feature/exposure) remain
 {{- range $c := $components -}}
 {{- if hasKey $ov (toString $c.name) -}}
 {{- range $k, $v := (index $ov (toString $c.name)) -}}
+{{- if eq $k "__tighten" -}}
+{{- range $tk, $tv := $v -}}
+{{- $_ := set $c $tk (concat (index $c $tk | default list) $tv | uniq | sortAlpha) -}}
+{{- end -}}
+{{- else -}}
 {{- $_ := set $c $k $v -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
