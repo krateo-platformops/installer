@@ -2,7 +2,7 @@
 # written by compositions.yaml through inst.forcePath).
 #
 # The derivation already existed and had no coverage. With componentValues.identity-lifecycle.
-# agentClientRequests.enabled true, accessRequest.namespace is appended to the operator's own list and
+# accessRequest.enabled OR agentClientRequests.enabled true, accessRequest.namespace is appended to the operator's own list and
 # the result is `uniq | sortAlpha`: the CRD cannot enforce uniqueness (crdgen emits nothing for
 # uniqueItems), so dedup happens in the template. Flag false or absent derives nothing and the operator's
 # own list passes through. Flag true with the namespace unset or empty FAILS the render; there is no
@@ -487,7 +487,7 @@ tests:
           path: metadata.name
           value: keycloak-config-kog
 
-  - it: "CASE 3 ABSENT (flag unset) -- the namespace is NOT derived; own entry is the control"
+  - it: "CASE 3 ABSENT (both flags unset) -- the namespace is NOT derived; own entry is the control"
     set:
       bootstrap.coreProvider.enabled: false
       features.keycloak: true
@@ -556,6 +556,81 @@ tests:
       features.portal: true
       features.oasgenProvider: true
       componentValues.identity-lifecycle.agentClientRequests.enabled: true
+      componentValues.identity-lifecycle.accessRequest.namespace: ar-ns
+      componentValues.keycloak-config-kog.admission.allowedNamespaces: [team-a, ar-ns]
+    kubernetesProvider: *fixture
+    asserts:
+      - notFailedTemplate: {}
+      - equal:
+          path: spec.admission.allowedNamespaces
+          value:
+            - ar-ns
+            - team-a
+        documentSelector:
+          path: metadata.name
+          value: keycloak-config-kog
+
+  - it: "CASE 7 accessRequest.enabled alone (agentClientRequests unset) -- the namespace is derived"
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.keycloak: true
+      features.portal: true
+      features.oasgenProvider: true
+      componentValues.identity-lifecycle.accessRequest.enabled: true
+      componentValues.identity-lifecycle.accessRequest.namespace: ar-ns
+      componentValues.keycloak-config-kog.admission.allowedNamespaces: [team-a]
+    kubernetesProvider: *fixture
+    asserts:
+      - notFailedTemplate: {}
+      - equal:
+          path: spec.admission.allowedNamespaces
+          value:
+            - ar-ns
+            - team-a
+        documentSelector:
+          path: metadata.name
+          value: keycloak-config-kog
+
+  - it: "CASE 8 FAIL -- accessRequest.enabled true and namespace unset: the render fails naming accessRequest"
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.keycloak: true
+      features.portal: true
+      features.oasgenProvider: true
+      componentValues.identity-lifecycle.accessRequest.enabled: true
+      componentValues.keycloak-config-kog.admission.allowedNamespaces: [team-a]
+    kubernetesProvider: *fixture
+    asserts:
+      - failedTemplate:
+          errorPattern: "identity-lifecycle.accessRequest.enabled is true.*accessRequest.namespace, and that leaf is unset or empty"
+
+  - it: "CASE 9 accessRequest.enabled false and agentClientRequests absent -- nothing derived"
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.keycloak: true
+      features.portal: true
+      features.oasgenProvider: true
+      componentValues.identity-lifecycle.accessRequest.enabled: false
+      componentValues.identity-lifecycle.accessRequest.namespace: ar-ns
+      componentValues.keycloak-config-kog.admission.allowedNamespaces: [team-a]
+    kubernetesProvider: *fixture
+    asserts:
+      - notFailedTemplate: {}
+      - equal:
+          path: spec.admission.allowedNamespaces
+          value:
+            - team-a
+        documentSelector:
+          path: metadata.name
+          value: keycloak-config-kog
+
+  - it: "CASE 10 DEDUP with accessRequest.enabled -- operator already lists the namespace: once, sorted"
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.keycloak: true
+      features.portal: true
+      features.oasgenProvider: true
+      componentValues.identity-lifecycle.accessRequest.enabled: true
       componentValues.identity-lifecycle.accessRequest.namespace: ar-ns
       componentValues.keycloak-config-kog.admission.allowedNamespaces: [team-a, ar-ns]
     kubernetesProvider: *fixture
