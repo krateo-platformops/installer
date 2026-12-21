@@ -98,8 +98,8 @@ Measured with `.github/scripts/check-schema-size-budget.py` at the base commit a
 | Quantity | Base | This change | Delta | Budget / limit |
 | --- | --- | --- | --- | --- |
 | Shipped (description-stripped) minified schema, wall 1 and wall 2 | 469,367 | 471,709 | +2,342 | wall 2 budget 480,000 (headroom 10,633 -> 8,291); wall 1 hard limit 1,048,576 |
-| Committed file, minified | 1,224,516 | 1,231,294 | +6,778 | not a wall |
-| Dep-free packaged archive, wall 3 | 282,832 | 287,213 | +4,381 | 350,000 |
+| Committed file, minified | 1,224,512 | 1,231,290 | +6,778 | not a wall |
+| Dep-free packaged archive, wall 3 | 283,254 | 287,664 | +4,410 | 350,000 |
 
 Each opted-in component costs about as much again as its `componentValues` node (about 2.3 KB shipped for git-provider-token, one of the smaller nodes). Headroom against wall 2 is now 8,291 bytes, so opting in several large components needs the budget conversation the gate's header describes, not a quiet bump.
 
