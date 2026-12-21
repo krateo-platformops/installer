@@ -97,11 +97,11 @@ Measured with `.github/scripts/check-schema-size-budget.py` at the base commit a
 
 | Quantity | Base | This change | Delta | Budget / limit |
 | --- | --- | --- | --- | --- |
-| Shipped (description-stripped) minified schema, wall 1 and wall 2 | 469,224 | 471,566 | +2,342 | wall 2 budget 480,000 (headroom 10,776 -> 8,434); wall 1 hard limit 1,048,576 |
-| Committed file, minified | 1,223,447 | 1,230,225 | +6,778 | not a wall |
-| Dep-free packaged archive, wall 3 | 282,257 | 286,205 | +3,948 | 350,000 |
+| Shipped (description-stripped) minified schema, wall 1 and wall 2 | 469,262 | 471,604 | +2,342 | wall 2 budget 480,000 (headroom 10,738 -> 8,396); wall 1 hard limit 1,048,576 |
+| Committed file, minified | 1,224,055 | 1,230,833 | +6,778 | not a wall |
+| Dep-free packaged archive, wall 3 | 282,813 | 286,586 | +3,773 | 350,000 |
 
-Each opted-in component costs about as much again as its `componentValues` node (about 2.3 KB shipped for git-provider-token, one of the smaller nodes). Headroom against wall 2 is now 8,434 bytes, so opting in several large components needs the budget conversation the gate's header describes, not a quiet bump.
+Each opted-in component costs about as much again as its `componentValues` node (about 2.3 KB shipped for git-provider-token, one of the smaller nodes). Headroom against wall 2 is now 8,396 bytes, so opting in several large components needs the budget conversation the gate's header describes, not a quiet bump.
 
 ## Zero change for existing clusters: the proof
 
