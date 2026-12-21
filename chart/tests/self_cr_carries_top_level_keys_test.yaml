@@ -1,0 +1,137 @@
+# installer#1187: the fresh-install Installer CR is built by `pick .Values <names>` in self-bootstrap.yaml, and in
+# composition mode the umbrella's .Values IS that CR's spec. A top-level key missing from the pick is accepted by
+# `helm install -f values.yaml` and silently dropped. These suites prove that each key the pick used to omit now
+# reaches the CR VERBATIM when set, and that with none set the CR gains only the chart's own defaults.
+#
+# The CR is the string data["installer.yaml"] of ConfigMap installer-self-cr; its spec sits at two spaces.
+# Every "set" case fails on origin/main (the key is absent from the CR), which is the point of the case.
+suite: self-bootstrap -- the fresh-install CR carries every composition-relevant top-level key
+templates:
+  - templates/self-bootstrap.yaml
+tests:
+  - it: "CASE 1 -- adminsGroups set: both forms reach the CR, in order"
+    set:
+      bootstrap.coreProvider.enabled: true
+      adminsGroups: [admins, /admins]
+    asserts:
+      - matchRegex:
+          path: data["installer.yaml"]
+          pattern: '(?m)^  adminsGroups:\n  - admins\n  - /admins\n'
+        documentSelector: {path: metadata.name, value: installer-self-cr}
+
+  - it: "CASE 2 -- authn.jwt set: keyGeneration and overlapGenerations reach the CR as integers"
+    set:
+      bootstrap.coreProvider.enabled: true
+      authn.jwt.keyGeneration: 3
+      authn.jwt.overlapGenerations: 1
+    asserts:
+      - matchRegex:
+          path: data["installer.yaml"]
+          pattern: '(?m)^  authn:\n    jwt:\n      keyGeneration: 3\n      overlapGenerations: 1\n'
+        documentSelector: {path: metadata.name, value: installer-self-cr}
+
+  - it: "CASE 3 -- externalDns set: provider, policy, txtOwnerId and domainFilters reach the CR"
+    set:
+      bootstrap.coreProvider.enabled: true
+      externalDns.provider.name: aws
+      externalDns.policy: upsert-only
+      externalDns.txtOwnerId: owner-1
+      externalDns.domainFilters: [example.org]
+    asserts:
+      - matchRegex:
+          path: data["installer.yaml"]
+          pattern: '(?m)^    domainFilters:\n    - example.org\n'
+        documentSelector: {path: metadata.name, value: installer-self-cr}
+      - matchRegex:
+          path: data["installer.yaml"]
+          pattern: '(?m)^    policy: upsert-only\n'
+        documentSelector: {path: metadata.name, value: installer-self-cr}
+      - matchRegex:
+          path: data["installer.yaml"]
+          pattern: '(?m)^    provider:\n      name: aws\n'
+        documentSelector: {path: metadata.name, value: installer-self-cr}
+      - matchRegex:
+          path: data["installer.yaml"]
+          pattern: '(?m)^    txtOwnerId: owner-1\n'
+        documentSelector: {path: metadata.name, value: installer-self-cr}
+
+  - it: "CASE 4 -- groupsFullPath and groupsFullPathTransition set true reach the CR"
+    set:
+      bootstrap.coreProvider.enabled: true
+      groupsFullPath: true
+      groupsFullPathTransition: true
+    asserts:
+      - matchRegex:
+          path: data["installer.yaml"]
+          pattern: '(?m)^  groupsFullPath: true\n  groupsFullPathTransition: true\n'
+        documentSelector: {path: metadata.name, value: installer-self-cr}
+
+  - it: "CASE 5 -- localModel set: enabled, host and model reach the CR"
+    set:
+      bootstrap.coreProvider.enabled: true
+      localModel.enabled: true
+      localModel.host: http://ollama.ollama.svc.cluster.local:11434
+      localModel.model: qwen3.6
+    asserts:
+      - matchRegex:
+          path: data["installer.yaml"]
+          pattern: '(?m)^  localModel:\n    enabled: true\n    host: http://ollama.ollama.svc.cluster.local:11434\n    model: qwen3.6\n'
+        documentSelector: {path: metadata.name, value: installer-self-cr}
+
+  - it: "CASE 6 -- selfservicePlatform set: its keys reach the CR as strings"
+    set:
+      bootstrap.coreProvider.enabled: true
+      selfservicePlatform:
+        ingress-domain: cmp.krateo.dev
+        agents-enabled: "true"
+    asserts:
+      - matchRegex:
+          path: data["installer.yaml"]
+          pattern: '(?m)^  selfservicePlatform:\n    agents-enabled: "true"\n    ingress-domain: cmp.krateo.dev\n'
+        documentSelector: {path: metadata.name, value: installer-self-cr}
+
+  - it: "CASE 7 -- nothing set: selfservicePlatform stays absent (no chart default), the rest are the chart defaults"
+    set:
+      bootstrap.coreProvider.enabled: true
+    asserts:
+      - notMatchRegex:
+          path: data["installer.yaml"]
+          pattern: 'selfservicePlatform'
+        documentSelector: {path: metadata.name, value: installer-self-cr}
+      - matchRegex:
+          path: data["installer.yaml"]
+          pattern: '(?m)^  adminsGroups:\n  - admins\n  authn:\n    jwt:\n      keyGeneration: 1\n      overlapGenerations: 0\n'
+        documentSelector: {path: metadata.name, value: installer-self-cr}
+      - matchRegex:
+          path: data["installer.yaml"]
+          pattern: '(?m)^  groupsFullPath: false\n  groupsFullPathTransition: false\n'
+        documentSelector: {path: metadata.name, value: installer-self-cr}
+      - matchRegex:
+          path: data["installer.yaml"]
+          pattern: '(?m)^  localModel:\n    enabled: false\n    host: ""\n    model: qwen3.6\n'
+        documentSelector: {path: metadata.name, value: installer-self-cr}
+
+  - it: "CASE 8 -- control: componentValuesUnset and valuesOwnedFeatures are NOT written to the CR (patch-only keys)"
+    set:
+      bootstrap.coreProvider.enabled: true
+      valuesOwnedFeatures: [serviceDesk]
+      features.serviceDesk: true
+    asserts:
+      - notMatchRegex:
+          path: data["installer.yaml"]
+          pattern: '(?m)^  (componentValuesUnset|valuesOwnedFeatures):'
+        documentSelector: {path: metadata.name, value: installer-self-cr}
+
+  - it: "CASE 9 -- the upgrade patch is unchanged: none of the newly carried keys is in components-patch.json"
+    set:
+      bootstrap.coreProvider.enabled: true
+      adminsGroups: [admins, /admins]
+      groupsFullPath: true
+      localModel.enabled: true
+      selfservicePlatform:
+        ingress-domain: cmp.krateo.dev
+    asserts:
+      - notMatchRegex:
+          path: data["components-patch.json"]
+          pattern: '"(adminsGroups|externalDns|groupsFullPath|groupsFullPathTransition|localModel|selfservicePlatform)":|"authn":\{"jwt":\{"keyGeneration"'
+        documentSelector: {path: metadata.name, value: installer-self-cr}
