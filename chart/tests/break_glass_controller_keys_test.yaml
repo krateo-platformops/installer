@@ -1,0 +1,66 @@
+# break-glass 0.2.161 adds two keys under controller: requestTimeoutSeconds (integer, minimum 5) and
+# livenessStaleSeconds (integer, minimum 60). They must be DECLARED in componentValues['break-glass'].controller,
+# because the Installer CRD prunes an undeclared key silently (the node is closed) and the chart's own default
+# would then apply with no sign that the operator's value was dropped. Both are declared WITHOUT a default
+# (an installer default is materialised into the CR and would beat the chart's own values.yaml for good).
+#
+# helm validates .Values against values.schema.json before rendering, so a render that succeeds proves the key is
+# declared, and a failed render proves the node is closed or constrained. CASE 1 alone would also pass against
+# a schema that accepted anything, so the CONTROLS (an undeclared sibling, a value under each minimum) are what
+# make it a test.
+suite: break-glass controller.requestTimeoutSeconds and livenessStaleSeconds are declared, closed and bounded
+templates:
+  - templates/definitions.yaml
+set:
+  bootstrap.coreProvider.enabled: false
+  installDefinitions: true
+tests:
+  - it: "CASE 1 -- both keys are accepted at their minimum"
+    set:
+      componentValues:
+        break-glass:
+          controller:
+            requestTimeoutSeconds: 5
+            livenessStaleSeconds: 60
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: "CASE 2 CONTROL -- an undeclared sibling under controller is refused (the node is closed)"
+    set:
+      componentValues:
+        break-glass:
+          controller:
+            requestTimeoutSecondz: 20
+    asserts:
+      - failedTemplate:
+          errorPattern: '(additional|Additional) propert'
+
+  - it: "CASE 3 CONTROL -- requestTimeoutSeconds under its minimum (4 < 5) is refused"
+    set:
+      componentValues:
+        break-glass:
+          controller:
+            requestTimeoutSeconds: 4
+    asserts:
+      - failedTemplate:
+          errorPattern: minimum
+
+  - it: "CASE 4 CONTROL -- livenessStaleSeconds under its minimum (59 < 60) is refused"
+    set:
+      componentValues:
+        break-glass:
+          controller:
+            livenessStaleSeconds: 59
+    asserts:
+      - failedTemplate:
+          errorPattern: minimum
+
+  - it: "CASE 5 CONTROL -- a non-integer requestTimeoutSeconds is refused"
+    set:
+      componentValues:
+        break-glass:
+          controller:
+            requestTimeoutSeconds: "20"
+    asserts:
+      - failedTemplate:
+          errorPattern: 'want integer'
