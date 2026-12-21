@@ -2841,7 +2841,7 @@ routes:
 
 {{/* ---------------------------------------------------------------------------------------
      inst.componentInstances — the EXTRA named instances of a component, validated.
-     args: (list $top $components)
+     args: (list $top $components [strict])   strict (only self-bootstrap.yaml passes it) refuses a duplicate name instead of skipping it
      returns JSON {"rows": [ {component, instance, name, values}, ... ],
                    "skipped": { <component>: [ <reason>, ... ] },
                    "declared": { <component>: <n> } }
@@ -2861,17 +2861,20 @@ routes:
      freezes the cluster and `helm rollback` cannot clear it (the class documented at the top of
      inst.componentsYaml, krateo-057 2026-11-18). So:
        SKIPPED, never failed, and reported by krateo-withheld-components: an unknown component, a component
-         that is not (or no longer) opted in, a registerOnly component, and a name that collides with another
-         component or another instance. Each can appear AFTER the CR was written, by a later pin or override.
-       FAILED: an invalid DNS-1123 name, a duplicate name within a component, a name over the Helm release-name
-         limit. A CR cannot hold these: the Installer CRD carries the same pattern and the component-specific
-         maxLength, and the apiserver rejects duplicate keys in a list-type=map list at admission. They can only
-         come from a values file, where refusing is the point.
+         that is not (or no longer) opted in, a registerOnly component, a name that collides with another
+         component or another instance, and a DUPLICATE name (the first entry wins). Each can arrive in the CR:
+         the first four appear AFTER it was written, by a later pin or override, and a duplicate is not rejected
+         by the apiserver because list-type=map is a server-side-apply merge hint and not validation (measured
+         on GKE v1.36.4, PR #1239 / 0.3.726).
+       FAILED: an invalid DNS-1123 name and a name over the Helm release-name limit. pattern and maxLength ARE
+         enforced on CR writes (measured on the served CRD), so a CR cannot hold them; they can only come from a
+         values file, where refusing is the point. A duplicate in a values file is refused early too, in STRICT
+         mode from self-bootstrap.yaml, which renders from the operator's values and never from the CR.
 
      NO `lookup`, so it is a pure function of the values and the pin list and renders under `helm template`.
      --------------------------------------------------------------------------------------- */}}
 {{- define "inst.componentInstances" -}}
-{{- $top := index . 0 -}}{{- $comps := index . 1 -}}
+{{- $top := index . 0 -}}{{- $comps := index . 1 -}}{{- $strict := and (gt (len .) 2) (index . 2) -}}
 {{- $in := default dict $top.Values.componentInstances -}}
 {{- $byName := dict -}}
 {{- range $c := $comps -}}{{- $_ := set $byName (toString $c.name) $c -}}{{- end -}}
@@ -2901,8 +2904,15 @@ routes:
 {{- fail (printf "componentInstances.%s[%d].name %q: the Helm release name %q would be %d characters, over Helm's limit of 53. Use a name of at most %d characters." $cname $i $iname $full (len $full) (sub 52 (len $cname))) -}}
 {{- end -}}
 {{- if hasKey $mine $iname -}}
+{{- /* A DUPLICATE can arrive through the CR: list-type=map is a server-side-apply merge hint, not validation (measured on GKE v1.36.4,
+       PR #1239 / 0.3.726: a duplicate was ACCEPTED by both an RFC-7386 merge patch, the self-bootstrap's write path, and a full replace).
+       So it is never a render failure here. The FIRST entry with a name wins and later duplicates are skipped and reported. A values file
+       is refused earlier, by self-bootstrap.yaml (STRICT), which renders from the operator's values and never from the CR. */ -}}
+{{- if $strict -}}
 {{- fail (printf "componentInstances.%s: duplicate instance name %q. Names are unique within a component." $cname $iname) -}}
 {{- end -}}
+{{- $_ := set $skipped $cname (append (default list (get $skipped $cname)) (printf "duplicate instance name %q" $iname)) -}}
+{{- else -}}
 {{- $_ := set $mine $iname true -}}
 {{- if hasKey $byName $full -}}
 {{- $_ := set $skipped $cname (append (default list (get $skipped $cname)) (printf "%q is already the name of a component" $full)) -}}
@@ -2911,6 +2921,7 @@ routes:
 {{- else -}}
 {{- $_ := set $taken $full (printf "%s/%s" $cname $iname) -}}
 {{- $rows = append $rows (dict "component" $cname "instance" $iname "name" $full "values" (default dict $inst.values)) -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
