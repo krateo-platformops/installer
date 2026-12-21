@@ -2379,7 +2379,9 @@ the surgical upgrade patch — so the two paths cannot drift.
 {{- if hasKey $pinned (toString $c.name) -}}
 {{- $clean := dict -}}
 {{- range $k, $v := $c -}}
-{{- if not (or (eq $k "namespace") (eq $k "readerGroups")) -}}{{- $_ := set $clean $k $v -}}{{- end -}}
+{{- /* multiInstance is PIN-OWNED like namespace/readerGroups, and is not written to the CR either: the chart reads it from the pins
+       file, the CR has no use for it, and carrying it would change the CR of every cluster that never uses extra instances. */ -}}
+{{- if not (or (eq $k "namespace") (eq $k "readerGroups") (eq $k "multiInstance")) -}}{{- $_ := set $clean $k $v -}}{{- end -}}
 {{- end -}}
 {{- $out = append $out $clean -}}
 {{- else -}}
@@ -2835,4 +2837,71 @@ routes:
      arg: (the root context). */}}
 {{- define "inst.servedVersion" -}}
 {{- printf "v%s" (.Chart.Version | toString | replace "." "-") -}}
+{{- end -}}
+
+{{/* ---------------------------------------------------------------------------------------
+     inst.componentInstances — the EXTRA named instances of a component, validated, as a JSON array.
+     args: (list $top $components)   ->  JSON [ {component, instance, name, values}, ... ]
+
+     WHAT AN EXTRA INSTANCE IS. A second (third, ...) composition CR of an already-pinned component, with
+     its own Helm release and its own values, under that component's single CompositionDefinition. The
+     primary instance (componentValues.<component>) is untouched. The CR and its release are named
+     `<component>-<instance>`. Design: docs/design/component-instances.md.
+
+     WHY IT IS ONE HELPER, READ BY TWO FILES. compositions.yaml emits the rows and
+     withheld-components.yaml reports on them. A reporter that re-derived the rows would be a second
+     copy of the validation, which is how the emission gate and its reporter once disagreed.
+
+     EVERY REFUSAL HERE IS ALSO REFUSED EARLIER BY values.schema.json where the schema can express it
+     (the closed componentInstances node lists exactly the opted-in components; the name carries a
+     pattern and a component-specific maxLength; the values are the closed componentValues node). They
+     are repeated here because the schema is not the only door: a registerOnly override of the pin, a
+     duplicate name (listType=map is a merge hint, not a uniqueness control) and a collision with ANOTHER
+     component's name are only visible with the whole component list in hand.
+
+     NO `lookup`, so it is a pure function of the values and the pin list and renders under `helm template`.
+     --------------------------------------------------------------------------------------- */}}
+{{- define "inst.componentInstances" -}}
+{{- $top := index . 0 -}}{{- $comps := index . 1 -}}
+{{- $in := default dict $top.Values.componentInstances -}}
+{{- $byName := dict -}}
+{{- range $c := $comps -}}{{- $_ := set $byName (toString $c.name) $c -}}{{- end -}}
+{{- $rows := list -}}
+{{- $taken := dict -}}
+{{- range $cname, $list := $in -}}
+{{- $c := get $byName $cname -}}
+{{- if not $c -}}
+{{- fail (printf "componentInstances.%s: unknown component. Extra instances exist only for components whose pin declares multiInstance: true." $cname) -}}
+{{- end -}}
+{{- if not $c.multiInstance -}}
+{{- fail (printf "componentInstances.%s: component %s has not opted in to extra instances (its pin does not declare multiInstance: true). The pins file is the only place that opts a component in." $cname $cname) -}}
+{{- end -}}
+{{- if $c.registerOnly -}}
+{{- fail (printf "componentInstances.%s: component %s is registerOnly, so it is registered but never emitted and has no instance to add to. Remove its registerOnly override or its componentInstances entry." $cname $cname) -}}
+{{- end -}}
+{{- $mine := dict -}}
+{{- range $i, $inst := $list -}}
+{{- $iname := toString (default "" $inst.name) -}}
+{{- if not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" $iname) -}}
+{{- fail (printf "componentInstances.%s[%d].name %q is not a DNS-1123 label (lowercase alphanumerics and '-', starting and ending alphanumeric)." $cname $i $iname) -}}
+{{- end -}}
+{{- $full := printf "%s-%s" $cname $iname -}}
+{{- if gt (len $full) 53 -}}
+{{- fail (printf "componentInstances.%s[%d].name %q: the Helm release name %q would be %d characters, over Helm's limit of 53. Use a name of at most %d characters." $cname $i $iname $full (len $full) (sub 52 (len $cname))) -}}
+{{- end -}}
+{{- if hasKey $mine $iname -}}
+{{- fail (printf "componentInstances.%s: duplicate instance name %q. Names are unique within a component." $cname $iname) -}}
+{{- end -}}
+{{- $_ := set $mine $iname true -}}
+{{- if hasKey $byName $full -}}
+{{- fail (printf "componentInstances.%s[%d].name %q: %q is already the name of a component. Choose another instance name." $cname $i $iname $full) -}}
+{{- end -}}
+{{- if hasKey $taken $full -}}
+{{- fail (printf "componentInstances.%s[%d].name %q: %q is already produced by another component's instance (%s). Choose another instance name." $cname $i $iname $full (get $taken $full)) -}}
+{{- end -}}
+{{- $_ := set $taken $full (printf "%s/%s" $cname $iname) -}}
+{{- $rows = append $rows (dict "component" $cname "instance" $iname "name" $full "values" (default dict $inst.values)) -}}
+{{- end -}}
+{{- end -}}
+{{- $rows | toJson -}}
 {{- end -}}

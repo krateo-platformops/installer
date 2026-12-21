@@ -51,6 +51,10 @@
      what it returns. */}}
 {{- $bgd := include "inst.breakGlass" (list $top $components) | fromJson }}
 {{- $annd := include "inst.announcements" (list $top $components) | fromJson }}
+{{/* componentInstances: the EXTRA named instances of opted-in components (pin `multiInstance: true`), validated ONCE here so a
+     refusal fires whether or not the component is emitted this pass. Rows are read in the emit block below and by
+     withheld-components.yaml. Empty (the default) => no extra document is emitted and the render is byte-identical. */}}
+{{- $instRows := include "inst.componentInstances" (list $top $components) | fromJsonArray }}
 {{/* LIST all CRDs ONCE and thread the slice into the gating helpers, instead of each inst.crdExists
      re-LISTing all CRDs per component/dep — see inst.crdExists (D9). */}}
 {{- $allCRDs := (lookup "apiextensions.k8s.io/v1" "CustomResourceDefinition" "" "").items }}
@@ -715,6 +719,10 @@
 {{- end }}
 {{- end }}
 {{- end }}
+{{- /* SNAPSHOT for extra instances (componentInstances): the spec as every derivation ABOVE this line left it, i.e. the
+       pin-driven and forced leaves (service exposure, internalUrls/Ports, forcePath derivations), BEFORE any componentValues
+       of the PRIMARY instance is merged. An extra instance starts from this and merges only its own values. */}}
+{{- $derived := deepCopy $spec }}
 {{- $custom := default dict (index ($top.Values.componentValues | default dict) $c.name) }}
 {{- $spec = merge $spec (deepCopy $custom) }}
 {{- /* agentgateway-policies mcpServersEnabled: the chart renders a FIXED list of 7 `mcpServers` entries,
@@ -1474,6 +1482,28 @@ metadata:
     # component's pinned (fullnameOverride) resources — no "cannot be imported / ownership" 500 churn.
     krateo.io/release-name: {{ $c.name }}
 spec: {{- $spec | toYaml | nindent 2 }}
+{{- /* EXTRA NAMED INSTANCES of this component (componentInstances.<component>[]). Same emission decision as the primary ($emit is
+       already non-empty here: feature, requiresApiGroups, requiresKinds, deps, drain), same namespace, tier, apiVersion and
+       kind; own name, own release. Spec = the pre-merge SNAPSHOT ($derived: pin-driven and forced derivations) merged with the
+       instance's own values, destination first, so a forced leaf beats an instance value exactly as it beats componentValues for
+       the primary. Deliberately NOT applied: componentValues.<component> (an extra instance starts from nothing), and every
+       derivation that runs AFTER the componentValues merge (fill-if-absent wiring, registryAuth image-pull injection, the
+       agentgateway/kagent blocks). See docs/design/component-instances.md. */}}
+{{- range $row := $instRows }}
+{{- if eq $row.component $c.name }}
+---
+apiVersion: composition.krateo.io/{{ $emit }}
+kind: {{ $c.kind }}
+metadata:
+  name: {{ $row.name }}
+  namespace: {{ $c.namespace | default $top.Values.namespaces.krateo }}
+  labels:
+    krateo.io/tier: {{ $c.tier }}
+    # Same pre-set release name as the primary (see above): the cdc adopts the existing release on a delete+recreate.
+    krateo.io/release-name: {{ $row.name }}
+spec: {{- merge (deepCopy $derived) (deepCopy $row.values) | toYaml | nindent 2 }}
+{{- end }}
+{{- end }}
 {{- end }}
 {{- end }}
 {{- end }}

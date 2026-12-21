@@ -33,6 +33,9 @@
 {{- $declared := 0 }}
 {{- $emitted := 0 }}
 {{- $withheld := dict }}
+{{- /* componentInstances: an EXTRA instance is emitted exactly when its component is (compositions.yaml emits it inside the
+       component's own emit block), so it is counted and reported with that component. Empty by default => no change. */}}
+{{- $instRows := include "inst.componentInstances" (list $top $components) | fromJsonArray }}
 {{- range $c := $components }}
 {{- if not $c.registerOnly }}
 {{- if eq (include "inst.compEnabled" (list $top $c)) "true" }}
@@ -42,10 +45,15 @@
      so at the bump instant this reporter would have called "withheld" the component the gate
      emits -- a report that contradicts the thing it reports on. inst.emitDecision is now the only
      place the expression exists. */}}
+{{- $extras := 0 }}
+{{- range $row := $instRows }}{{- if eq $row.component $c.name }}{{- $extras = add1 $extras }}{{- end }}{{- end }}
+{{- $declared = add $declared $extras }}
 {{- if ne (include "inst.emitDecision" (list $top $c $components $allCRDs)) "" }}
-{{- $emitted = add1 $emitted }}
+{{- $emitted = add $emitted (add1 $extras) }}
 {{- else }}
-{{- $_ := set $withheld $c.name (include "inst.withheldReason" (list $top $c $components $allCRDs)) }}
+{{- $reason := include "inst.withheldReason" (list $top $c $components $allCRDs) }}
+{{- $_ := set $withheld $c.name $reason }}
+{{- range $row := $instRows }}{{- if eq $row.component $c.name }}{{- $_ := set $withheld $row.name (printf "extra instance of %s, withheld with it: %s" $c.name $reason) }}{{- end }}{{- end }}
 {{- end }}
 {{- end }}
 {{- end }}

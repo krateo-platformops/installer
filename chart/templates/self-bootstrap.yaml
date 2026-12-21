@@ -188,7 +188,10 @@ data:
        components-patch.json + the post-upgrade branch), so chart-side pins reach the cluster
        while spec.features and other runtime edits are preserved (not clobbered by a full
        re-apply). Single-entry in-place CR edits remain safe (whole list shipped). */}}
-{{- $spec := pick .Values "ociRepo" "installDefinitions" "namespaces" "exposure" "features" "vertexAI" "hitlApproval" "componentValues" "registryAuth" "internalTls" }}
+{{- /* componentInstances rides the fresh-install CR like componentValues (pick omits an absent key, so a cluster that declares none
+       writes the same CR as before). Validated here too: a bad instance must refuse the install, not surface on the first reconcile. */}}
+{{- $_ := include "inst.componentInstances" (list . ((include "inst.componentsYaml" . | fromYaml).components)) }}
+{{- $spec := pick .Values "ociRepo" "installDefinitions" "namespaces" "exposure" "features" "vertexAI" "hitlApproval" "componentValues" "componentInstances" "registryAuth" "internalTls" }}
 {{- /* componentValues goes through inst.componentValuesResolved so the FRESH-INSTALL CR carries the
        same derived required keys as the surgical upgrade patch. Without this the two paths differ:
        an upgrade would supply keycloak-config-kog's baseUrl and a fresh install would not, so the
@@ -293,6 +296,14 @@ data:
   {{- $patchSpec := dict "components" ((include "inst.componentsPatchList" $) | fromJsonArray) "componentValues" ((include "inst.componentValuesPatch" $) | fromJson) "exposure" .Values.exposure "vertexAI" .Values.vertexAI "registryAuth" .Values.registryAuth "hitlApproval" .Values.hitlApproval -}}
   {{- if $ownedFeatures -}}
   {{- $_ := set $patchSpec "features" $ownedFeatures -}}
+  {{- end -}}
+  {{- /* componentInstances: sent ONLY when the values declare the key (hasKey, so an explicit `{}` or `<component>: []` counts). It is a
+         merge patch: an object member is merged key by key and an ARRAY is REPLACED wholesale, so a component's list in the values becomes
+         the CR's list exactly: an instance dropped from the list is dropped from the CR, and its release goes with it, deliberately. An
+         OMITTED key is preserved by a merge patch, which is why removing the LAST instance is written `<component>: []` and not by
+         deleting the key. Absent from the values => absent from the patch => the default render is byte-identical. */ -}}
+  {{- if hasKey .Values "componentInstances" -}}
+  {{- $_ := set $patchSpec "componentInstances" .Values.componentInstances -}}
   {{- end -}}
   {{- if (default dict .Values.internalTls).certManagerNamespace -}}
   {{- $_ := set $patchSpec "internalTls" .Values.internalTls -}}
