@@ -27,7 +27,7 @@ Installer CR**: after bootstrap, you set these keys by patching the CR, not by
 | `exposure.type` / `exposure.port` | `LoadBalancer` / unset | How browser-facing components are exposed — below. |
 | `features.*` | see below | Feature gates over the component DAG. |
 | `hitlApproval` | `true` | Human-in-the-loop gate on the agents' mutating tools — below. |
-| `vertexAI.*` | `enabled: false`, `location: global` | Opt-in Gemini via Vertex AI for the agent fleet; enabling needs `secretName` or `ambientCredentials: true` — below. |
+| `vertexAI.*` | `enabled: false`, `location: global` | Opt-in Gemini via Vertex AI for the agent fleet; enabling needs `secretName` or `ambient: true` — below. |
 | `localModel.*` | `enabled: false` | Opt-in: run the whole fleet on one local Ollama model — below. |
 | `componentValues.<name>` | curated defaults | Per-component Composition-spec overrides, deep-merged — below. |
 | `registryAuth.*` | `enabled: false` | Credentials for in-cluster chart pulls from private registries — below. |
@@ -672,7 +672,7 @@ may raise it for its own registry.
 ## `vertexAI`
 
 Opt-in: `enabled` defaults to `false`. Enabling it needs a credential you chose: `secretName`
-(a Secret holding a JSON credential file) or `ambientCredentials: true` (the identity the
+(a Secret holding a JSON credential file) or `ambient: true` (the identity the
 cluster gives the pods, such as the GKE node service account, which is an ambient credential).
 With neither, the render is refused, naming both keys; the check runs in the umbrella render
 (`helm template` / `helm upgrade`), never when `enabled` is false or `localModel` is on. The
@@ -688,12 +688,12 @@ credentials:
 - `secretName` / `secretKey` — a k8s Secret holding a GCP JSON credential file (a
   service-account key, or a workload identity federation credential config) under
   `secretKey`; the agent pods mount it and point `GOOGLE_APPLICATION_CREDENTIALS` at it, so it
-  works on any cluster (kind/EKS/on-prem). Used in preference to `ambientCredentials`.
-- `ambientCredentials` — default `false`. `true` opts in to the identity the cluster gives the
+  works on any cluster (kind/EKS/on-prem). Used in preference to `ambient`.
+- `ambient` — default `false`. `true` opts in to the identity the cluster gives the
   pods when `secretName` is empty (GKE: node service account via the metadata server, needing the
   `cloud-platform` scope and an `aiplatform.*` role). Read by the installer only; not passed into
   the component specs. **An install that relied on the node identity must set
-  `ambientCredentials: true`, or its next upgrade is refused.**
+  `ambient: true`, or its next upgrade is refused.**
 
 ## `localModel`
 

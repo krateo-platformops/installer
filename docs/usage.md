@@ -139,7 +139,7 @@ helm install installer \
 
 The agent charts are private (`registryAuth` required — see
 [configuration](./configuration.md#registryauth)); Vertex AI needs a GCP project and
-a credential you choose (a Secret holding a JSON credential file via `vertexAI.secretName`, or `vertexAI.ambientCredentials: true` for the cluster-provided identity); it is off by default and the render is refused if enabled with neither. For a
+a credential you choose (a Secret holding a JSON credential file via `vertexAI.secretName`, or `vertexAI.ambient: true` for the cluster-provided identity); it is off by default and the render is refused if enabled with neither. For a
 step-by-step kind walkthrough, see the
 [kind-agent-only runbook](./runbooks/kind-agent-only-profile.md).
 
