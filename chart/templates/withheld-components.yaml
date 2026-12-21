@@ -1,5 +1,5 @@
 {{/*
-  krateo-withheld-components — the comparison that made #614 findable, emitted by the installer
+  krateo-withheld-report — the comparison that made #614 findable, emitted by the installer
   itself instead of requiring a benchmark harness to notice an absence.
 
   WHAT IT IS FOR. The gate in compositions.yaml withholds a component silently: every
@@ -37,7 +37,21 @@
   said withheld=0. Putting every entry inside ONE key means a render replaces the whole set, with
   no dependence on the apply path's merge semantics. A leftover top-level key from an older render
   (any name outside the four above, e.g. a bare component name or `ignored-override-*`) is stale
-  and MUST NOT be read as current; delete it if seen.
+  and MUST NOT be read as current.
+
+  THE NAME IS PART OF THE FIX (#1928 follow-up). The ConfigMap used to be called
+  `krateo-withheld-components`. Clusters that rendered the per-component layout still carried those
+  top-level keys after the move to the four fixed keys: the installer's composition is applied by
+  composition-dynamic-controller through helm's client-side three-way merge (plumbing
+  helm/v3/reconcile.go step 5 -> helm pkg/kube/client.go createPatch, strategic merge patch), which
+  deletes a `data` key only if it is in the PREVIOUS release manifest and absent from the new one.
+  No render can remove a key the previous manifest never held, and no value written here can
+  either (a null is decoded into the typed ConfigMap as an empty string, so the key would stay).
+  What the same merge DOES do reliably is delete a whole object that is in the previous manifest and
+  not in the new one (client.go `original.Difference(target)`). So the report moved to a new name:
+  the object the legacy keys lived in is removed by the release itself, and the new object is created
+  with exactly the four keys. Nothing is cleaned up by hand. Read `krateo-withheld-report`;
+  `krateo-withheld-components` no longer exists.
 */}}
 {{- if not .Values.bootstrap.coreProvider.enabled }}
 {{- $top := . }}
@@ -94,7 +108,7 @@
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: krateo-withheld-components
+  name: krateo-withheld-report
   namespace: {{ .Values.namespaces.krateo }}
 data:
 {{- $ignoredOv := (include "inst.ignoredPinOwnedOverrides" $top) | fromJson }}
