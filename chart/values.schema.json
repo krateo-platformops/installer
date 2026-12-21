@@ -8234,6 +8234,34 @@
                   "pattern": "^/[A-Za-z0-9._~-]+(/[A-Za-z0-9._~-]+)*$",
                   "description": "Gateway path prefix of the route. Starts with /, no trailing slash, not /. The route strips it before the hop sees the request."
                 },
+                "parentRef": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "description": "Host mode: attach the hop's HTTPRoute to an existing TLS listener of a Gateway this chart does not render (the portal's own Gateway, one HTTPS listener per hostname) instead of the platform Gateway's first TLS platformRoutes listener. Unset ({}) = today's behaviour. When set, name, namespace and sectionName are all required, namespace must equal the release namespace (a listener with allowedRoutes Same accepts only routes from the Gateway's own namespace), the TLS platformRoutes guard does not apply, and the hop's ingress NetworkPolicy admits only the proxy pods of that Gateway.",
+                  "properties": {
+                    "name": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 253,
+                      "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$",
+                      "description": "The Gateway to attach to (Gateway API ObjectName)."
+                    },
+                    "namespace": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 63,
+                      "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+                      "description": "The Gateway's namespace (DNS-1123 label). Must equal the release namespace."
+                    },
+                    "sectionName": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 253,
+                      "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$",
+                      "description": "The name of a TLS (HTTPS) listener on that Gateway (Gateway API SectionName)."
+                    }
+                  }
+                },
                 "credentialNamespace": {
                   "type": "string",
                   "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
@@ -8243,6 +8271,298 @@
                   "type": "integer",
                   "minimum": 1,
                   "description": "Bound on the hop's certificate cache (one entry per credential Secret). The oldest-read entry is evicted when full."
+                },
+                "refusedSubresources": {
+                  "type": "array",
+                  "uniqueItems": true,
+                  "items": {
+                    "type": "string",
+                    "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+                    "maxLength": 63
+                  },
+                  "description": "Subresource names the hop refuses whatever the Grant, upgrade or not (subresource_not_allowed, 403). Derived the way the apiserver derives them; the deprecated /proxy/ path form counts as `proxy`. It can only add refusals: an HTTP upgrade on anything but exec and attach on pods is always refused (upgrade_not_allowed). Empty list = nothing beyond that rule. Default: portforward, proxy."
+                },
+                "audit": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "description": "Canonical audit records. With enabled=true the hop writes the audit library's pam records and delivers them to the audit collector over OTLP/gRPC (plaintext in the cluster; no TLS, certificate or token: the collector takes the identity from the connection). A successful export means ACCEPTED by the collector, not stored. The hop forwards NOTHING to the apiserver while the collector is not accepting records.",
+                  "properties": {
+                    "enabled": {
+                      "type": "boolean",
+                      "description": "Write the canonical audit records and gate every request on their delivery. Passed to the hop as PAM_AUDIT_ENABLED."
+                    },
+                    "endpoint": {
+                      "type": "string",
+                      "pattern": "^$|^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?:([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])$",
+                      "description": "The audit collector's OTLP/gRPC address, host:port (port 4317), no scheme. Required when enabled (the render fails when empty). Passed as PAM_AUDIT_OTLP_ENDPOINT."
+                    },
+                    "queueSize": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "description": "The delivery gate closes at this many records waiting to be accepted by the collector. Passed as PAM_AUDIT_QUEUE_SIZE."
+                    },
+                    "networkPeers": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "minProperties": 1,
+                        "description": "A Kubernetes NetworkPolicyPeer: podSelector and/or namespaceSelector, or an ipBlock.",
+                        "properties": {
+                          "podSelector": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "description": "A Kubernetes LabelSelector.",
+                            "properties": {
+                              "matchLabels": {
+                                "type": "object",
+                                "additionalProperties": {
+                                  "type": "string"
+                                }
+                              },
+                              "matchExpressions": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "additionalProperties": false,
+                                  "required": [
+                                    "key",
+                                    "operator"
+                                  ],
+                                  "properties": {
+                                    "key": {
+                                      "type": "string",
+                                      "minLength": 1
+                                    },
+                                    "operator": {
+                                      "type": "string",
+                                      "enum": [
+                                        "In",
+                                        "NotIn",
+                                        "Exists",
+                                        "DoesNotExist"
+                                      ]
+                                    },
+                                    "values": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "string"
+                                      }
+                                    }
+                                  }
+                                }
+                              }
+                            }
+                          },
+                          "namespaceSelector": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "description": "A Kubernetes LabelSelector.",
+                            "properties": {
+                              "matchLabels": {
+                                "type": "object",
+                                "additionalProperties": {
+                                  "type": "string"
+                                }
+                              },
+                              "matchExpressions": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "additionalProperties": false,
+                                  "required": [
+                                    "key",
+                                    "operator"
+                                  ],
+                                  "properties": {
+                                    "key": {
+                                      "type": "string",
+                                      "minLength": 1
+                                    },
+                                    "operator": {
+                                      "type": "string",
+                                      "enum": [
+                                        "In",
+                                        "NotIn",
+                                        "Exists",
+                                        "DoesNotExist"
+                                      ]
+                                    },
+                                    "values": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "string"
+                                      }
+                                    }
+                                  }
+                                }
+                              }
+                            }
+                          },
+                          "ipBlock": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": [
+                              "cidr"
+                            ],
+                            "properties": {
+                              "cidr": {
+                                "type": "string",
+                                "pattern": "^[0-9a-fA-F:.]+/[0-9]{1,3}$"
+                              },
+                              "except": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string",
+                                  "pattern": "^[0-9a-fA-F:.]+/[0-9]{1,3}$"
+                                }
+                              }
+                            }
+                          }
+                        }
+                      },
+                      "description": "NetworkPolicyPeers the egress rule to TCP <endpoint port> selects (the audit collector's pods). Required (the render fails when empty) while the hop's NetworkPolicy renders and audit.enabled is true: a gate behind a blocked egress would refuse every request."
+                    }
+                  }
+                },
+                "metrics": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "description": "The hop's own metrics (krateo.pam.hop.*), pushed over OTLP/gRPC in plaintext, cumulative, to the node-local collector Service (internal traffic policy Local, so it reaches the pod's own node agent).",
+                  "properties": {
+                    "endpoint": {
+                      "type": "string",
+                      "pattern": "^$|^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?:([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])$",
+                      "description": "host:port (port 4317), no scheme. Empty = no metrics. Passed as PAM_METRICS_OTLP_ENDPOINT."
+                    },
+                    "networkPeers": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "minProperties": 1,
+                        "description": "A Kubernetes NetworkPolicyPeer: podSelector and/or namespaceSelector, or an ipBlock.",
+                        "properties": {
+                          "podSelector": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "description": "A Kubernetes LabelSelector.",
+                            "properties": {
+                              "matchLabels": {
+                                "type": "object",
+                                "additionalProperties": {
+                                  "type": "string"
+                                }
+                              },
+                              "matchExpressions": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "additionalProperties": false,
+                                  "required": [
+                                    "key",
+                                    "operator"
+                                  ],
+                                  "properties": {
+                                    "key": {
+                                      "type": "string",
+                                      "minLength": 1
+                                    },
+                                    "operator": {
+                                      "type": "string",
+                                      "enum": [
+                                        "In",
+                                        "NotIn",
+                                        "Exists",
+                                        "DoesNotExist"
+                                      ]
+                                    },
+                                    "values": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "string"
+                                      }
+                                    }
+                                  }
+                                }
+                              }
+                            }
+                          },
+                          "namespaceSelector": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "description": "A Kubernetes LabelSelector.",
+                            "properties": {
+                              "matchLabels": {
+                                "type": "object",
+                                "additionalProperties": {
+                                  "type": "string"
+                                }
+                              },
+                              "matchExpressions": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "additionalProperties": false,
+                                  "required": [
+                                    "key",
+                                    "operator"
+                                  ],
+                                  "properties": {
+                                    "key": {
+                                      "type": "string",
+                                      "minLength": 1
+                                    },
+                                    "operator": {
+                                      "type": "string",
+                                      "enum": [
+                                        "In",
+                                        "NotIn",
+                                        "Exists",
+                                        "DoesNotExist"
+                                      ]
+                                    },
+                                    "values": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "string"
+                                      }
+                                    }
+                                  }
+                                }
+                              }
+                            }
+                          },
+                          "ipBlock": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": [
+                              "cidr"
+                            ],
+                            "properties": {
+                              "cidr": {
+                                "type": "string",
+                                "pattern": "^[0-9a-fA-F:.]+/[0-9]{1,3}$"
+                              },
+                              "except": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string",
+                                  "pattern": "^[0-9a-fA-F:.]+/[0-9]{1,3}$"
+                                }
+                              }
+                            }
+                          }
+                        }
+                      },
+                      "description": "NetworkPolicyPeers the egress rule to the metrics endpoint's port selects. Because the Service has internalTrafficPolicy Local, the peer must select the NODE-AGENT pods. Required (the render fails when empty) while the hop's NetworkPolicy renders and metrics.endpoint is set: a silent block is a misconfiguration. With no metrics.endpoint no rule is rendered."
+                    }
+                  }
+                },
+                "shutdownGrace": {
+                  "type": "string",
+                  "pattern": "^[1-9][0-9]*[sm]$",
+                  "description": "On SIGTERM the hop waits this long for requests and streams in flight, then ends the streams still open (each with its close record). Whole seconds or minutes (15s, 1m). The pod's terminationGracePeriodSeconds is derived from it: this value in seconds plus 10 (the fixed flush budget, audit 5s and metrics 3s, plus a 2s margin), so no value can outlast the pod's grace. Passed as PAM_SHUTDOWN_GRACE."
                 },
                 "jwksURL": {
                   "type": "string",
@@ -8359,6 +8679,128 @@
                       "additionalProperties": {
                         "type": "string"
                       }
+                    },
+                    "dnsPeers": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "minProperties": 1,
+                        "description": "A Kubernetes NetworkPolicyPeer: podSelector and/or namespaceSelector, or an ipBlock.",
+                        "properties": {
+                          "podSelector": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "description": "A Kubernetes LabelSelector.",
+                            "properties": {
+                              "matchLabels": {
+                                "type": "object",
+                                "additionalProperties": {
+                                  "type": "string"
+                                }
+                              },
+                              "matchExpressions": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "additionalProperties": false,
+                                  "required": [
+                                    "key",
+                                    "operator"
+                                  ],
+                                  "properties": {
+                                    "key": {
+                                      "type": "string",
+                                      "minLength": 1
+                                    },
+                                    "operator": {
+                                      "type": "string",
+                                      "enum": [
+                                        "In",
+                                        "NotIn",
+                                        "Exists",
+                                        "DoesNotExist"
+                                      ]
+                                    },
+                                    "values": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "string"
+                                      }
+                                    }
+                                  }
+                                }
+                              }
+                            }
+                          },
+                          "namespaceSelector": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "description": "A Kubernetes LabelSelector.",
+                            "properties": {
+                              "matchLabels": {
+                                "type": "object",
+                                "additionalProperties": {
+                                  "type": "string"
+                                }
+                              },
+                              "matchExpressions": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "additionalProperties": false,
+                                  "required": [
+                                    "key",
+                                    "operator"
+                                  ],
+                                  "properties": {
+                                    "key": {
+                                      "type": "string",
+                                      "minLength": 1
+                                    },
+                                    "operator": {
+                                      "type": "string",
+                                      "enum": [
+                                        "In",
+                                        "NotIn",
+                                        "Exists",
+                                        "DoesNotExist"
+                                      ]
+                                    },
+                                    "values": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "string"
+                                      }
+                                    }
+                                  }
+                                }
+                              }
+                            }
+                          },
+                          "ipBlock": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": [
+                              "cidr"
+                            ],
+                            "properties": {
+                              "cidr": {
+                                "type": "string",
+                                "pattern": "^[0-9a-fA-F:.]+/[0-9]{1,3}$"
+                              },
+                              "except": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string",
+                                  "pattern": "^[0-9a-fA-F:.]+/[0-9]{1,3}$"
+                                }
+                              }
+                            }
+                          }
+                        }
+                      },
+                      "description": "Extra NetworkPolicyPeers appended to the DNS egress rule (UDP and TCP 53), for clusters whose pods resolve through NodeLocal DNSCache (a link-local IP) or a Service IP that the dnsNamespace/dnsPodLabels pod peer does not match."
                     },
                     "extraAllowedFrom": {
                       "type": "array",
