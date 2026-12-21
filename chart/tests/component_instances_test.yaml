@@ -114,17 +114,21 @@ tests:
     asserts:
       - failedTemplate: {errorPattern: 'duplicate instance name "dup"'}
 
-  - it: "CASE 9 FALSIFIER -- <component>-<name> equal to ANOTHER component's name is refused"
+  - it: "CASE 9 -- <component>-<name> equal to ANOTHER component's name is SKIPPED, not refused (a later pin can introduce the collision after the CR holds the instance): the render succeeds, the primary is emitted, the colliding instance is not"
     template: templates/compositions.yaml
     set:
       <<: *base
       components:
         - {"name": "git-provider-token", "version": "0.2.144"}
         - {"name": "git-provider-token-definitions", "kind": "Other", "version": "1.0.0", "registerOnly": true}
-      componentInstances: {git-provider-token: [{name: definitions}]}
+      componentInstances: {git-provider-token: [{name: definitions}, {name: other}]}
     kubernetesProvider: *fixture
     asserts:
-      - failedTemplate: {errorPattern: 'is already the name of a component'}
+      - notFailedTemplate: {}
+      - containsDocument: {kind: GitProviderToken, apiVersion: composition.krateo.io/v0-2-144, name: git-provider-token, namespace: krateo-system, any: true}
+      - containsDocument: {kind: GitProviderToken, apiVersion: composition.krateo.io/v0-2-144, name: git-provider-token-definitions, namespace: krateo-system, any: true}
+        not: true
+      - containsDocument: {kind: GitProviderToken, apiVersion: composition.krateo.io/v0-2-144, name: git-provider-token-other, namespace: krateo-system, any: true}
 
   - it: "CASE 10 FALSIFIER -- a name that is not a DNS-1123 label is refused"
     template: templates/compositions.yaml
@@ -172,14 +176,16 @@ tests:
     asserts:
       - failedTemplate: {errorPattern: "metadata"}
 
-  - it: "CASE 12c FALSIFIER -- a registerOnly override of an opted-in component refuses its instances (it would never be emitted)"
+  - it: "CASE 12c -- a registerOnly override of an opted-in component SKIPS its instances instead of refusing the render (the CR may already hold them: a refusal would freeze every later render)"
     template: templates/compositions.yaml
     set:
       <<: *base
       components: [{"name": "git-provider-token", "version": "0.2.144", "registerOnly": true}]
     kubernetesProvider: *fixture
     asserts:
-      - failedTemplate: {errorPattern: "is registerOnly"}
+      - notFailedTemplate: {}
+      - containsDocument: {kind: GitProviderToken, apiVersion: composition.krateo.io/v0-2-144, name: git-provider-token-definitions, namespace: krateo-system, any: true}
+        not: true
 
   - it: "CASE 13 ZERO CHANGE -- an empty componentInstances: exactly the primary document, with exactly its own spec"
     template: templates/compositions.yaml

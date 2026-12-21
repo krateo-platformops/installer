@@ -77,3 +77,76 @@ tests:
         documentSelector: {path: metadata.name, value: installer-self-cr}
       - notMatchRegex: {path: 'data["components-patch.json"]', pattern: "componentInstances"}
         documentSelector: {path: metadata.name, value: installer-self-cr}
+
+  - it: "CASE 18 -- a registerOnly component: the render SUCCEEDS, nothing is emitted for its instances, and the withheld ConfigMap names the reason and counts it"
+    template: templates/withheld-components.yaml
+    set:
+      <<: *base
+      components: [{"name": "git-provider-token", "version": "0.2.144", "registerOnly": true}]
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+      objects: []
+    asserts:
+      - notFailedTemplate: {}
+      - matchRegex: {path: 'data["instances-git-provider-token"]', pattern: "^1 instance\\(s\\) not emitted: the component is registerOnly"}
+      - matchRegex: {path: data.summary, pattern: "withheld=[1-9]"}
+      - matchRegex: {path: data.instances, pattern: "^git-provider-token=1$"}
+
+  - it: "CASE 19 -- a name collision with another component: the render succeeds and the withheld ConfigMap says which name collided"
+    template: templates/withheld-components.yaml
+    set:
+      <<: *base
+      components:
+        - {"name": "git-provider-token", "version": "0.2.144"}
+        - {"name": "git-provider-token-definitions", "kind": "Other", "version": "1.0.0", "registerOnly": true}
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+      objects: []
+    asserts:
+      - notFailedTemplate: {}
+      - matchRegex: {path: 'data["instances-git-provider-token"]', pattern: "is already the name of a component"}
+
+  - it: "CASE 20 -- feature off: the extra instance is reported as withheld with reason feature off, and counted"
+    template: templates/withheld-components.yaml
+    set:
+      <<: *base
+      features.gitProviderToken: false
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+      objects: []
+    asserts:
+      - matchRegex: {path: 'data["instances-git-provider-token"]', pattern: "^1 instance\\(s\\) not emitted: feature off"}
+      - matchRegex: {path: data.summary, pattern: "withheld=[1-9]"}
+
+  - it: "CASE 21 -- the effective instance count per component is visible; nothing is added when none are declared"
+    template: templates/withheld-components.yaml
+    set:
+      <<: *base
+      componentInstances: {git-provider-token: [{name: a}, {name: b}]}
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+      objects: []
+    asserts:
+      - equal: {path: data.instances, value: "git-provider-token=2"}
+
+  - it: "CASE 22 -- no instances declared: no `instances` key and no instances-* entry"
+    template: templates/withheld-components.yaml
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.gitProviderToken: true
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+      objects: []
+    asserts:
+      - notExists: {path: data.instances}
+      - notExists: {path: 'data["instances-git-provider-token"]'}

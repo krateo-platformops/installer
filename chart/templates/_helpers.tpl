@@ -2840,24 +2840,33 @@ routes:
 {{- end -}}
 
 {{/* ---------------------------------------------------------------------------------------
-     inst.componentInstances — the EXTRA named instances of a component, validated, as a JSON array.
-     args: (list $top $components)   ->  JSON [ {component, instance, name, values}, ... ]
+     inst.componentInstances — the EXTRA named instances of a component, validated.
+     args: (list $top $components)
+     returns JSON {"rows": [ {component, instance, name, values}, ... ],
+                   "skipped": { <component>: [ <reason>, ... ] },
+                   "declared": { <component>: <n> } }
 
      WHAT AN EXTRA INSTANCE IS. A second (third, ...) composition CR of an already-pinned component, with
      its own Helm release and its own values, under that component's single CompositionDefinition. The
      primary instance (componentValues.<component>) is untouched. The CR and its release are named
      `<component>-<instance>`. Design: docs/design/component-instances.md.
 
-     WHY IT IS ONE HELPER, READ BY TWO FILES. compositions.yaml emits the rows and
-     withheld-components.yaml reports on them. A reporter that re-derived the rows would be a second
-     copy of the validation, which is how the emission gate and its reporter once disagreed.
+     WHY IT IS ONE HELPER, READ BY THREE FILES. compositions.yaml emits the rows, withheld-components.yaml
+     reports on them and self-bootstrap.yaml calls it so a bad instance refuses the install. A reporter that
+     re-derived the rows would be a second copy of the validation.
 
-     EVERY REFUSAL HERE IS ALSO REFUSED EARLIER BY values.schema.json where the schema can express it
-     (the closed componentInstances node lists exactly the opted-in components; the name carries a
-     pattern and a component-specific maxLength; the values are the closed componentValues node). They
-     are repeated here because the schema is not the only door: a registerOnly override of the pin, a
-     duplicate name (listType=map is a merge hint, not a uniqueness control) and a collision with ANOTHER
-     component's name are only visible with the whole component list in hand.
+     TWO KINDS OF REFUSAL, and the line between them is whether the CR can carry the state in.
+     The upgrade patch writes the Installer CR BEFORE the umbrella renders, and the CR's spec arrives here as
+     .Values on every later render (chart-inspector's included). A `fail` on state the CR can hold therefore
+     freezes the cluster and `helm rollback` cannot clear it (the class documented at the top of
+     inst.componentsYaml, krateo-057 2026-11-18). So:
+       SKIPPED, never failed, and reported by krateo-withheld-components: an unknown component, a component
+         that is not (or no longer) opted in, a registerOnly component, and a name that collides with another
+         component or another instance. Each can appear AFTER the CR was written, by a later pin or override.
+       FAILED: an invalid DNS-1123 name, a duplicate name within a component, a name over the Helm release-name
+         limit. A CR cannot hold these: the Installer CRD carries the same pattern and the component-specific
+         maxLength, and the apiserver rejects duplicate keys in a list-type=map list at admission. They can only
+         come from a values file, where refusing is the point.
 
      NO `lookup`, so it is a pure function of the values and the pin list and renders under `helm template`.
      --------------------------------------------------------------------------------------- */}}
@@ -2867,18 +2876,20 @@ routes:
 {{- $byName := dict -}}
 {{- range $c := $comps -}}{{- $_ := set $byName (toString $c.name) $c -}}{{- end -}}
 {{- $rows := list -}}
+{{- $skipped := dict -}}
+{{- $declared := dict -}}
 {{- $taken := dict -}}
 {{- range $cname, $list := $in -}}
+{{- $_ := set $declared $cname (len (default list $list)) -}}
 {{- $c := get $byName $cname -}}
-{{- if not $c -}}
-{{- fail (printf "componentInstances.%s: unknown component. Extra instances exist only for components whose pin declares multiInstance: true." $cname) -}}
+{{- $why := "" -}}
+{{- if not $c -}}{{- $why = "unknown component" -}}
+{{- else if not $c.multiInstance -}}{{- $why = "the component's pin does not declare multiInstance: true (not opted in)" -}}
+{{- else if $c.registerOnly -}}{{- $why = "the component is registerOnly, so it is registered but never emitted" -}}
 {{- end -}}
-{{- if not $c.multiInstance -}}
-{{- fail (printf "componentInstances.%s: component %s has not opted in to extra instances (its pin does not declare multiInstance: true). The pins file is the only place that opts a component in." $cname $cname) -}}
-{{- end -}}
-{{- if $c.registerOnly -}}
-{{- fail (printf "componentInstances.%s: component %s is registerOnly, so it is registered but never emitted and has no instance to add to. Remove its registerOnly override or its componentInstances entry." $cname $cname) -}}
-{{- end -}}
+{{- if $why -}}
+{{- $_ := set $skipped $cname (append (default list (get $skipped $cname)) $why) -}}
+{{- else -}}
 {{- $mine := dict -}}
 {{- range $i, $inst := $list -}}
 {{- $iname := toString (default "" $inst.name) -}}
@@ -2894,14 +2905,15 @@ routes:
 {{- end -}}
 {{- $_ := set $mine $iname true -}}
 {{- if hasKey $byName $full -}}
-{{- fail (printf "componentInstances.%s[%d].name %q: %q is already the name of a component. Choose another instance name." $cname $i $iname $full) -}}
-{{- end -}}
-{{- if hasKey $taken $full -}}
-{{- fail (printf "componentInstances.%s[%d].name %q: %q is already produced by another component's instance (%s). Choose another instance name." $cname $i $iname $full (get $taken $full)) -}}
-{{- end -}}
+{{- $_ := set $skipped $cname (append (default list (get $skipped $cname)) (printf "%q is already the name of a component" $full)) -}}
+{{- else if hasKey $taken $full -}}
+{{- $_ := set $skipped $cname (append (default list (get $skipped $cname)) (printf "%q is already produced by another instance (%s)" $full (get $taken $full))) -}}
+{{- else -}}
 {{- $_ := set $taken $full (printf "%s/%s" $cname $iname) -}}
 {{- $rows = append $rows (dict "component" $cname "instance" $iname "name" $full "values" (default dict $inst.values)) -}}
 {{- end -}}
 {{- end -}}
-{{- $rows | toJson -}}
+{{- end -}}
+{{- end -}}
+{{- dict "rows" $rows "skipped" $skipped "declared" $declared | toJson -}}
 {{- end -}}

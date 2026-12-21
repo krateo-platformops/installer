@@ -35,7 +35,8 @@
 {{- $withheld := dict }}
 {{- /* componentInstances: an EXTRA instance is emitted exactly when its component is (compositions.yaml emits it inside the
        component's own emit block), so it is counted and reported with that component. Empty by default => no change. */}}
-{{- $instRows := include "inst.componentInstances" (list $top $components) | fromJsonArray }}
+{{- $instAll := include "inst.componentInstances" (list $top $components) | fromJson }}
+{{- $instRows := $instAll.rows }}
 {{- range $c := $components }}
 {{- if not $c.registerOnly }}
 {{- if eq (include "inst.compEnabled" (list $top $c)) "true" }}
@@ -58,6 +59,24 @@
 {{- end }}
 {{- end }}
 {{- end }}
+{{- /* SKIPPED instances (unknown component, not opted in, registerOnly, name collision) are never a render failure -- the CR can carry
+       them in after the fact -- and extras of a component whose feature is OFF are not reported with the component (it is not declared).
+       Both are reported here, one entry per component, and counted in `withheld`. */}}
+{{- $instWithheld := dict }}
+{{- range $cn, $reasons := $instAll.skipped }}
+{{- $_ := set $instWithheld (printf "instances-%s" (regexReplaceAll "[^-._a-zA-Z0-9]" $cn "_")) (printf "%d instance(s) not emitted: %s" (len $reasons) (join "; " (uniq $reasons))) }}
+{{- end }}
+{{- range $cn, $n := $instAll.declared }}
+{{- range $c := $components }}
+{{- if and (eq $c.name $cn) $c.multiInstance (not $c.registerOnly) (ne (include "inst.compEnabled" (list $top $c)) "true") (not (hasKey $instAll.skipped $cn)) }}
+{{- $_ := set $instWithheld (printf "instances-%s" (regexReplaceAll "[^-._a-zA-Z0-9]" $cn "_")) (printf "%d instance(s) not emitted: feature off (the component is not enabled)" (int $n)) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- /* How many instances per component the EFFECTIVE spec holds (the CR's, in a composition render): a values file that dropped the key while
+       the CR still holds instances is visible in a read. Absent when none are declared. */}}
+{{- $instParts := list }}
+{{- range $cn, $n := $instAll.declared }}{{- $instParts = append $instParts (printf "%s=%d" $cn (int $n)) }}{{- end }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -65,7 +84,7 @@ metadata:
   namespace: {{ .Values.namespaces.krateo }}
 data:
 {{- $ignoredOv := (include "inst.ignoredPinOwnedOverrides" $top) | fromJson }}
-  summary: {{ printf "declared=%d emitted=%d withheld=%d ignored-pin-owned-overrides=%d" $declared $emitted (len $withheld) (len $ignoredOv) | quote }}
+  summary: {{ printf "declared=%d emitted=%d withheld=%d ignored-pin-owned-overrides=%d" $declared $emitted (add (len $withheld) (len $instWithheld)) (len $ignoredOv) | quote }}
 {{- /* IGNORED PIN-OWNED OVERRIDES. A pinned component's `namespace`/`readerGroups` are decided by
        the pins file, so a DISAGREEING value in .Values.components does not take effect. It is not
        refused -- refusing froze 057 -- so it is reported here instead, because an override that
@@ -75,7 +94,13 @@ data:
 {{- range $key, $val := $ignoredOv }}
   ignored-override-{{ $key | replace "." "-" }}: {{ printf "%q was IGNORED: `%s` is decided by the pins file, not per cluster" $val $key | quote }}
 {{- end }}
-  {{- if not $withheld }}
+{{- if $instParts }}
+  instances: {{ join "," $instParts | quote }}
+{{- end }}
+{{- range $k, $v := $instWithheld }}
+  {{ $k }}: {{ $v | quote }}
+{{- end }}
+  {{- if not (or $withheld $instWithheld) }}
   note: "nothing withheld: every declared component passed the emission gate"
   {{- end }}
 {{- range $name, $reason := $withheld }}

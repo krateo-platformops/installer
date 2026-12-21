@@ -54,14 +54,16 @@ Changing `componentValues.<component>` for an opted-in component therefore needs
 - Instance name: DNS-1123 label (`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`).
 - Emitted CR **and** `krateo.io/release-name`: `<component>-<name>`.
 - Helm's release-name limit is 53, so the instance name is at most `53 - len(component) - 1` characters. The generator writes that as the schema `maxLength` per component (34 for `git-provider-token`); the template repeats the check.
-- Refused at render (`inst.componentInstances`, called from `compositions.yaml`, `withheld-components.yaml` and the fresh-install CR): an unknown component, a component that has not opted in, a `registerOnly` component (it is never emitted), a duplicate name within a component, `<component>-<name>` equal to **another component's name** (pinned or appended), `<component>-<name>` produced by another opted-in component's instance, an invalid DNS name, a name over the limit.
-- The schema is the first door for all of those it can express; the template is the second, and the only one for duplicates, collisions and `registerOnly`.
+- Two kinds of refusal in `inst.componentInstances` (called from `compositions.yaml`, `withheld-components.yaml` and the fresh-install CR). The upgrade patch writes the Installer CR before the umbrella renders, and the CR's spec arrives as `.Values` on every later render, chart-inspector's included. A `fail` on state the CR can hold would therefore freeze the cluster in a way `helm rollback` cannot clear (the class documented in `inst.componentsYaml`). So:
+  - **Skipped and reported, never failed**: an unknown component, a component that is not (or no longer) opted in, a `registerOnly` component, a name equal to another component's name or produced by another instance. Each can appear after the CR was written (a later pin, a later override). No extra is emitted; `krateo-withheld-components` gets an `instances-<component>` entry with the reason and counts it in `withheld`.
+  - **Failed**: an invalid DNS-1123 name, a duplicate name within a component, a name over the Helm release-name limit. A CR cannot hold these: the Installer CRD carries the same pattern and the component-specific `maxLength`, and the apiserver rejects duplicate keys in a `list-type=map` list. They can only come from a values file, where refusing is the point.
+- The schema is also the first door for an unknown or non-opted-in component in a values file.
 
 ## Emission gate and withheld reporting
 
 An extra instance is emitted **inside the component's own emit block** in `compositions.yaml`, so it is governed by exactly the same `inst.emitDecision` as the primary: feature, `requiresApiGroups`, `requiresKinds`, deps, the served-tag choice at a version bump, and the reverse-dependency drain when the feature goes off. There is no second copy of the gate to drift.
 
-`krateo-withheld-components` counts each extra instance in `declared` and, when the component is emitted, in `emitted`; when it is withheld, a line `<component>-<name>: extra instance of <component>, withheld with it: <reason>` is added next to the component's own. Nothing changes when there are no instances.
+`krateo-withheld-components` counts each extra instance in `declared` and, when the component is emitted, in `emitted`; when the component is withheld, a line `<component>-<name>: extra instance of <component>, withheld with it: <reason>` is added next to the component's own. Instances of a component whose feature is off get `instances-<component>: N instance(s) not emitted: feature off`, and skipped ones (above) their reason; both count in `withheld`. When any instance is declared, an `instances: <component>=<n>,...` entry shows how many the effective spec holds, so a values file that dropped the key while the CR still holds instances is visible in a read. Nothing changes when there are no instances.
 
 ## Which derivations apply to an extra instance
 
@@ -103,3 +105,8 @@ Each opted-in component costs about as much again as its `componentValues` node 
 ## Zero change for existing clusters: the proof
 
 `python3 hack/prove-render-identical.py --base <ref>` renders the base chart and this checkout over a matrix of values (chart defaults, `values-agent-only.yaml`, `features.gitProviderToken`, `features.portal` + `identityLifecycle`, both bootstrap modes) and byte-compares the output of `helm template`; two renders of the base are compared first so the few lines that embed freshly generated secrets are masked and counted rather than hand-waved. `helm template` disables `lookup`, so the lookup-gated emission path is covered by `hack/prove-render-identical-scenarios.yaml`: helm-unittest snapshots written by the **base** chart and verified by this checkout. A control against a base that really differs (a newer `origin/main` with pin moves) reports DIFFERS in five scenarios, so the instrument detects a difference.
+
+## Operator notes
+
+- Removing the last instance is written `componentInstances: {<component>: []}`. Deleting the key is a no-op (a merge patch preserves an omitted key), so the CR keeps its instances; the `instances` entry of `krateo-withheld-components` shows what the effective spec holds.
+- A pin bump of an opted-in component that changes its `componentValues` node must regenerate the instance node: `python3 hack/component-instances-schema.py`. The `check-component-instances` gate fails loudly otherwise.
