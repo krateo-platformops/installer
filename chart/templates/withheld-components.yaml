@@ -25,6 +25,19 @@
   NOT gated on a feature: a diagnostic that is only present when things are going well is useless.
   It renders whenever the chart does, and is empty-but-present when nothing is withheld -- an empty
   map and a missing map are different, and only one of them says "checked, nothing withheld".
+
+  THE READER CONTRACT (#1928). Both maps are rendered as indented JSON (a YAML subset, so fromYaml
+  and fromJson both read them): YAML would fold a long reason across lines. Exactly four keys are the contract, and nothing else in `data` is
+  current: `summary`, `note`, `withheld.yaml` and `ignored-overrides.yaml`. The last two are YAML
+  maps (component name -> reason, and values key -> message), ALWAYS present, `{}` when empty, so
+  "checked, nothing there" is distinguishable from "absent". They used to be one top-level key per
+  component. A key that is not in the current manifest is not removed by a Helm upgrade when it
+  never entered the previous release manifest (three-way merge: the patch deletes only what the old
+  manifest had and the new one lacks), so old renders left withheld entries behind while `summary`
+  said withheld=0. Putting every entry inside ONE key means a render replaces the whole set, with
+  no dependence on the apply path's merge semantics. A leftover top-level key from an older render
+  (any name outside the four above, e.g. a bare component name or `ignored-override-*`) is stale
+  and MUST NOT be read as current; delete it if seen.
 */}}
 {{- if not .Values.bootstrap.coreProvider.enabled }}
 {{- $top := . }}
@@ -59,22 +72,23 @@
 {{- end }}
 {{- end }}
 {{- end }}
-{{- /* SKIPPED instances (unknown component, not opted in, registerOnly, name collision) are never a render failure -- the CR can carry
-       them in after the fact -- and extras of a component whose feature is OFF are not reported with the component (it is not declared).
-       Both are reported here, one entry per component, and counted in `withheld`. */}}
-{{- $instWithheld := dict }}
+{{- /* SKIPPED instances (unknown component, not opted in, registerOnly, name collision, duplicate) are never a render failure -- the CR can
+       carry them in after the fact -- and extras of a component whose feature is OFF are not reported with the component (it is not
+       declared). Both go INSIDE withheld.yaml, keyed `instances/<component>` (a `/` cannot be a component name), and count in `withheld`.
+       NO new top-level key: the contract is the four keys above, because a key that is sometimes absent goes stale (#1928). */}}
 {{- range $cn, $reasons := $instAll.skipped }}
-{{- $_ := set $instWithheld (printf "instances-%s" (regexReplaceAll "[^-._a-zA-Z0-9]" $cn "_")) (printf "%d instance(s) not emitted: %s" (len $reasons) (join "; " (uniq $reasons))) }}
+{{- $_ := set $withheld (printf "instances/%s" $cn) (printf "%d instance(s) not emitted: %s" (len $reasons) (join "; " (uniq $reasons))) }}
 {{- end }}
 {{- range $cn, $n := $instAll.declared }}
 {{- range $c := $components }}
 {{- if and (eq $c.name $cn) $c.multiInstance (not $c.registerOnly) (ne (include "inst.compEnabled" (list $top $c)) "true") (not (hasKey $instAll.skipped $cn)) }}
-{{- $_ := set $instWithheld (printf "instances-%s" (regexReplaceAll "[^-._a-zA-Z0-9]" $cn "_")) (printf "%d instance(s) not emitted: feature off (the component is not enabled)" (int $n)) }}
+{{- $_ := set $withheld (printf "instances/%s" $cn) (printf "%d instance(s) not emitted: feature off (the component is not enabled)" (int $n)) }}
 {{- end }}
 {{- end }}
 {{- end }}
 {{- /* How many instances per component the EFFECTIVE spec holds (the CR's, in a composition render): a values file that dropped the key while
-       the CR still holds instances is visible in a read. Absent when none are declared. */}}
+       the CR still holds instances is visible in a read. It rides in the always-present `summary` as a trailing ` instances=<c>=<n>,...`,
+       and is omitted from the summary text when none are declared, so a cluster with no instances renders the same summary as before. */}}
 {{- $instParts := list }}
 {{- range $cn, $n := $instAll.declared }}{{- $instParts = append $instParts (printf "%s=%d" $cn (int $n)) }}{{- end }}
 apiVersion: v1
@@ -84,26 +98,26 @@ metadata:
   namespace: {{ .Values.namespaces.krateo }}
 data:
 {{- $ignoredOv := (include "inst.ignoredPinOwnedOverrides" $top) | fromJson }}
-  summary: {{ printf "declared=%d emitted=%d withheld=%d ignored-pin-owned-overrides=%d" $declared $emitted (add (len $withheld) (len $instWithheld)) (len $ignoredOv) | quote }}
+{{- $summary := printf "declared=%d emitted=%d withheld=%d ignored-pin-owned-overrides=%d" $declared $emitted (len $withheld) (len $ignoredOv) }}
+{{- if $instParts }}{{- $summary = printf "%s instances=%s" $summary (join "," $instParts) }}{{- end }}
+  summary: {{ $summary | quote }}
 {{- /* IGNORED PIN-OWNED OVERRIDES. A pinned component's `namespace`/`readerGroups` are decided by
        the pins file, so a DISAGREEING value in .Values.components does not take effect. It is not
        refused -- refusing froze 057 -- so it is reported here instead, because an override that
        silently does nothing is the failure class this whole ConfigMap exists to prevent. An ECHO of
        the pin's own value is omitted on purpose: that is the self-bootstrap's round-trip, not
-       anyone's intent. */}}
+       anyone's intent. Reported inside ONE key, for the reason in the header. */}}
+  ignored-overrides.yaml: |-
+{{- $ign := dict }}
 {{- range $key, $val := $ignoredOv }}
-  ignored-override-{{ $key | replace "." "-" }}: {{ printf "%q was IGNORED: `%s` is decided by the pins file, not per cluster" $val $key | quote }}
+{{- $_ := set $ign $key (printf "%q was IGNORED: `%s` is decided by the pins file, not per cluster" $val $key) }}
 {{- end }}
-{{- if $instParts }}
-  instances: {{ join "," $instParts | quote }}
-{{- end }}
-{{- range $k, $v := $instWithheld }}
-  {{ $k }}: {{ $v | quote }}
-{{- end }}
-  {{- if not (or $withheld $instWithheld) }}
+    {{- $ign | toPrettyJson | nindent 4 }}
+  {{- if not $withheld }}
   note: "nothing withheld: every declared component passed the emission gate"
+  {{- else }}
+  note: "withheld components are listed, with reasons, under withheld.yaml"
   {{- end }}
-{{- range $name, $reason := $withheld }}
-  {{ $name }}: {{ $reason | quote }}
-{{- end }}
+  withheld.yaml: |-
+    {{- $withheld | toPrettyJson | nindent 4 }}
 {{- end }}

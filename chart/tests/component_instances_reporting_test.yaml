@@ -27,8 +27,8 @@ tests:
       objects:
         - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: gitprovidertokens.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: GitProviderToken}, versions: [{name: v0-2-144, served: true}]}}
     asserts:
-      - matchRegex: {path: 'data["git-provider-token"]', pattern: "external-secrets.io"}
-      - matchRegex: {path: 'data["git-provider-token-definitions"]', pattern: "^extra instance of git-provider-token, withheld with it: .*external-secrets.io"}
+      - matchRegex: {path: 'data["withheld.yaml"]', pattern: '"git-provider-token": ".*external-secrets.io'}
+      - matchRegex: {path: 'data["withheld.yaml"]', pattern: '"git-provider-token-definitions": "extra instance of git-provider-token, withheld with it: .*external-secrets.io'}
       - matchRegex: {path: data.summary, pattern: "emitted=0 "}
 
   - it: "CASE 5 -- krateo-withheld-components counts an emitted extra instance as declared and emitted, and withholds nothing"
@@ -90,9 +90,9 @@ tests:
       objects: []
     asserts:
       - notFailedTemplate: {}
-      - matchRegex: {path: 'data["instances-git-provider-token"]', pattern: "^1 instance\\(s\\) not emitted: the component is registerOnly"}
+      - matchRegex: {path: 'data["withheld.yaml"]', pattern: '(?m)^  "instances/git-provider-token": "1 instance\(s\) not emitted: the component is registerOnly'}
       - matchRegex: {path: data.summary, pattern: "withheld=[1-9]"}
-      - matchRegex: {path: data.instances, pattern: "^git-provider-token=1$"}
+      - matchRegex: {path: data.summary, pattern: " instances=git-provider-token=1$"}
 
   - it: "CASE 19 -- a name collision with another component: the render succeeds and the withheld ConfigMap says which name collided"
     template: templates/withheld-components.yaml
@@ -108,7 +108,7 @@ tests:
       objects: []
     asserts:
       - notFailedTemplate: {}
-      - matchRegex: {path: 'data["instances-git-provider-token"]', pattern: "is already the name of a component"}
+      - matchRegex: {path: 'data["withheld.yaml"]', pattern: "instances/git-provider-token.*is already the name of a component"}
 
   - it: "CASE 20 -- feature off: the extra instance is reported as withheld with reason feature off, and counted"
     template: templates/withheld-components.yaml
@@ -121,7 +121,7 @@ tests:
           gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
       objects: []
     asserts:
-      - matchRegex: {path: 'data["instances-git-provider-token"]', pattern: "^1 instance\\(s\\) not emitted: feature off"}
+      - matchRegex: {path: 'data["withheld.yaml"]', pattern: '(?m)^  "instances/git-provider-token": "1 instance\(s\) not emitted: feature off'}
       - matchRegex: {path: data.summary, pattern: "withheld=[1-9]"}
 
   - it: "CASE 21 -- the effective instance count per component is visible; nothing is added when none are declared"
@@ -135,7 +135,7 @@ tests:
           gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
       objects: []
     asserts:
-      - equal: {path: data.instances, value: "git-provider-token=2"}
+      - matchRegex: {path: data.summary, pattern: " instances=git-provider-token=2$"}
 
   - it: "CASE 22 -- no instances declared: no `instances` key and no instances-* entry"
     template: templates/withheld-components.yaml
@@ -148,8 +148,9 @@ tests:
           gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
       objects: []
     asserts:
-      - notExists: {path: data.instances}
-      - notExists: {path: 'data["instances-git-provider-token"]'}
+      - notMatchRegex: {path: data.summary, pattern: "instances="}
+      - notMatchRegex: {path: 'data["withheld.yaml"]', pattern: "instances/"}
+      - equal: {path: 'data["ignored-overrides.yaml"]', value: "{}"}
 
   - it: "CASE 23 -- a duplicate name: the render succeeds and the withheld ConfigMap reports 'duplicate instance name'; the effective count still shows both entries"
     template: templates/withheld-components.yaml
@@ -163,8 +164,8 @@ tests:
       objects: []
     asserts:
       - notFailedTemplate: {}
-      - matchRegex: {path: 'data["instances-git-provider-token"]', pattern: 'duplicate instance name "dup"'}
-      - equal: {path: data.instances, value: "git-provider-token=2"}
+      - matchRegex: {path: 'data["withheld.yaml"]', pattern: 'instances/git-provider-token.*duplicate instance name \\"dup\\"'}
+      - matchRegex: {path: data.summary, pattern: " instances=git-provider-token=2$"}
 
   - it: "CASE 24 -- the values-file door: self-bootstrap (STRICT, never fed from the CR) refuses a duplicate"
     template: templates/self-bootstrap.yaml
