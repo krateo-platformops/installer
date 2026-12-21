@@ -1,6 +1,8 @@
 # selfservicePlatform agents-tenants and openstack-sso-tenants: optional strings, a comma-separated list of
 # <name>.<namespace> entries, spaces around a comma allowed. No schema default (it would propagate into the
-# Installer CR); unset leaves the key out of the ConfigMap, and the empty string is accepted.
+# Installer CR). ABSENT and EMPTY mean different things to selfservice: absent means no list, as before; present but
+# empty means no tenant. So unset leaves the key out of the ConfigMap, and the empty string stays in it as an empty
+# value, which the template must not drop.
 suite: selfservicePlatform tenant lists
 templates:
   - templates/selfservice-platform.yaml
@@ -246,3 +248,45 @@ tests:
     asserts:
       - failedTemplate:
           errorPattern: "openstack-sso-tenants"
+
+  - it: "agents-tenants: the empty string is kept in the ConfigMap as an empty value, not dropped"
+    set:
+      bootstrap.coreProvider.enabled: false
+      selfservicePlatform:
+        ingress-domain: example.invalid
+        agents-tenants: ""
+    asserts:
+      - exists: {path: 'data.agents-tenants'}
+      - equal: {path: 'data.agents-tenants', value: ""}
+      - matchRegex: {path: 'data.agents-tenants', pattern: '^$'}
+
+  - it: "agents-tenants: a list passes through verbatim next to other keys"
+    set:
+      bootstrap.coreProvider.enabled: false
+      selfservicePlatform:
+        ingress-domain: example.invalid
+        agents-tenants: "acme.team-a, beta.team-b"
+    asserts:
+      - equal: {path: 'data.agents-tenants', value: "acme.team-a, beta.team-b"}
+      - equal: {path: 'data.ingress-domain', value: example.invalid}
+
+  - it: "openstack-sso-tenants: the empty string is kept in the ConfigMap as an empty value, not dropped"
+    set:
+      bootstrap.coreProvider.enabled: false
+      selfservicePlatform:
+        ingress-domain: example.invalid
+        openstack-sso-tenants: ""
+    asserts:
+      - exists: {path: 'data.openstack-sso-tenants'}
+      - equal: {path: 'data.openstack-sso-tenants', value: ""}
+      - matchRegex: {path: 'data.openstack-sso-tenants', pattern: '^$'}
+
+  - it: "openstack-sso-tenants: a list passes through verbatim next to other keys"
+    set:
+      bootstrap.coreProvider.enabled: false
+      selfservicePlatform:
+        ingress-domain: example.invalid
+        openstack-sso-tenants: "acme.team-a, beta.team-b"
+    asserts:
+      - equal: {path: 'data.openstack-sso-tenants', value: "acme.team-a, beta.team-b"}
+      - equal: {path: 'data.ingress-domain', value: example.invalid}
