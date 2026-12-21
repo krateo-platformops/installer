@@ -67,7 +67,12 @@ components:
   # 2026-12-19: 0.74.0 -> 0.76.0, LOCKSTEP with authn (0.75.0 published, NOT pinned). DIFFED by pulling both charts: `diff -r` shows only
   # Chart.yaml version/annotations differ; all CRD templates, values and schema are BYTE-IDENTICAL. No CRD change.
   # PROBES: chart authn-crds 0.76.0 found, digest sha256:db53a321ee3cec30d465913176098e6db3404dd735d21a43db370259e755a621; 0.74.0 (positive control) found; 9.9.9 not found.
-  version: 0.76.0
+  # 2026-12-21: 0.76.0 -> 0.78.0, LOCKSTEP with authn (0.77.0 deliberately SKIPPED: its plugin release assets failed to upload).
+  # DIFFED by pulling both published charts: `diff -r` shows only Chart.yaml version/annotations differ; all 5 CRD templates, values and
+  # schema are BYTE-IDENTICAL (x-kubernetes-validations rules unchanged). No CRD change. No krateo.io/requires-* annotation.
+  # PROBES: chart authn-crds 0.78.0 found, digest equal to the publisher's (prefix 99c000a3); 9.9.99 not found.
+  # CONTROLS: 0.76.0 (outgoing, positive control) found.
+  version: 0.78.0
   tier: platform
   feature: portal
 - name: oasgen-provider-crd
@@ -583,7 +588,27 @@ components:
   # load.enabled false) curlimages/curl:8.11.1 -> curlimages/curl:8.24.0 (now pinned by digest; digest in the PR body).
   # PROBES oci://ghcr.io/krateo-platformops/charts/showback: 0.12.9 resolves; 0.12.8 (outgoing, positive control) resolves; 9.9.9 not found. Digests, and the
   #   publisher-stated image digest (not re-resolved here), are in the PR body.
-  version: 0.12.9
+  # 0.12.9 -> 0.13.2 (one-minute utilization samples): values/schema/templates diffed by pulling both charts. ONE new root key, `samples`
+  # {enabled (boolean), retentionDays (integer >= 1)}, chart defaults enabled false / retentionDays 30; no key removed or renamed, no new
+  # `required`, no x-kubernetes-validations. The chart's root schema is CLOSED, so componentValues.showback declares `samples` in the SAME
+  # PR (a key not declared there is pruned silently), copied JSON-equal from the published chart schema with no default mirrored. The only
+  # other schema delta is a reformatted enum (no semantic change). Template delta is one Deployment env, SAMPLES_RETENTION_DAYS, rendered only
+  # when samples.enabled; no new object, no RBAC change. values.yaml: image.tag 0.12.9 -> 0.13.2 and the new block. Chart.yaml differs only
+  # in version/appVersion (floors unchanged: frontend >= 1.8.221). On, the service keeps usage_samples_1m and accepts POST /v1/samples; it
+  # announces usageSamples on GET /v1/capabilities, which cmp-usage-collector >= 0.11.0 with samples.enabled requires. ORDERING: this pin
+  # must be rolled BEFORE the cmp-usage-collector 0.11.0 pin (that collector refuses to start against a showback below 0.13.0, and below
+  # 0.13.2 with samples.enabled). This pin alone enables nothing (samples.enabled stays at the chart default, off).
+  # PROBES oci://ghcr.io/krateo-platformops/charts/showback: 0.13.2 resolves; 0.12.9 (outgoing, positive control) resolves; 9.9.99 not found.
+  # Digests are in the PR body.
+  # 0.13.2 -> 0.13.3: FENCED PAIR with cmp-usage-collector 0.9.0 -> 0.11.2 (same PR; the collector's krateo.io/requires-showback is '>= 0.13.3', so
+  # check-chart-requires-floors refuses the collector pin while showback is below it). Chart diffed against 0.13.2 by pulling both: values.yaml
+  # differs ONLY in image.tag, values.schema.json is identical, templates identical. Chart.yaml adds krateo.io/requires-krateo-observability
+  # '>= 0.1.111' (loud start failure below it: showback_app lacks ALTER ORDER BY and ALTER VIEW MODIFY QUERY, so migrations 019 and 016 are refused
+  # and the new pod crash-loops while the old one keeps serving); main pins krateo-observability 0.1.111, so the floor is met exactly. No schema node added.
+  # 0.13.3 is the first showback that takes the lease epoch of a usage piece (usagePieceEpoch). ORDERING: roll this showback BEFORE the collector.
+  # PROBES oci://ghcr.io/krateo-platformops/charts/showback: 0.13.3 resolves; 0.13.2 (outgoing, positive control) resolves; 9.9.99 not found.
+  # Digests are in the PR body.
+  version: 0.13.3
 - name: demo-pricing
   # NEW COMPONENT, behind the EXISTING features.showback flag (no new flag): a price list and meter catalog has no purpose
   # without the showback ledger that rates against it. PIN 0.1.3 (0.1.2 and 0.1.1 also resolve; 0.1.3 carries the provenance annotations pin-ci reads and 0.1.2 does not; values and schema are leaf-identical to 0.1.2).
@@ -710,8 +735,24 @@ components:
   # ClusterRoles aggregated to Kyverno's reports controller. The hand-kept image.tag default in values.schema.json moved with the pin.
   # PROBES oci://ghcr.io/krateo-platformops/charts/cmp-usage-collector: 0.9.0 resolves (digest
   # sha256:08d80bf2b00416bc27c89719a07e7a2ebbb02f3be0651731f61b1610682fdf84); 0.8.3 (positive control) resolves; 9.9.9 not found.
+  # 0.9.0 -> 0.11.2 (also carries 0.10.0, 0.11.0 and 0.11.1; none was pinned on its own). FENCED PAIR with showback 0.13.2 -> 0.13.3 (same PR): Chart.yaml
+  # adds krateo.io/requires-showback '>= 0.13.3', which check-chart-requires-floors enforces, so this pin cannot land without that one. values, schema and
+  # templates diffed against 0.9.0 by pulling both charts. Two new root keys, no key removed or renamed, no new `required`, no x-kubernetes-validations:
+  # `samples` {enabled, concurrency (integer >= 1)}, chart defaults enabled false / concurrency 4, and `lease` {enabled, duration, renewDeadline,
+  # retryPeriod (each string, minLength 2)}, chart defaults enabled TRUE / 15s / 10s / 2s. Both are objects with additionalProperties false, and the chart's
+  # root schema is CLOSED, so BOTH are declared in componentValues.cmp-usage-collector in this PR, copied verbatim from the published schema with no default
+  # mirrored (the chart stays the single source). This pin sets no value and enables nothing.
+  # Behaviour changes to know before rolling: the host meter and the child reader Deployments change strategy Recreate -> RollingUpdate (maxSurge 1,
+  # maxUnavailable 0) with terminationGracePeriodSeconds 60, and, with lease.enabled (the chart default), a new templates/sampler-lease.yaml renders a Role
+  # and RoleBinding per enabled workload (get/update on its one named coordination.k8s.io Lease, create on leases, release namespace only); the pods gain
+  # CMP_USAGE_COLLECTOR_LEASE_* env. samples.enabled adds CMP_USAGE_COLLECTOR_SAMPLES(_CONCURRENCY) to the collector and
+  # CMP_USAGE_COLLECTOR_HOST_METER_SAMPLES to the child reader. image.tag 0.9.0 -> 0.11.2 in values.yaml; the hand-kept image.tag default in
+  # values.schema.json moved with the pin.
+  # FLOOR on showback: >= 0.13.3 (Chart.yaml; lease epoch, a sampler holding the Lease refuses to start against an older showback). ORDERING: roll showback 0.13.3 FIRST.
+  # PROBES oci://ghcr.io/krateo-platformops/charts/cmp-usage-collector: 0.11.2 resolves; 0.9.0 (outgoing, positive control) resolves; 9.9.99 not found.
+  # Digests are in the PR body.
   kind: CmpUsageCollector
-  version: 0.9.0
+  version: 0.11.2
   deps:
   - showback
   requiresApiGroups:
@@ -1246,7 +1287,14 @@ components:
   # Authn audiences are a person-facing step-up exchange; THIS PIN SETS NONE. Turning it on is a separate decision.
   # PROBES oci://ghcr.io/krateo-platformops/charts: chart authn 0.76.0 found, digest sha256:55c6bdcec3ab8d4f579c0fb34791caee1df33781b19db2e3b1e00272212acdc3;
   #   0.74.0 (outgoing, positive control) found; 9.9.9 not found.
-  version: 0.76.0
+  # 2026-12-21: 0.76.0 -> 0.78.0 (0.77.0 deliberately SKIPPED: its plugin release assets failed to upload). DIFFED by pulling both
+  # published charts and `diff -r`: ONLY Chart.yaml version, appVersion and OCI annotations differ; templates, values.yaml and
+  # values.schema.json are BYTE-IDENTICAL, no requires-* annotation. The release adds client-side kubectl-krateo-pam plugin binaries,
+  # which this chart does not deploy; the server is unchanged. The image tag follows appVersion (0.78.0); values.yaml sets no tag.
+  # PROBES: chart authn 0.78.0 found, digest equal to the publisher's (prefix 457eb80f); 9.9.99 not found. Image
+  #   ghcr.io/krateo-platformops/authn 0.78.0 resolves (linux/amd64 and linux/arm64); 9.9.99 manifest unknown.
+  # CONTROLS: chart authn 0.76.0 (outgoing, positive control) found; image 0.76.0 resolves.
+  version: 0.78.0
   # 0.27.3 -> 0.31.0, SKIPPING SIX RELEASES, all published in the two days before this pin.
   # I first wrote this pin as 0.30.0 -> 0.31.0 and the assertion in my own edit script caught it:
   # 0.30.0 was a0-openstack's per-cluster .Values.components[] override, NOT the fleet pin. The
@@ -3690,7 +3738,17 @@ components:
   # release can describe verbs the provider does not implement. VERSION-ONLY MOVE: the chart owner
   # measured -config rendering byte-identically at 0.9.0, 0.16.2 and 0.23.0 with identical schema
   # and non-comment values. Inert on both clusters, which override both components at 0.16.2.
-  version: 0.22.1
+  # 0.26.0, MOVED FROM 0.22.1 WITH ITS PAIR (github-provider-kog / github-provider-kog-config are ONE
+  # version line, .github/pin-version-lines.yaml). Why now: this file pairs oasgen-provider 1.17.0 with
+  # github-provider-kog 0.22.1, and on oasgen >= 1.14.0 a chart older than 0.24.0 makes the Collaborator,
+  # PullRequest and UserRepository single-page lookups go Indeterminate (the 0.24.0+ RDs declare
+  # response.header Link with absentMeans: lastPage, which 1.14.0 introduced). Repository is not affected.
+  # 0.26.0 ADDS ONE VALUE to this chart, `kinds` (default [Repository, PullRequest], minItems 1, uniqueItems,
+  # enum = the 34 github-provider-kog kinds): one <Kind>Configuration per entry. The default render is
+  # byte-identical to 0.25.0 (helm template, cmp). Mirrored into componentValues.github-provider-kog-config
+  # with NO default. 0.22.1 -> 0.25.0 differed only in Chart.yaml version metadata,
+  # templates and values byte-identical (diff -r over the pulled charts).
+  version: 0.26.0
 - name: github-provider-kog
   # HISTORICAL (resolved by oasgen-provider 0.27.0 — see the 0.3.2 note below). REVERTED TO 0.3.1 at
   # the time because: 0.3.2 COULD NOT BE INSTALLED IN PLACE and this was not a transient — it was
@@ -3987,7 +4045,21 @@ components:
   # oasgen >= 1.8.6 at runtime (0 BranchProtection objects on either cluster). Both clusters live: oasgen
   # 0.98.0, ghkog 0.16.2. Neither can move first: remove BOTH overrides in ONE CR edit.
   # github-provider-kog-config moves with it as one version line (see its entry).
-  version: 0.22.1
+  # 0.26.0, MOVED FROM 0.22.1 WITH ITS PAIR (github-provider-kog / github-provider-kog-config are ONE
+  # version line, .github/pin-version-lines.yaml). Why now: this file pairs oasgen-provider 1.17.0 with
+  # github-provider-kog 0.22.1, and on oasgen >= 1.14.0 a chart older than 0.24.0 makes the Collaborator,
+  # PullRequest and UserRepository single-page lookups go Indeterminate (the 0.24.0+ RDs declare
+  # response.header Link with absentMeans: lastPage, which 1.14.0 introduced). Repository is not affected.
+  # FLOOR: krateo.io/requires-oasgen-provider rises '>= 1.8.6' -> '>= 1.14.0'; oasgen-provider is pinned
+  # 1.17.0, which satisfies it. ADDED: a 33rd and 34th kind, RepoCustomPropertyValue (0.23.0) and
+  # RepoTopics (0.25.0), each a RestDefinition and ConfigMap; no existing RD is removed. Other changes
+  # are Link-header end-of-collection on three RDs and comments. values.yaml keys unchanged; the
+  # values.schema.json kinds enum gains exactly those two names.
+  # PROBES: helm pull 0.26.0, 0.25.0 and 0.22.1 succeed on both charts; 9.9.99 fails (negative control). No
+  # CRD chart and no RBAC template exist in this chart; the CRDs are generated by oasgen at runtime.
+  # 0.26.0 is chart-identical to 0.25.0 apart from Chart.yaml version metadata.
+  # MERGE WAITS on github-provider-kog's own CI validation of oasgen 1.17.0 against 0.26.0.
+  version: 0.26.0
   # 0.7.0 adds two kinds and removes none -- measured on the published chart, not read from the
   # release notes: rendered at --kube-version 1.33.0, rc=0 on both sides, 8104 -> 8882 lines (floor
   # asserted), RestDefinition docs 30 -> 32, ADDED {RepoContent, UserRepository}, REMOVED {} . 0.7.1
@@ -5232,7 +5304,14 @@ components:
   # between the two charts: Chart.yaml, templates/restaction.yaml, values.yaml, values.schema.json.
   kind: SelfserviceStatus
   # 0.2.142 -> 0.2.145: a LINE-SYNC bump, content-free. Pulled both charts and diffed every file: only Chart.yaml differs, and only its version stamps and the org.opencontainers.image ref.name / revision / version annotations. Templates, values.yaml and values.schema.json are identical.
-  version: 0.2.145
+  # 0.2.145 -> 0.2.161. PROBES oci://ghcr.io/krateo-blueprints/charts/selfservice-status: 0.2.161 resolves; 0.2.145 (positive control, the
+  # outgoing pin) resolves; 9.9.99 not found. Pulled both and diffed every file: only Chart.yaml (version stamps, image ref.name / revision /
+  # version annotations), values.yaml and values.schema.json differ. The one content change is the chart DEFAULT of vclusterCompositionVersion,
+  # v0-36-0 -> v0-37-9 (values.yaml leaf, values.schema.json default and the description's example). No key added or removed, no template changed.
+  # The installer derives the value from the effective `vcluster` component whenever one is present, so a derived cluster is unaffected; with
+  # NO vcluster component the chart default now applies as v0-37-9. The installer mirror declares no default for the key, on purpose, so it
+  # is unchanged.
+  version: 0.2.161
   repo: oci://ghcr.io/krateo-blueprints/charts
   deps:
     - snowplow
@@ -6903,7 +6982,24 @@ components:
   # The two new users sit below clickstack.clickhouse.cluster.spec, which the chart schema leaves open.
   # PROBES chart krateo-observability, default registry (no repo key): 0.1.109 found; 0.1.107 (outgoing, positive control) found; 9.9.99 not
   # found (negative control).
-  version: 0.1.109
+  # 0.1.109 -> 0.1.111 (observability tag 3.1.187; 0.1.110 was the interim build), PAIRED with krateo-slo-rollup 0.1.9 in one PR: the new slo-rollup reads
+  # default.krateo_maintenance_windows and needs the grants this release adds. 0.1.111 adds the showback_app grants below to 0.1.110.
+  # 0.1.110 -> 0.1.111 DIFFED: only showback_app's grant query gains ALTER MODIFY ORDER BY and ALTER VIEW MODIFY QUERY (showback 0.13.x
+  # migrations 019 and 016 need them on a database made by 0.12.x); schema, templates and requires-* floors unchanged.
+  # Installer tag 0.3.930 was cut with this pin still at 0.1.110 despite its title; the pin moves to 0.1.111 in the PR that follows #1934.
+  # DIFFED by pulling both published charts into fresh directories: values.yaml (0.1.109 -> 0.1.110) 0 leaves added, 0 removed, 2 changed, both grant query
+  # strings below clickstack.clickhouse.cluster.spec.settings.extraUsersConfig.users (snowplow_reader gains SELECT on
+  # default.krateo_maintenance_windows; slo_rollup gains SELECT on it, ALTER ADD COLUMN and ALTER MODIFY ORDER BY on
+  # default.krateo_slo_daily, and DROP VIEW on default.krateo_slo_daily_mv). values.schema.json IDENTICAL. Templates: maintenance-sync.yaml
+  # gains one env var, MW_DEADLINE_SECONDS (from maintenanceSync.activeDeadlineSeconds); files/maintenance-sync.sh and
+  # files/sli-span-metrics.sql change. Chart.yaml krateo.io/requires-* floors UNCHANGED (alert-provider >= 0.2.90, core-provider
+  # >= 2.13.153, snowplow >= 1.12.91), all met by main's pins. ClickHouse users config changes, so expect the operator to roll the
+  # ClickHouse pod once on a cluster running it.
+  # The installer declares neither grant query string (componentValues.krateo-observability leaves the cluster.spec subtree open), so
+  # there is no mirror to update and no chart default is copied.
+  # PROBES chart krateo-observability, default registry (no repo key): 0.1.111 found; 0.1.110 and 0.1.109 (positive controls) found;
+  # 9.9.99 not found (negative control).
+  version: 0.1.111
   deps:
   - clickhouse-operator
   - mongodb-operator
@@ -7125,7 +7221,17 @@ components:
   # from 0.1.3 only in the helm.sh/chart label (CronJob and scripts ConfigMap), so nothing restarts and no RBAC, Secret or ClickHouse user is added.
   # PROBES chart krateo-slo-rollup, default registry: 0.1.5 sha256:ccda1189601f0b74a41d9d5de35c48a209252f6b1c034bba5d2a2c7cbb8b4b5a;
   #   0.1.3 (outgoing, positive control) sha256:7f9cb9b17d8ffd86714290788d19bce6a13a3281403692846662819873f5c6b2; 9.9.9 not found.
-  version: 0.1.6
+  # 0.1.6 -> 0.1.9 (observability tag 3.1.186), PAIRED with krateo-observability 0.1.110 in one PR (the maintenance-window table and the
+  # grants live there). ONE NEW VALUES KEY, maintenanceTable (string, chart default default.krateo_maintenance_windows, pattern for an
+  # optionally database-qualified identifier, empty disables the split), declared in componentValues.krateo-slo-rollup typed and closed
+  # with NO default, so the chart default stays the effective one. DIFFED by pulling both published charts: values.yaml 1 leaf added,
+  # 0 removed, 0 changed; values.schema.json differs by that one property only; templates change (_helpers.tpl view definition,
+  # configmap-scripts.yaml) to add the in_maintenance column and its in-place migration; Chart.yaml carries no requires-* annotation.
+  # BEHAVIOUR: the rollup table gains in_maintenance and its sort key, via an ALTER the apply Job runs once; the view is replaced. Needs the
+  # slo_rollup grants of krateo-observability 0.1.110 (ALTER ADD COLUMN, ALTER MODIFY ORDER BY, DROP VIEW, SELECT on the window table), which
+  # is why the two move together. If the window table is missing the Job logs a WARN and builds the plain view.
+  # PROBES chart krateo-slo-rollup, default registry: 0.1.9 found; 0.1.6 (outgoing, positive control) found; 9.9.99 not found.
+  version: 0.1.9
   deps:
   - otel-collector-daemonset
   tier: observability
@@ -11472,11 +11578,18 @@ components:
   # destination bucket that refuses overwrite and delete, verifying every object. Per job the chart
   # renders a CronJob, a ServiceAccount-bound NetworkPolicy and two Alerts, plus an optional
   # ExternalSecret per endpoint. KRATEO-BLUEPRINTS chart (selfservice line), NOT upstream: pulled from
-  # oci://ghcr.io/krateo-blueprints/charts/backup-copy 0.2.159 (bumped from 0.2.157: adds the copier inventory subcommand restore-check needs; values and schema are identical). Controls: 0.2.157 pulls,
+  # oci://ghcr.io/krateo-blueprints/charts/backup-copy 0.2.161 (0.2.159 -> 0.2.161 below; 0.2.159 was bumped from 0.2.157: adds the copier inventory subcommand restore-check needs; values and schema are identical). Controls: 0.2.157 pulls,
   # 9.9.9 is "not found" (a missing tag, not an auth failure), and the chart is NOT in
   # krateo-platformops/charts (0.2.157 "not found" there), so the repo key below is the authority.
   # The copier image ghcr.io/krateo-blueprints/backup-copier is tagged with the chart version
-  # (image.tag empty = .Chart.Version): 0.2.159.
+  # (image.tag empty = .Chart.Version): 0.2.161.
+  # 0.2.159 -> 0.2.161. PROBES oci://ghcr.io/krateo-blueprints/charts/backup-copy: 0.2.161 resolves; 0.2.159 (positive control, the outgoing pin)
+  # resolves; 9.9.99 not found. Pulled both and diffed every file: only Chart.yaml and values.schema.json differ; values.yaml and every template are
+  # identical, so no key is added or removed and no rendered object changes. The schema gains BOUNDS only: jobs maxItems 16, externalSecret
+  # storeRef.name maxLength 253, accessKeyIdRemoteKey and secretAccessKeyRemoteKey maxLength 1024, refreshInterval maxLength 16 (source and destination
+  # alike). The installer mirror already carried jobs maxItems 16 and storeRef.name maxLength 253 (plus minLength 1); this change adds the
+  # one bound it lacked, refreshInterval maxLength 16, and aligns the two remote-key bounds from 253 to the chart's 1024 (no installer-side
+  # reason for 253 was documented, and a mirror must not be tighter than the chart), on both endpoints. The copier image tag follows the chart version, so no hand-kept image default moves.
   #
   # JOBS ARE BOUNDED (schema maxItems 16, plus maxLength on the free strings and minLength 1 on
   # externalSecret.storeRef.name): without a bound the Kubernetes CEL cost estimator assumes unbounded
@@ -11505,7 +11618,7 @@ components:
   kind: BackupCopy
   chart: backup-copy
   repo: oci://ghcr.io/krateo-blueprints/charts
-  version: 0.2.159
+  version: 0.2.161
   tier: platform
   feature: backupCopy
   deps:
@@ -12063,7 +12176,29 @@ components:
   #   componentValues in this same change WITHOUT a default, so the chart default governs and NO value is set by this pin. Only other diffs:
   #   version labels, _helpers.tpl duplicate/empty-entry refusals. A cluster with identityLifecycle on gains the one CR at the roll.
   # PROBES chart krateo-keycloak-realm, oci://ghcr.io/krateo-blueprints/charts: 0.19.0 found; 0.18.1 (outgoing, positive control) found; 9.9.9 not found (FetchReference ... not found).
-  version: 0.19.0
+  # 0.19.1: Chart.yaml annotation krateo.io/requires-keycloak-config-kog raised '>= 0.16.0' -> '>= 0.26.0' and the description line to match;
+  #   nothing else changes (values, schema, templates byte-identical to 0.19.0 apart from the version labels).
+  # 0.20.0 (tag b0e8a84): THREE new values keys, all inert at default (default render, with parentClient.redirectUris set to satisfy the
+  #   chart, is byte-identical to 0.19.0 except the helm.sh/chart label: 485 lines each). Declared in componentValues in this same change,
+  #   WITHOUT defaults, so NO value is set by this pin and the roll writes nothing new:
+  #   - publicClients[] (clientId, redirectUris required; name, webOrigins, stepUp, oidcConfig{enabled,name,redirectURI,allowedGroups,
+  #     additionalScopes,stepUp}): additional public PKCE clients, each one KeycloakClient and optionally one authn OIDCConfig. A
+  #     publicClients[].oidcConfig with `listed: false` needs authn-crds >= 0.63.0 (the render refuses otherwise, naming the field).
+  #   - users[].deactivated (boolean): renders NO GroupMembership and one identity-lifecycle UserLifecycle (state Deactivated). Needs
+  #     identityLifecycle.enabled, identityLifecycle.baseURL and the UserLifecycle kind served (render refusals name each).
+  #   - groups[].children (recursive, up to 6 levels; the chart's schema chains $ref groupChild1..6 because structural CRDs cannot recurse,
+  #     and the installer schema INLINES the same six levels): one KeycloakSubGroup per child. Needs keycloak-config-kog >= 0.27.0 (pinned);
+  #     the render refuses, naming the kind, where it is not served. Sibling names unique, one path segment, no "/".
+  #   Chart.yaml requires-keycloak-config-kog is now '>= 0.26.0' (met by the 0.27.0 pin), requires-oasgen-provider '>= 0.67.0' (unchanged).
+  #   The step-up checks moved into a shared helper (kr.checkStepUp) with the same conditions for oidcConfig.stepUp.
+  # PROBES chart krateo-keycloak-realm, oci://ghcr.io/krateo-blueprints/charts: 0.20.0 found; 0.19.0 (outgoing, positive control) found; 9.9.99 not found (FetchReference ... not found).
+  # 0.21.0 (tag da05b91): ONE new values key, identityProviders[].mappers[].includeAncestors (boolean, default false). On an
+  #   oidc/saml advanced group mapper into a subgroup (full path of depth 2 or more, exactly one claims/attributes pair, regex not true)
+  #   it renders one extra mapper per (provider, ancestor), so the brokered user is an explicit member of every ancestor. The default
+  #   render is unchanged: no mapper sets the key, so kr.idpAncestors emits nothing. Declared in componentValues in this same change,
+  #   WITHOUT a default, so NO value is set by this pin and the roll writes nothing new. Chart.yaml requires-* are unchanged.
+  # PROBES chart krateo-keycloak-realm, oci://ghcr.io/krateo-blueprints/charts: 0.21.0 found; 0.20.0 (outgoing, positive control) found; 9.9.99 not found (FetchReference ... not found).
+  version: 0.21.0
   # THE RENDER-TIME GATE THAT MATTERS. Every object this chart emits is a KOG-generated kind in
   # keycloak.ogen.krateo.io, and those CRDs do not exist until keycloak-config-kog's oasgen
   # RestDefinitions have been reconciled. requiresApiGroups is hard-ANDed outside the $exists
@@ -12160,7 +12295,10 @@ components:
   # 0.17.0 (from 0.16.0; upstream tag 82aec052856ce0686e59c94087cf08dae2020f4f): the UserLifecycle CRD gains status.accountDisabledAt, an optional date-time string; no CEL rule, no required
   # field, nothing tightened (x-kubernetes-validations count unchanged at 15). Lockstep with identity-lifecycle. PROBES chart identity-lifecycle-crds: 0.17.0 and 0.16.0
   # (outgoing, positive control) resolve; 9.9.99 not found. Digests in the PR body.
-  version: 0.17.0
+  # 0.18.0 (from 0.17.0; upstream tag 7442c1c0f5833406d5a7e2ff5c683ad1f35b236d): the AccessRequest CRD gains status.hubspot.retentionDoneAt, retentionNextAttemptAt, retentionRecordedAt (optional
+  # date-time strings), retentionFailures (optional int32) and retentionResult (optional enum archived|cleared|notfound); no CEL rule, no required field, nothing tightened. Lockstep with
+  # identity-lifecycle. PROBES chart identity-lifecycle-crds: 0.18.0 and 0.17.0 (outgoing, positive control) resolve; 9.9.99 not found. Digests in the PR body.
+  version: 0.18.0
   tier: platform
   feature: identityLifecycle
 - name: kyverno
@@ -12478,7 +12616,13 @@ components:
   # values.schema.json, templates and RBAC are byte-identical; no new values key; floor unchanged (keycloak-config-kog >= 0.23.0). Image behaviour: a UserLifecycle returning to
   # Active re-enables the account at the identity provider, but only one this UserLifecycle disabled itself (status.accountDisabledAt, added in the -crds chart).
   # PROBES chart identity-lifecycle (default registry): 0.17.0 and 0.16.0 (outgoing, positive control) resolve; 9.9.99 not found. Digests in the PR body.
-  version: 0.17.0
+  # 0.18.0 (from 0.17.0; upstream tag 7442c1c0f5833406d5a7e2ff5c683ad1f35b236d): NEW KEY accessRequest.hubspot.externalSecret (enabled, storeRef.kind|name, remoteKey, refreshInterval), which
+  # renders an external-secrets.io/v1 ExternalSecret for the HubSpot token Secret ONLY when externalSecret.enabled is true; the chart default is false, so the pin alone renders none and
+  # changes no behaviour. NEW RENDER REFUSALS (both reachable only from an operator override): accessRequest.hubspot.enabled without accessRequest.retention.afterDecision, and
+  # externalSecret.enabled without hubspot.enabled, storeRef.name and remoteKey. With hubspot on, retention now also cleans the HubSpot contact before the request is deleted. Floor
+  # unchanged: keycloak-config-kog >= 0.23.0. The installer node mirrors the four new leaves with the chart bounds. PROBES chart identity-lifecycle (default registry): 0.18.0 and 0.17.0
+  # (outgoing, positive control) resolve; 9.9.99 not found. Digests in the PR body.
+  version: 0.18.0
   deps:
   - identity-lifecycle-crd
   tier: platform
@@ -12809,7 +12953,7 @@ components:
   # HARD GATE: requiresApiGroups [policies.kyverno.io], derived from the RENDERED apiVersions of the pulled
   # 0.2.102 chart (identical to 0.2.100's) (the only non-core, non-rbac group). Kyverno 1.19 or later must serve it first. `deps`
   # cannot express this (ordering only; inst.depsReady skips a dep whose feature is off), so a cluster
-  # without the group WITHHOLDS this component (reported in krateo-withheld-components) instead of
+  # without the group WITHHOLDS this component (reported in the krateo-withheld-report ConfigMap) instead of
   # failing the apply on a missing CRD. HTTP-only and core-provider needs: none.
   #
   # The chart declares NO krateo.io/requires-* floor annotations (Chart.yaml annotations are the OCI
@@ -13111,7 +13255,15 @@ components:
   # the chart default (selfservicekrateoes) applies. The zendeskrequestcomments [create, get] tenant grant ships in the chart values.yaml role.rules. Root schema has NO `required`.
   # values.yaml: role.rules now read-only on composition.krateo.io (writes come from tenantRole), plus the zendesk and audit rules; the chart quota defaults rise (pods 120, requests.cpu 16); the
   # installer still overrides pods to 149 in chart/values.yaml.
-  version: 0.2.145
+  # 0.2.145 -> 0.2.161. PROBES oci://ghcr.io/krateo-blueprints/charts/tenant-onboarding: 0.2.161 resolves; 0.2.145 (positive control, the outgoing
+  # pin) resolves; 9.9.99 not found. Pulled both and diffed every file: Chart.yaml, templates/_helpers.tpl, templates/validate.yaml, values.yaml and
+  # values.schema.json differ (the schema also reformats two `required` arrays, no meaning change). ONE values key is ADDED: resourceQuota.overrides
+  # (object, default {}): tenant namespace name -> {persistentvolumeclaims, pods, requests.cpu, requests.memory} replacing the defaults in `hard` for that
+  # namespace only (each override non-empty, quantity pattern; the etcd surge is added on top). validate.yaml refuses an override key that is not a
+  # DNS-1123 label and an override of a resource `hard` does not set. No key removed, no object added or removed, no krateo.io/requires-* annotation.
+  # The installer mirror ALREADY declares resourceQuota.overrides, JSON-equal to the chart's published 0.2.161 schema (descriptions aside) and with no
+  # default, so the schema is unchanged here.
+  version: 0.2.161
   requiresApiGroups:
   - policies.kyverno.io
   tier: platform
@@ -13306,10 +13458,21 @@ components:
   #
   # Schema: features.blueprintSandbox and componentValues.blueprint-sandbox were declared by #1490 and cover every
   # key of 0.2.102 (compared path by path); this PR changes neither.
+  # 0.2.112 -> 0.2.161 (a 49-version jump). PROBES oci://ghcr.io/krateo-blueprints/charts/blueprint-sandbox: 0.2.161 resolves; 0.2.112 (positive
+  # control, the outgoing pin) resolves; 9.9.99 not found. Pulled both and diffed every file: Chart.yaml, values.yaml, templates/rbac.yaml,
+  # templates/reason-guard.yaml, templates/request-policy.yaml and templates/runner-egress-policy.yaml differ; values.schema.json is
+  # identical. No values key is added or removed; one default changes: runner.image (stub mode only) curlimages/curl 8.11.1 -> 8.24.0, now
+  # digest-pinned. No object is added or removed. Changed objects: rbac.yaml gains pods get/list/watch in the runner Role; reason-guard.yaml
+  # (ValidatingPolicy) now guards the pod annotations krateo.io/sandbox-phase and sandbox-phase-at like the reason and refuses any phase other than
+  # installing or testing; request-policy.yaml (the request and run policies) tells the record's pin shape by the url scheme (oci:// pinned by
+  # chart.digest, https:// by chart.archiveDigest) and a record that carries both shapes is never validated; runner-egress-policy.yaml no longer renders the
+  # krateo.io/lb-addresses annotation on the egress ConfigMap (the Kyverno trigger owns it, and rendering it as empty made every helm upgrade
+  # reset it, a helm revision on a timer) and renders krateo.io/trigger-for in its place. The installer mirror covers every key of 0.2.161 as it did
+  # for 0.2.112, so it is unchanged. The runner image ghcr.io/krateo-blueprints/blueprint-sandbox-runner is tagged with the chart version (0.2.161).
   kind: BlueprintSandbox
   chart: blueprint-sandbox
   repo: oci://ghcr.io/krateo-blueprints/charts
-  version: 0.2.112
+  version: 0.2.161
   deps:
   - blueprint-rollout
   requiresApiGroups:
@@ -13401,10 +13564,19 @@ components:
 # groups served. deps is ORDERING ONLY and skips a dep whose feature is off (external-secrets is `feature: keycloak`), which is why
 # the groups are declared too. This pin does NOT install the operator.
 - name: git-provider-token
+  # 0.2.144 -> 0.2.163. PROBES oci://ghcr.io/krateo-blueprints/charts/git-provider-token: 0.2.163 resolves; 0.2.144 (positive control,
+  # the outgoing pin) resolves; 0.2.999 not found. Pulled both and diffed every file: Chart.yaml, README.md, templates/_helpers.tpl,
+  # templates/store.yaml, values.yaml and values.schema.json differ. ADDED values key tenantStore.enabled (boolean, chart default true):
+  # it only wraps the four store objects (ClusterSecretStore, Role, RoleBinding, ServiceAccount) that rendered unconditionally before,
+  # so with it unset the render is unchanged. ADDED permissions enums repository_custom_properties (write) and
+  # organization_custom_properties (admin); the chart's helper refuses organization_custom_properties unless tenantStore.enabled is
+  # false (an organization-level permission must never be served to tenants). All three are declared in the
+  # componentValues.git-provider-token node in this change with no default, and tenantStore.enabled is set nowhere in this repository.
+  # No key removed, no requires-* annotation, so no new floor.
   kind: GitProviderToken
   chart: git-provider-token
   repo: oci://ghcr.io/krateo-blueprints/charts
-  version: 0.2.144
+  version: 0.2.163
   requiresApiGroups:
   - external-secrets.io
   - generators.external-secrets.io
@@ -13433,10 +13605,24 @@ components:
 # requiresApiGroups: the page objects (portal.enabled, forced on with the feature) are widgets.templates.krateo.io Flex/PageHeader/Button/Table/
 # Form and templates.krateo.io RESTAction.
 - name: break-glass
+  # 0.2.161 -> 0.2.163. PROBES oci://ghcr.io/krateo-blueprints/charts/break-glass: 0.2.163 resolves; 0.2.161 (positive control, the
+  # outgoing pin) resolves; 0.2.999 not found. Pulled both and diffed every file: only Chart.yaml (version and provenance annotations)
+  # and templates/grant-policy.yaml differ. Every ValidatingAdmissionPolicy validation now sets its `reason`: Forbidden for an
+  # authorization decision, Invalid for a rule about the shape of the write, so a denial is an HTTP 403 and not a 422 and the portal can
+  # read the step-up marker; the approve rule is split in two. values.yaml and values.schema.json are identical, so no installer schema
+  # change, and the krateo.io/requires-* annotations are unchanged.
+  # 0.2.158 -> 0.2.161. PROBES oci://ghcr.io/krateo-blueprints/charts/break-glass: 0.2.161 resolves; 0.2.158 (positive control, the outgoing
+  # pin) resolves; 9.9.99 not found. Pulled both and diffed every file: Chart.yaml, files/controller.sh, templates/controller.yaml,
+  # values.yaml and values.schema.json differ. The controller logs every decision and failure (a kubectl call is bounded by a timeout and
+  # logged when killed, every grant branch says why, a one-line pass summary is logged on change). Two values keys are ADDED under controller:
+  # requestTimeoutSeconds (integer, minimum 5, default 20) and livenessStaleSeconds (integer, minimum 60, default 300), declared in the
+  # componentValues['break-glass'].controller node in this change with no default. The Deployment gains a livenessProbe on a heartbeat file
+  # and two env vars, so the controller pod is replaced on the roll. No key removed, no object added or removed, the controller image default
+  # is unchanged. The chart declares no krateo.io/requires-* floor that main's pins do not already meet.
   kind: BreakGlass
   chart: break-glass
   repo: oci://ghcr.io/krateo-blueprints/charts
-  version: 0.2.158
+  version: 0.2.163
   requiresApiGroups:
   - widgets.templates.krateo.io
   - templates.krateo.io

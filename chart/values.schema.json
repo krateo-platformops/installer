@@ -12171,15 +12171,16 @@
                           },
                           "accessKeyIdRemoteKey": {
                             "type": "string",
-                            "maxLength": 253
+                            "maxLength": 1024
                           },
                           "secretAccessKeyRemoteKey": {
                             "type": "string",
-                            "maxLength": 253
+                            "maxLength": 1024
                           },
                           "refreshInterval": {
                             "type": "string",
-                            "pattern": "^[0-9]+(s|m|h)$"
+                            "pattern": "^[0-9]+(s|m|h)$",
+                            "maxLength": 16
                           }
                         },
                         "if": {
@@ -12414,15 +12415,16 @@
                           },
                           "accessKeyIdRemoteKey": {
                             "type": "string",
-                            "maxLength": 253
+                            "maxLength": 1024
                           },
                           "secretAccessKeyRemoteKey": {
                             "type": "string",
-                            "maxLength": 253
+                            "maxLength": 1024
                           },
                           "refreshInterval": {
                             "type": "string",
-                            "pattern": "^[0-9]+(s|m|h)$"
+                            "pattern": "^[0-9]+(s|m|h)$",
+                            "maxLength": 16
                           }
                         },
                         "if": {
@@ -14001,7 +14003,7 @@
         },
         "break-glass": {
           "additionalProperties": false,
-          "description": "Four-eyes, time-bound privileged access to the cluster API (chart break-glass 0.2.153, behind features.breakGlass, default off). Mirrors the chart's own values.schema.json at 0.2.149 with these deliberate differences: `global` is closed with the typed keys tenant-admission uses (the chart leaves it open and the no-unknowns gate refuses that); `controller.resources` is typed as ResourceRequirements (the chart leaves it an open object); `certGroupPrefix` and `credentialsNamespace` carry an installer default and are the ONE SOURCE of values that must agree across components (see below). The installer chooses no other value: the chart's own defaults for every other key (adminGroups, stepUpGroup, stepUpAcr, defaultDuration, controller, portal.*) stand when a key is absent, and none is copied here. DERIVED, NOT SETTABLE (deliberately undeclared, so the installer CR cannot carry them and the closed schema refuses them): `pamHop.serviceAccount.{name,namespace}` (the agentgateway-policies release fullname + -pam-hop, in that composition's namespace), `authn.serviceAccount.{name,namespace}` (the ServiceAccount the authn composition runs as), and `portal.enabled` (on with the feature, which needs features.portal). DELIBERATELY ABSENT: `testing` (any key; testing.allowShortDurations lets a grant last 10s and exists for a live test only, never for an installer-managed install) and `csrApproverUsers` (extra identities allowed to approve kube-apiserver-client CSRs: authn must stay the only approver such certificates can come from, so the installer offers no way to widen it). With features.breakGlass on, certGroupPrefix and credentialsNamespace are written by the installer into BOTH this component and authn's `pam` (authn.pam.certGroupPrefix, authn.pam.credentialsNamespace), authn's exchange is turned on in the same render, and an explicit authn.pam value that disagrees is refused. `scopes` has NO default: with the feature on and scopes unset or empty the render is refused, because the chart's own default offers cluster-admin and an operator must choose what a grant may ask for.",
+          "description": "Four-eyes, time-bound privileged access to the cluster API (chart break-glass 0.2.153, behind features.breakGlass, default off). Mirrors the chart's own values.schema.json at 0.2.161 (0.2.149 plus controller.requestTimeoutSeconds and controller.livenessStaleSeconds, both declared without a default) with these deliberate differences: `global` is closed with the typed keys tenant-admission uses (the chart leaves it open and the no-unknowns gate refuses that); `controller.resources` is typed as ResourceRequirements (the chart leaves it an open object); `certGroupPrefix` and `credentialsNamespace` carry an installer default and are the ONE SOURCE of values that must agree across components (see below). The installer chooses no other value: the chart's own defaults for every other key (adminGroups, stepUpGroup, stepUpAcr, defaultDuration, controller, portal.*) stand when a key is absent, and none is copied here. DERIVED, NOT SETTABLE (deliberately undeclared, so the installer CR cannot carry them and the closed schema refuses them): `pamHop.serviceAccount.{name,namespace}` (the agentgateway-policies release fullname + -pam-hop, in that composition's namespace), `authn.serviceAccount.{name,namespace}` (the ServiceAccount the authn composition runs as), and `portal.enabled` (on with the feature, which needs features.portal). DELIBERATELY ABSENT: `testing` (any key; testing.allowShortDurations lets a grant last 10s and exists for a live test only, never for an installer-managed install) and `csrApproverUsers` (extra identities allowed to approve kube-apiserver-client CSRs: authn must stay the only approver such certificates can come from, so the installer offers no way to widen it). With features.breakGlass on, certGroupPrefix and credentialsNamespace are written by the installer into BOTH this component and authn's `pam` (authn.pam.certGroupPrefix, authn.pam.credentialsNamespace), authn's exchange is turned on in the same render, and an explicit authn.pam value that disagrees is refused. `scopes` has NO default: with the feature on and scopes unset or empty the render is refused, because the chart's own default offers cluster-admin and an operator must choose what a grant may ask for.",
           "properties": {
             "global": {
               "additionalProperties": false,
@@ -14170,6 +14172,16 @@
                   "type": "integer",
                   "minimum": 2,
                   "description": "Seconds between reconcile passes."
+                },
+                "requestTimeoutSeconds": {
+                  "type": "integer",
+                  "minimum": 5,
+                  "description": "Seconds the controller lets one kubectl call run before it kills and logs it (chart 0.2.161 and later). Settable here, inert until the break-glass pin reaches 0.2.161, the release that first ships the key. Deliberately NO default is declared: the chart's own default (20) applies when the key is absent."
+                },
+                "livenessStaleSeconds": {
+                  "type": "integer",
+                  "minimum": 60,
+                  "description": "Seconds without a controller pass (heartbeat file not touched) after which the Deployment's liveness probe fails and the pod is restarted (chart 0.2.161 and later). Settable here, inert until the break-glass pin reaches 0.2.161, the release that first ships the key. Deliberately NO default is declared: the chart's own default (300) applies when the key is absent."
                 },
                 "resources": {
                   "description": "Resource requests and limits of the controller container (the Kubernetes ResourceRequirements shape). Applied as a whole.",
@@ -16220,7 +16232,7 @@
               "additionalProperties": false,
               "default": {
                 "repository": "ghcr.io/krateo-platformops/cmp-usage-collector",
-                "tag": "0.9.0"
+                "tag": "0.11.2"
               },
               "description": "The chart makes `image` root-REQUIRED with repository and tag required inside it, so the DEFAULT IS ON THIS OBJECT (a default on the children alone is never applied while `image` itself is absent). The values equal the chart's own values.yaml at the pinned version. COUPLED TO THE PIN BY HAND, and check-image-default-tag-equals-pin now enforces it (it refused the 0.8.1 pin until this tag moved): image.tag follows the chart version, so a pin bump that leaves this default behind keeps the OLD image running under the new chart. Move this tag in the same PR as every cmp-usage-collector pin bump. The tag cannot be dropped from the default instead: crdgen keeps `required` (and the chart's tag minLength 1) in the composition CRD and the CR is built from componentValues, never from the chart's values.yaml, so an `image` without a tag, or with an empty one, is refused.",
               "properties": {
@@ -17189,6 +17201,41 @@
                 },
                 "resources": {
                   "type": "object"
+                }
+              }
+            },
+            "samples": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "One-minute utilization samples (POST /v1/samples), a monitoring series showback never rates.",
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                },
+                "concurrency": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "lease": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                },
+                "duration": {
+                  "type": "string",
+                  "minLength": 2
+                },
+                "renewDeadline": {
+                  "type": "string",
+                  "minLength": 2
+                },
+                "retryPeriod": {
+                  "type": "string",
+                  "minLength": 2
                 }
               }
             }
@@ -19292,7 +19339,7 @@
         },
         "git-provider-token": {
           "additionalProperties": false,
-          "description": "Mints a short-lived GitHub App installation token on the parent with External Secrets Operator and serves only the token to tenant namespaces (chart git-provider-token 0.2.144). Mirrors the chart's own values.schema.json at 0.2.144, with one deliberate difference: the chart declares `global` as an open object (additionalProperties true), which the installer's no-unknowns gate refuses, so `global` is closed with the same typed keys tenant-admission uses. The chart has no top-level `enabled` and NO root `required` (mirrored here: a root `required` on a blueprint node wedges the installer), but its template ABORTS the render unless privateKeyStore.name, privateKeyStore.remoteKey, github.appID, github.installID, tokenSecretName and tokenStoreName are all set, which is why features.gitProviderToken defaults to false. The chart's three `default`s (permissions, tokenRefreshInterval 50m, privateKeyRefreshInterval 1h) are deliberately NOT copied, because crdgen materialises installer-schema defaults into every CR; an absent key means the chart's own value. NO VALUES ARE CHOSEN by the installer for any key here, and none is recorded in this repository: the store name, the Secret Manager key name and the GitHub App ids are set on the cluster's Installer CR.",
+          "description": "Mints a short-lived GitHub App installation token on the parent with External Secrets Operator and serves only the token to tenant namespaces (chart git-provider-token 0.2.163). Mirrors the chart's own values.schema.json at 0.2.163, with one deliberate difference: the chart declares `global` as an open object (additionalProperties true), which the installer's no-unknowns gate refuses, so `global` is closed with the same typed keys tenant-admission uses. The chart has no top-level `enabled` and NO root `required` (mirrored here: a root `required` on a blueprint node wedges the installer), but its template ABORTS the render unless privateKeyStore.name, privateKeyStore.remoteKey, github.appID, github.installID, tokenSecretName and tokenStoreName are all set, which is why features.gitProviderToken defaults to false. The chart's three `default`s (permissions, tokenRefreshInterval 50m, privateKeyRefreshInterval 1h) are deliberately NOT copied, because crdgen materialises installer-schema defaults into every CR; an absent key means the chart's own value. NO VALUES ARE CHOSEN by the installer for any key here, and none is recorded in this repository: the store name, the Secret Manager key name and the GitHub App ids are set on the cluster's Installer CR.",
           "properties": {
             "github": {
               "additionalProperties": false,
@@ -19361,7 +19408,7 @@
             },
             "permissions": {
               "additionalProperties": false,
-              "description": "The permissions the installation token is narrowed to. The chart allows only these two keys, at exactly these levels. The chart's default (administration write, metadata read) is not copied here.",
+              "description": "The permissions the installation token is narrowed to. Only these keys, at these levels. organization_custom_properties is for a release with tenantStore.enabled=false only: the chart refuses it otherwise. The chart's default (administration write, metadata read) is not copied here.",
               "properties": {
                 "administration": {
                   "enum": [
@@ -19375,6 +19422,20 @@
                     "read"
                   ],
                   "title": "Metadata",
+                  "type": "string"
+                },
+                "organization_custom_properties": {
+                  "enum": [
+                    "admin"
+                  ],
+                  "title": "Organization custom properties",
+                  "type": "string"
+                },
+                "repository_custom_properties": {
+                  "enum": [
+                    "write"
+                  ],
+                  "title": "Repository custom properties",
                   "type": "string"
                 }
               },
@@ -19408,6 +19469,18 @@
               "title": "Private key store",
               "type": "object"
             },
+            "tenantStore": {
+              "additionalProperties": false,
+              "description": "The door tenants read the token through. Turn it off for a release whose token must never reach a tenant (the parent-only token that defines the organization's custom properties). The chart's default (true) is not copied here.",
+              "properties": {
+                "enabled": {
+                  "title": "Serve the token to tenants",
+                  "type": "boolean"
+                }
+              },
+              "title": "Tenant store",
+              "type": "object"
+            },
             "tokenRefreshInterval": {
               "description": "How often the token is re-minted, as a number and a unit s, m or h. GitHub installation tokens last 60 minutes, so keep it under that. The chart's default is not copied here.",
               "pattern": "^[0-9]+(s|m|h)$",
@@ -19436,7 +19509,7 @@
           "additionalProperties": false,
           "properties": {
             "kinds": {
-              "description": "Which of the 32 GitHub RestDefinitions this component renders. EMPTY OR ABSENT RENDERS ALL 32 and is byte-identical to 0.7.3, so this carries NO DEFAULT -- a seeded list would silently narrow every install, and a default on any installer schema property propagates into the live CR. A child sets a subset to avoid roughly 32 rest-dynamic-controller pods against a 100-pod tenant quota. Needs the pin at 0.7.4 or later: the field does not exist in 0.7.3's schema. WARNING: omitting Repository or PullRequest while the github-provider-kog-config component is enabled leaves that chart unrenderable -- `deps` and `requiresApiGroups` both pass, because the component is Ready and the API group exists, so nothing catches it except the render guard in definitions.yaml.",
+              "description": "Which of the 34 GitHub RestDefinitions this component renders. EMPTY OR ABSENT RENDERS ALL 34 and is byte-identical to 0.7.3, so this carries NO DEFAULT -- a seeded list would silently narrow every install, and a default on any installer schema property propagates into the live CR. A child sets a subset to avoid roughly 32 rest-dynamic-controller pods against a 100-pod tenant quota. Needs the pin at 0.7.4 or later: the field does not exist in 0.7.3's schema. WARNING: omitting Repository or PullRequest while the github-provider-kog-config component is enabled leaves that chart unrenderable -- `deps` and `requiresApiGroups` both pass, because the component is Ready and the API group exists, so nothing catches it except the render guard in definitions.yaml.",
               "items": {
                 "enum": [
                   "ActionsVariableOrg",
@@ -19461,8 +19534,10 @@
                   "PullRequest",
                   "Release",
                   "RepoContent",
+                  "RepoCustomPropertyValue",
                   "RepoDeployment",
                   "RepoRuleset",
+                  "RepoTopics",
                   "RepoWebhook",
                   "Repository",
                   "RunnerGroup",
@@ -19485,6 +19560,51 @@
             "configurationName": {
               "description": "Name for both Configuration objects. The chart defaults it to github-blueprints-config, which is what krateo-057 runs; NOT defaulted here, because a default on an installer schema property propagates into the live CR.",
               "type": "string"
+            },
+            "kinds": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "description": "The kinds to render a Configuration for, one <Kind>Configuration per entry, named as in github-provider-kog's kinds (for example Repository, CustomProperty). Every listed kind must also be rendered by github-provider-kog's kinds in the same cluster, because oasgen-provider generates the Configuration CRD only for served kinds.",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "ActionsVariableOrg",
+                  "ActionsVariableRepo",
+                  "Autolink",
+                  "AutomatedSecurityFixes",
+                  "BranchProtection",
+                  "CodeSecurityConfig",
+                  "Collaborator",
+                  "CustomProperty",
+                  "DeployKey",
+                  "DeploymentBranchPolicy",
+                  "Environment",
+                  "EnvironmentVariable",
+                  "GitRef",
+                  "Issue",
+                  "Label",
+                  "Milestone",
+                  "OrgMembership",
+                  "OrgRuleset",
+                  "OrgWebhook",
+                  "PullRequest",
+                  "Release",
+                  "RepoContent",
+                  "RepoCustomPropertyValue",
+                  "RepoDeployment",
+                  "RepoRuleset",
+                  "RepoTopics",
+                  "RepoWebhook",
+                  "Repository",
+                  "RunnerGroup",
+                  "Team",
+                  "TeamMembership",
+                  "TeamRepo",
+                  "UserRepository",
+                  "Workflow"
+                ]
+              }
             },
             "resourceGroup": {
               "description": "API group the Configurations target. Chart default github.krateo.io.",
@@ -19651,6 +19771,42 @@
                     },
                     "enabled": {
                       "type": "boolean"
+                    },
+                    "externalSecret": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "enabled": {
+                          "type": "boolean"
+                        },
+                        "refreshInterval": {
+                          "maxLength": 16,
+                          "pattern": "^[0-9]+(s|m|h)$",
+                          "type": "string"
+                        },
+                        "remoteKey": {
+                          "maxLength": 1024,
+                          "type": "string"
+                        },
+                        "storeRef": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "kind": {
+                              "enum": [
+                                "SecretStore",
+                                "ClusterSecretStore"
+                              ],
+                              "maxLength": 32,
+                              "type": "string"
+                            },
+                            "name": {
+                              "maxLength": 253,
+                              "type": "string"
+                            }
+                          },
+                          "type": "object"
+                        }
+                      },
+                      "type": "object"
                     },
                     "formGuid": {
                       "type": "string"
@@ -24451,6 +24607,174 @@
                     "description": "Keycloak group attributes, typed as its REST API types them: each key maps to a LIST of strings, so a bare string value is rejected. The chart passes this through verbatim.",
                     "type": "object"
                   },
+                  "children": {
+                    "description": "Subgroups of this group (KeycloakSubGroup, keycloak-config-kog >= 0.27.0), up to 6 levels deep. See values.yaml.",
+                    "items": {
+                      "additionalProperties": false,
+                      "description": "One subgroup at level 1 below a top-level group: rendered as a KeycloakSubGroup (keycloak-config-kog >= 0.27.0) whose parent is the full path of its ancestors. name is one path segment (no \"/\"), unique among its siblings.",
+                      "properties": {
+                        "attributes": {
+                          "additionalProperties": {
+                            "items": {
+                              "type": "string"
+                            },
+                            "type": "array"
+                          },
+                          "description": "Keycloak group attributes: each key maps to a list of strings.",
+                          "type": "object"
+                        },
+                        "children": {
+                          "description": "Subgroups of this subgroup (level 2 of 6).",
+                          "items": {
+                            "additionalProperties": false,
+                            "description": "One subgroup at level 2 below a top-level group: rendered as a KeycloakSubGroup (keycloak-config-kog >= 0.27.0) whose parent is the full path of its ancestors. name is one path segment (no \"/\"), unique among its siblings.",
+                            "properties": {
+                              "attributes": {
+                                "additionalProperties": {
+                                  "items": {
+                                    "type": "string"
+                                  },
+                                  "type": "array"
+                                },
+                                "description": "Keycloak group attributes: each key maps to a list of strings.",
+                                "type": "object"
+                              },
+                              "children": {
+                                "description": "Subgroups of this subgroup (level 3 of 6).",
+                                "items": {
+                                  "additionalProperties": false,
+                                  "description": "One subgroup at level 3 below a top-level group: rendered as a KeycloakSubGroup (keycloak-config-kog >= 0.27.0) whose parent is the full path of its ancestors. name is one path segment (no \"/\"), unique among its siblings.",
+                                  "properties": {
+                                    "attributes": {
+                                      "additionalProperties": {
+                                        "items": {
+                                          "type": "string"
+                                        },
+                                        "type": "array"
+                                      },
+                                      "description": "Keycloak group attributes: each key maps to a list of strings.",
+                                      "type": "object"
+                                    },
+                                    "children": {
+                                      "description": "Subgroups of this subgroup (level 4 of 6).",
+                                      "items": {
+                                        "additionalProperties": false,
+                                        "description": "One subgroup at level 4 below a top-level group: rendered as a KeycloakSubGroup (keycloak-config-kog >= 0.27.0) whose parent is the full path of its ancestors. name is one path segment (no \"/\"), unique among its siblings.",
+                                        "properties": {
+                                          "attributes": {
+                                            "additionalProperties": {
+                                              "items": {
+                                                "type": "string"
+                                              },
+                                              "type": "array"
+                                            },
+                                            "description": "Keycloak group attributes: each key maps to a list of strings.",
+                                            "type": "object"
+                                          },
+                                          "children": {
+                                            "description": "Subgroups of this subgroup (level 5 of 6).",
+                                            "items": {
+                                              "additionalProperties": false,
+                                              "description": "One subgroup at level 5 below a top-level group: rendered as a KeycloakSubGroup (keycloak-config-kog >= 0.27.0) whose parent is the full path of its ancestors. name is one path segment (no \"/\"), unique among its siblings.",
+                                              "properties": {
+                                                "attributes": {
+                                                  "additionalProperties": {
+                                                    "items": {
+                                                      "type": "string"
+                                                    },
+                                                    "type": "array"
+                                                  },
+                                                  "description": "Keycloak group attributes: each key maps to a list of strings.",
+                                                  "type": "object"
+                                                },
+                                                "children": {
+                                                  "description": "Subgroups of this subgroup (level 6 of 6).",
+                                                  "items": {
+                                                    "additionalProperties": false,
+                                                    "description": "One subgroup at level 6 below a top-level group: rendered as a KeycloakSubGroup (keycloak-config-kog >= 0.27.0) whose parent is the full path of its ancestors. name is one path segment (no \"/\"), unique among its siblings.",
+                                                    "properties": {
+                                                      "attributes": {
+                                                        "additionalProperties": {
+                                                          "items": {
+                                                            "type": "string"
+                                                          },
+                                                          "type": "array"
+                                                        },
+                                                        "description": "Keycloak group attributes: each key maps to a list of strings.",
+                                                        "type": "object"
+                                                      },
+                                                      "name": {
+                                                        "minLength": 1,
+                                                        "type": "string"
+                                                      }
+                                                    },
+                                                    "required": [
+                                                      "name"
+                                                    ],
+                                                    "type": "object"
+                                                  },
+                                                  "type": "array"
+                                                },
+                                                "name": {
+                                                  "minLength": 1,
+                                                  "type": "string"
+                                                }
+                                              },
+                                              "required": [
+                                                "name"
+                                              ],
+                                              "type": "object"
+                                            },
+                                            "type": "array"
+                                          },
+                                          "name": {
+                                            "minLength": 1,
+                                            "type": "string"
+                                          }
+                                        },
+                                        "required": [
+                                          "name"
+                                        ],
+                                        "type": "object"
+                                      },
+                                      "type": "array"
+                                    },
+                                    "name": {
+                                      "minLength": 1,
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "name"
+                                  ],
+                                  "type": "object"
+                                },
+                                "type": "array"
+                              },
+                              "name": {
+                                "minLength": 1,
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "name"
+                            ],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        "name": {
+                          "minLength": 1,
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "name"
+                      ],
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
                   "name": {
                     "type": "string"
                   }
@@ -25099,6 +25423,10 @@
               "items": {
                 "additionalProperties": false,
                 "properties": {
+                  "deactivated": {
+                    "type": "boolean",
+                    "description": "The leaver: no GroupMembership is rendered and one identity-lifecycle UserLifecycle (state Deactivated) disables the account, fires the back-channel logout and revokes the user's grants. The KeycloakUser's spec is NOT changed (the KOG treats enabled as create-only). Needs identityLifecycle.enabled and baseURL."
+                  },
                   "email": {
                     "maxLength": 255,
                     "pattern": "^[^@\\s]+@[^@\\s]+$",
@@ -25417,12 +25745,137 @@
                             "type": "string"
                           },
                           "description": "Any other mapper setting, Keycloak's names, string values."
+                        },
+                        "includeAncestors": {
+                          "type": "boolean",
+                          "description": "Default false. true also makes the user an explicit member of every ancestor of this mapper's group (/tenants for /tenants/test), through ONE generated mapper per (provider, ancestor) whose regex is the anchored union of the source values, so consumers that match group strings exactly (RBAC subjects, deny lists, allowedGroups) see the ancestor. Only for an oidc-advanced-group-idp-mapper or saml-advanced-group-idp-mapper with a full-path group of depth 2 or more, exactly one claims/attributes pair and regex not true; anything else fails the render."
                         }
                       }
                     }
                   }
                 }
               }
+            },
+            "publicClients": {
+              "description": "Additional public (PKCE) OIDC clients for native and command-line apps that sign in exactly like the portal client.",
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "clientId": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "oidcConfig": {
+                    "additionalProperties": false,
+                    "description": "An authn OIDCConfig for this client; issuer and discoveryURL are the portal OIDCConfig's.",
+                    "properties": {
+                      "additionalScopes": {
+                        "type": "string"
+                      },
+                      "allowedGroups": {
+                        "description": "Default: oidcConfig.allowedGroups.",
+                        "items": {
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "type": "array"
+                      },
+                      "enabled": {
+                        "type": "boolean"
+                      },
+                      "graphics": {
+                        "additionalProperties": false,
+                        "description": "Only rendered when listed is true.",
+                        "properties": {
+                          "backgroundColor": {
+                            "type": "string"
+                          },
+                          "displayName": {
+                            "type": "string"
+                          },
+                          "icon": {
+                            "type": "string"
+                          },
+                          "textColor": {
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "listed": {
+                        "description": "Whether authn's GET /strategies advertises it (authn-crds >= 0.63.0).",
+                        "type": "boolean"
+                      },
+                      "name": {
+                        "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+                        "type": "string"
+                      },
+                      "redirectURI": {
+                        "description": "One of the entry's redirectUris.",
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "stepUp": {
+                        "additionalProperties": false,
+                        "description": "authn OIDCConfig spec.stepUp (authn-crds 0.31.0 or later). Unset: no stepUp key is rendered.",
+                        "properties": {
+                          "acrValues": {
+                            "description": "ID token acr values that prove the higher assurance level; each non-empty, no whitespace.",
+                            "items": {
+                              "pattern": "^\\S+$",
+                              "type": "string"
+                            },
+                            "minItems": 1,
+                            "type": "array"
+                          },
+                          "maxAge": {
+                            "description": "How long ago the user may have authenticated; authn defaults to 5m and refuses zero. Only hours, minutes and seconds in that order, e.g. 10m, 1h, 1h30m or 90s; fractions and other units are refused.",
+                            "minLength": 1,
+                            "pattern": "^([0-9]+h)?([0-9]+m)?([0-9]+s)?$",
+                            "type": "string"
+                          },
+                          "ttl": {
+                            "description": "Lifetime of the step-up credential; authn defaults to 15m and refuses under 10m (checked at render). Only hours, minutes and seconds in that order, e.g. 10m, 1h, 1h30m or 90s; fractions and other units are refused.",
+                            "minLength": 1,
+                            "pattern": "^([0-9]+h)?([0-9]+m)?([0-9]+s)?$",
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "redirectUris": {
+                    "description": "Exact redirect URIs, no wildcard. A loopback URI such as http://127.0.0.1:8250/callback needs none for its port.",
+                    "items": {
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "minItems": 1,
+                    "type": "array"
+                  },
+                  "stepUp": {
+                    "description": "Bind the stepUpLadder browser flow to this client (needs stepUpLadder.enabled).",
+                    "type": "boolean"
+                  },
+                  "webOrigins": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "clientId",
+                  "redirectUris"
+                ],
+                "type": "object"
+              },
+              "type": "array"
             }
           },
           "title": "Keycloak realm, groups and the portal OIDC client",
@@ -27781,6 +28234,11 @@
                 "tag"
               ],
               "type": "object"
+            },
+            "maintenanceTable": {
+              "description": "The planned-maintenance window table the view reads (krateo-observability's krateo_maintenance_windows), optionally database-qualified. Empty turns the split off: every row is written with in_maintenance = false. A set name whose table does not exist (or this user cannot see) also gives the plain view, with a WARN in the apply Job's log.",
+              "pattern": "^(([A-Za-z_][A-Za-z0-9_]*\\.)?[A-Za-z_][A-Za-z0-9_]*)?$",
+              "type": "string"
             },
             "nameOverride": {
               "type": "string"
@@ -35484,6 +35942,21 @@
                   }
                 }
               }
+            },
+            "samples": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "enabled": {
+                  "type": "boolean",
+                  "description": "Keep one-minute utilization samples (usage_samples_1m) and accept POST /v1/samples."
+                },
+                "retentionDays": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "description": "Days the raw one-minute samples are kept. The hourly rollup is kept without a limit."
+                }
+              }
             }
           },
           "description": "showback's ClickHouse target. The chart's own values.yaml defaults address to `clickhouse.observability.svc:9000`, which is NOT this platform's service, so these defaults exist to point it at the clickstack ClickHouse instead."
@@ -40297,10 +40770,20 @@
             "type": "array"
           },
           "requiresApiGroups": {
-            "description": "HARD render-time requirements, as API GROUPS this component's chart renders objects of (e.g. kagent.dev). Pass B emits the Composition only once every listed group has a served CRD in the cluster. Unlike `deps` -- an ORDERING constraint that inst.depsReady SKIPS when the dep's own feature is disabled -- a missing group suppresses emission for any reason it is missing. Use it whenever the chart renders a kind it does not itself ship: without that kind chart-inspector cannot render the chart at all and the composition 500s every reconcile forever (installer 0.3.474 did exactly this to krateo-demo via builder-gate -> kagent.dev). The unit is a GROUP, not a component: krateo-demo serves six cert-manager.io CRDs from a hand-install while the installer's cert-manager component is absent, so a component-keyed requirement would wrongly suppress two working compositions. Pass A never renders the chart with values and so cannot fail this way, and is not gated.",
+            "description": "HARD render-time requirements, as API GROUPS this component's chart renders objects of (e.g. kagent.dev). Pass B emits the Composition only once every listed group has a served CRD in the cluster. Unlike `deps` -- an ORDERING constraint that inst.depsReady SKIPS when the dep's own feature is disabled -- a missing group suppresses emission for any reason it is missing. Use it whenever the chart renders a kind it does not itself ship: without that kind chart-inspector cannot render the chart at all and the composition 500s every reconcile forever (installer 0.3.474 did exactly this to krateo-demo via builder-gate -> kagent.dev). The unit is a GROUP, not a component: krateo-demo serves six cert-manager.io CRDs from a hand-install while the installer's cert-manager component is absent, so a component-keyed requirement would wrongly suppress two working compositions. Pass A never renders the chart with values and so cannot fail this way, and is not gated. On a PINNED component a values entry may ADD groups to the pin's list and can never remove one: the effective list is the union of the pin's and the values' (deduplicated, sorted), and an empty, null or absent value leaves the pin's list intact.",
             "items": {
               "type": "string"
             },
+            "type": "array"
+          },
+          "requiresKinds": {
+            "description": "HARD render-time requirements, PER CRD: full CRD names (<plural>.<group>, e.g. widgets.example.krateo.io) this component's chart renders objects of. Pass B emits the Composition only once EVERY listed CRD exists and serves at least one version. The per-kind sibling of `requiresApiGroups`, for a group whose CRDs are generated asynchronously by another controller: older kinds of the group are already served, so the group gate passes while the kind this component needs is still absent. ANDed with `requiresApiGroups` and every other gate; absent or empty is vacuously satisfied. Unmet CRD names are reported in the krateo-withheld-report ConfigMap, in the same message as unmet API groups. On a PINNED component a values entry may ADD to the pin's list and can never remove from it: the effective list is the union of the pin's and the values' (deduplicated, sorted), and an empty, null or absent value leaves the pin's list intact. Ignored on an appended registerOnly entry, which is never emitted.",
+            "items": {
+              "maxLength": 253,
+              "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)+$",
+              "type": "string"
+            },
+            "maxItems": 64,
             "type": "array"
           },
           "requiresFeatures": {
@@ -41854,6 +42337,18 @@
           "pattern": "^(true|false)$",
           "title": "Whether group claims are full Keycloak paths; the string \"true\" or \"false\"",
           "description": "DERIVED from the top-level groupsFullPath switch by selfservice-platform.yaml; do not write it by hand (a value that disagrees with the switch is refused)."
+        },
+        "llm-key-grace-window": {
+          "type": "string",
+          "pattern": "^(0|([0-9]+[hms])+)$",
+          "title": "How long the old tenant AI-gateway client key stays accepted after selfservice rotates it",
+          "description": "\"0\", or one or more parts of digits and a unit h, m or s, concatenated (720h, 90m, 1h30m). Read by selfservice 0.2.153+ (platform key llm-key-grace-window). After a rotation the replaced key stays accepted for this long; selfservice's default is 24h. \"0\" refuses the old key at the reconcile right after the switch. The key the child holds is never refused. NO schema default, deliberately: the installer applies schema defaults onto the Installer CR, so a default here would propagate; unset leaves selfservice's own default."
+        },
+        "llm-key-refresh-interval": {
+          "type": "string",
+          "pattern": "^(0|([0-9]+[hms])+)$",
+          "title": "How often selfservice rotates the tenant AI-gateway client keys",
+          "description": "\"0\" (rotate only on demand), or one or more parts of digits and a unit h, m or s, concatenated (720h, 90m, 1h30m). Read by selfservice 0.2.153+ (platform key llm-key-refresh-interval); selfservice's default is 720h. selfservice refuses any other value below one minute: this schema checks the SHAPE only and does NOT enforce the one-minute floor (a pattern cannot express the sum of the parts without a lookahead or a `not`, which the generated CRD does not carry), so a value such as 30s passes here and is refused by selfservice. NO schema default, deliberately: it would propagate into the Installer CR; unset leaves selfservice's own default."
         }
       },
       "patternProperties": {
