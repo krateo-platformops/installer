@@ -1,0 +1,66 @@
+# The reader contract of krateo-withheld-components (#1928): `summary`, `note`, `withheld.yaml` and
+# `ignored-overrides.yaml` are the ONLY keys, and every withheld entry lives inside `withheld.yaml`.
+# A Helm upgrade does not delete a top-level key that never entered the previous release manifest,
+# so per-component top-level keys outlived the render that wrote them. One replaced key cannot.
+suite: krateo-withheld-components reader contract
+templates:
+  - templates/withheld-components.yaml
+tests:
+  - it: "ignored-overrides.yaml is present and an empty map when nothing is ignored; the summary agrees"
+    set:
+      bootstrap.coreProvider.enabled: false
+    asserts:
+      - equal:
+          path: data["ignored-overrides.yaml"]
+          value: "{}"
+        documentSelector:
+          path: metadata.name
+          value: krateo-withheld-components
+      - matchRegex:
+          path: data.summary
+          pattern: 'ignored-pin-owned-overrides=0'
+        documentSelector:
+          path: metadata.name
+          value: krateo-withheld-components
+
+  - it: "CONTROL -- a withheld component appears ONLY inside withheld.yaml, never as a top-level key"
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.userLayouts: true
+      features.portal: true
+      features.identityLifecycle: false
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+    asserts:
+      - matchRegex:
+          path: data["withheld.yaml"]
+          pattern: '(?m)^  "user-layouts": "withheld:'
+        documentSelector:
+          path: metadata.name
+          value: krateo-withheld-components
+      - notMatchRegex:
+          path: data.note
+          pattern: 'nothing withheld'
+        documentSelector:
+          path: metadata.name
+          value: krateo-withheld-components
+      - notExists:
+          path: data["user-layouts"]
+        documentSelector:
+          path: metadata.name
+          value: krateo-withheld-components
+
+  - it: "an ignored override is reported inside ignored-overrides.yaml, not as a top-level key"
+    set:
+      bootstrap.coreProvider.enabled: false
+      components:
+        - name: kyverno
+          namespace: somewhere-else
+    asserts:
+      - notExists:
+          path: data["ignored-override-kyverno-namespace"]
+        documentSelector:
+          path: metadata.name
+          value: krateo-withheld-components
