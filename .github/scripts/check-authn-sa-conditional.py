@@ -53,7 +53,7 @@ CASES = [
     ({"create": True}, True, "CONTROL: create true needs no name"),
     ({"create": True, "name": ""}, True, "CONTROL: the rule must not fire when create is true"),
 ]
-EXPECTED_CONDITIONALS = 3  # Changing this is a DECISION. Each entry below is one admission rule.
+EXPECTED_CONDITIONALS = 5  # Changing this is a DECISION. Each entry below is one admission rule.
 #   1. componentValues.authn.serviceAccount
 #        if create is false then name is required (minLength 1). Mirrored from authn's own schema
 #        (#170); the chart has enforced it with a template `fail` since 0.53.0.
@@ -102,6 +102,21 @@ EXPECTED_CONDITIONALS = 3  # Changing this is a DECISION. Each entry below is on
 #            refs-without-endpoint/region/bucket, endpoint/region/bucket-without-refs and an
 #            EMPTY endpoint all refused; enabled:false, the secretName form, and the empty node
 #            all accepted.
+
+#   4. componentValues.backup-copy.jobs[].source.externalSecret      ADDED 2026-12-20
+#   5. componentValues.backup-copy.jobs[].destination.externalSecret ADDED 2026-12-20
+#        if externalSecret.enabled is true then storeRef (with a non-empty name),
+#        accessKeyIdRemoteKey and secretAccessKeyRemoteKey are required, the latter two with
+#        minLength 1. Mirrored from the backup-copy chart's OWN values.schema.json (0.2.157).
+#        WHY IT IS SAFE TO ADD:
+#          - the component is new and off by default (features.backupCopy), so no live CR can
+#            carry componentValues.backup-copy: nothing becomes unupdatable.
+#        WHAT IS DIFFERENT FROM 1-3, stated plainly: unlike them these two sit UNDER an
+#        unbounded array (`jobs` has no maxItems), so the "no array above it" cost argument does
+#        NOT apply. check-cel-cost-shape reports 0 errors (if/then is a warning-class keyword),
+#        but the apiserver's cost estimate for these two rules under one unbounded array has not
+#        been measured by a server-side dry-run of the generated CRD. Open item for the tag
+#        notice.
 
 
 def node_at(schema, path):

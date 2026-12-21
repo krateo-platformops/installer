@@ -496,7 +496,7 @@ def _set_path(d, parts, value):
     d[parts[-1]] = value
 
 
-def build_values(pin, items, defaults, namespace, exposure, rel_path="", realm_cfg_name=""):
+def build_values(pin, items, defaults, namespace, exposure, rel_path="", realm_cfg_name="", all_cv=None):
     """Values to render `pin` with. Returns (values, derived, synthetic, error).
     1. schema defaults (what the installer declares); 2. internalPeerUrls DERIVED exactly as
     chart/templates/compositions.yaml does (svc = entry.service or peer.svcMatch; port = shared exposure.port
@@ -560,6 +560,42 @@ def build_values(pin, items, defaults, namespace, exposure, rel_path="", realm_c
                     path = "%s.kog.configurationRef.%s" % (feat, leaf)
                     _set_path(vals, path.split("."), val)
                     derived.append("%s=%s" % (path, val))
+    if pin["name"] == "break-glass":
+        # MIRRORS compositions.yaml's `if and (eq $c.name "break-glass") $bgd.on` + inst.breakGlass (_helpers.tpl): the installer
+        # writes the two source leaves, both ServiceAccount references and portal.enabled. certGroupPrefix and credentialsNamespace
+        # are the componentValues['break-glass'] source (here already merged with the installer schema defaults in `defaults`) and are
+        # only re-recorded, never invented: with either absent the installer REFUSES, and the chart's own default then renders.
+        # authn SA name = serviceAccount.name, else authn.fullname (fullnameOverride; else the release name = the pin name when it
+        # contains the chart's name (nameOverride, default the chart name); else <release>-<name>), trunc 63; namespace = authn pin's
+        # `namespace` else namespaces.krateo. pamHop SA name = <agentgateway-policies fullname>-pam-hop (fullnameOverride, else
+        # nameOverride, else the chart name), namespace likewise from that pin. NOT mirrored: inst.compEnabled and the installer's
+        # refusals (scopes unset, differing authn.pam value, authn < 0.74.0): this gate renders every changed pin as if on, and the
+        # chart's own default scopes render. BOUND to chart/tests/break_glass_derivation_test.yaml by --self-test.
+        authn, agp = by.get("authn"), by.get("agentgateway-policies")
+        if authn and agp:
+            cvs = all_cv if isinstance(all_cv, dict) else {}
+            acv = cvs.get("authn") if isinstance(cvs.get("authn"), dict) else {}
+            gcv = cvs.get("agentgateway-policies") if isinstance(cvs.get("agentgateway-policies"), dict) else {}
+            chart_a = acv.get("nameOverride") or authn.get("chart") or authn["name"]
+            if acv.get("fullnameOverride"):
+                full_a = str(acv["fullnameOverride"])[:63].rstrip("-")
+            elif chart_a in authn["name"]:
+                full_a = authn["name"][:63].rstrip("-")
+            else:
+                full_a = ("%s-%s" % (authn["name"], chart_a))[:63].rstrip("-")
+            sa_a = ((acv.get("serviceAccount") or {}).get("name")) or full_a
+            name_g = (gcv.get("nameOverride") or agp.get("chart") or agp["name"])[:63].rstrip("-")
+            full_g = (gcv.get("fullnameOverride") or name_g)[:63].rstrip("-")
+            for path, val in (("authn.serviceAccount.name", sa_a),
+                              ("authn.serviceAccount.namespace", authn.get("namespace") or namespace),
+                              ("pamHop.serviceAccount.name", full_g + "-pam-hop"),
+                              ("pamHop.serviceAccount.namespace", agp.get("namespace") or namespace),
+                              ("portal.enabled", True)):
+                _set_path(vals, path.split("."), val)
+                derived.append("%s=%s" % (path, val))
+            for leaf in ("certGroupPrefix", "credentialsNamespace"):
+                if isinstance(vals.get(leaf), str) and vals[leaf]:
+                    derived.append("%s=%s" % (leaf, vals[leaf]))
     for e in SYNTHETIC:
         if e["component"] != pin["name"]:
             continue
@@ -684,7 +720,7 @@ def run_chart_side(pins_path, base_ref, schema=None, only=None):
         base = deep_merge(((top.get("componentValues") or {}).get(pin["name"]) or {}), schema_defaults(schema or {}, pin["name"]))
         rel = (((top.get("componentValues") or {}).get("keycloak") or {}).get("keycloak") or {}).get("http", {}).get("relativePath", "")
         rcfg = (((top.get("componentValues") or {}).get("krateo-keycloak-realm") or {}).get("configuration") or {}).get("name", "")
-        vals, derived, synth, err = build_values(pin, items, base, namespace, exposure, rel, rcfg)
+        vals, derived, synth, err = build_values(pin, items, base, namespace, exposure, rel, rcfg, top.get("componentValues") or {})
         if err:
             return {"render_err": err}
         vy = (top.get("componentValues") or {}).get(pin["name"])
@@ -1038,6 +1074,56 @@ def self_test():
         bad += 0 if ok else 1
         print("  %-4s my identity-lifecycle configurationRef mirror matches ALL %d rendering cases in the installer's own unit test%s" % (
             "ok" if ok else "FAIL", bound, "" if ok else "  <-- bound=%d wrong=%r" % (bound, wrong)))
+    bg, an, ag = {"name": "break-glass"}, {"name": "authn", "chart": "authn"}, {"name": "agentgateway-policies"}
+    def _bg(cv, ns_="ns-a", pins=None):
+        v, d, _, err = build_values(bg, pins or [bg, an, ag], {"certGroupPrefix": "krateo:pam:", "credentialsNamespace": "creds"}, ns_, {}, "", "", cv)
+        return v, d, err
+    v, d, err = _bg({})
+    ok = (err is None and v["authn"]["serviceAccount"] == {"name": "authn", "namespace": "ns-a"}
+          and v["pamHop"]["serviceAccount"] == {"name": "agentgateway-policies-pam-hop", "namespace": "ns-a"} and v["portal"]["enabled"] is True)
+    bad += 0 if ok else 1
+    print("  %-4s faithful: break-glass defaults derive both ServiceAccount references in namespaces.krateo and portal.enabled%s" % ("ok" if ok else "FAIL", "" if ok else "  <-- %r" % (v,)))
+    v, d, err = _bg({"authn": {"fullnameOverride": "a-full", "serviceAccount": {"name": "a-sa"}}, "agentgateway-policies": {"nameOverride": "gw"}})
+    ok = v["authn"]["serviceAccount"]["name"] == "a-sa" and v["pamHop"]["serviceAccount"]["name"] == "gw-pam-hop"
+    bad += 0 if ok else 1
+    print("  %-4s faithful: break-glass serviceAccount.name beats fullnameOverride; nameOverride is followed%s" % ("ok" if ok else "FAIL", "" if ok else "  <-- %r" % (v,)))
+    v, d, err = _bg({"authn": {"fullnameOverride": "a-full"}, "agentgateway-policies": {"nameOverride": "gw", "fullnameOverride": "gw-full"}})
+    ok = v["authn"]["serviceAccount"]["name"] == "a-full" and v["pamHop"]["serviceAccount"]["name"] == "gw-full-pam-hop"
+    bad += 0 if ok else 1
+    print("  %-4s faithful: break-glass fullnameOverride beats nameOverride on the gateway side%s" % ("ok" if ok else "FAIL", "" if ok else "  <-- %r" % (v,)))
+    v, d, err = _bg({}, pins=[bg])
+    ok = err is None and "authn" not in v and "pamHop" not in v
+    bad += 0 if ok else 1
+    print("  %-4s faithful: break-glass without the authn and gateway pins derives nothing%s" % ("ok" if ok else "FAIL", "" if ok else "  <-- %r" % (v,)))
+    bg_fx = pathlib.Path("chart/tests/break_glass_derivation_test.yaml")
+    if bg_fx.is_file():
+        # BIND to the installer's own unit test: every rendering case that turns the feature on and asserts a derived leaf must
+        # come out of MY mirror with the same value.
+        suite = yaml.safe_load(bg_fx.read_text(encoding="utf-8")) or {}
+        want_paths = ("authn.serviceAccount.name", "authn.serviceAccount.namespace", "pamHop.serviceAccount.name", "pamHop.serviceAccount.namespace")
+        bound, wrong = 0, []
+        for t_ in suite.get("tests") or []:
+            st = t_.get("set") or {}
+            asserts = [a_ for a_ in (t_.get("asserts") or []) if isinstance(a_, dict)]
+            if any("failedTemplate" in a_ for a_ in asserts) or st.get("features.breakGlass") is not True:
+                continue
+            want = {a_["equal"]["path"][len("spec."):]: a_["equal"]["value"] for a_ in asserts
+                    if isinstance(a_.get("equal"), dict) and str(a_["equal"].get("path", ""))[len("spec."):] in want_paths}
+            if not want:
+                continue
+            cv_ = {}
+            for k_, v_ in st.items():
+                if k_.startswith("componentValues."):
+                    _set_path(cv_, k_[len("componentValues."):].split("."), v_)
+            _, dv, _, e2 = build_values(bg, [bg, an, ag], {}, st.get("namespaces.krateo", "krateo-system"), {}, "", "", cv_)
+            got = dict(x.split("=", 1) for x in dv)
+            bound += 1
+            if e2 or any(got.get(k_) != v_ for k_, v_ in want.items()):
+                wrong.append((str(t_.get("it", "?"))[:44], want, got, e2))
+        ok = bound >= 6 and not wrong
+        bad += 0 if ok else 1
+        print("  %-4s my break-glass derivation mirror matches ALL %d rendering cases in the installer's own unit test%s" % (
+            "ok" if ok else "FAIL", bound, "" if ok else "  <-- bound=%d wrong=%r" % (bound, wrong)))
     ok = deep_merge({"a": {"x": 1, "l": [1]}}, {"a": {"y": 2, "l": [2]}}) == {"a": {"x": 1, "y": 2, "l": [2]}}
     bad += 0 if ok else 1
     print("  %-4s faithful: values.yaml defaults merge under schema defaults (dicts merge, lists replace)" % ("ok" if ok else "FAIL"))
@@ -1080,7 +1166,7 @@ def self_test():
         top_ = yaml.safe_load(vy.read_text(encoding="utf-8")) or {}
         short = []
         for c in its:
-            if c.get("internalPeerUrls") or c.get("name") in ("keycloak-config-kog", "identity-lifecycle"):
+            if c.get("internalPeerUrls") or c.get("name") in ("keycloak-config-kog", "identity-lifecycle", "break-glass"):
                 _, dv, _, _ = build_values(c, its, {}, top_["namespaces"]["krateo"], top_.get("exposure") or {}, "")
                 short += [(c["name"], x) for x in dv if len(x.split("=", 1)[1]) < MIN_DERIVED_LEN]
         ok = not short
