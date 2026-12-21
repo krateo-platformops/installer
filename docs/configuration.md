@@ -27,7 +27,7 @@ Installer CR**: after bootstrap, you set these keys by patching the CR, not by
 | `exposure.type` / `exposure.port` | `LoadBalancer` / unset | How browser-facing components are exposed — below. |
 | `features.*` | see below | Feature gates over the component DAG. |
 | `hitlApproval` | `true` | Human-in-the-loop gate on the agents' mutating tools — below. |
-| `vertexAI.*` | `enabled: false`, `location: global` | Opt-in Gemini via Vertex AI for the agent fleet; needs an explicit credential — below. |
+| `vertexAI.*` | `enabled: false`, `location: global` | Opt-in Gemini via Vertex AI for the agent fleet; enabling needs `secretName` or `ambientCredentials: true` — below. |
 | `localModel.*` | `enabled: false` | Opt-in: run the whole fleet on one local Ollama model — below. |
 | `componentValues.<name>` | curated defaults | Per-component Composition-spec overrides, deep-merged — below. |
 | `registryAuth.*` | `enabled: false` | Credentials for in-cluster chart pulls from private registries — below. |
@@ -671,10 +671,13 @@ may raise it for its own registry.
 
 ## `vertexAI`
 
-Opt-in: `enabled` defaults to `false`. Vertex needs an **explicit credential** (a service-account
-key Secret via `secretName`, or workload identity federation you wire yourself); it never falls
-back to the node identity, which is an ambient credential. The value is injected verbatim
-(including `false`) as `spec.vertexAI` into every component flagged `vertexAI: true` in the pins —
+Opt-in: `enabled` defaults to `false`. Enabling it needs a credential you chose: `secretName`
+(a Secret holding a JSON credential file) or `ambientCredentials: true` (the identity the
+cluster gives the pods, such as the GKE node service account, which is an ambient credential).
+With neither, the render is refused, naming both keys; the check runs in the umbrella render
+(`helm template` / `helm upgrade`), never when `enabled` is false or `localModel` is on. The
+value is injected verbatim (including `false`) as `spec.vertexAI` into every component pinned
+`agent: true`, plus the model owner (`modelOwner: true`) —
 `model-configs`, which uses it to render the fleet's ModelConfigs with provider
 GeminiVertexAI when enabled, plus every agent, which uses it to set its pods up for the matching
 credentials:
@@ -682,9 +685,15 @@ credentials:
 - `projectID` — **required when enabled**, no default: your GCP project hosting Vertex.
 - `location` — `global` by default (Google's recommended cross-region routing for
   Gemini; override for regional data residency).
-- `secretName` / `secretKey` — the explicit credential: a k8s Secret holding a GCP
-  service-account key JSON so agents authenticate on any cluster (kind/EKS/on-prem).
-  Required when enabled, unless you provide workload identity federation yourself.
+- `secretName` / `secretKey` — a k8s Secret holding a GCP JSON credential file (a
+  service-account key, or a workload identity federation credential config) under
+  `secretKey`; the agent pods mount it and point `GOOGLE_APPLICATION_CREDENTIALS` at it, so it
+  works on any cluster (kind/EKS/on-prem). Used in preference to `ambientCredentials`.
+- `ambientCredentials` — default `false`. `true` opts in to the identity the cluster gives the
+  pods when `secretName` is empty (GKE: node service account via the metadata server, needing the
+  `cloud-platform` scope and an `aiplatform.*` role). Read by the installer only; not passed into
+  the component specs. **An install that relied on the node identity must set
+  `ambientCredentials: true`, or its next upgrade is refused.**
 
 ## `localModel`
 
