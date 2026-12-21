@@ -34,6 +34,15 @@
      hand the refusal to core-provider, where it surfaces late and far from the cause. Arms ONLY when features.otelExport is true
      and fails, naming the leaf, when destinations is absent, null or an empty list. There is deliberately no fallback destination:
      where telemetry leaves the cluster to is the operator's decision and no value here could be correct for them.
+     ---- vertexAI.enabled -> an explicit credential: vertexAI.secretName or vertexAI.ambient ----
+     Vertex with no Secret rides the identity the cluster gives the pods (the metadata server): an ambient
+     credential. Enabling Vertex therefore needs a deliberate choice between a JSON credential file mounted
+     from a Secret (secretName: a service-account key or a workload identity federation credential config)
+     and ambient: true. Arms ONLY when vertexAI.enabled is true AND localModel.enabled is not
+     true (a localModel install never reads vertexAI) AND secretName is empty AND ambient is not
+     true. It never fires with vertexAI.enabled false, which is the default. An install that relied on the
+     node identity must now set vertexAI.ambient: true or its next render is refused. This runs
+     in the umbrella render (helm template / helm upgrade), before anything is written to the cluster.
 */}}
 {{- $cv := .Values.componentValues | default dict }}
 {{- $se := dig "krateo-scheduled-export" "sink" "externalSecret" dict $cv }}
@@ -65,4 +74,9 @@
 {{- if not $dest }}
 {{- fail "installer: features.otelExport is true, but componentValues['otel-collector-export'].destinations is empty or unset. The otel-collector-export chart refuses to render without at least one destination (name, endpoint and the signals it takes), so the installer refuses first, here, naming the leaf. There is no default destination: set componentValues['otel-collector-export'].destinations, or leave features.otelExport false. Enabling the feature sends telemetry outside the cluster once a sender's exportCollector.endpoint points at it." }}
 {{- end }}
+{{- end }}
+{{- $vx := .Values.vertexAI | default dict }}
+{{- $lm := .Values.localModel | default dict }}
+{{- if and (eq (toString (get $vx "enabled")) "true") (ne (toString (get $lm "enabled")) "true") (not (get $vx "secretName")) (ne (toString (get $vx "ambient")) "true") }}
+{{- fail "installer: vertexAI.enabled is true but neither vertexAI.secretName nor vertexAI.ambient is set. Vertex needs a credential you chose: set vertexAI.secretName to a Secret holding a JSON credential file (a service-account key or a workload identity federation credential config), or set vertexAI.ambient: true to use the identity the cluster gives the pods (for example the GKE node service account). Or leave vertexAI.enabled false (the default)." }}
 {{- end }}

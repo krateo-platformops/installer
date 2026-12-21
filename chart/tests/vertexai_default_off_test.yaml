@@ -1,0 +1,236 @@
+# vertexAI is OPT-IN: the chart default is enabled=false, so an install with no vertexAI values
+# never selects the Vertex provider, which would authenticate through the node identity (an
+# ambient credential). Explicit true and explicit false must render exactly as they did when the
+# default was true: the key is injected VERBATIM (see compositions.yaml), so these two cases pin that
+# the default flip changes only the no-values render.
+suite: "vertexAI is off unless explicitly configured"
+templates:
+  - templates/compositions.yaml
+tests:
+  - it: "default: an install that sets NO vertexAI value injects enabled=false (no ambient credential)"
+    set:
+      features.coreAgents: true
+      bootstrap.coreProvider.enabled: false
+    kubernetesProvider:
+      scheme: &scheme
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v0-1-6/KagentCrds":
+          gvr: {group: composition.krateo.io, version: v0-1-6, resource: kagentcrdses}
+          namespaced: true
+        "composition.krateo.io/v0-1-22/Kagent":
+          gvr: {group: composition.krateo.io, version: v0-1-22, resource: kagents}
+          namespaced: true
+      objects:
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: kagent.dev-probe}
+          spec:
+            group: kagent.dev
+            names: {kind: Agent}
+            versions: [{name: v1alpha1, served: true}]
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: kagentcrdses.composition.krateo.io}
+          spec:
+            group: composition.krateo.io
+            names: {kind: KagentCrds}
+            versions: [{name: v0-1-6, served: true}]
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: kagents.composition.krateo.io}
+          spec:
+            group: composition.krateo.io
+            names: {kind: Kagent}
+            versions: [{name: v0-1-22, served: true}]
+        # THE SUBJECT: ModelConfigs v0-1-6 DECLARES vertexAI and agentgateway
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: modelconfigses.composition.krateo.io}
+          spec:
+            group: composition.krateo.io
+            names: {kind: ModelConfigs}
+            versions:
+              - name: v0-1-6
+                served: true
+                schema:
+                  openAPIV3Schema:
+                    type: object
+                    properties:
+                      spec:
+                        type: object
+                        properties:
+                          vertexAI: {type: object}
+                          agentgateway: {type: object}
+                          models: {type: object}
+        - apiVersion: composition.krateo.io/v0-1-6
+          kind: KagentCrds
+          metadata: {name: kagent-crds, namespace: krateo-system}
+          status:
+            conditions: [{type: Ready, status: "True"}, {type: Synced, status: "True"}]
+        - apiVersion: composition.krateo.io/v0-1-22
+          kind: Kagent
+          metadata: {name: kagent, namespace: krateo-system}
+          status:
+            conditions: [{type: Ready, status: "True"}, {type: Synced, status: "True"}]
+    asserts:
+      - notFailedTemplate: {}
+      - equal:
+          path: spec.vertexAI
+          value:
+            enabled: false
+            location: global
+            projectID: ""
+            secretKey: key.json
+            secretName: ""
+        documentSelector:
+          path: kind
+          value: ModelConfigs
+
+  - it: "explicit enabled=true renders exactly as before (secret-backed credential)"
+    set:
+      features.coreAgents: true
+      vertexAI.enabled: true
+      vertexAI.projectID: example-project
+      vertexAI.secretName: vertex-sa-key
+      bootstrap.coreProvider.enabled: false
+    kubernetesProvider:
+      scheme: *scheme
+      objects:
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: kagent.dev-probe}
+          spec:
+            group: kagent.dev
+            names: {kind: Agent}
+            versions: [{name: v1alpha1, served: true}]
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: kagentcrdses.composition.krateo.io}
+          spec:
+            group: composition.krateo.io
+            names: {kind: KagentCrds}
+            versions: [{name: v0-1-6, served: true}]
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: kagents.composition.krateo.io}
+          spec:
+            group: composition.krateo.io
+            names: {kind: Kagent}
+            versions: [{name: v0-1-22, served: true}]
+        # THE SUBJECT: ModelConfigs v0-1-6 DECLARES vertexAI and agentgateway
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: modelconfigses.composition.krateo.io}
+          spec:
+            group: composition.krateo.io
+            names: {kind: ModelConfigs}
+            versions:
+              - name: v0-1-6
+                served: true
+                schema:
+                  openAPIV3Schema:
+                    type: object
+                    properties:
+                      spec:
+                        type: object
+                        properties:
+                          vertexAI: {type: object}
+                          agentgateway: {type: object}
+                          models: {type: object}
+        - apiVersion: composition.krateo.io/v0-1-6
+          kind: KagentCrds
+          metadata: {name: kagent-crds, namespace: krateo-system}
+          status:
+            conditions: [{type: Ready, status: "True"}, {type: Synced, status: "True"}]
+        - apiVersion: composition.krateo.io/v0-1-22
+          kind: Kagent
+          metadata: {name: kagent, namespace: krateo-system}
+          status:
+            conditions: [{type: Ready, status: "True"}, {type: Synced, status: "True"}]
+    asserts:
+      - notFailedTemplate: {}
+      - equal:
+          path: spec.vertexAI
+          value:
+            enabled: true
+            location: global
+            projectID: example-project
+            secretKey: key.json
+            secretName: vertex-sa-key
+        documentSelector:
+          path: kind
+          value: ModelConfigs
+
+  - it: "explicit enabled=false renders exactly as before"
+    set:
+      features.coreAgents: true
+      vertexAI.enabled: false
+      bootstrap.coreProvider.enabled: false
+    kubernetesProvider:
+      scheme: *scheme
+      objects:
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: kagent.dev-probe}
+          spec:
+            group: kagent.dev
+            names: {kind: Agent}
+            versions: [{name: v1alpha1, served: true}]
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: kagentcrdses.composition.krateo.io}
+          spec:
+            group: composition.krateo.io
+            names: {kind: KagentCrds}
+            versions: [{name: v0-1-6, served: true}]
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: kagents.composition.krateo.io}
+          spec:
+            group: composition.krateo.io
+            names: {kind: Kagent}
+            versions: [{name: v0-1-22, served: true}]
+        # THE SUBJECT: ModelConfigs v0-1-6 DECLARES vertexAI and agentgateway
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: modelconfigses.composition.krateo.io}
+          spec:
+            group: composition.krateo.io
+            names: {kind: ModelConfigs}
+            versions:
+              - name: v0-1-6
+                served: true
+                schema:
+                  openAPIV3Schema:
+                    type: object
+                    properties:
+                      spec:
+                        type: object
+                        properties:
+                          vertexAI: {type: object}
+                          agentgateway: {type: object}
+                          models: {type: object}
+        - apiVersion: composition.krateo.io/v0-1-6
+          kind: KagentCrds
+          metadata: {name: kagent-crds, namespace: krateo-system}
+          status:
+            conditions: [{type: Ready, status: "True"}, {type: Synced, status: "True"}]
+        - apiVersion: composition.krateo.io/v0-1-22
+          kind: Kagent
+          metadata: {name: kagent, namespace: krateo-system}
+          status:
+            conditions: [{type: Ready, status: "True"}, {type: Synced, status: "True"}]
+    asserts:
+      - notFailedTemplate: {}
+      - equal:
+          path: spec.vertexAI
+          value:
+            enabled: false
+            location: global
+            projectID: ""
+            secretKey: key.json
+            secretName: ""
+        documentSelector:
+          path: kind
+          value: ModelConfigs
