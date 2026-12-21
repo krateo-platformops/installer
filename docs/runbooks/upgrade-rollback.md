@@ -124,7 +124,7 @@ diff <(cut -f1-4 before.tsv) <(cut -f1-4 after.tsv)
 cluster, and the failure is a confident wrong answer rather than an error. Measured on this estate:
 `0.3.455 → 0.3.458` renders as **+1 `Secret/hyperdx-admin-creds`** against chart defaults — correct
 for a default profile, because installer#526 made that gate follow `alert-provider`'s own feature —
-and as **no churn at all** against krateo-057's live values, which run `specialistAgents=true`. Same
+and as **no churn at all** against the live values of a GKE cluster, which run `specialistAgents=true`. Same
 version pair, opposite answers, only the value source differing. `--defaults` prints that it is not a
 prediction, for exactly this reason.
 
@@ -248,9 +248,9 @@ blocked (e.g. the previous chart is unpublished).
   normally, so 0.7.2 will sit beside 0.7.1. Measured at the time: 0.7.1 PRESENT; 0.7.0,
   0.6.3, **0.6.2**, 0.6.1, 0.6.0 and 0.5.0 all absent, and 0.6.2 absent from the default
   registry too. **0.3.700 pins 0.6.2**, so installing it — or any earlier tag — with that
-  feature on fails to pull the chart. 057 and demo are unaffected: the feature is off on 057
-  and there is no CompositionDefinition for it, and demo adopts 0.7.1. The user's decision
-  was to accept this rather than restore 0.6.2, since old tags are not re-installed. **Probe
+  feature on fails to pull the chart. The measured clusters are unaffected: the feature is off on one
+  and there is no CompositionDefinition for it, and the other adopts 0.7.1. Accepting this is the
+  recommended course rather than restoring 0.6.2, since old tags are not re-installed. **Probe
   the pin's own `repo` key, not the default registry** — three probes against the wrong
   registry return "absent" for a chart that exists.
 - **CRD schema shrink.** If a component's newer chart added required fields to its own CRD
@@ -263,7 +263,7 @@ blocked (e.g. the previous chart is unpublished).
   `selfservice-krateo` 0.2.27), so a deleted child does not resurrect stale state.
 - **Never roll core-provider below 2.13.157 on a cluster where 2.13.159 has ever run.** The
   other half of the hazard described under [Preconditions](#preconditions): live objects
-  there carry only the new finalizer name, and a pre-v1.27.0 build cannot remove it. On 057
+  there carry only the new finalizer name, and a pre-v1.27.0 build cannot remove it. On the measured cluster
   that is **80+ CompositionDefinitions** carrying a finalizer nothing can clear. The
   installer's own teardown hook waits for zero CDs (`chart/templates/bootstrap-teardown.yaml`
   lines 70-77). It does not stop at a single all-zero read: it requires the zero state to
