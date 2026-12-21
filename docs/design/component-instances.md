@@ -55,7 +55,7 @@ Changing `componentValues.<component>` for an opted-in component therefore needs
 - Emitted CR **and** `krateo.io/release-name`: `<component>-<name>`.
 - Helm's release-name limit is 53, so the instance name is at most `53 - len(component) - 1` characters. The generator writes that as the schema `maxLength` per component (34 for `git-provider-token`); the template repeats the check.
 - Two kinds of refusal in `inst.componentInstances` (called from `compositions.yaml`, `withheld-components.yaml` and the fresh-install CR). The upgrade patch writes the Installer CR before the umbrella renders, and the CR's spec arrives as `.Values` on every later render, chart-inspector's included. A `fail` on state the CR can hold would therefore freeze the cluster in a way `helm rollback` cannot clear (the class documented in `inst.componentsYaml`). So:
-  - **Skipped and reported, never failed**: an unknown component, a component that is not (or no longer) opted in, a `registerOnly` component, a name equal to another component's name or produced by another instance, and a **duplicate** name within a component (the first entry wins). The first four appear after the CR was written (a later pin, a later override). A duplicate is not rejected by the apiserver: `x-kubernetes-list-type: map` is a server-side-apply merge hint, not validation (measured on GKE v1.36.4, PR #1239 / 0.3.726: a duplicate was accepted by both an RFC-7386 merge patch, the self-bootstrap's write path, and a full replace). No extra is emitted for a skipped one; `krateo-withheld-components` gets an `instances-<component>` entry with the reason and counts it in `withheld`.
+  - **Skipped and reported, never failed**: an unknown component, a component that is not (or no longer) opted in, a `registerOnly` component, a name equal to another component's name or produced by another instance, and a **duplicate** name within a component (the first entry wins). The first four appear after the CR was written (a later pin, a later override). A duplicate is not rejected by the apiserver: `x-kubernetes-list-type: map` is a server-side-apply merge hint, not validation (measured on GKE v1.36.4, PR #1239 / 0.3.726: a duplicate was accepted by both an RFC-7386 merge patch, the self-bootstrap's write path, and a full replace). No extra is emitted for a skipped one; the reason is reported inside `withheld.yaml` of `krateo-withheld-components` under `instances/<component>` and counted in `withheld`.
   - **Failed**: an invalid DNS-1123 name and a name over the Helm release-name limit. `pattern` and `maxLength` **are** enforced on CR writes (measured on the served CRD), so a CR cannot hold them; they can only come from a values file, where refusing is the point.
   - **Early refusal of a duplicate in a values file**: `self-bootstrap.yaml` calls the helper in strict mode and fails on a duplicate. It renders from the operator's values, never from the CR, so it cannot freeze a running cluster. `uniqueItems` is not used: on objects it compares whole items, so two entries with the same name and different `values` would pass.
 - The schema is also the first door for an unknown or non-opted-in component in a values file.
@@ -64,7 +64,7 @@ Changing `componentValues.<component>` for an opted-in component therefore needs
 
 An extra instance is emitted **inside the component's own emit block** in `compositions.yaml`, so it is governed by exactly the same `inst.emitDecision` as the primary: feature, `requiresApiGroups`, `requiresKinds`, deps, the served-tag choice at a version bump, and the reverse-dependency drain when the feature goes off. There is no second copy of the gate to drift.
 
-`krateo-withheld-components` counts each extra instance in `declared` and, when the component is emitted, in `emitted`; when the component is withheld, a line `<component>-<name>: extra instance of <component>, withheld with it: <reason>` is added next to the component's own. Instances of a component whose feature is off get `instances-<component>: N instance(s) not emitted: feature off`, and skipped ones (above) their reason; both count in `withheld`. When any instance is declared, an `instances: <component>=<n>,...` entry shows how many the effective spec holds, so a values file that dropped the key while the CR still holds instances is visible in a read. Nothing changes when there are no instances.
+`krateo-withheld-components` counts each extra instance in `declared` and, when the component is emitted, in `emitted`; when the component is withheld, a line `<component>-<name>: extra instance of <component>, withheld with it: <reason>` is added next to the component's own. Instances of a component whose feature is off get `instances/<component>: N instance(s) not emitted: feature off` in `withheld.yaml`, and skipped ones (above) their reason; both count in `withheld`. When any instance is declared, the always-present `summary` gains a trailing ` instances=<component>=<n>,...` showing how many the effective spec holds, so a values file that dropped the key while the CR still holds instances is visible in a read. **No top-level key is added**: the ConfigMap's reader contract is exactly `summary`, `note`, `withheld.yaml` and `ignored-overrides.yaml` (#1928/#1929), because the writer never removes a key that is sometimes absent. Putting the count in `summary` (rather than a new `instances.yaml` that would render `{}` for everyone) keeps the no-instance render byte-identical. Nothing changes when there are no instances.
 
 ## Which derivations apply to an extra instance
 
@@ -97,11 +97,11 @@ Measured with `.github/scripts/check-schema-size-budget.py` at the base commit a
 
 | Quantity | Base | This change | Delta | Budget / limit |
 | --- | --- | --- | --- | --- |
-| Shipped (description-stripped) minified schema, wall 1 and wall 2 | 469,262 | 471,604 | +2,342 | wall 2 budget 480,000 (headroom 10,738 -> 8,396); wall 1 hard limit 1,048,576 |
-| Committed file, minified | 1,224,055 | 1,230,833 | +6,778 | not a wall |
-| Dep-free packaged archive, wall 3 | 282,813 | 286,586 | +3,773 | 350,000 |
+| Shipped (description-stripped) minified schema, wall 1 and wall 2 | 469,367 | 471,709 | +2,342 | wall 2 budget 480,000 (headroom 10,633 -> 8,291); wall 1 hard limit 1,048,576 |
+| Committed file, minified | 1,224,516 | 1,231,294 | +6,778 | not a wall |
+| Dep-free packaged archive, wall 3 | 282,832 | 287,213 | +4,381 | 350,000 |
 
-Each opted-in component costs about as much again as its `componentValues` node (about 2.3 KB shipped for git-provider-token, one of the smaller nodes). Headroom against wall 2 is now 8,396 bytes, so opting in several large components needs the budget conversation the gate's header describes, not a quiet bump.
+Each opted-in component costs about as much again as its `componentValues` node (about 2.3 KB shipped for git-provider-token, one of the smaller nodes). Headroom against wall 2 is now 8,291 bytes, so opting in several large components needs the budget conversation the gate's header describes, not a quiet bump.
 
 ## Zero change for existing clusters: the proof
 
@@ -109,5 +109,5 @@ Each opted-in component costs about as much again as its `componentValues` node 
 
 ## Operator notes
 
-- Removing the last instance is written `componentInstances: {<component>: []}`. Deleting the key is a no-op (a merge patch preserves an omitted key), so the CR keeps its instances; the `instances` entry of `krateo-withheld-components` shows what the effective spec holds.
+- Removing the last instance is written `componentInstances: {<component>: []}`. Deleting the key is a no-op (a merge patch preserves an omitted key), so the CR keeps its instances; the `instances=` part of the `summary` of `krateo-withheld-components` shows what the effective spec holds.
 - A pin bump of an opted-in component that changes its `componentValues` node must regenerate the instance node: `python3 hack/component-instances-schema.py`. The `check-component-instances` gate fails loudly otherwise.
