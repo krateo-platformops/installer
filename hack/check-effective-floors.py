@@ -27,7 +27,7 @@ EMITTED mirrors chart/templates/_helpers.tpl inst.compEnabled:
   (feature OR any alsoFeatures) AND every requiresFeatures AND NO unlessFeatures,
   featureEnabled(f) = CR spec.features.<f> if set, else values.schema.json default (absent/null = off).
 The component's own feature/alsoFeatures/requiresFeatures come from its CR entry when present, else
-the pin. NOT MODELLED (so a LIVE verdict may overstate): requiresApiGroups withholding and `deps`
+the pin. NOT MODELLED (so a LIVE verdict may overstate): requiresApiGroups and requiresKinds withholding and `deps`
 health, both of which can keep an enabled component from rendering.
 
 Usage:

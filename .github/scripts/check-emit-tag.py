@@ -152,7 +152,7 @@ def main() -> int:
                         "emit tag it prunes the very instance it protects when the CRD serves both "
                         "the old and the new version and the instance has not migrated yet.")
 
-    OWNED = ["inst.emitTag", "inst.depsReady", "inst.requiresApiGroups",
+    OWNED = ["inst.emitTag", "inst.depsReady", "inst.requiresApiGroups", "inst.requiresKinds",
              "inst.compositionExistsAny", "inst.dependentsGone"]
     strays = {}
     for f in sorted(Path("chart/templates").glob("*.yaml")):

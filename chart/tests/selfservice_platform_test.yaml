@@ -116,3 +116,265 @@ tests:
     asserts:
       - failedTemplate:
           errorPattern: 'groups-full-path is set to something other than'
+
+  # llm-key-grace-window / llm-key-refresh-interval (selfservice 0.2.153+ reads both from this ConfigMap).
+  # The template passes every key through, so these tests prove the pass-through for the two keys and that
+  # neither appears when unset (no default is injected), and that the closed schema accepts exactly the shape.
+  - it: "CASE K1: llm-key-grace-window and llm-key-refresh-interval render as quoted strings when set"
+    set:
+      bootstrap.coreProvider.enabled: false
+      selfservicePlatform:
+        ingress-domain: cmp.krateo.dev
+        llm-key-grace-window: 1h30m
+        llm-key-refresh-interval: "0"
+    asserts:
+      - equal: {path: 'data.llm-key-grace-window', value: 1h30m}
+      - equal: {path: 'data.llm-key-refresh-interval', value: "0"}
+
+  - it: "CASE K2 FALSIFIER: neither key is rendered when unset (the chart injects no default)"
+    set:
+      bootstrap.coreProvider.enabled: false
+      selfservicePlatform:
+        ingress-domain: cmp.krateo.dev
+    asserts:
+      - notExists: {path: 'data.llm-key-grace-window'}
+      - notExists: {path: 'data.llm-key-refresh-interval'}
+
+  - it: "CASE K3 FALSIFIER: a value that is not 0 or h/m/s parts is refused by the schema"
+    set:
+      bootstrap.coreProvider.enabled: false
+      selfservicePlatform:
+        llm-key-grace-window: 24 hours
+    asserts:
+      - failedTemplate: {}
+
+  - it: "CASE K4 FALSIFIER: the refresh interval shape is checked too"
+    set:
+      bootstrap.coreProvider.enabled: false
+      selfservicePlatform:
+        llm-key-refresh-interval: weekly
+    asserts:
+      - failedTemplate: {}
+
+  # os-interface / underlay-mtu: optional, no default; the selfservice chart requires them only while its
+  # OpenStack sign-in federation is on. The template passes every key through, so the tests prove the
+  # pass-through, that neither appears when unset, and the exact enum / integer range the schema enforces.
+  - it: "CASE M1: os-interface and underlay-mtu render verbatim as quoted strings when set"
+    set:
+      bootstrap.coreProvider.enabled: false
+      selfservicePlatform:
+        ingress-domain: cmp.krateo.dev
+        os-interface: internal
+        underlay-mtu: "1500"
+    asserts:
+      - equal: {path: 'data.os-interface', value: internal}
+      - equal: {path: 'data.underlay-mtu', value: "1500"}
+
+  - it: "CASE M2 FALSIFIER: neither key is rendered when unset (the chart injects no default)"
+    set:
+      bootstrap.coreProvider.enabled: false
+      selfservicePlatform:
+        ingress-domain: cmp.krateo.dev
+    asserts:
+      - notExists: {path: 'data.os-interface'}
+      - notExists: {path: 'data.underlay-mtu'}
+
+  - it: "CASE M3: os-interface accepts public"
+    set:
+      bootstrap.coreProvider.enabled: false
+      selfservicePlatform:
+        os-interface: public
+    asserts:
+      - equal: {path: 'data.os-interface', value: public}
+
+  - it: "CASE M4: os-interface accepts admin"
+    set:
+      bootstrap.coreProvider.enabled: false
+      selfservicePlatform:
+        os-interface: admin
+    asserts:
+      - equal: {path: 'data.os-interface', value: admin}
+
+  - it: "CASE M5 FALSIFIER: os-interface outside the enum is refused"
+    set:
+      bootstrap.coreProvider.enabled: false
+      selfservicePlatform:
+        os-interface: Public
+    asserts:
+      - failedTemplate: {}
+
+  - it: "CASE M6 FALSIFIER: an empty os-interface is refused"
+    set:
+      bootstrap.coreProvider.enabled: false
+      selfservicePlatform:
+        os-interface: ""
+    asserts:
+      - failedTemplate: {}
+
+  - it: "CASE M7 boundary: underlay-mtu 1280 (the lower bound) is accepted"
+    set:
+      bootstrap.coreProvider.enabled: false
+      selfservicePlatform:
+        underlay-mtu: "1280"
+    asserts:
+      - equal: {path: 'data.underlay-mtu', value: "1280"}
+
+  - it: "CASE M8 boundary: underlay-mtu 9216 (the upper bound) is accepted"
+    set:
+      bootstrap.coreProvider.enabled: false
+      selfservicePlatform:
+        underlay-mtu: "9216"
+    asserts:
+      - equal: {path: 'data.underlay-mtu', value: "9216"}
+
+  - it: "CASE M9 FALSIFIER: underlay-mtu 1279 (one below the range) is refused"
+    set:
+      bootstrap.coreProvider.enabled: false
+      selfservicePlatform:
+        underlay-mtu: "1279"
+    asserts:
+      - failedTemplate: {}
+
+  - it: "CASE M10 FALSIFIER: underlay-mtu 9217 (one above the range) is refused"
+    set:
+      bootstrap.coreProvider.enabled: false
+      selfservicePlatform:
+        underlay-mtu: "9217"
+    asserts:
+      - failedTemplate: {}
+
+  - it: "CASE M11 FALSIFIER: an empty underlay-mtu is refused"
+    set:
+      bootstrap.coreProvider.enabled: false
+      selfservicePlatform:
+        underlay-mtu: ""
+    asserts:
+      - failedTemplate: {}
+
+  - it: "CASE M12 FALSIFIER: a leading zero is refused"
+    set:
+      bootstrap.coreProvider.enabled: false
+      selfservicePlatform:
+        underlay-mtu: "01500"
+    asserts:
+      - failedTemplate: {}
+
+  - it: "CASE M13 FALSIFIER: trailing whitespace is refused"
+    set:
+      bootstrap.coreProvider.enabled: false
+      selfservicePlatform:
+        underlay-mtu: "1500 "
+    asserts:
+      - failedTemplate: {}
+
+  - it: "CASE M14 FALSIFIER: an integer-typed underlay-mtu is refused (the key is a string)"
+    set:
+      bootstrap.coreProvider.enabled: false
+      selfservicePlatform:
+        underlay-mtu: 1500
+    asserts:
+      - failedTemplate: {}
+
+  - it: "CASE M15 admin-groups \"/admins\" passes through verbatim"
+    set:
+      bootstrap.coreProvider.enabled: false
+      selfservicePlatform:
+        admin-groups: "/admins"
+    asserts:
+      - equal: {path: 'data.admin-groups', value: "/admins"}
+
+  - it: "CASE M16 a two-entry admin-groups list passes through verbatim"
+    set:
+      bootstrap.coreProvider.enabled: false
+      selfservicePlatform:
+        admin-groups: "admins,/acme/admins"
+    asserts:
+      - equal: {path: 'data.admin-groups', value: "admins,/acme/admins"}
+
+  - it: "CASE M17 spaces around entries are accepted, as selfservice trims them, and pass through unchanged"
+    set:
+      bootstrap.coreProvider.enabled: false
+      selfservicePlatform:
+        admin-groups: "admins, ops"
+    asserts:
+      - equal: {path: 'data.admin-groups', value: "admins, ops"}
+
+  - it: "CASE M18 admin-groups unset leaves the key out of the ConfigMap (selfservice then uses admins)"
+    set:
+      bootstrap.coreProvider.enabled: false
+      selfservicePlatform:
+        ingress-domain: cmp.krateo.dev
+    asserts:
+      - notExists: {path: 'data.admin-groups'}
+
+  - it: "CASE M19 FALSIFIER: an empty admin-groups is refused"
+    set:
+      bootstrap.coreProvider.enabled: false
+      selfservicePlatform:
+        admin-groups: ""
+    asserts:
+      - failedTemplate: {}
+
+  - it: "CASE M20 FALSIFIER: a trailing comma (an empty entry) is refused"
+    set:
+      bootstrap.coreProvider.enabled: false
+      selfservicePlatform:
+        admin-groups: "admins,"
+    asserts:
+      - failedTemplate: {}
+
+  - it: "CASE M21 FALSIFIER: a leading comma is refused"
+    set:
+      bootstrap.coreProvider.enabled: false
+      selfservicePlatform:
+        admin-groups: ",admins"
+    asserts:
+      - failedTemplate: {}
+
+  - it: "CASE M22 FALSIFIER: a doubled comma is refused"
+    set:
+      bootstrap.coreProvider.enabled: false
+      selfservicePlatform:
+        admin-groups: "admins,,ops"
+    asserts:
+      - failedTemplate: {}
+
+  - it: "CASE M23 FALSIFIER: an entry of only spaces is refused"
+    set:
+      bootstrap.coreProvider.enabled: false
+      selfservicePlatform:
+        admin-groups: "admins, ,ops"
+    asserts:
+      - failedTemplate: {}
+
+  - it: "CASE M24 FALSIFIER: a value of only spaces is refused"
+    set:
+      bootstrap.coreProvider.enabled: false
+      selfservicePlatform:
+        admin-groups: "  "
+    asserts:
+      - failedTemplate: {}
+
+  - it: "CASE M25 FALSIFIER: a line break inside an entry is refused"
+    set:
+      bootstrap.coreProvider.enabled: false
+      selfservicePlatform:
+        admin-groups: "admins,/ops\nx"
+    asserts:
+      - failedTemplate: {}
+
+  - it: "CASE M26 FALSIFIER: a trailing line break is refused"
+    set:
+      bootstrap.coreProvider.enabled: false
+      selfservicePlatform:
+        admin-groups: "admins\n"
+    asserts:
+      - failedTemplate: {}
+
+  - it: "CASE M27 FALSIFIER: a list-typed admin-groups is refused (the key is a string)"
+    set:
+      bootstrap.coreProvider.enabled: false
+      selfservicePlatform:
+        admin-groups: [admins]
+    asserts:
+      - failedTemplate: {}
