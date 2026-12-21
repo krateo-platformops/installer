@@ -25,6 +25,19 @@
   NOT gated on a feature: a diagnostic that is only present when things are going well is useless.
   It renders whenever the chart does, and is empty-but-present when nothing is withheld -- an empty
   map and a missing map are different, and only one of them says "checked, nothing withheld".
+
+  THE READER CONTRACT (#1928). Both maps are rendered as indented JSON (a YAML subset, so fromYaml
+  and fromJson both read them): YAML would fold a long reason across lines. Exactly four keys are the contract, and nothing else in `data` is
+  current: `summary`, `note`, `withheld.yaml` and `ignored-overrides.yaml`. The last two are YAML
+  maps (component name -> reason, and values key -> message), ALWAYS present, `{}` when empty, so
+  "checked, nothing there" is distinguishable from "absent". They used to be one top-level key per
+  component. A key that is not in the current manifest is not removed by a Helm upgrade when it
+  never entered the previous release manifest (three-way merge: the patch deletes only what the old
+  manifest had and the new one lacks), so old renders left withheld entries behind while `summary`
+  said withheld=0. Putting every entry inside ONE key means a render replaces the whole set, with
+  no dependence on the apply path's merge semantics. A leftover top-level key from an older render
+  (any name outside the four above, e.g. a bare component name or `ignored-override-*`) is stale
+  and MUST NOT be read as current; delete it if seen.
 */}}
 {{- if not .Values.bootstrap.coreProvider.enabled }}
 {{- $top := . }}
@@ -63,14 +76,18 @@ data:
        refused -- refusing froze 057 -- so it is reported here instead, because an override that
        silently does nothing is the failure class this whole ConfigMap exists to prevent. An ECHO of
        the pin's own value is omitted on purpose: that is the self-bootstrap's round-trip, not
-       anyone's intent. */}}
+       anyone's intent. Reported inside ONE key, for the reason in the header. */}}
+  ignored-overrides.yaml: |-
+{{- $ign := dict }}
 {{- range $key, $val := $ignoredOv }}
-  ignored-override-{{ $key | replace "." "-" }}: {{ printf "%q was IGNORED: `%s` is decided by the pins file, not per cluster" $val $key | quote }}
+{{- $_ := set $ign $key (printf "%q was IGNORED: `%s` is decided by the pins file, not per cluster" $val $key) }}
 {{- end }}
+    {{- $ign | toPrettyJson | nindent 4 }}
   {{- if not $withheld }}
   note: "nothing withheld: every declared component passed the emission gate"
+  {{- else }}
+  note: "withheld components are listed, with reasons, under withheld.yaml"
   {{- end }}
-{{- range $name, $reason := $withheld }}
-  {{ $name }}: {{ $reason | quote }}
-{{- end }}
+  withheld.yaml: |-
+    {{- $withheld | toPrettyJson | nindent 4 }}
 {{- end }}
