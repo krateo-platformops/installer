@@ -16,6 +16,20 @@ generated from, see [api](./api.md)). Everything here is also the **spec of the 
 Installer CR**: after bootstrap, you set these keys by patching the CR, not by
 `helm upgrade` ([usage](./usage.md#day-2-edit-the-installer-cr-not-the-components)).
 
+## Which keys a values file reaches the CR with
+
+`helm install -f values.yaml` writes the Installer CR from these values; every top-level key a composition
+render reads is carried onto it: `ociRepo`, `installDefinitions`, `namespaces`, `exposure`, `features`,
+`vertexAI`, `hitlApproval`, `componentValues`, `registryAuth`, `internalTls`, `adminsGroups`, `authn`,
+`externalDns`, `groupsFullPath`, `groupsFullPathTransition`, `localModel` and `selfservicePlatform`
+(plus `components` from the pins file and `bootstrap`, always off). Before installer#1187 the last seven
+were accepted and silently dropped on a fresh install. `componentValuesUnset` and `valuesOwnedFeatures`
+are not carried: only the upgrade patch reads them. `helm upgrade` is narrower: its patch carries only
+`components`, `componentValues`, `exposure`, `vertexAI`, `registryAuth`, `hitlApproval`, `internalTls` (when
+set) and the `features` named in `valuesOwnedFeatures`. Any other key changed in a values file on an upgrade
+changes nothing on a running cluster; patch the live CR. The CI guard `check-self-cr-carries-keys` fails a
+new top-level schema key that is neither carried nor excluded with a reason.
+
 ## Top-level surface
 
 | Key | Default | What it does |
