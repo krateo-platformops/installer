@@ -531,17 +531,18 @@ groupsFullPathTransition: false
 # pause for human approval before any cluster change; false=autonomous remediation.
 hitlApproval: true
 
-# Gemini Vertex AI for the agent fleet (functional LLM, no API key).
-# When enabled, the model-configs ModelConfigs use provider GeminiVertexAI with
-# Application Default Credentials: the kagent agent pods authenticate to Vertex via the
-# GKE node SA token from the metadata server. Requirements on the node pool:
-#   - OAuth scope https://www.googleapis.com/auth/cloud-platform
-#   - the node SA has an IAM role covering aiplatform.* (roles/aiplatform.user or roles/editor)
-# No API key and no downloaded SA-key file are needed. Injected into every agent Composition spec
-# by templates/compositions.yaml (components pinned `agent: true`, plus the model owner) —
-# model-configs selects the provider with it, the agent charts set up their pods' ADC with it.
+# Gemini Vertex AI for the agent fleet — OPT-IN, off by default. Enabling it requires a credential
+# you chose: either secretName (a Secret holding a JSON credential file: a service-account key or a
+# workload identity federation credential config, mounted into the agent pods) or
+# ambient: true (the identity the cluster gives the pods, e.g. the GKE node service
+# account). With neither, the render is refused (templates/feature-dependencies.yaml), so nothing is
+# authorised by where the installer happens to run without an explicit choice. With it off, model-configs renders the Gemini API-key provider, which reads the
+# key from the Secret you reference under componentValues.model-configs.geminiApiKey.
+# When enabled, the value is injected into every agent Composition spec by templates/compositions.yaml
+# (components pinned `agent: true`, plus the model owner) — model-configs selects the provider with
+# it, the agent charts set up their pods' credentials with it.
 vertexAI:
-  enabled: true
+  enabled: false
   # REQUIRED when enabled: set to your own GCP project hosting Vertex AI
   # (e.g. --set vertexAI.projectID=<your-gcp-project>). No default — must be provided per-install.
   projectID: ""
@@ -550,13 +551,19 @@ vertexAI:
   # for the agent fan-out. Override per-install with --set vertexAI.location=<region> if you need
   # regional data residency.
   location: global
-  # secretName + secretKey: portable explicit-key ADC. Set secretName to a k8s Secret (in the agent
-  # namespace) holding the GCP service-account key JSON so agents authenticate to Vertex on ANY
-  # cluster (kind/EKS/on-prem), not just GKE metadata/node-SA. Unset => metadata-server ADC.
+  # secretName + secretKey: explicit credential. Set secretName to a k8s Secret (in the agent
+  # namespace) holding a GCP JSON credential file (a service-account key, or a workload identity
+  # federation credential config) under secretKey; the agent pods mount it and point
+  # GOOGLE_APPLICATION_CREDENTIALS at it, so it works on ANY cluster (kind/EKS/on-prem). Required when
+  # enabled unless ambient is true; when both are set, secretName is used.
   secretName: ""
   secretKey: key.json
+  # ambient: explicit opt-in to the identity the cluster gives the pods (e.g. the GKE node
+  # service account via the metadata server), used when secretName is empty. Read by the installer
+  # only: it is NOT passed into the component specs.
+  ambient: false
 
-# Local LLM (Ollama) — OPT-IN, off by default (vertexAI above stays the default). When enabled,
+# Local LLM (Ollama) — OPT-IN, off by default (as is vertexAI above). When enabled,
 # the whole agent fleet runs on ONE local, no-cloud model instead of Gemini/Vertex: the model OWNER
 # (model-configs, modelOwner:true) renders EVERY slot in its `models` map as provider Ollama
 # pointing at `host`, with the model id from `model`. Nothing else needs wiring — each agent already
