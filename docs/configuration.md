@@ -16,6 +16,20 @@ generated from, see [api](./api.md)). Everything here is also the **spec of the 
 Installer CR**: after bootstrap, you set these keys by patching the CR, not by
 `helm upgrade` ([usage](./usage.md#day-2-edit-the-installer-cr-not-the-components)).
 
+## Which keys a values file reaches the CR with
+
+`helm install -f values.yaml` writes the Installer CR from these values; every top-level key a composition
+render reads is carried onto it: `ociRepo`, `installDefinitions`, `namespaces`, `exposure`, `features`,
+`vertexAI`, `hitlApproval`, `componentValues`, `registryAuth`, `internalTls`, `adminsGroups`, `authn`,
+`externalDns`, `groupsFullPath`, `groupsFullPathTransition`, `localModel` and `selfservicePlatform`
+(plus `components` from the pins file and `bootstrap`, always off). Before installer#1187 the last seven
+were accepted and silently dropped on a fresh install. `componentValuesUnset` and `valuesOwnedFeatures`
+are not carried: only the upgrade patch reads them. `helm upgrade` is narrower: its patch carries only
+`components`, `componentValues`, `exposure`, `vertexAI`, `registryAuth`, `hitlApproval`, `internalTls` (when
+set) and the `features` named in `valuesOwnedFeatures`. Any other key changed in a values file on an upgrade
+changes nothing on a running cluster; patch the live CR. The CI guard `check-self-cr-carries-keys` fails a
+new top-level schema key that is neither carried nor excluded with a reason.
+
 ## Top-level surface
 
 | Key | Default | What it does |
@@ -27,7 +41,7 @@ Installer CR**: after bootstrap, you set these keys by patching the CR, not by
 | `exposure.type` / `exposure.port` | `LoadBalancer` / unset | How browser-facing components are exposed — below. |
 | `features.*` | see below | Feature gates over the component DAG. |
 | `hitlApproval` | `true` | Human-in-the-loop gate on the agents' mutating tools — below. |
-| `vertexAI.*` | `enabled: true`, `location: global` | Gemini via Vertex AI ADC for the agent fleet — below. |
+| `vertexAI.*` | `enabled: false`, `location: global` | Opt-in Gemini via Vertex AI for the agent fleet; enabling needs `secretName` or `ambient: true` — below. |
 | `localModel.*` | `enabled: false` | Opt-in: run the whole fleet on one local Ollama model — below. |
 | `componentValues.<name>` | curated defaults | Per-component Composition-spec overrides, deep-merged — below. |
 | `registryAuth.*` | `enabled: false` | Credentials for in-cluster chart pulls from private registries — below. |
@@ -381,11 +395,11 @@ Values worth knowing:
    > # Any second finalizer -> the uninstall runs anyway, every time.
    > ```
    >
-   > **This holds for all 83 compositions on krateo-057 today** — verified independently, every one
+   > **This holds for all 83 compositions on the measured GKE cluster** — verified independently, every one
    > carries ours and only ours. But nothing enforces it: one `kubectl patch`, one admission webhook
    > or one other controller adding a finalizer flips it to the 40/40 arm, silently and completely.
    >
-   > **Fidelity, stated rather than smoothed:** 057 is **v1.36.4-gke**, so the two tested versions
+   > **Fidelity, stated rather than smoothed:** the measured cluster runs a version between the two tested ones, so they
    > **bracket** it rather than matching it — the GKE run was launched with `--cluster-version latest`
    > and landed on 1.37.1 instead of the intended 1.36.4. core-provider disclosed that themselves. A
    > bracket with identical ends is arguably stronger than one exact match, but it is a bracket.
@@ -403,7 +417,7 @@ Values worth knowing:
    > |---|---|
    > | **affected** | any component embedding unstructured-runtime **< v1.6.1** |
    > | behaviour when affected | orphan defeated **100%** of the time for an object carrying any finalizer besides `composition.krateo.io/finalizer`; reliable when that finalizer is alone |
-   > | **krateo-057 today** | core-provider 2.13.42 embeds **v1.6.0** — affected. rest-dynamic-controller pins **v1.4.0** — affected (branch identical at `worker.go:307`) |
+   > | **a GKE cluster on core-provider 2.13.42** | core-provider 2.13.42 embeds **v1.6.0** — affected. rest-dynamic-controller pins **v1.4.0** — affected (branch identical at `worker.go:307`) |
    >
    > So **strip the finalizer explicitly, then delete** remains the recommendation for Alert data
    > **until the cdc is on v1.6.1**; after that it becomes belt-and-braces rather than the procedure.
@@ -450,7 +464,7 @@ Values worth knowing:
    ```
 
    A CR with **no** finalizer, or with a **different** one, is unaffected: the annotation applies
-   cleanly and does nothing. Measured on krateo-057:
+   cleanly and does nothing. Measured on a GKE cluster running the platform:
 
    | kind | finalizers | governed? |
    |---|---|---|
@@ -462,7 +476,7 @@ Values worth knowing:
    **Do not reason from the controller.** "KOG kinds are exempt because the rest-dynamic controller
    never calls `ShouldDelete`" is wrong twice over: rdc embeds the same worker (it pins
    unstructured-runtime v1.4.0, which carries the same block), and `repositories.github.krateo.io`
-   is a KOG kind whose 15 live CRs on 057 **do** carry the governed finalizer. The finalizer is the
+   is a KOG kind whose 15 live CRs on the measured cluster **do** carry the governed finalizer. The finalizer is the
    test; the controller is not.
 
    Three axes have to be pinned for any claim of the form "X is honoured": **which repo** (the
@@ -671,18 +685,29 @@ may raise it for its own registry.
 
 ## `vertexAI`
 
-Injected as `spec.vertexAI` into every component flagged `vertexAI: true` in the pins —
+Opt-in: `enabled` defaults to `false`. Enabling it needs a credential you chose: `secretName`
+(a Secret holding a JSON credential file) or `ambient: true` (the identity the
+cluster gives the pods, such as the GKE node service account, which is an ambient credential).
+With neither, the render is refused, naming both keys; the check runs in the umbrella render
+(`helm template` / `helm upgrade`), never when `enabled` is false or `localModel` is on. The
+value is injected verbatim (including `false`) as `spec.vertexAI` into every component pinned
+`agent: true`, plus the model owner (`modelOwner: true`) —
 `model-configs`, which uses it to render the fleet's ModelConfigs with provider
-GeminiVertexAI, plus every agent, which uses it to set its pods up for the matching
-Application Default Credentials. **No API key** either side:
+GeminiVertexAI when enabled, plus every agent, which uses it to set its pods up for the matching
+credentials:
 
 - `projectID` — **required when enabled**, no default: your GCP project hosting Vertex.
 - `location` — `global` by default (Google's recommended cross-region routing for
   Gemini; override for regional data residency).
-- `secretName` / `secretKey` — optional *portable* ADC: a k8s Secret holding a GCP
-  service-account key JSON so agents authenticate on any cluster (kind/EKS/on-prem).
-  Unset ⇒ metadata-server ADC, which requires GKE nodes with the `cloud-platform`
-  OAuth scope and an `aiplatform.*` IAM role on the node SA.
+- `secretName` / `secretKey` — a k8s Secret holding a GCP JSON credential file (a
+  service-account key, or a workload identity federation credential config) under
+  `secretKey`; the agent pods mount it and point `GOOGLE_APPLICATION_CREDENTIALS` at it, so it
+  works on any cluster (kind/EKS/on-prem). Used in preference to `ambient`.
+- `ambient` — default `false`. `true` opts in to the identity the cluster gives the
+  pods when `secretName` is empty (GKE: node service account via the metadata server, needing the
+  `cloud-platform` scope and an `aiplatform.*` role). Read by the installer only; not passed into
+  the component specs. **An install that relied on the node identity must set
+  `ambient: true`, or its next upgrade is refused.**
 
 ## `localModel`
 
@@ -823,7 +848,7 @@ componentValues:
         enabled: true
         templateId: autopilot
         projectId: my-gcp-project
-        location: europe-southwest1              # a template is REGIONAL
+        location: <region>                       # a template is REGIONAL
       webhook:                                   # or your own DLP service
         enabled: true
         backendRef: { name: acme-dlp-guardrail, port: 8000 }
