@@ -4,6 +4,7 @@ title: installer — AUDIT-5 admission records for direct writes
 description: Design for installer#411. Why an admission record is a record of an accepted ATTEMPT and not of a write, why server dry-runs must be dropped rather than labelled, why the completeness signal cannot come from the webhook itself, and the acceptance cases #411 does not list (nameless deletecollection, impersonation, installer#781's hook Jobs, status subresource volume).
 resource: oci://ghcr.io/krateo-platformops/charts/installer
 tags: [design, audit, admission-webhook, audit-5]
+publish: false
 timestamp: 2026-11-11T00:00:00Z
 ---
 
@@ -84,7 +85,7 @@ apiserver_admission_webhook_admission_duration_seconds{name="<our webhook>"}
 ```
 
 **OPEN CONSTRAINT, and it may invalidate the whole signal on our clusters: GKE does not expose the
-full apiserver metrics endpoint.** Both 057 and krateo-demo are GKE. Before this design is accepted,
+full apiserver metrics endpoint.** Our clusters are GKE. Before this design is accepted,
 someone must establish whether `apiserver_admission_webhook_fail_open_count` is reachable there —
 via GKE control-plane metrics, or not at all. If it is not:
 
@@ -99,7 +100,7 @@ because its gap counter was also down is worse than one that admits it does not 
 
 ## Acceptance cases the issue does not list
 
-These come from behaviour measured on 057 and from installer#781.
+These come from behaviour measured on a GKE cluster and from installer#781.
 
 1. **`deletecollection` reaches admission with NO object name.** It arrives as operation `DELETE`
    with an empty `request.name` (measured). A record built from `request.name` is therefore malformed
@@ -116,7 +117,7 @@ These come from behaviour measured on 057 and from installer#781.
    installer CompositionDefinition), the cdc ServiceAccount (pre-delete, deletes Compositions and
    PVCs), and the post-delete cleanup Job.
 5. **The platform's own write volume is the load risk.** This sits in front of every `*.krateo.io`
-   write, and the cdc writes constantly — measured on 057: ~85 reconcile spans/min and ~84 status
+   write, and the cdc writes constantly — measured on a GKE cluster: ~85 reconcile spans/min and ~84 status
    writes/min at idle, 135 managed children, 222 incidents, and several hundred widget CRs. The
    load measurement must use the platform's own idle write rate as the baseline, not a synthetic one.
 
@@ -134,7 +135,7 @@ The installer ships **registration and wiring**, not the webhook:
 The webhook implementation and the record schema belong with the audit library
 (krateo-platformops/audit), not here.
 
-## Open questions for Diego
+## Open questions for the owner
 
 1. **Is `apiserver_admission_webhook_fail_open_count` reachable on GKE?** If not, the completeness
    signal rests on a weaker source and that should be an explicit decision rather than a discovery.

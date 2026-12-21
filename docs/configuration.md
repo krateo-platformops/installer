@@ -395,11 +395,11 @@ Values worth knowing:
    > # Any second finalizer -> the uninstall runs anyway, every time.
    > ```
    >
-   > **This holds for all 83 compositions on krateo-057 today** — verified independently, every one
+   > **This holds for all 83 compositions on the measured GKE cluster** — verified independently, every one
    > carries ours and only ours. But nothing enforces it: one `kubectl patch`, one admission webhook
    > or one other controller adding a finalizer flips it to the 40/40 arm, silently and completely.
    >
-   > **Fidelity, stated rather than smoothed:** 057 is **v1.36.4-gke**, so the two tested versions
+   > **Fidelity, stated rather than smoothed:** the measured cluster runs a version between the two tested ones, so they
    > **bracket** it rather than matching it — the GKE run was launched with `--cluster-version latest`
    > and landed on 1.37.1 instead of the intended 1.36.4. core-provider disclosed that themselves. A
    > bracket with identical ends is arguably stronger than one exact match, but it is a bracket.
@@ -417,7 +417,7 @@ Values worth knowing:
    > |---|---|
    > | **affected** | any component embedding unstructured-runtime **< v1.6.1** |
    > | behaviour when affected | orphan defeated **100%** of the time for an object carrying any finalizer besides `composition.krateo.io/finalizer`; reliable when that finalizer is alone |
-   > | **krateo-057 today** | core-provider 2.13.42 embeds **v1.6.0** — affected. rest-dynamic-controller pins **v1.4.0** — affected (branch identical at `worker.go:307`) |
+   > | **a GKE cluster on core-provider 2.13.42** | core-provider 2.13.42 embeds **v1.6.0** — affected. rest-dynamic-controller pins **v1.4.0** — affected (branch identical at `worker.go:307`) |
    >
    > So **strip the finalizer explicitly, then delete** remains the recommendation for Alert data
    > **until the cdc is on v1.6.1**; after that it becomes belt-and-braces rather than the procedure.
@@ -464,7 +464,7 @@ Values worth knowing:
    ```
 
    A CR with **no** finalizer, or with a **different** one, is unaffected: the annotation applies
-   cleanly and does nothing. Measured on krateo-057:
+   cleanly and does nothing. Measured on a GKE cluster running the platform:
 
    | kind | finalizers | governed? |
    |---|---|---|
@@ -476,7 +476,7 @@ Values worth knowing:
    **Do not reason from the controller.** "KOG kinds are exempt because the rest-dynamic controller
    never calls `ShouldDelete`" is wrong twice over: rdc embeds the same worker (it pins
    unstructured-runtime v1.4.0, which carries the same block), and `repositories.github.krateo.io`
-   is a KOG kind whose 15 live CRs on 057 **do** carry the governed finalizer. The finalizer is the
+   is a KOG kind whose 15 live CRs on the measured cluster **do** carry the governed finalizer. The finalizer is the
    test; the controller is not.
 
    Three axes have to be pinned for any claim of the form "X is honoured": **which repo** (the
@@ -848,7 +848,7 @@ componentValues:
         enabled: true
         templateId: autopilot
         projectId: my-gcp-project
-        location: europe-southwest1              # a template is REGIONAL
+        location: <region>                       # a template is REGIONAL
       webhook:                                   # or your own DLP service
         enabled: true
         backendRef: { name: acme-dlp-guardrail, port: 8000 }
