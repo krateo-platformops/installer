@@ -489,6 +489,41 @@ families:
         - "opentelemetry-collector/rewriteDeprecatedComponentNames"
         - "opentelemetry-collector/service"
 
+  - id: break-glass-derived-leaves-installer-writes
+    verdict: INTENTIONAL
+    reason: >-
+      These three leaves of break-glass are DERIVED by the installer and must not have a second, settable source: authn.serviceAccount.{name,namespace}
+      is the ServiceAccount the authn composition runs as (the chart binds Secret create and delete in the credentials namespace to it, and its CSR
+      policy names it as the only approver of client certificates), pamHop.serviceAccount.{name,namespace} is the PAM gateway's ServiceAccount
+      (agentgateway-policies fullname plus -pam-hop, in that composition's namespace), and portal.enabled is on exactly when features.breakGlass and
+      features.portal are both on. inst.breakGlass computes each from the pinned components and compositions.yaml writes them with inst.forcePath
+      before the componentValues merge; a settable copy is only a way to set it wrong while the derivation says otherwise.
+    evidence: >-
+      helm pull oci://ghcr.io/krateo-blueprints/charts/break-glass --version 0.2.153 (read for this entry). values.yaml: authn.serviceAccount
+      {name: authn, namespace: krateo-system}, pamHop.serviceAccount {name: "" (the render FAILS while empty: templates/_helpers.tpl
+      break-glass.validate and `required` in rbac.yaml and credentials.yaml), namespace: krateo-system}, portal.enabled false. templates/csr-policy.yaml
+      builds the approver username from authn.serviceAccount.{namespace,name}; templates/credentials.yaml binds authn-credentials to it. authn 0.74.0
+      templates/_helpers.tpl authn.serviceAccountName and authn.fullname, and agentgateway-policies 0.8.19 templates/_helpers.tpl
+      agentgateway-policies.fullname, are the two algorithms mirrored in inst.breakGlass (templates/_helpers.tpl).
+    keys:
+      break-glass: ["<root>/authn", "<root>/pamHop", "portal/enabled"]
+
+  - id: break-glass-test-and-csr-widening-keys
+    verdict: INTENTIONAL
+    reason: >-
+      testing.allowShortDurations lowers the shortest grant from 1m to 10s so a live test can watch an expiry, and csrApproverUsers adds identities
+      that may approve kubernetes.io/kube-apiserver-client CSRs next to authn. Neither belongs in an installer-managed install: the first weakens
+      the time bound the whole feature exists for, and the second widens the one control that stops anyone but authn from minting a krateo:pam:
+      identity (the chart's csr-policy.yaml: nobody else, cluster-admin included, can make the API server sign a client certificate). The installer
+      therefore declares neither, so no Installer CR can carry them and the closed schema refuses them.
+    evidence: >-
+      helm pull of break-glass 0.2.153 (read for this entry). values.yaml comments: `testing` is "TEST ONLY ... Never on in a real install" and
+      csrApproverUsers is "Extra identities (full usernames) that may approve kubernetes.io/kube-apiserver-client CSRs next to authn. Empty by
+      default." templates/_helpers.tpl break-glass.minSeconds reads testing.allowShortDurations; break-glass.csrApprovers concatenates
+      csrApproverUsers onto authn's username and templates/csr-policy.yaml requires request.userInfo.username to be in that list.
+    keys:
+      break-glass: ["<root>/csrApproverUsers", "<root>/testing"]
+
   - id: otel-export-global-injected-no-reader
     verdict: INTENTIONAL
     reason: >-

@@ -864,6 +864,23 @@ component renders none of that group's kinds.
 {{- $all -}}
 {{- end -}}
 
+{{/* HARD-REQUIREMENT gate, PER CRD -- args: (list (list "plural.group.example.io" ...) $allCRDs)
+     The per-kind sibling of inst.requiresApiGroups. Returns "true" if EVERY listed CRD (by its full
+     name, <plural>.<group>) exists in the cluster AND serves at least one version, "" if any does
+     not. An empty or absent `requiresKinds:` is vacuously "true".
+
+     WHY A GROUP IS NOT ENOUGH. `requiresApiGroups` passes as soon as ONE served CRD of the group
+     exists. When another controller generates a group's CRDs ASYNCHRONOUSLY, older kinds of the same
+     group are already served while the kind a component renders is not, so the group gate passes
+     and chart-inspector fails on the missing kind. This names the kind.
+
+     Same placement and same semantics as the group gate: ANDed OUTSIDE the $exists escape, Pass B
+     only, no drain branch (see inst.requiresApiGroups). */}}
+{{- define "inst.requiresKinds" -}}
+{{- $kinds := index . 0 -}}{{- $allCRDs := index . 1 -}}
+{{- if include "inst.unmetKinds" (list $kinds $allCRDs) -}}{{- else -}}true{{- end -}}
+{{- end -}}
+
 {{/* THE EMISSION DECISION, in ONE place. args: (list $ $component $components $allCRDs)
      Returns the apiVersion TAG to emit the component at, or "" to withhold it. Callers render iff
      the result is non-empty and MUST use the returned tag as the emitted apiVersion.
@@ -886,7 +903,7 @@ component renders none of that group's kinds.
 {{/* HARD API-group requirements are ANDed OUTSIDE the $exists escape on purpose: that escape rides
      out a momentary depsReady flap without pruning a live workload, but a missing API GROUP is not a
      flap -- chart-inspector cannot render the chart at all, so emitting anyway buys an endless 500. */}}
-{{- if eq (include "inst.requiresApiGroups" (list $c.requiresApiGroups $allCRDs)) "true" -}}
+{{- if and (eq (include "inst.requiresApiGroups" (list $c.requiresApiGroups $allCRDs)) "true") (eq (include "inst.requiresKinds" (list $c.requiresKinds $allCRDs)) "true") -}}
 {{- $deps := include "inst.depsReady" (list $top $c.deps $comps $allCRDs) -}}
 {{- $exists := include "inst.compositionExistsAny" (list $top $c.kind $c.name $allCRDs $c.namespace) -}}
 {{- if or (eq $deps "true") (eq $exists "true") -}}{{- $emit -}}{{- end -}}
@@ -1229,6 +1246,15 @@ overridable; all other pin fields (kind/chart/deps/tier/feature/exposure) remain
 {{- range $k := (list "version" "registerOnly" "tier" "repo" "chart" "upgradePolicy" "upgradeToVersion") -}}
 {{- if hasKey $o $k -}}{{- $_ := set $fields $k (index $o $k) -}}{{- end -}}
 {{- end -}}
+{{/* requiresApiGroups / requiresKinds are TIGHTEN-ONLY: a value is UNIONED with the pin's list when
+     the override is applied below, never substituted, so a values file can add a requirement and can
+     never remove one (an empty, null or absent value leaves the pin's list intact). They are kept
+     out of $fields for that reason and carried in their own map. */}}
+{{- $tight := dict -}}
+{{- range $k := (list "requiresApiGroups" "requiresKinds") -}}
+{{- if and (hasKey $o $k) (kindIs "slice" (index $o $k)) (index $o $k) -}}{{- $_ := set $tight $k (index $o $k) -}}{{- end -}}
+{{- end -}}
+{{- if $tight -}}{{- $_ := set $fields "__tighten" $tight -}}{{- end -}}
 {{- $_ := set $ov (toString $o.name) $fields -}}
 {{- else if hasKey $retired (toString $o.name) -}}
 {{/* RETIRED name (files/retired-components.yaml): its pin was deleted when its feature was
@@ -1256,7 +1282,13 @@ overridable; all other pin fields (kind/chart/deps/tier/feature/exposure) remain
 {{- range $c := $components -}}
 {{- if hasKey $ov (toString $c.name) -}}
 {{- range $k, $v := (index $ov (toString $c.name)) -}}
+{{- if eq $k "__tighten" -}}
+{{- range $tk, $tv := $v -}}
+{{- $_ := set $c $tk (concat (index $c $tk | default list) $tv | uniq | sortAlpha) -}}
+{{- end -}}
+{{- else -}}
 {{- $_ := set $c $k $v -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
@@ -1415,6 +1447,24 @@ overridable; all other pin fields (kind/chart/deps/tier/feature/exposure) remain
 {{- end -}}
 
 {{/* ---------------------------------------------------------------------------------------
+     inst.unmetKinds -- the CRDs a component DECLARES in `requiresKinds` that the cluster does not
+     serve (absent, or present with no served version). Comma-joined and sorted, "" when all are
+     served. The per-kind counterpart of inst.unmetApiGroups; inst.requiresKinds is its boolean.
+     --------------------------------------------------------------------------------------- */}}
+{{- define "inst.unmetKinds" -}}
+{{- $want := index . 0 -}}{{- $allCRDs := index . 1 -}}
+{{- $missing := list -}}
+{{- range $n := ($want | default list) -}}
+{{- $found := "" -}}
+{{- range $crd := $allCRDs -}}
+{{- if eq $crd.metadata.name $n -}}{{- range $crd.spec.versions -}}{{- if .served -}}{{- $found = "true" -}}{{- end -}}{{- end -}}{{- end -}}
+{{- end -}}
+{{- if not $found -}}{{- $missing = append $missing $n -}}{{- end -}}
+{{- end -}}
+{{- $missing | sortAlpha | join "," -}}
+{{- end -}}
+
+{{/* ---------------------------------------------------------------------------------------
      inst.withheldReason — why a DECLARED component is not being emitted, in words, on the
      component the operator actually named.
 
@@ -1440,16 +1490,20 @@ overridable; all other pin fields (kind/chart/deps/tier/feature/exposure) remain
 {{- define "inst.withheldReason" -}}
 {{- $top := index . 0 -}}{{- $c := index . 1 -}}{{- $components := index . 2 -}}{{- $allCRDs := index . 3 -}}
 {{- $own := include "inst.unmetApiGroups" (list $c.requiresApiGroups $allCRDs) -}}
-{{- if $own -}}
-{{- printf "withheld: this component requires API group(s) %s, which the cluster does not serve" $own -}}
+{{- $ownK := include "inst.unmetKinds" (list $c.requiresKinds $allCRDs) -}}
+{{- if or $own $ownK -}}
+{{- $parts := list -}}
+{{- if $own -}}{{- $parts = append $parts (printf "API group(s) %s" $own) -}}{{- end -}}
+{{- if $ownK -}}{{- $parts = append $parts (printf "CRD(s) %s" $ownK) -}}{{- end -}}
+{{- printf "withheld: this component requires %s, which the cluster does not serve" (join " and " $parts) -}}
 {{- else -}}
 {{/* build the set of components whose OWN declared groups are unmet */}}
 {{- $unmet := dict -}}
 {{- range $x := $components -}}
-{{- if $x.requiresApiGroups -}}
 {{- $m := include "inst.unmetApiGroups" (list $x.requiresApiGroups $allCRDs) -}}
+{{- $mk := include "inst.unmetKinds" (list $x.requiresKinds $allCRDs) -}}
+{{- if $mk -}}{{- $m = ternary (printf "%s and CRD(s) %s" $m $mk) (printf "CRD(s) %s" $mk) (ne $m "") -}}{{- end -}}
 {{- if $m -}}{{- $_ := set $unmet $x.name $m -}}{{- end -}}
-{{- end -}}
 {{- end -}}
 {{/* bounded transitive walk over deps */}}
 {{- $seen := dict -}}
@@ -2060,6 +2114,138 @@ the surgical upgrade patch — so the two paths cannot drift.
 {{- $out | toJson -}}
 {{- end -}}
 
+
+{{/* inst.breakGlass -- features.breakGlass: ONE SOURCE for every value break-glass, authn and agentgateway-policies must agree on.
+       args: (list $top $components)
+       returns JSON {"on", "prefix", "namespace", "authnSA": {"name","namespace"}, "pamHopSA": {"name","namespace"}}
+       (only "on" when the feature is off). Resolved ONCE before the component loop in compositions.yaml, so a refusal fires
+       whether or not break-glass is emitted this pass, and the emit blocks only WRITE what this returns.
+
+     WHY. break-glass 0.2.158 and authn 0.74.0 each carry a copy of the group prefix and the credentials namespace. If the two
+     differ, authn issues a certificate whose group no binding names (it fails closed: nobody gets access) or writes credentials
+     into a namespace nobody reads, and every component reports Ready. They are therefore not two settings: the source is
+     componentValues['break-glass'] (certGroupPrefix, credentialsNamespace, each with an installer SCHEMA default, so the value has
+     exactly one home), and the installer writes BOTH sides from it with inst.forcePath (break-glass) and inst.forceOrClear (authn,
+     whose component outlives the feature, so the OFF arm writes an explicit null). Neither chart's own default is relied on.
+
+     ON  (features.breakGlass true), REFUSED when
+           - the effective authn version is below 0.74.0 (the first chart declaring pam.*; below it componentValues.authn.pam is
+             pruned and the exchange never turns on). The break-glass chart declares no krateo.io/requires-authn annotation, so
+             check-chart-requires-floors cannot see this floor and it is enforced here, as the mcpServersEnabled version gate is;
+           - componentValues['break-glass'].scopes is unset or empty (NO default: the chart's own default offers cluster-admin);
+           - certGroupPrefix or credentialsNamespace is unset (the installer schema defaults both, so unset means the CR was not
+             defaulted; there is deliberately no second copy of the default here);
+           - an explicit componentValues.authn.pam.credentialsNamespace or .certGroupPrefix DIFFERS from the source (an equal one
+             passes, as a CR that pins what it would have been given must keep rendering).
+         authn.pam.credentialsNamespace is what turns authn's exchange on, so writing it IS "forced on in the same render".
+         features.breakGlass WITHOUT features.portal is NOT refused: the pin's requiresFeatures [portal] withholds break-glass, exactly as
+         authn (feature portal) is not installed, and refusing it would make the feature-render sweep (one feature off from an all-on
+         baseline) fail on the portal-off arm.
+     OFF, REFUSED when componentValues.authn.pam.credentialsNamespace is set and non-empty: it turns the exchange on, and authn
+         would write credentials into a namespace only the break-glass chart creates.
+
+     DERIVED (never settable: the closed componentValues node does not declare them, so the Installer CR cannot carry them)
+       authnSA   name: the ServiceAccount the authn chart runs as. Mirrors authn 0.74.0 templates/_helpers.tpl
+                 authn.serviceAccountName = serviceAccount.name, else authn.fullname = fullnameOverride, else the release name when it
+                 contains the chart's name (nameOverride, default the chart name), else <release>-<name>, each trunc 63 + trimSuffix -.
+                 The release name is the composition name ($c.name, krateo.io/release-name).
+                 namespace: the namespace the authn composition is rendered into: the pin's `namespace`, else namespaces.krateo --
+                 the same expression the emit block (compositions.yaml) uses, never a literal.
+       pamHopSA  name: <agentgateway-policies fullname>-pam-hop. Mirrors agentgateway-policies 0.8.19 templates/_helpers.tpl
+                 agentgateway-policies.fullname = fullnameOverride, else nameOverride, else the chart name (release-name independent),
+                 trunc 63 + trimSuffix -. The `-pam-hop` suffix is the break-glass chart's own stated form ("<gateway release
+                 fullname>-pam-hop", pamHop.serviceAccount.name in its values.yaml): agentgateway-policies 0.8.19 renders no such
+                 ServiceAccount yet (its pamHop is declared ahead of the chart), so binding RBAC to it before it exists is intended.
+                 namespace: that composition's namespace, as above. Nothing of agentgateway-policies is set or touched here.
+     MIRRORED LITERALS (chart default or template text copied here; register them in check-chart-default-mirrors when it lands):
+       `-pam-hop` (break-glass values.yaml pamHop.serviceAccount.name, expected form) and the two fullname algorithms above. */}}
+{{- define "inst.breakGlass" -}}
+{{- $top := index . 0 -}}
+{{- $components := index . 1 -}}
+{{- $cvs := (default dict $top.Values.componentValues) -}}
+{{- $bg := (index $cvs "break-glass" | default dict) -}}
+{{- $authnCV := (index $cvs "authn" | default dict) -}}
+{{- $pam := (dig "pam" (dict) $authnCV) -}}
+{{- $on := eq (include "inst.featureEnabled" (list $top "breakGlass")) "true" -}}
+{{- if not $on -}}
+{{- $own := dig "credentialsNamespace" "" $pam -}}
+{{- if and (kindIs "string" $own) (ne $own "") -}}
+{{- fail (printf "installer: componentValues.authn.pam.credentialsNamespace is %q but features.breakGlass is false. authn's break-glass exchange is turned on by features.breakGlass, which writes this leaf from componentValues['break-glass'].credentialsNamespace. Set on its own it would make authn create credential Secrets in a namespace that only the break-glass chart creates, and nothing here would have created it. Turn features.breakGlass on, or remove the authn value." $own) -}}
+{{- end -}}
+{{- dict "on" false | toJson -}}
+{{- else -}}
+{{- $scopes := index $bg "scopes" -}}
+{{- if or (not (kindIs "slice" $scopes)) (eq (len $scopes) 0) -}}
+{{- fail "installer: features.breakGlass is true but componentValues['break-glass'].scopes is unset or empty. The scopes are what a grant may ask for, and the chart's own default offers cluster-admin, so there is deliberately no installer default: the operator must choose them (each a name and exactly one of clusterRole or role{namespace,name})." -}}
+{{- end -}}
+{{- $src := dict "certGroupPrefix" "" "credentialsNamespace" "" -}}
+{{- range $leaf := (list "certGroupPrefix" "credentialsNamespace") -}}
+{{- $v := index $bg $leaf -}}
+{{- if or (not (kindIs "string" $v)) (eq $v "") -}}
+{{- fail (printf "installer: features.breakGlass is true but componentValues['break-glass'].%s is unset or empty. It is the one source of this value for break-glass and authn, and the installer schema defaults it, so an unset leaf means the CR carries no defaulted break-glass node. Set it explicitly (the schema's default is the chart's own)." $leaf) -}}
+{{- end -}}
+{{- $_ := set $src $leaf $v -}}
+{{- end -}}
+{{- range $leaf := (list "certGroupPrefix" "credentialsNamespace") -}}
+{{- $v := dig $leaf "" $pam -}}
+{{- if and (kindIs "string" $v) (ne $v "") (ne $v (index $src $leaf)) -}}
+{{- fail (printf "installer: componentValues.authn.pam.%s is %q but componentValues['break-glass'].%s is %q. features.breakGlass writes authn's value from the break-glass one, because the two must be byte-identical (otherwise authn issues certificates no binding names, or writes credentials where nothing reads them) and two sources are how one of them drifts. Remove the authn value, or change the break-glass one." $leaf $v $leaf (index $src $leaf)) -}}
+{{- end -}}
+{{- end -}}
+{{- $authn := dict -}}
+{{- $agp := dict -}}
+{{- range $m := $components -}}
+{{- if eq $m.name "authn" -}}{{- $authn = $m -}}{{- end -}}
+{{- if eq $m.name "agentgateway-policies" -}}{{- $agp = $m -}}{{- end -}}
+{{- end -}}
+{{- if or (not (get $authn "name")) (not (get $agp "name")) -}}
+{{- fail "installer: features.breakGlass derives ServiceAccount references from the authn and agentgateway-policies pins, and one of them is not a pinned component." -}}
+{{- end -}}
+{{- if not (semverCompare ">=0.74.0" (toString $authn.version)) -}}
+{{- fail (printf "installer: features.breakGlass needs authn 0.74.0 or later (the first chart that declares pam.*); the effective authn version is %s, where componentValues.authn.pam is pruned and the exchange would never turn on." (toString $authn.version)) -}}
+{{- end -}}
+{{- /* authn: serviceAccount.name, else fullname (fullnameOverride, else the release name when it contains the chart name, else release-chart). */ -}}
+{{- $authnRelease := toString $authn.name -}}
+{{- $authnChart := (dig "nameOverride" "" $authnCV) | default ($authn.chart | default $authn.name) | toString -}}
+{{- $authnFull := "" -}}
+{{- if (dig "fullnameOverride" "" $authnCV) -}}
+{{- $authnFull = (dig "fullnameOverride" "" $authnCV) | toString | trunc 63 | trimSuffix "-" -}}
+{{- else if contains $authnChart $authnRelease -}}
+{{- $authnFull = $authnRelease | trunc 63 | trimSuffix "-" -}}
+{{- else -}}
+{{- $authnFull = printf "%s-%s" $authnRelease $authnChart | trunc 63 | trimSuffix "-" -}}
+{{- end -}}
+{{- $authnSAName := (dig "serviceAccount" "name" "" $authnCV) | default $authnFull -}}
+{{- /* agentgateway-policies: fullnameOverride, else nameOverride, else the chart name. */ -}}
+{{- $agpCV := (index $cvs "agentgateway-policies" | default dict) -}}
+{{- $agpName := (dig "nameOverride" "" $agpCV) | default ($agp.chart | default $agp.name) | toString | trunc 63 | trimSuffix "-" -}}
+{{- $agpFull := (dig "fullnameOverride" "" $agpCV) | default $agpName | toString | trunc 63 | trimSuffix "-" -}}
+{{- dict "on" true "prefix" (index $src "certGroupPrefix") "namespace" (index $src "credentialsNamespace")
+     "authnSA" (dict "name" $authnSAName "namespace" ($authn.namespace | default $top.Values.namespaces.krateo))
+     "pamHopSA" (dict "name" (printf "%s-pam-hop" $agpFull) "namespace" ($agp.namespace | default $top.Values.namespaces.krateo))
+   | toJson -}}
+{{- end -}}
+{{- end -}}
+
+{{/* ---------------------------------------------------------------------------------------
+     inst.announcements -- the ONE place that says whether announcements is rendered on this
+     install and in which namespace its RESTActions live.
+     args: (list $top $components). Returns JSON {on: bool, namespace: string}.
+
+     on = the component is in the list, is not registerOnly and inst.compEnabled -- the
+     same predicate as the mcpServersEnabled / builder-gate derivations (#1854), so the page
+     slots never point at RESTActions that no composition will create. namespace = the
+     operator's componentValues.announcements.platformNamespace, else namespaces.krateo: the
+     namespace the chart renders the RESTActions into (its platformNamespace), so the slots
+     and the chart cannot disagree. Read from the operator's own values, not from $spec.
+     --------------------------------------------------------------------------------------- */}}
+{{- define "inst.announcements" -}}
+{{- $top := index . 0 -}}{{- $components := index . 1 -}}
+{{- $on := false -}}
+{{- range $m := $components }}{{- if and (eq $m.name "announcements") (not $m.registerOnly) (eq (include "inst.compEnabled" (list $top $m)) "true") }}{{- $on = true }}{{- end }}{{- end -}}
+{{- $ns := dig "announcements" "platformNamespace" "" (default dict $top.Values.componentValues) -}}
+{{- dict "on" $on "namespace" ($ns | default $top.Values.namespaces.krateo) | toJson -}}
+{{- end }}
 
 {{/* inst.reservedNames -- the platform's own component names, for blueprint-rollout's `reservedNames`.
      args: (list $top)  ->  JSON list of names, sorted.

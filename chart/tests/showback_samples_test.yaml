@@ -1,0 +1,67 @@
+# componentValues.showback.samples (showback 0.13.0 -> 0.13.2 line, one-minute utilization samples) is a node of a CLOSED
+# schema: an undeclared key is pruned silently on the way into the Installer CR. Each emission case pairs with a case that
+# refuses an unknown key under the node, so a pass cannot come from a schema that validated nothing.
+# No default is mirrored: a value set here is the only way samples.enabled reaches the composition.
+#
+# FIXTURE: showback is served at its pinned tag and ALREADY EXISTS as a Composition, so the deps gate takes its `$exists`
+# escape; check-test-fixture-served-tags requires the tag to follow the pin.
+suite: componentValues.showback.samples reaches the Showback composition
+templates:
+  - templates/compositions.yaml
+tests:
+  - it: "samples.enabled and samples.retentionDays set in componentValues land in the emitted Showback spec"
+    set:
+      features.showback: true
+      bootstrap.coreProvider.enabled: false
+      componentValues:
+        showback:
+          samples:
+            enabled: true
+            retentionDays: 14
+    kubernetesProvider: &fixture
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v0-13-3/Showback":
+          gvr: {group: composition.krateo.io, version: v0-13-3, resource: showbacks}
+          namespaced: true
+        "composition.krateo.io/v0-1-109/KrateoObservability":
+          gvr: {group: composition.krateo.io, version: v0-1-109, resource: krateoobservabilities}
+          namespaced: true
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: showbacks.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: Showback}, versions: [{name: v0-13-3, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: krateoobservabilities.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: KrateoObservability}, versions: [{name: v0-1-109, served: true}]}}
+        - {apiVersion: composition.krateo.io/v0-1-109, kind: KrateoObservability, metadata: {name: krateo-observability, namespace: krateo-system}}
+        - {apiVersion: composition.krateo.io/v0-13-3, kind: Showback, metadata: {name: showback, namespace: krateo-system}}
+    asserts:
+      - notFailedTemplate: {}
+      - equal: {path: spec.samples.enabled, value: true}
+        documentSelector: {path: kind, value: Showback}
+      - equal: {path: spec.samples.retentionDays, value: 14}
+        documentSelector: {path: kind, value: Showback}
+
+  - it: "an unknown key under samples is refused"
+    set:
+      features.showback: true
+      bootstrap.coreProvider.enabled: false
+      componentValues:
+        showback:
+          samples:
+            zzProbeNotAKey: true
+    kubernetesProvider: *fixture
+    asserts:
+      - failedTemplate:
+          errorPattern: "showback|samples|zzProbeNotAKey"
+
+  - it: "samples.retentionDays below 1 is refused"
+    set:
+      features.showback: true
+      bootstrap.coreProvider.enabled: false
+      componentValues:
+        showback:
+          samples:
+            retentionDays: 0
+    kubernetesProvider: *fixture
+    asserts:
+      - failedTemplate:
+          errorPattern: "showback|samples|retentionDays"

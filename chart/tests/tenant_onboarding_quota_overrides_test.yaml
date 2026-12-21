@@ -1,0 +1,60 @@
+# tenant-onboarding 0.2.161 adds resourceQuota.overrides (tenant namespace -> the quota resources that namespace gets
+# instead of the defaults in `hard`). The key must be DECLARED in componentValues.tenant-onboarding.resourceQuota, because the
+# Installer CRD prunes an undeclared key silently. It is declared with NO default (the chart's own default {} applies).
+# A render that succeeds proves the key is declared; the CONTROLS (an undeclared resource, a malformed quantity, an empty
+# per-namespace object) prove the node is as tight as the chart's.
+suite: tenant-onboarding resourceQuota.overrides is declared, closed and constrained
+templates:
+  - templates/definitions.yaml
+set:
+  bootstrap.coreProvider.enabled: false
+  installDefinitions: true
+tests:
+  - it: "CASE 1 -- a per-namespace override of the four resources is accepted"
+    set:
+      componentValues:
+        tenant-onboarding:
+          resourceQuota:
+            overrides:
+              tenant-example:
+                requests.memory: 32Gi
+                requests.cpu: "20"
+                pods: "200"
+                persistentvolumeclaims: "10"
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: "CASE 2 CONTROL -- a resource the chart does not list is refused"
+    set:
+      componentValues:
+        tenant-onboarding:
+          resourceQuota:
+            overrides:
+              tenant-example:
+                limits.cpu: "20"
+    asserts:
+      - failedTemplate:
+          errorPattern: '(additional|Additional) propert'
+
+  - it: "CASE 3 CONTROL -- a malformed quantity is refused"
+    set:
+      componentValues:
+        tenant-onboarding:
+          resourceQuota:
+            overrides:
+              tenant-example:
+                requests.memory: lots
+    asserts:
+      - failedTemplate:
+          errorPattern: 'does not match'
+
+  - it: "CASE 4 CONTROL -- an empty per-namespace object is refused (minProperties 1)"
+    set:
+      componentValues:
+        tenant-onboarding:
+          resourceQuota:
+            overrides:
+              tenant-example: {}
+    asserts:
+      - failedTemplate:
+          errorPattern: 'minProperties|minimum|at least'
