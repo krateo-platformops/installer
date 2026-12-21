@@ -130,14 +130,16 @@ helm install installer \
   --namespace krateo-system --create-namespace \
   --set bootstrap.coreProvider.enabled=true \
   -f chart/values-agent-only.yaml \
-  --set vertexAI.projectID=<your-gcp-project>
+  --set vertexAI.enabled=true \
+  --set vertexAI.projectID=<your-gcp-project> \
+  --set vertexAI.secretName=<your-sa-key-secret>
 ```
 
 `<CHART_VERSION>`: the current installer chart version, as above.
 
 The agent charts are private (`registryAuth` required — see
 [configuration](./configuration.md#registryauth)); Vertex AI needs a GCP project and
-either GKE node-SA ADC or an explicit key Secret (`vertexAI.secretName`). For a
+an explicit credential (a key Secret via `vertexAI.secretName`, or workload identity federation); it is off by default and never uses the node identity. For a
 step-by-step kind walkthrough, see the
 [kind-agent-only runbook](./runbooks/kind-agent-only-profile.md).
 
