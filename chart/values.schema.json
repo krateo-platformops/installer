@@ -3054,6 +3054,25 @@
                     "Local"
                   ],
                   "description": "Service.spec.externalTrafficPolicy for the gateway's LoadBalancer. REQUIRED TO BE `Local` for any platformRoutes[].rateLimits entry that uses perClientIP: Cluster-mode SNAT replaces the client IP with a node IP, so a per-IP limit would bucket the whole cluster together. agp's chart REFUSES the combination outright, so a mismatch fails the render loudly rather than silently mis-limiting -- which is why this is documented here and not enforced by a schema conditional (that would add a second CEL rule binding at admission on the Installer CRD, for something the chart already catches). Mirrored from agp's own values.schema.json; its `default: \"\"` is deliberately not mirrored."
+                },
+                "projectedToken": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "description": "A projected ServiceAccount token mounted read-only into the proxy pods of both Gateways, for a keyless Google credential: an external_account (Workload Identity Federation) document, referenced by an auth.gcp.secretRef, whose credential_source.file reads it. Off by default (audience and path empty).",
+                  "properties": {
+                    "audience": {
+                      "type": "string",
+                      "description": "The token's audience, normally the WIF provider (//iam.googleapis.com/projects/<n>/locations/global/workloadIdentityPools/<pool>/providers/<provider>)."
+                    },
+                    "path": {
+                      "type": "string",
+                      "description": "Absolute file path of the token; must equal the credential's credential_source.file. Its DIRECTORY is what is mounted, read-only."
+                    },
+                    "expirationSeconds": {
+                      "type": "integer",
+                      "description": "Token lifetime; the kubelet rotates it. Minimum 600."
+                    }
+                  }
                 }
               },
               "type": "object"
@@ -3149,6 +3168,10 @@
                         "aws": {
                           "additionalProperties": false,
                           "properties": {
+                            "ambient": {
+                              "type": "boolean",
+                              "description": "Explicit opt-in to the ambient AWS default credential chain (IRSA, instance profile, environment). Never rendered: it only satisfies the chart's credential guard. An enabled backend with neither a secretRef nor `ambient: true` fails the render."
+                            },
                             "assumeRole": {
                               "description": "STS AssumeRole settings, passed through verbatim. Mutually exclusive with secretRef.",
                               "type": "object"
@@ -3358,6 +3381,10 @@
                         "gcp": {
                           "additionalProperties": false,
                           "properties": {
+                            "ambient": {
+                              "type": "boolean",
+                              "description": "Explicit opt-in to the ambient Google credentials (GKE node or Workload Identity, a metadata server). Never rendered: it only satisfies the chart's credential guard. An enabled backend with neither a secretRef nor `ambient: true` fails the render."
+                            },
                             "audience": {
                               "description": "Explicit `aud` for an ID token. IdToken only; derived from the backend hostname when empty.",
                               "type": "string"
@@ -4205,6 +4232,10 @@
                         "aws": {
                           "additionalProperties": false,
                           "properties": {
+                            "ambient": {
+                              "type": "boolean",
+                              "description": "Explicit opt-in to the ambient AWS default credential chain (IRSA, instance profile, environment). Never rendered: it only satisfies the chart's credential guard. An enabled backend with neither a secretRef nor `ambient: true` fails the render."
+                            },
                             "assumeRole": {
                               "description": "STS AssumeRole settings, passed through verbatim. Mutually exclusive with secretRef.",
                               "type": "object"
@@ -5210,6 +5241,10 @@
                                 ],
                                 "description": "gcp credentials (policies.auth.gcp).",
                                 "properties": {
+                                  "ambient": {
+                                    "type": "boolean",
+                                    "description": "true = use the proxy's ambient Google credentials (GKE metadata server / ADC). Never rendered; required when there is no secretRef."
+                                  },
                                   "type": {
                                     "type": "string",
                                     "enum": [
@@ -5501,6 +5536,10 @@
                         "gcp": {
                           "additionalProperties": false,
                           "properties": {
+                            "ambient": {
+                              "type": "boolean",
+                              "description": "Explicit opt-in to the ambient Google credentials (GKE node or Workload Identity, a metadata server). Never rendered: it only satisfies the chart's credential guard. An enabled backend with neither a secretRef nor `ambient: true` fails the render."
+                            },
                             "audience": {
                               "description": "Explicit `aud` for an ID token. IdToken only; derived from the backend hostname when empty.",
                               "type": "string"
@@ -6874,6 +6913,24 @@
                   },
                   "type": "object"
                 },
+                "extraTargetGateways": {
+                  "type": "array",
+                  "description": "Gateways in the release namespace that this release does not own, covered by the access-log and metrics policies in addition to its own: [{name}]. The whole Gateway is targeted. A Gateway already targeted whole (gateway.name, the platform Gateway) and repeated entries are not added twice. The Gateway of an attach-mode public route (llm.publicRoute.parentRef) is otherwise covered on that listener only; listing it here covers it whole, once. Empty = nothing changes.",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "name"
+                    ],
+                    "properties": {
+                      "name": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "The Gateway's name (same namespace as the release)."
+                      }
+                    }
+                  }
+                },
                 "metrics": {
                   "additionalProperties": false,
                   "description": "Custom metric fields are flattened into EVERY metric label set, the gen_ai ones included, so this one policy turns agentgateway_gen_ai_client_token_usage and agentgateway_gen_ai_client_cost_usd_total into per-team series. NOTHING IN A STOCK KRATEO INSTALL SCRAPES THIS: agentgateway exports metrics by Prometheus scrape only (there is no OTLP metrics exporter) and the ClickStack tier brings no Prometheus - accessLog is the path that reaches ClickHouse. The labels cost nothing and are correct for anything that scrapes later.",
@@ -7117,6 +7174,10 @@
                         }
                       },
                       "description": "NetworkPolicyPeers the egress rule to TCP <endpoint port> selects (the audit collector's pods). Required (the render fails when empty) while the hop's NetworkPolicy renders and audit.enabled is true: a gate behind a blocked egress would refuse every request."
+                    },
+                    "trustForwardedFor": {
+                      "type": "boolean",
+                      "description": "The gateway in front of the hop overwrites X-Forwarded-For with the address it saw, so the header's one entry is the client's address. false (default): the audit record names no client address. true: krateo.request.client_address holds the header's one entry; more than one entry, a malformed or empty one, a zone, or none records none. krateo.request.source_ips is never set (its last entry is the TCP peer, the gateway's pod), whatever this says. Passed as PAM_AUDIT_TRUST_FORWARDED_FOR."
                     }
                   }
                 },
@@ -7338,6 +7399,15 @@
                   "additionalProperties": false,
                   "description": "Ingress only from the gateway pods; egress only to the apiserver, authn JWKS and DNS. Rendered only while the global networkPolicy.enabled is true. Setting pamHop.networkPolicy.enabled false (or the global networkPolicy.enabled false) trades away the egress restriction; it is not a way past the empty-apiserverCIDRs refusal.",
                   "properties": {
+                    "apiserverEgress": {
+                      "type": "string",
+                      "enum": [
+                        "address",
+                        "port",
+                        "external"
+                      ],
+                      "description": "How the egress rule to the apiserver is written. address (default): an ipBlock rule on apiserverCIDRs (required) and apiserverPorts. port: ports and no destination; apiserverPorts is required and 443 is refused; apiserverCIDRs must be empty. external: the chart renders no apiserver rule and the operator supplies one with the network plugin's own means, or every request through the hop fails; apiserverCIDRs and apiserverPorts must be empty."
+                    },
                     "enabled": {
                       "type": "boolean"
                     },
@@ -7350,13 +7420,13 @@
                       "description": "Operator-supplied, no installer default: the apiserver's address after service NAT (the endpoints of the kubernetes Service in the cluster in question). Required while the policy renders; the render fails when empty."
                     },
                     "apiserverPorts": {
-                      "type": "array",
+                      "description": "The ports of the apiserver rule. Empty means 443 and 6443 with apiserverEgress=address; required (and never 443) with port; must be empty with external.",
                       "items": {
                         "type": "integer",
                         "minimum": 1,
                         "maximum": 65535
                       },
-                      "minItems": 1
+                      "type": "array"
                     },
                     "jwksPodLabels": {
                       "type": "object",
@@ -8225,6 +8295,22 @@
                             "additionalProperties": false,
                             "description": "vertexLive credential.",
                             "properties": {
+                              "projectedToken": {
+                                "type": "object",
+                                "additionalProperties": false,
+                                "description": "A projected ServiceAccount token mounted at dirname(path) in the relay pod, for an external_account credential file. Needs secretRef (not workloadIdentity).",
+                                "properties": {
+                                  "audience": {
+                                    "type": "string"
+                                  },
+                                  "path": {
+                                    "type": "string"
+                                  },
+                                  "expirationSeconds": {
+                                    "type": "integer"
+                                  }
+                                }
+                              },
                               "secretRef": {
                                 "type": "object",
                                 "additionalProperties": false,
@@ -8957,12 +9043,44 @@
               "additionalProperties": false,
               "description": "Text-to-speech speak-back route (agentgateway-policies tts): /tts/v1 on the TLS platform listener, static backend to Google Cloud TTS (EU multi-region, keeps answer text in-region), guardrail-exempt + Strict-JWT + bounded. Set enabled:true to upgrade Autopilot speak-back from the browser voice to Cloud TTS — requires exposure.tls (a TLS platform listener). Off by default in the chart. Pair with the frontend AUTOPILOT_VOICE_TTS_URL (https://<host>/tts/v1/text:synthesize).",
               "properties": {
+                "auth": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "description": "Google credential of the TTS backend. EXPLICIT: gcp.secretRef or gcp.ambient: true; neither => the render fails when tts.enabled.",
+                  "properties": {
+                    "gcp": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "ambient": {
+                          "type": "boolean",
+                          "description": "Explicit opt-in to the ambient Google credentials. Never rendered: it only satisfies the chart's credential guard. An enabled backend with neither a secretRef nor `ambient: true` fails the render."
+                        },
+                        "secretRef": {
+                          "additionalProperties": false,
+                          "description": "A Kubernetes Secret holding one credential. Empty `name` = the credential source is unset.",
+                          "properties": {
+                            "key": {
+                              "description": "Data key to read. Empty = the location's default (`Authorization` for a header credential, `credentials.json` for GCP). A `Bearer ` prefix is stripped only from the default `Authorization` key, so a raw key must name its own data key.",
+                              "type": "string"
+                            },
+                            "name": {
+                              "description": "Secret name, in this release's namespace.",
+                              "type": "string"
+                            }
+                          },
+                          "type": "object"
+                        }
+                      }
+                    }
+                  }
+                },
                 "enabled": {
                   "description": "Emit the /tts/v1 speak-back route + backend + gate + limits. Requires a TLS platform listener.",
                   "type": "boolean"
                 },
                 "host": {
-                  "description": "Cloud TTS endpoint host (default the EU multi-region eu-texttospeech.googleapis.com).",
+                  "description": "Cloud Text-to-Speech upstream host. REQUIRED when tts.enabled (no default): eu-texttospeech.googleapis.com keeps the answer text in Europe, texttospeech.googleapis.com is the global endpoint (both serve the same Chirp3-HD voices). A RENDERER, deliberately: it speaks the string it is handed.",
                   "type": "string"
                 },
                 "limits": {
