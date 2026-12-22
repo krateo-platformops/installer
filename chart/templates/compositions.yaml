@@ -1025,7 +1025,20 @@
 {{- $authnPort := 8082 -}}
 {{- range $d := $components -}}{{- if eq $d.name "authn" -}}{{- $authnPort = $d.exposePort -}}{{- end -}}{{- end -}}
 {{- if and $isLB $top.Values.exposure.port -}}{{- $authnPort = $top.Values.exposure.port -}}{{- end -}}
-{{- $_ := include "inst.fillPath" (dict "target" $spec "path" (list "config" "authnUrl") "value" (printf "http://authn.%s.svc.cluster.local:%v" $top.Values.namespaces.krateo (int $authnPort))) -}}
+{{- /* config.authnUrl follows features.coreAgents too, for a reason sharper than autopilotA2aUrl's: a non-empty
+     value makes the alert-provider chart render a serviceaccount.authn.krateo.io ServiceAccount (identity
+     in group krateo:alert-provider, which holds RBAC that reads every resource including Secrets). The
+     only caller of that identity is the RCA call to incident-agent, and incident-agent ships with
+     features.coreAgents (its own pin `feature`; kagent's too). With the agents off nobody uses the
+     identity, so it is not created: the value is "" (the chart's own default, which disables the
+     exchange and renders no ServiceAccount CR). "" is a WRITTEN value, not an omitted key, so a URL
+     filled by an earlier render is overwritten rather than stranded and the identity is retired on the
+     next reconcile. Still fill-if-absent: an operator value wins on both arms. */ -}}
+{{- $authnUrl := "" -}}
+{{- if eq (include "inst.featureEnabled" (list $top "coreAgents")) "true" -}}
+{{- $authnUrl = printf "http://authn.%s.svc.cluster.local:%v" $top.Values.namespaces.krateo (int $authnPort) -}}
+{{- end -}}
+{{- $_ := include "inst.fillPath" (dict "target" $spec "path" (list "config" "authnUrl") "value" $authnUrl) -}}
 {{- /* And route its A2A call to incident-agent THROUGH the gateway so the minted JWT is gateway-
      validated and per-agent RBAC is enforced on that hop — not merely presented to a directly-dialed
      Service (kagent agents get this for free via the controller's proxy.url rewrite; a plain webhook
