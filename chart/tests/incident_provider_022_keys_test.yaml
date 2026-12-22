@@ -1,0 +1,47 @@
+# incident-provider 0.22.0: closedReason.writers and apiServerEgress `cilium` are declared in the Installer's closed schema (no defaults: the chart sets its own).
+suite: incident-provider 0.22 keys (closedReason.writers, apiServerEgress cilium)
+templates:
+  - templates/definitions.yaml
+set:
+  bootstrap.coreProvider.enabled: false
+tests:
+  - it: "closedReason.writers and apiServerEgress cilium with its port are accepted"
+    set:
+      componentValues.incident-provider:
+        closedReason:
+          writers:
+            - system:serviceaccount:example-system:example-closer
+        checks:
+          networkPolicy:
+            apiServerEgress: cilium
+            apiServerPorts: [6443]
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: "closedReason is a closed node: a misspelt key is refused"
+    set:
+      componentValues.incident-provider.closedReason.writer: [someone]
+    asserts:
+      - failedTemplate:
+          errorPattern: "writer"
+
+  - it: "closedReason.writers refuses an empty name"
+    set:
+      componentValues.incident-provider.closedReason.writers: [""]
+    asserts:
+      - failedTemplate:
+          errorPattern: "writers"
+
+  - it: "closedReason.writers refuses a name given twice"
+    set:
+      componentValues.incident-provider.closedReason.writers: [someone, someone]
+    asserts:
+      - failedTemplate:
+          errorPattern: "writers"
+
+  - it: "apiServerEgress still refuses a value that is not address, port, external or cilium"
+    set:
+      componentValues.incident-provider.checks.networkPolicy.apiServerEgress: elsewhere
+    asserts:
+      - failedTemplate:
+          errorPattern: "apiServerEgress"
