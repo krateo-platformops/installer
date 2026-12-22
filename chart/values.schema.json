@@ -9901,6 +9901,73 @@
               },
               "type": "array"
             },
+            "observer": {
+              "additionalProperties": false,
+              "description": "The ClusterRole krateo-alert-provider-observer, bound to the Group krateo:alert-provider (the identity the root-cause analysis's Kubernetes tool calls run as): get, list and watch on the core group's named resources, on every resource of each group in apiGroups, and on extraRules. Never Secrets, and no exec, attach, portforward, proxy or token subresource, unless extraRules grants it.",
+              "properties": {
+                "allowSensitiveRules": {
+                  "description": "While false, the render refuses an extraRules entry that covers Secrets, a session, proxy or token subresource, every API group, the core group's wildcard, every non-resource URL, a verb other than get, list and watch, or that is limited by resourceNames. True renders extraRules as written.",
+                  "title": "Allow sensitive extra rules",
+                  "type": "boolean"
+                },
+                "apiGroups": {
+                  "description": "Replaces the default list. Each group gets resources \"*\" with get, list and watch. The core group is not listed here, and a wildcard is refused: widen with extraRules, on purpose.",
+                  "items": {
+                    "minLength": 1,
+                    "pattern": "^[^*]+$",
+                    "type": "string"
+                  },
+                  "title": "API groups read in full",
+                  "type": "array",
+                  "uniqueItems": true
+                },
+                "extraRules": {
+                  "description": "Raw PolicyRules appended to the ClusterRole as written, cluster-wide. Empty by default.",
+                  "items": {
+                    "additionalProperties": false,
+                    "description": "A Kubernetes PolicyRule.",
+                    "properties": {
+                      "apiGroups": {
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": "array"
+                      },
+                      "nonResourceURLs": {
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": "array"
+                      },
+                      "resourceNames": {
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": "array"
+                      },
+                      "resources": {
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": "array"
+                      },
+                      "verbs": {
+                        "items": {
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "type": "array"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "title": "Extra rules",
+                  "type": "array"
+                }
+              },
+              "title": "What the analysis may read",
+              "type": "object"
+            },
             "otel": {
               "additionalProperties": false,
               "description": "Native OTel tracing for alert-provider (0.2.66+). Exports spans over OTLP/HTTP to the node-local collector agent at http://$(HOST_IP):4318. Off unless enabled is set: nothing renders and no tracer is registered. $(HOST_IP) rather than a Service name is deliberate and its owner's preference -- it does not depend on otel-collector-daemonset-local existing or being Ready, and it matches the RDC and snowplow wiring. Only the Deployment gets the variables; the bootstrap Job's pod template is immutable within a release. Declared with NO defaults on purpose: a default here would propagate into the composition CR.",
@@ -20518,8 +20585,16 @@
               "additionalProperties": false,
               "description": "Run apply: each IncidentApply runs its incident's apply script in a check pod, with the client certificate authn issued the user who created it.",
               "properties": {
+                "createRecordsNamespace": {
+                  "type": "boolean"
+                },
                 "credentialsNamespace": {
                   "description": "Namespace of the <username>-clientconfig Secrets authn writes at login. Empty means the release namespace.",
+                  "type": "string"
+                },
+                "recordsNamespace": {
+                  "description": "Namespace holding the output of tenant IncidentApply runs. Tenants must not read it.",
+                  "minLength": 1,
                   "type": "string"
                 },
                 "timeoutSeconds": {
@@ -20609,6 +20684,24 @@
                       },
                       "type": "array"
                     },
+                    "apiServerEgress": {
+                      "description": "How the check NetworkPolicy names the apiserver: address (by IP, set or looked up), port (apiServerPorts alone, no address), external (not at all: a policy applied outside the chart opens it).",
+                      "enum": [
+                        "address",
+                        "port",
+                        "external"
+                      ],
+                      "type": "string"
+                    },
+                    "apiServerPorts": {
+                      "description": "For apiServerEgress port only, and required there: the port the apiserver itself listens on. 443 is refused.",
+                      "items": {
+                        "maximum": 65535,
+                        "minimum": 1,
+                        "type": "integer"
+                      },
+                      "type": "array"
+                    },
                     "enabled": {
                       "type": "boolean"
                     }
@@ -20620,6 +20713,15 @@
                     "type": "string"
                   },
                   "type": "object"
+                },
+                "platformNamespaces": {
+                  "description": "Namespaces whose incidents run under the platform check identity. Empty: the release namespace. Must hold nothing but alert-provider's home namespace until alert-provider has the same list.",
+                  "items": {
+                    "maxLength": 63,
+                    "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+                    "type": "string"
+                  },
+                  "type": "array"
                 },
                 "podSecurityContext": {
                   "additionalProperties": false,
@@ -20697,6 +20799,30 @@
                 "serviceAccount": {
                   "minLength": 1,
                   "type": "string"
+                },
+                "tenant": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "identityGrace": {
+                      "description": "How long a tenant namespace keeps its check service account and RoleBinding after its last live incident with confined scripts.",
+                      "pattern": "^[0-9]+(ns|us|ms|s|m|h)$",
+                      "type": "string"
+                    },
+                    "namespacePatterns": {
+                      "description": "Regular expressions of the namespaces tenants get; apply.recordsNamespace may match none.",
+                      "items": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "subjectGroupPrefix": {
+                      "description": "When not empty, each tenant namespace's RoleBinding also binds the Group <prefix><namespace>.",
+                      "pattern": "^[A-Za-z0-9:._/@-]*$",
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
                 },
                 "timeoutSeconds": {
                   "description": "Deadline of one check run (the pod's activeDeadlineSeconds).",
@@ -34041,6 +34167,19 @@
               "type": "string",
               "pattern": "^\\S+:[^\\s@]+@sha256:[0-9a-f]{64}$"
             },
+            "probe": {
+              "additionalProperties": false,
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                },
+                "schedule": {
+                  "minLength": 9,
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
             "resources": {
               "type": "object"
             },
@@ -37451,6 +37590,28 @@
               },
               "title": "Global values (injected by the Krateo composition engine)",
               "type": "object"
+            },
+            "platformConfig": {
+              "additionalProperties": false,
+              "properties": {
+                "edgeKey": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "name": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "namespace": {
+                  "minLength": 1,
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            "syncerServiceAccountPrefix": {
+              "minLength": 1,
+              "type": "string"
             },
             "tenantNamespaceLabel": {
               "additionalProperties": false,
