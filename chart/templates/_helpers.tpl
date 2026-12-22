@@ -290,11 +290,22 @@ component renders none of that group's kinds.
 {{- $on -}}
 {{- end -}}
 
+{{/* inst.featureEnabled -- is this FEATURE on? args: (list $top "<feature>").
+
+     ONE NAME IS EFFECTIVE, NOT LITERAL: "accessRequests". features.accessRequests is only one way of
+     switching access requests on; the other is componentValues.identity-lifecycle.accessRequest.enabled=true
+     (how live clusters have it), and the identity-lifecycle chart reads THAT LEAF, so the leaf is the source of
+     truth. Answering from the feature alone would make access-requests-page (requiresFeatures:
+     [identityLifecycle, accessRequests]) vanish from a cluster that has access requests on through the leaf,
+     and requiresFeatures on a pinned component DELETES it. So here the name is true when either way is on.
+     The leaf that features.accessRequests itself writes (compositions.yaml, forceOrClear) reads the RAW
+     feature, never this answer, so the two cannot feed each other. No other name is derived. */}}
 {{- define "inst.featureEnabled" -}}
 {{- $top := index . 0 -}}{{- $feat := index . 1 -}}
 {{- if not $feat -}}true
 {{- else if has $feat (splitList " " (include "inst.coreFeatures" .)) -}}true
-{{- else if index $top.Values.features $feat -}}true{{- end -}}
+{{- else if index $top.Values.features $feat -}}true
+{{- else if and (eq $feat "accessRequests") (eq (toString (dig "identity-lifecycle" "accessRequest" "enabled" false (default dict $top.Values.componentValues))) "true") -}}true{{- end -}}
 {{- end -}}
 
 {{/* inst.agpKagentHop -- the two agentgateway-policies switches that name a kagent which may not be
@@ -2059,6 +2070,46 @@ the surgical upgrade patch — so the two paths cannot drift.
      "tokenEndpoint" (printf "http://keycloak-service.%s.svc.cluster.local:8080%s/realms/master/protocol/openid-connect/token" $ns $rel)
      "bootstrapNamespace" $ns
    | toJson -}}
+{{- end -}}
+
+{{/* inst.idlAccessRequestKeycloak -- what the installer KNOWS FOR CERTAIN about identity-lifecycle's accessRequest.keycloak
+     url, realm and issuer. args: (list $top $components). Returns JSON {derive: bool, url, realm, issuer}.
+
+     derive is true only when ALL hold: access requests are effectively on (inst.featureEnabled "accessRequests": the feature
+     or the leaf), the installer itself renders Keycloak (the `keycloak` pin is not registerOnly and inst.compEnabled) and the
+     platform realm (the krateo-keycloak-realm pin, same test), and componentValues.keycloak.keycloak.hostname is a non-empty
+     string. With an external Keycloak, no realm component, or no hostname, NOTHING is derived: the chart then asks for the
+     leaves itself. The caller fills with inst.fillPath, so an explicit componentValues value always wins.
+
+       url    <- componentValues.keycloak.keycloak.hostname, one trailing "/" trimmed. This is the string Keycloak itself
+                 advertises (KC_HOSTNAME, relativePath included in path mode), the SAME leaf inst.mcpEntryOauth builds its issuer
+                 from and checked there against a live discovery document.
+       realm  <- inst.platformRealm
+       issuer <- url + "/realms/" + realm, no trailing slash: exactly the discovery document's `issuer`, which is the claim the
+                 tokens carry, and identity-lifecycle compares it byte for byte (a request never reaches Onboarded on any
+                 difference). exposure.hosts.keycloak is NOT used: it names where the gateway routes, which need not be
+                 what Keycloak advertises.
+     No fail: an incomplete accessRequest stops identity-lifecycle only; a fail here would stop the whole umbrella render. */}}
+{{- define "inst.idlAccessRequestKeycloak" -}}
+{{- $top := index . 0 -}}
+{{- $components := index . 1 -}}
+{{- $out := dict "derive" false "url" "" "realm" "" "issuer" "" -}}
+{{- if eq (include "inst.featureEnabled" (list $top "accessRequests")) "true" -}}
+{{- $kc := false -}}{{- $realm := false -}}
+{{- range $m := $components -}}
+{{- if and (not $m.registerOnly) (eq (include "inst.compEnabled" (list $top $m)) "true") -}}
+{{- if eq $m.name "keycloak" -}}{{- $kc = true -}}{{- end -}}
+{{- if eq $m.name "krateo-keycloak-realm" -}}{{- $realm = true -}}{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- $host := dig "keycloak" "keycloak" "hostname" "" (default dict $top.Values.componentValues) -}}
+{{- if and $kc $realm (kindIs "string" $host) (ne (trimSuffix "/" $host) "") -}}
+{{- $url := trimSuffix "/" $host -}}
+{{- $rn := include "inst.platformRealm" $top -}}
+{{- $_ := set $out "derive" true -}}{{- $_ := set $out "url" $url -}}{{- $_ := set $out "realm" $rn -}}{{- $_ := set $out "issuer" (printf "%s/realms/%s" $url $rn) -}}
+{{- end -}}
+{{- end -}}
+{{- toJson $out -}}
 {{- end -}}
 
 {{/* inst.idlConfigRefs -- the KEYCLOAK CONFIGURATION identity-lifecycle's GroupMemberships (and, when on, its
