@@ -62,6 +62,20 @@ DEFAULT_REPO = "oci://ghcr.io/krateo-platformops/charts"
 # first intended users, and each arrives with its own verified row.
 VERIFIED_OPEN: dict[str, str] = {}
 
+# Installer-schema paths that are OPEN here ON PURPOSE although the pinned chart is CLOSED there. The
+# rule (lead, 2026-12-22): a node may be made open to save shipped schema ONLY when the chart's own
+# schema bounds it (typed `properties` and `additionalProperties: false`), because then the chart refuses
+# a typo at render with the exact path (condition ChartRenderable=False/ValuesSchemaViolation on the
+# component's composition). If the chart's node were open too, nothing would ever refuse a typo and it
+# would vanish silently. Each path must ALSO be in check-no-unknowns's DECLARED_OPEN (the structural
+# gate); this table is the half that reads the published chart. Verified on every run, trusted never.
+OPEN_OVER_CLOSED_CHART: dict[str, str] = {
+    "/properties/componentValues/properties/agentgateway-policies/properties/guardrails/properties/regex/properties/" + c:
+        "guardrails.regex class: the chart validates inside it"
+    for c in ("pii", "secrets", "companyData", "promptInjection", "jailbreak", "systemPromptLeak",
+              "encodingEvasion", "harmfulContent", "selfHarmAndHate")
+}
+
 MIN_PINS = 80
 
 
@@ -77,9 +91,26 @@ def component_of(path: str):
     return (m.group(1), m.group(2) or "") if m else None
 
 
+def _deref(root, node):
+    """Follow a local `$ref` (`#/definitions/x`, `#/$defs/x`) so a node the chart declares once and
+    refers to by name is read as what it is. A ref that does not resolve returns None."""
+    seen = 0
+    while isinstance(node, dict) and isinstance(node.get("$ref"), str):
+        ref = node["$ref"]
+        if not ref.startswith("#/") or seen > 20:
+            return None
+        cur = root
+        for seg in ref[2:].split("/"):
+            cur = cur.get(seg) if isinstance(cur, dict) else None
+        if cur is None:
+            return None
+        node, seen = cur, seen + 1
+    return node
+
+
 def node_at(schema, pointer: str):
-    """Walk a JSON-pointer-ish path of /properties/<k> and /items segments."""
-    cur = schema
+    """Walk a JSON-pointer-ish path of /properties/<k> and /items segments, following local $refs."""
+    cur = _deref(schema, schema)
     for seg in [s for s in pointer.split("/") if s]:
         if seg == "properties":
             continue
@@ -87,6 +118,9 @@ def node_at(schema, pointer: str):
             cur = cur.get("items")
         else:
             cur = (cur.get("properties") or {}).get(seg)
+        if cur is None:
+            return None
+        cur = _deref(schema, cur)
         if cur is None:
             return None
     return cur
@@ -101,6 +135,55 @@ def is_open(node) -> bool:
     return (node.get("type") == "object"
             and not node.get("properties")
             and "additionalProperties" not in node)
+
+
+def is_closed_typed(node) -> bool:
+    """Bounded by the chart: named `properties` AND `additionalProperties: false`."""
+    return (isinstance(node, dict) and bool(node.get("properties"))
+            and node.get("additionalProperties") is False)
+
+
+def verify_open_over_closed(schema, pins) -> int:
+    """For each OPEN_OVER_CLOSED_CHART path: open in the installer schema, closed and typed in the
+    pinned chart. Returns the number of failures; a chart that cannot be read is a failure."""
+    bad = 0
+    with tempfile.TemporaryDirectory(prefix="open-over-closed-") as wd:
+        cache = {}
+        for path in sorted(OPEN_OVER_CLOSED_CHART):
+            mine = node_at(schema, path)
+            parsed = component_of(path)
+            if mine is None or parsed is None:
+                print("::error::%s is not present under componentValues/<component> in %s: a stale "
+                      "entry verifies nothing." % (path, SCHEMA))
+                bad += 1
+                continue
+            if not is_open(mine):
+                print("::error::%s is not open in the installer schema, so it needs no entry in "
+                      "OPEN_OVER_CLOSED_CHART." % path)
+                bad += 1
+                continue
+            comp, rel = parsed
+            pin = pins.get(comp)
+            if pin is None:
+                print("::error::%s names component %r, which is not in the pins file." % (path, comp))
+                bad += 1
+                continue
+            if comp not in cache:
+                cache[comp] = chart_schema(pin, wd)
+            cschema, err = cache[comp]
+            if cschema is None:
+                print("::error::%s: could not verify against %s %s -- %s." % (path, comp, pin.get("version"), err))
+                bad += 1
+                continue
+            theirs = node_at(cschema, rel)
+            if not is_closed_typed(theirs):
+                print("::error::%s: %s %s's own schema is not closed and typed at %r, so nothing "
+                      "would refuse a typo there: it would vanish silently. Declare the node in the "
+                      "installer schema instead of opening it." % (path, comp, pin.get("version"), rel))
+                bad += 1
+                continue
+            print("  ok  %-62s open here, closed and typed in %s %s" % (path[-62:], comp, pin.get("version")))
+    return bad
 
 
 def chart_schema(pin, workdir):
@@ -134,6 +217,9 @@ def main() -> int:
     if len(pins) < MIN_PINS:
         print("::error::parsed only %d pin(s), expected at least %d -- a gate that inspects "
               "nothing must FAIL." % (len(pins), MIN_PINS))
+        return 1
+    print("  OPEN_OVER_CLOSED_CHART entries: %d" % len(OPEN_OVER_CLOSED_CHART))
+    if verify_open_over_closed(schema, pins):
         return 1
     print("  VERIFIED_OPEN entries: %d" % len(VERIFIED_OPEN))
     if not VERIFIED_OPEN:
@@ -262,8 +348,25 @@ def self_test() -> int:
     print("  %-4s node_at returns None for an absent path (not a crash, not {})"
           % ("ok" if ok else "FAIL"))
 
+    TYPED = [
+        ({"type": "object", "properties": {"a": {}}, "additionalProperties": False}, True, "typed and closed"),
+        ({"type": "object", "properties": {"a": {}}}, False, "properties with no additionalProperties"),
+        ({"type": "object", "properties": {"a": {}}, "additionalProperties": True}, False, "open beside properties"),
+        ({"type": "object", "additionalProperties": False}, False, "closed but names nothing"),
+        ({"type": "object"}, False, "bare object"),
+        (None, False, "absent"),
+    ]
+    for node, want, label in TYPED:
+        ok = is_closed_typed(node) is want
+        bad += 0 if ok else 1
+        print("  %-4s is_closed_typed=%s  %s" % ("ok" if ok else "FAIL", want, label))
+    refp = {"definitions": {"c": {"type": "object", "properties": {"x": {}}, "additionalProperties": False}},
+            "properties": {"a": {"$ref": "#/definitions/c", "description": "d"}}}
+    ok = is_closed_typed(node_at(refp, "/properties/a")) and node_at({"properties": {"a": {"$ref": "#/nope"}}}, "/properties/a") is None
+    bad += 0 if ok else 1
+    print("  %-4s node_at follows a local $ref, and a dangling one reads as absent" % ("ok" if ok else "FAIL"))
     print("self-test: %d case(s), %d failure(s)"
-          % (len(OPEN) + len(CLOSED) + 1 + len(cases) + 2, bad))
+          % (len(OPEN) + len(CLOSED) + 1 + len(cases) + 2 + len(TYPED) + 1, bad))
     return 1 if bad else 0
 
 

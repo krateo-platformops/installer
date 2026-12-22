@@ -53,9 +53,23 @@ K8S_NATIVE_OPEN = {
     # only matches a node whose path ends in `/items`.
     "resources",
 }
+# RULE for opening a node of a component's own values (decided 2026-12-22). A node may be made open
+# here, to save shipped schema, ONLY when the pinned chart's OWN schema is closed and typed at that
+# node (named `properties` and `additionalProperties: false`). Then the chart refuses a typo at
+# render, with the exact path (ChartRenderable=False / ValuesSchemaViolation on the component's
+# composition; the Installer shows only the component's name). If the chart is open there too,
+# nothing refuses a typo and it vanishes silently: type the node instead. A Kubernetes-native
+# passthrough is a different case and lives in K8S_NATIVE_OPEN / DECLARED_OPEN with its own reason.
+# The closed-in-the-chart half is VERIFIED against the published chart, every run, by
+# check-open-verified-against-chart.py (table OPEN_OVER_CLOSED_CHART): add the path there too.
 # Open objects that are NOT k8s-native and are deliberate. Each needs a reason, because an entry
 # here is a reviewed decision to accept an unbounded subtree on the live CRD.
 DECLARED_OPEN = {
+    "/properties/componentValues/properties/identity-lifecycle/properties/accessRequest/properties/hubspot":
+        "identity-lifecycle accessRequest.hubspot: the node has to stay and stay open. The chart refuses an "
+        "active old block with a message that names the new keys (accessRequest.crm.*). If the installer closed "
+        "or dropped the node, the API server would prune the block silently, the refusal would never fire, and a "
+        "configured CRM copy would vanish without a word. Path-exact",
     "/properties/componentValues/properties/otel-collector-export/properties/networkPolicy/properties/peers/items/properties/podSelector/properties/matchLabels":
         "otel-collector-export networkPolicy.peers[].podSelector.matchLabels: a Kubernetes "
         "LabelSelector matchLabels map. The chart's own schema leaves peers[] items fully open "
