@@ -71,6 +71,11 @@ API_REF = "https://api.github.com/repos/%s/commits/main"
 # the same whether the file is absent or the repo is private. The Contents API with an App token
 # reads private repos, and a 404 there means the file really is missing.
 CONTENTS = "https://api.github.com/repos/%s/contents/retracted-versions.yaml?ref=%s"
+# A publisher's own list of the charts it publishes (the `name:` of every charts/*/Chart.yaml). When a
+# listed repo has one, IT is the authority for which charts that repo's retractions may speak for, and
+# this repo's `charts:` copy is only checked against it. Absent: the copy in SOURCES stays the authority.
+PUBLISHED_RAW = "https://raw.githubusercontent.com/%s/%s/published-charts.yaml"
+PUBLISHED_CONTENTS = "https://api.github.com/repos/%s/contents/published-charts.yaml?ref=%s"
 TOKEN_ENV = "RETRACTION_API_TOKEN"
 DEFAULT_REPO = "oci://ghcr.io/krateo-platformops/charts"
 SOURCE_KEY = "org.opencontainers.image.source"
@@ -129,14 +134,14 @@ def classify_http(code, authed):
     return "error", "HTTP %s" % code
 
 
-def fetch_list(repo, ref, api_token, token=None, get=None):
+def _fetch(raw, contents, repo, ref, api_token, token=None, get=None):
     """Returns (transport, body, kind, text). kind is 'ok' with a body, else a classify_http kind
     or 'net'. `get` is injectable for the self-test."""
     get = get or _get
     if api_token:
-        transport, url = "GitHub Contents API (authenticated)", CONTENTS % (repo, ref)
+        transport, url = "GitHub Contents API (authenticated)", contents % (repo, ref)
     else:
-        transport, url = "raw.githubusercontent.com (UNauthenticated)", RAW % (repo, ref)
+        transport, url = "raw.githubusercontent.com (UNauthenticated)", raw % (repo, ref)
     try:
         if api_token:
             body = get(url, api_token, "application/vnd.github.raw",
@@ -149,6 +154,78 @@ def fetch_list(repo, ref, api_token, token=None, get=None):
         return transport, None, kind, text
     except Exception as e:
         return transport, None, "net", "%s" % e
+
+
+def fetch_list(repo, ref, api_token, token=None, get=None):
+    """The publisher's retracted-versions.yaml. See _fetch."""
+    return _fetch(RAW, CONTENTS, repo, ref, api_token, token, get)
+
+
+def fetch_published(repo, ref, api_token, token=None, get=None):
+    """The publisher's published-charts.yaml. See _fetch."""
+    return _fetch(PUBLISHED_RAW, PUBLISHED_CONTENTS, repo, ref, api_token, token, get)
+
+
+def read_published(body):
+    """(charts, error) from the text of a published-charts.yaml. Pure. A file that does not hold a
+    non-empty list of non-empty strings under `charts:` is an error, never an empty authority."""
+    try:
+        doc = yaml.safe_load(body)
+    except Exception as e:
+        return None, "is not valid YAML (%s)" % e
+    charts = doc.get("charts") if isinstance(doc, dict) else None
+    if not isinstance(charts, list) or not charts:
+        return None, "has no non-empty `charts:` list"
+    if not all(isinstance(c, str) and c.strip() for c in charts):
+        return None, "`charts:` holds an entry that is not a non-empty string"
+    return {c.strip() for c in charts}, None
+
+
+def resolve_authority(repo, declared, outcome, pinned):
+    """(effective, notes, errors) for ONE publisher. Pure.
+
+    declared: the set this repo's SOURCES file names for the publisher.
+    outcome:  (kind, body, text) as _fetch reports it for the publisher's published-charts.yaml.
+    pinned:   every chart name this repo pins or depends on.
+
+    The publisher's list, when it exists, REPLACES the declared set as the authority. The one
+    disagreement that is dangerous is a chart this repo pins, declares for the publisher, and the
+    publisher does NOT list: the declaration would authorise retractions for a chart its supposed
+    publisher says it does not publish. That is an error. A chart the publisher lists and this repo
+    does not declare is fine (the publisher's list wins, so a new chart needs no edit here). A
+    declared chart nobody pins that the publisher does not list is only a stale line: noted.
+
+    No file (404, authenticated or not: the retraction list was read through the same transport, so
+    an unauthenticated 404 here means absent) keeps the declared set. Anything else unreadable, and a
+    file that is not a list of charts, FAILS CLOSED: reading it as "nothing published" or as "no
+    file" would drop or widen the authority silently."""
+    kind, body, text = outcome
+    if kind in ("missing", "unknown"):
+        return set(declared), ["no published-charts.yaml: the `charts:` list of this repo's "
+                               "sources file is the authority"], []
+    if kind != "ok":
+        return set(declared), [], ["%s's published-charts.yaml is unreadable [%s] -- %s -- FAILING "
+                                   "CLOSED. It is not read as absent: the authority for this "
+                                   "publisher's charts is unknown." % (repo, kind, text)]
+    published, err = read_published(body)
+    if err:
+        return set(declared), [], ["%s's published-charts.yaml %s -- FAILING CLOSED." % (repo, err)]
+    errors, notes = [], []
+    danger = sorted((set(declared) & set(pinned)) - published)
+    if danger:
+        errors.append("%s declares %s in %s and this repo pins or depends on it, but the publisher's "
+                      "own published-charts.yaml does not list it -- the two disagree in the dangerous "
+                      "direction. Fix the declaration, or the publisher's list if it is incomplete."
+                      % (repo, ", ".join(danger), SOURCES))
+    extra = sorted(published - set(declared))
+    if extra:
+        notes.append("the publisher lists %d chart(s) this repo's sources file does not declare: %s "
+                     "(its list is the authority)" % (len(extra), ", ".join(extra)))
+    stale = sorted(set(declared) - published - set(pinned))
+    if stale:
+        notes.append("declared here, not listed by the publisher, not pinned: %s (a stale line)"
+                     % ", ".join(stale))
+    return published, notes, errors
 
 
 def resolve_sha(repo, token):
@@ -679,8 +756,10 @@ def main() -> int:
         print("::error::%s is missing or malformed (renamed_from) -- FAILING CLOSED." % SOURCES)
         return 1
 
+    pinned_names = set(dict(pin_charts()).values()) | set(load_deps())
+    effective_sources, pub_errors = [], []
     index, n_entries, shape_errors = {}, 0, []
-    for repo, allowed in sources:
+    for repo, declared_charts in sources:
         api_token = api_token_for(repo)
         sha = resolve_sha(repo, api_token or token)
         ref = sha or "main"
@@ -701,6 +780,16 @@ def main() -> int:
             print("::error::%s's retraction list is not valid YAML (%s) -- FAILING CLOSED."
                   % (repo, e))
             return 1
+        pub_transport, pub_body, pub_kind, pub_text = fetch_published(repo, ref, api_token, token)
+        allowed, pub_notes, perrs = resolve_authority(
+            repo, declared_charts, (pub_kind, pub_body, pub_text), pinned_names)
+        for n in pub_notes:
+            print("    published-charts: %s" % n)
+        if pub_kind == "ok" and not perrs:
+            print("    published-charts: read via %s; the publisher lists %d chart(s)"
+                  % (pub_transport, len(allowed)))
+        pub_errors.extend(perrs)
+        effective_sources.append((repo, allowed))
         entries = doc.get("retracted") or []
         idx, errs = index_entries(entries, repo, allowed)
         n_versions = len({v for _, v in idx})
@@ -713,6 +802,15 @@ def main() -> int:
                                 "retracts -- two publishers claim the same chart" % (repo, clash))
         index.update(idx)
         n_entries += len(entries)
+
+    if pub_errors:
+        for e in pub_errors:
+            print("  PUBLISHED  %s" % e)
+        print("::error::a publisher's published-charts.yaml is unreadable or disagrees with %s -- "
+              "FAILING CLOSED." % SOURCES)
+        return 1
+
+    sources = effective_sources
 
     if shape_errors:
         for e in shape_errors:
@@ -936,6 +1034,7 @@ def self_test():
     ok = _refusal_cases(charts, everything) and ok
     ok = _forward_cases(charts, everything) and ok
     ok = _transport_cases() and ok
+    ok = _published_cases() and ok
     ok = _fail_closed_control() and ok
 
     print("\nself-test: %s" % ("PASS" if ok else "FAIL"))
@@ -972,6 +1071,8 @@ def _fail_closed_control():
     state = {}
 
     def fake_get(url, token=None, accept=None):
+        if "published-charts.yaml" in url:  # this control is about the retraction list: no published file
+            raise urllib.error.HTTPError(url, 404, "Not Found", {}, None)
         r = state["body"]
         if isinstance(r, BaseException):
             raise r
@@ -1555,6 +1656,104 @@ def _transport_cases():
 
     good = res["fail"] == 0
     print("check-retracted-versions transport arm: %s -- %d case(s), %d falsifier(s), %d failure(s)"
+          % ("OK" if good else "FAIL", res["cases"], res["fals"], res["fail"]))
+    return good
+
+
+def _published_cases():
+    """published-charts.yaml as the authority for a publisher's charts, in BOTH directions, and the
+    fail-closed arms. Offline: `get` is injected; main() runs with the fetchers stubbed."""
+    import contextlib
+    import io
+    res = {"cases": 0, "fals": 0, "fail": 0}
+
+    def check(label, cond, falsifier=False):
+        res["cases"] += 1
+        res["fals"] += 1 if falsifier else 0
+        if not cond:
+            res["fail"] += 1
+        print("%s  %s%s" % ("ok  " if cond else "FAIL", "[falsifier] " if falsifier else "", label))
+
+    def listing(*names):
+        return "charts:\n" + "".join("  - %s\n" % n for n in names)
+
+    declared = {"a", "b"}
+    # 1. The publisher lists a chart this repo does not declare: its list is the authority.
+    eff, notes, errs = resolve_authority("o/r", declared, ("ok", listing("a", "b", "c"), ""), {"a", "x"})
+    check("P1. a chart the publisher lists and we do not declare is accepted, the publisher's list wins",
+          eff == {"a", "b", "c"} and not errs and any("c" in n for n in notes), falsifier=True)
+    i_new, e_new = index_entries([{"version": "1.0.1", "charts": ["c"], "use": "1.0.0", "reason": "r"}],
+                                 "o/r", eff)
+    i_old, e_old = index_entries([{"version": "1.0.1", "charts": ["c"], "use": "1.0.0", "reason": "r"}],
+                                 "o/r", declared)
+    check("P2. the same retraction of `c` is accepted with the publisher's list and refused with our copy",
+          not e_new and bool(i_new) and bool(e_old), falsifier=True)
+
+    # 2. The dangerous direction: we declare AND pin a chart the publisher does not list.
+    eff, notes, errs = resolve_authority("o/r", declared, ("ok", listing("a"), ""), {"a", "b"})
+    check("P3. a chart we pin and declare that the publisher does not list is an ERROR naming it",
+          len(errs) == 1 and "b" in errs[0] and "dangerous" in errs[0], falsifier=True)
+    eff, notes, errs = resolve_authority("o/r", declared, ("ok", listing("a"), ""), {"a"})
+    check("P4. the same chart, declared but NOT pinned, is only a stale-line note",
+          not errs and any("stale" in n and "b" in n for n in notes) and eff == {"a"})
+
+    # 3. No file: our copy stays the authority, for both flavours of 404.
+    for kind in ("missing", "unknown"):
+        eff, notes, errs = resolve_authority("o/r", declared, (kind, None, "t"), {"a", "b"})
+        check("P5. no published-charts.yaml (%s): our copy stays the authority, no error" % kind,
+              eff == declared and not errs and bool(notes))
+
+    # 4. Unreadable or malformed: FAIL CLOSED, never read as absent.
+    for kind in ("auth", "error", "net"):
+        eff, notes, errs = resolve_authority("o/r", declared, (kind, None, "boom"), {"a"})
+        check("P6. unreadable [%s] fails closed and says FAILING CLOSED" % kind,
+              len(errs) == 1 and "FAILING CLOSED" in errs[0] and "boom" in errs[0], falsifier=True)
+    for label, body in (("invalid YAML", "charts: [\n"), ("no charts key", "other: 1\n"),
+                        ("empty list", "charts: []\n"), ("not a mapping", "- a\n"),
+                        ("a non-string entry", "charts:\n  - a\n  - 3\n"), ("a blank entry", "charts:\n  - ''\n")):
+        eff, notes, errs = resolve_authority("o/r", declared, ("ok", body, ""), {"a"})
+        check("P7. a published file with %s fails closed and the authority stays declared" % label,
+              len(errs) == 1 and "FAILING CLOSED" in errs[0] and eff == declared, falsifier=True)
+
+    # 5. The transport: right URL per mode.
+    seen = []
+
+    def rec(url, token=None, accept=None, headers=None):
+        seen.append((url, token, accept))
+        return listing("a")
+
+    fetch_published("o/r", "abc", "tok", None, rec)
+    fetch_published("o/r", "abc", None, None, rec)
+    fetch_list("o/r", "abc", "tok", None, rec)
+    check("P8. published-charts.yaml is fetched from Contents API / raw, retracted-versions.yaml unchanged",
+          seen[0][0] == "https://api.github.com/repos/o/r/contents/published-charts.yaml?ref=abc"
+          and seen[1][0] == "https://raw.githubusercontent.com/o/r/abc/published-charts.yaml"
+          and seen[2][0] == "https://api.github.com/repos/o/r/contents/retracted-versions.yaml?ref=abc")
+
+    # 6. main() end to end with the fetchers stubbed: an unreadable or disagreeing file returns 1.
+    g = globals()
+    saved = {n: g[n] for n in ("fetch_list", "fetch_published", "resolve_sha", "load_sources", "pin_charts", "load_deps")}
+    outs = {}
+    try:
+        g["resolve_sha"] = lambda repo, token: None
+        g["load_sources"] = lambda: [("o/r", {"c"})]
+        g["pin_charts"] = lambda: {"c": "c"}
+        g["load_deps"] = lambda: {}
+        g["fetch_list"] = lambda repo, ref, a, t=None: ("T", "retracted: []\n", "ok", "")
+        for name, ans in (("auth", ("T", None, "auth", "denied")), ("disagree", ("T", listing("z"), "ok", ""))):
+            g["fetch_published"] = lambda repo, ref, a, t=None, _a=ans: _a
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = main()
+            outs[name] = (rc, buf.getvalue())
+    finally:
+        g.update(saved)
+    check("P9. main() returns 1 on an unreadable published file and on one that disagrees, naming it",
+          all(v[0] == 1 and "published-charts.yaml" in v[1] and "FAILING CLOSED" in v[1] for v in outs.values())
+          and len(outs) == 2, falsifier=True)
+
+    good = res["fail"] == 0
+    print("check-retracted-versions published-charts arm: %s -- %d case(s), %d falsifier(s), %d failure(s)"
           % ("OK" if good else "FAIL", res["cases"], res["fals"], res["fail"]))
     return good
 
