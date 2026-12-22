@@ -1,0 +1,438 @@
+# Optional "pick a field" keys, for secret stores that return a JSON object: backup-copy
+# jobs[].source|destination.externalSecret.{accessKeyIdRemoteProperty,secretAccessKeyRemoteProperty} and
+# git-provider-token privateKeyStore.remoteProperty. Each is an optional string with NO default (a default would
+# be materialised into the Installer CR). Read by the charts' next release; the versions pinned today ignore them.
+# The nodes are closed, and the Installer CRD is compiled from this schema, so an undeclared key would be pruned
+# silently. Every name below is a placeholder.
+suite: remote property keys pass through, stay out when unset, and are typed strings
+templates:
+  - templates/compositions.yaml
+tests:
+  - it: "backup-copy source: both remote properties pass through verbatim"
+    set:
+      features.backupCopy: true
+      bootstrap.coreProvider.enabled: false
+      componentValues:
+        backup-copy:
+          jobs:
+            - name: example-job
+              layout: plain
+              source: {endpoint: "https://s3.example.invalid", bucket: example-source, credentialsSecretRef: {name: example-creds}, externalSecret: {enabled: true, storeRef: {kind: ClusterSecretStore, name: example-store}, accessKeyIdRemoteKey: example/access, secretAccessKeyRemoteKey: example/secret, accessKeyIdRemoteProperty: example_id, secretAccessKeyRemoteProperty: example_key}}
+              destination: {endpoint: "https://s3.example.invalid", bucket: example-dest, credentialsSecretRef: {name: example-creds}}
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v0-2-168/BackupCopy":
+          gvr: {group: composition.krateo.io, version: v0-2-168, resource: backupcopies}
+          namespaced: true
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: backupcopies.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: BackupCopy}, versions: [{name: v0-2-168, served: true}]}}
+        - {apiVersion: composition.krateo.io/v0-2-168, kind: BackupCopy, metadata: {name: backup-copy, namespace: krateo-system}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: thingobs.observability.krateo.io}, spec: {group: observability.krateo.io, names: {kind: ThingObservability}, versions: [{name: v1, served: true}]}}
+    asserts:
+      - notFailedTemplate: {}
+      - equal: {path: 'spec.jobs[0].source.externalSecret.accessKeyIdRemoteProperty', value: example_id}
+        documentSelector: {path: kind, value: BackupCopy}
+      - equal: {path: 'spec.jobs[0].source.externalSecret.secretAccessKeyRemoteProperty', value: example_key}
+        documentSelector: {path: kind, value: BackupCopy}
+
+  - it: "backup-copy source: unset leaves both properties out of the spec"
+    set:
+      features.backupCopy: true
+      bootstrap.coreProvider.enabled: false
+      componentValues:
+        backup-copy:
+          jobs:
+            - name: example-job
+              layout: plain
+              source: {endpoint: "https://s3.example.invalid", bucket: example-source, credentialsSecretRef: {name: example-creds}, externalSecret: {enabled: true, storeRef: {kind: ClusterSecretStore, name: example-store}, accessKeyIdRemoteKey: example/access, secretAccessKeyRemoteKey: example/secret}}
+              destination: {endpoint: "https://s3.example.invalid", bucket: example-dest, credentialsSecretRef: {name: example-creds}}
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v0-2-168/BackupCopy":
+          gvr: {group: composition.krateo.io, version: v0-2-168, resource: backupcopies}
+          namespaced: true
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: backupcopies.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: BackupCopy}, versions: [{name: v0-2-168, served: true}]}}
+        - {apiVersion: composition.krateo.io/v0-2-168, kind: BackupCopy, metadata: {name: backup-copy, namespace: krateo-system}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: thingobs.observability.krateo.io}, spec: {group: observability.krateo.io, names: {kind: ThingObservability}, versions: [{name: v1, served: true}]}}
+    asserts:
+      - notFailedTemplate: {}
+      - notExists: {path: 'spec.jobs[0].source.externalSecret.accessKeyIdRemoteProperty'}
+        documentSelector: {path: kind, value: BackupCopy}
+      - notExists: {path: 'spec.jobs[0].source.externalSecret.secretAccessKeyRemoteProperty'}
+        documentSelector: {path: kind, value: BackupCopy}
+
+  - it: "backup-copy source: FALSIFIER, a non-string accessKeyIdRemoteProperty is refused"
+    set:
+      features.backupCopy: true
+      bootstrap.coreProvider.enabled: false
+      componentValues:
+        backup-copy:
+          jobs:
+            - name: example-job
+              layout: plain
+              source: {endpoint: "https://s3.example.invalid", bucket: example-source, credentialsSecretRef: {name: example-creds}, externalSecret: {enabled: true, storeRef: {kind: ClusterSecretStore, name: example-store}, accessKeyIdRemoteKey: example/access, secretAccessKeyRemoteKey: example/secret, accessKeyIdRemoteProperty: 7}}
+              destination: {endpoint: "https://s3.example.invalid", bucket: example-dest, credentialsSecretRef: {name: example-creds}}
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v0-2-168/BackupCopy":
+          gvr: {group: composition.krateo.io, version: v0-2-168, resource: backupcopies}
+          namespaced: true
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: backupcopies.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: BackupCopy}, versions: [{name: v0-2-168, served: true}]}}
+        - {apiVersion: composition.krateo.io/v0-2-168, kind: BackupCopy, metadata: {name: backup-copy, namespace: krateo-system}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: thingobs.observability.krateo.io}, spec: {group: observability.krateo.io, names: {kind: ThingObservability}, versions: [{name: v1, served: true}]}}
+    asserts:
+      - failedTemplate:
+          errorPattern: "source/externalSecret/accessKeyIdRemoteProperty"
+
+  - it: "backup-copy source: FALSIFIER, a accessKeyIdRemoteProperty longer than 1024 is refused"
+    set:
+      features.backupCopy: true
+      bootstrap.coreProvider.enabled: false
+      componentValues:
+        backup-copy:
+          jobs:
+            - name: example-job
+              layout: plain
+              source: {endpoint: "https://s3.example.invalid", bucket: example-source, credentialsSecretRef: {name: example-creds}, externalSecret: {enabled: true, storeRef: {kind: ClusterSecretStore, name: example-store}, accessKeyIdRemoteKey: example/access, secretAccessKeyRemoteKey: example/secret, accessKeyIdRemoteProperty: "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"}}
+              destination: {endpoint: "https://s3.example.invalid", bucket: example-dest, credentialsSecretRef: {name: example-creds}}
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v0-2-168/BackupCopy":
+          gvr: {group: composition.krateo.io, version: v0-2-168, resource: backupcopies}
+          namespaced: true
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: backupcopies.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: BackupCopy}, versions: [{name: v0-2-168, served: true}]}}
+        - {apiVersion: composition.krateo.io/v0-2-168, kind: BackupCopy, metadata: {name: backup-copy, namespace: krateo-system}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: thingobs.observability.krateo.io}, spec: {group: observability.krateo.io, names: {kind: ThingObservability}, versions: [{name: v1, served: true}]}}
+    asserts:
+      - failedTemplate:
+          errorPattern: "source/externalSecret/accessKeyIdRemoteProperty"
+
+  - it: "backup-copy source: FALSIFIER, a non-string secretAccessKeyRemoteProperty is refused"
+    set:
+      features.backupCopy: true
+      bootstrap.coreProvider.enabled: false
+      componentValues:
+        backup-copy:
+          jobs:
+            - name: example-job
+              layout: plain
+              source: {endpoint: "https://s3.example.invalid", bucket: example-source, credentialsSecretRef: {name: example-creds}, externalSecret: {enabled: true, storeRef: {kind: ClusterSecretStore, name: example-store}, accessKeyIdRemoteKey: example/access, secretAccessKeyRemoteKey: example/secret, secretAccessKeyRemoteProperty: 7}}
+              destination: {endpoint: "https://s3.example.invalid", bucket: example-dest, credentialsSecretRef: {name: example-creds}}
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v0-2-168/BackupCopy":
+          gvr: {group: composition.krateo.io, version: v0-2-168, resource: backupcopies}
+          namespaced: true
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: backupcopies.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: BackupCopy}, versions: [{name: v0-2-168, served: true}]}}
+        - {apiVersion: composition.krateo.io/v0-2-168, kind: BackupCopy, metadata: {name: backup-copy, namespace: krateo-system}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: thingobs.observability.krateo.io}, spec: {group: observability.krateo.io, names: {kind: ThingObservability}, versions: [{name: v1, served: true}]}}
+    asserts:
+      - failedTemplate:
+          errorPattern: "source/externalSecret/secretAccessKeyRemoteProperty"
+
+  - it: "backup-copy source: FALSIFIER, a secretAccessKeyRemoteProperty longer than 1024 is refused"
+    set:
+      features.backupCopy: true
+      bootstrap.coreProvider.enabled: false
+      componentValues:
+        backup-copy:
+          jobs:
+            - name: example-job
+              layout: plain
+              source: {endpoint: "https://s3.example.invalid", bucket: example-source, credentialsSecretRef: {name: example-creds}, externalSecret: {enabled: true, storeRef: {kind: ClusterSecretStore, name: example-store}, accessKeyIdRemoteKey: example/access, secretAccessKeyRemoteKey: example/secret, secretAccessKeyRemoteProperty: "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"}}
+              destination: {endpoint: "https://s3.example.invalid", bucket: example-dest, credentialsSecretRef: {name: example-creds}}
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v0-2-168/BackupCopy":
+          gvr: {group: composition.krateo.io, version: v0-2-168, resource: backupcopies}
+          namespaced: true
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: backupcopies.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: BackupCopy}, versions: [{name: v0-2-168, served: true}]}}
+        - {apiVersion: composition.krateo.io/v0-2-168, kind: BackupCopy, metadata: {name: backup-copy, namespace: krateo-system}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: thingobs.observability.krateo.io}, spec: {group: observability.krateo.io, names: {kind: ThingObservability}, versions: [{name: v1, served: true}]}}
+    asserts:
+      - failedTemplate:
+          errorPattern: "source/externalSecret/secretAccessKeyRemoteProperty"
+
+  - it: "backup-copy destination: both remote properties pass through verbatim"
+    set:
+      features.backupCopy: true
+      bootstrap.coreProvider.enabled: false
+      componentValues:
+        backup-copy:
+          jobs:
+            - name: example-job
+              layout: plain
+              source: {endpoint: "https://s3.example.invalid", bucket: example-source, credentialsSecretRef: {name: example-creds}}
+              destination: {endpoint: "https://s3.example.invalid", bucket: example-dest, credentialsSecretRef: {name: example-creds}, externalSecret: {enabled: true, storeRef: {kind: ClusterSecretStore, name: example-store}, accessKeyIdRemoteKey: example/access, secretAccessKeyRemoteKey: example/secret, accessKeyIdRemoteProperty: example_id, secretAccessKeyRemoteProperty: example_key}}
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v0-2-168/BackupCopy":
+          gvr: {group: composition.krateo.io, version: v0-2-168, resource: backupcopies}
+          namespaced: true
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: backupcopies.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: BackupCopy}, versions: [{name: v0-2-168, served: true}]}}
+        - {apiVersion: composition.krateo.io/v0-2-168, kind: BackupCopy, metadata: {name: backup-copy, namespace: krateo-system}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: thingobs.observability.krateo.io}, spec: {group: observability.krateo.io, names: {kind: ThingObservability}, versions: [{name: v1, served: true}]}}
+    asserts:
+      - notFailedTemplate: {}
+      - equal: {path: 'spec.jobs[0].destination.externalSecret.accessKeyIdRemoteProperty', value: example_id}
+        documentSelector: {path: kind, value: BackupCopy}
+      - equal: {path: 'spec.jobs[0].destination.externalSecret.secretAccessKeyRemoteProperty', value: example_key}
+        documentSelector: {path: kind, value: BackupCopy}
+
+  - it: "backup-copy destination: unset leaves both properties out of the spec"
+    set:
+      features.backupCopy: true
+      bootstrap.coreProvider.enabled: false
+      componentValues:
+        backup-copy:
+          jobs:
+            - name: example-job
+              layout: plain
+              source: {endpoint: "https://s3.example.invalid", bucket: example-source, credentialsSecretRef: {name: example-creds}}
+              destination: {endpoint: "https://s3.example.invalid", bucket: example-dest, credentialsSecretRef: {name: example-creds}, externalSecret: {enabled: true, storeRef: {kind: ClusterSecretStore, name: example-store}, accessKeyIdRemoteKey: example/access, secretAccessKeyRemoteKey: example/secret}}
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v0-2-168/BackupCopy":
+          gvr: {group: composition.krateo.io, version: v0-2-168, resource: backupcopies}
+          namespaced: true
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: backupcopies.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: BackupCopy}, versions: [{name: v0-2-168, served: true}]}}
+        - {apiVersion: composition.krateo.io/v0-2-168, kind: BackupCopy, metadata: {name: backup-copy, namespace: krateo-system}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: thingobs.observability.krateo.io}, spec: {group: observability.krateo.io, names: {kind: ThingObservability}, versions: [{name: v1, served: true}]}}
+    asserts:
+      - notFailedTemplate: {}
+      - notExists: {path: 'spec.jobs[0].destination.externalSecret.accessKeyIdRemoteProperty'}
+        documentSelector: {path: kind, value: BackupCopy}
+      - notExists: {path: 'spec.jobs[0].destination.externalSecret.secretAccessKeyRemoteProperty'}
+        documentSelector: {path: kind, value: BackupCopy}
+
+  - it: "backup-copy destination: FALSIFIER, a non-string accessKeyIdRemoteProperty is refused"
+    set:
+      features.backupCopy: true
+      bootstrap.coreProvider.enabled: false
+      componentValues:
+        backup-copy:
+          jobs:
+            - name: example-job
+              layout: plain
+              source: {endpoint: "https://s3.example.invalid", bucket: example-source, credentialsSecretRef: {name: example-creds}}
+              destination: {endpoint: "https://s3.example.invalid", bucket: example-dest, credentialsSecretRef: {name: example-creds}, externalSecret: {enabled: true, storeRef: {kind: ClusterSecretStore, name: example-store}, accessKeyIdRemoteKey: example/access, secretAccessKeyRemoteKey: example/secret, accessKeyIdRemoteProperty: 7}}
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v0-2-168/BackupCopy":
+          gvr: {group: composition.krateo.io, version: v0-2-168, resource: backupcopies}
+          namespaced: true
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: backupcopies.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: BackupCopy}, versions: [{name: v0-2-168, served: true}]}}
+        - {apiVersion: composition.krateo.io/v0-2-168, kind: BackupCopy, metadata: {name: backup-copy, namespace: krateo-system}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: thingobs.observability.krateo.io}, spec: {group: observability.krateo.io, names: {kind: ThingObservability}, versions: [{name: v1, served: true}]}}
+    asserts:
+      - failedTemplate:
+          errorPattern: "destination/externalSecret/accessKeyIdRemoteProperty"
+
+  - it: "backup-copy destination: FALSIFIER, a accessKeyIdRemoteProperty longer than 1024 is refused"
+    set:
+      features.backupCopy: true
+      bootstrap.coreProvider.enabled: false
+      componentValues:
+        backup-copy:
+          jobs:
+            - name: example-job
+              layout: plain
+              source: {endpoint: "https://s3.example.invalid", bucket: example-source, credentialsSecretRef: {name: example-creds}}
+              destination: {endpoint: "https://s3.example.invalid", bucket: example-dest, credentialsSecretRef: {name: example-creds}, externalSecret: {enabled: true, storeRef: {kind: ClusterSecretStore, name: example-store}, accessKeyIdRemoteKey: example/access, secretAccessKeyRemoteKey: example/secret, accessKeyIdRemoteProperty: "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"}}
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v0-2-168/BackupCopy":
+          gvr: {group: composition.krateo.io, version: v0-2-168, resource: backupcopies}
+          namespaced: true
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: backupcopies.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: BackupCopy}, versions: [{name: v0-2-168, served: true}]}}
+        - {apiVersion: composition.krateo.io/v0-2-168, kind: BackupCopy, metadata: {name: backup-copy, namespace: krateo-system}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: thingobs.observability.krateo.io}, spec: {group: observability.krateo.io, names: {kind: ThingObservability}, versions: [{name: v1, served: true}]}}
+    asserts:
+      - failedTemplate:
+          errorPattern: "destination/externalSecret/accessKeyIdRemoteProperty"
+
+  - it: "backup-copy destination: FALSIFIER, a non-string secretAccessKeyRemoteProperty is refused"
+    set:
+      features.backupCopy: true
+      bootstrap.coreProvider.enabled: false
+      componentValues:
+        backup-copy:
+          jobs:
+            - name: example-job
+              layout: plain
+              source: {endpoint: "https://s3.example.invalid", bucket: example-source, credentialsSecretRef: {name: example-creds}}
+              destination: {endpoint: "https://s3.example.invalid", bucket: example-dest, credentialsSecretRef: {name: example-creds}, externalSecret: {enabled: true, storeRef: {kind: ClusterSecretStore, name: example-store}, accessKeyIdRemoteKey: example/access, secretAccessKeyRemoteKey: example/secret, secretAccessKeyRemoteProperty: 7}}
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v0-2-168/BackupCopy":
+          gvr: {group: composition.krateo.io, version: v0-2-168, resource: backupcopies}
+          namespaced: true
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: backupcopies.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: BackupCopy}, versions: [{name: v0-2-168, served: true}]}}
+        - {apiVersion: composition.krateo.io/v0-2-168, kind: BackupCopy, metadata: {name: backup-copy, namespace: krateo-system}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: thingobs.observability.krateo.io}, spec: {group: observability.krateo.io, names: {kind: ThingObservability}, versions: [{name: v1, served: true}]}}
+    asserts:
+      - failedTemplate:
+          errorPattern: "destination/externalSecret/secretAccessKeyRemoteProperty"
+
+  - it: "backup-copy destination: FALSIFIER, a secretAccessKeyRemoteProperty longer than 1024 is refused"
+    set:
+      features.backupCopy: true
+      bootstrap.coreProvider.enabled: false
+      componentValues:
+        backup-copy:
+          jobs:
+            - name: example-job
+              layout: plain
+              source: {endpoint: "https://s3.example.invalid", bucket: example-source, credentialsSecretRef: {name: example-creds}}
+              destination: {endpoint: "https://s3.example.invalid", bucket: example-dest, credentialsSecretRef: {name: example-creds}, externalSecret: {enabled: true, storeRef: {kind: ClusterSecretStore, name: example-store}, accessKeyIdRemoteKey: example/access, secretAccessKeyRemoteKey: example/secret, secretAccessKeyRemoteProperty: "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"}}
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v0-2-168/BackupCopy":
+          gvr: {group: composition.krateo.io, version: v0-2-168, resource: backupcopies}
+          namespaced: true
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: backupcopies.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: BackupCopy}, versions: [{name: v0-2-168, served: true}]}}
+        - {apiVersion: composition.krateo.io/v0-2-168, kind: BackupCopy, metadata: {name: backup-copy, namespace: krateo-system}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: thingobs.observability.krateo.io}, spec: {group: observability.krateo.io, names: {kind: ThingObservability}, versions: [{name: v1, served: true}]}}
+    asserts:
+      - failedTemplate:
+          errorPattern: "destination/externalSecret/secretAccessKeyRemoteProperty"
+
+  - it: "git-provider-token: remoteProperty passes through verbatim"
+    set:
+      features.gitProviderToken: true
+      bootstrap.coreProvider.enabled: false
+      componentValues:
+        git-provider-token:
+          privateKeyStore:
+            name: example-store
+            remoteKey: example/key
+            remoteProperty: example_private_key
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v0-2-168/GitProviderToken":
+          gvr: {group: composition.krateo.io, version: v0-2-168, resource: gitprovidertokens}
+          namespaced: true
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: gitprovidertokens.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: GitProviderToken}, versions: [{name: v0-2-168, served: true}]}}
+        - {apiVersion: composition.krateo.io/v0-2-168, kind: GitProviderToken, metadata: {name: git-provider-token, namespace: krateo-system}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: things.external-secrets.io}, spec: {group: external-secrets.io, names: {kind: ThingExternalSecrets}, versions: [{name: v1, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: thingsg.generators.external-secrets.io}, spec: {group: generators.external-secrets.io, names: {kind: ThingGenerators}, versions: [{name: v1, served: true}]}}
+    asserts:
+      - notFailedTemplate: {}
+      - equal: {path: 'spec.privateKeyStore.remoteProperty', value: example_private_key}
+        documentSelector: {path: kind, value: GitProviderToken}
+
+  - it: "git-provider-token: unset leaves remoteProperty out of the spec"
+    set:
+      features.gitProviderToken: true
+      bootstrap.coreProvider.enabled: false
+      componentValues:
+        git-provider-token:
+          privateKeyStore:
+            name: example-store
+            remoteKey: example/key
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v0-2-168/GitProviderToken":
+          gvr: {group: composition.krateo.io, version: v0-2-168, resource: gitprovidertokens}
+          namespaced: true
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: gitprovidertokens.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: GitProviderToken}, versions: [{name: v0-2-168, served: true}]}}
+        - {apiVersion: composition.krateo.io/v0-2-168, kind: GitProviderToken, metadata: {name: git-provider-token, namespace: krateo-system}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: things.external-secrets.io}, spec: {group: external-secrets.io, names: {kind: ThingExternalSecrets}, versions: [{name: v1, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: thingsg.generators.external-secrets.io}, spec: {group: generators.external-secrets.io, names: {kind: ThingGenerators}, versions: [{name: v1, served: true}]}}
+    asserts:
+      - notFailedTemplate: {}
+      - notExists: {path: 'spec.privateKeyStore.remoteProperty'}
+        documentSelector: {path: kind, value: GitProviderToken}
+
+  - it: "git-provider-token: FALSIFIER, a non-string remoteProperty is refused"
+    set:
+      features.gitProviderToken: true
+      bootstrap.coreProvider.enabled: false
+      componentValues:
+        git-provider-token:
+          privateKeyStore:
+            name: example-store
+            remoteKey: example/key
+            remoteProperty: 7
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v0-2-168/GitProviderToken":
+          gvr: {group: composition.krateo.io, version: v0-2-168, resource: gitprovidertokens}
+          namespaced: true
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: gitprovidertokens.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: GitProviderToken}, versions: [{name: v0-2-168, served: true}]}}
+        - {apiVersion: composition.krateo.io/v0-2-168, kind: GitProviderToken, metadata: {name: git-provider-token, namespace: krateo-system}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: things.external-secrets.io}, spec: {group: external-secrets.io, names: {kind: ThingExternalSecrets}, versions: [{name: v1, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: thingsg.generators.external-secrets.io}, spec: {group: generators.external-secrets.io, names: {kind: ThingGenerators}, versions: [{name: v1, served: true}]}}
+    asserts:
+      - failedTemplate:
+          errorPattern: "privateKeyStore/remoteProperty"
+
+  - it: "git-provider-token: FALSIFIER, an empty remoteProperty is refused (as remoteKey is)"
+    set:
+      features.gitProviderToken: true
+      bootstrap.coreProvider.enabled: false
+      componentValues:
+        git-provider-token:
+          privateKeyStore:
+            name: example-store
+            remoteKey: example/key
+            remoteProperty: ""
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v0-2-168/GitProviderToken":
+          gvr: {group: composition.krateo.io, version: v0-2-168, resource: gitprovidertokens}
+          namespaced: true
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: gitprovidertokens.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: GitProviderToken}, versions: [{name: v0-2-168, served: true}]}}
+        - {apiVersion: composition.krateo.io/v0-2-168, kind: GitProviderToken, metadata: {name: git-provider-token, namespace: krateo-system}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: things.external-secrets.io}, spec: {group: external-secrets.io, names: {kind: ThingExternalSecrets}, versions: [{name: v1, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: thingsg.generators.external-secrets.io}, spec: {group: generators.external-secrets.io, names: {kind: ThingGenerators}, versions: [{name: v1, served: true}]}}
+    asserts:
+      - failedTemplate:
+          errorPattern: "privateKeyStore/remoteProperty"

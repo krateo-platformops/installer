@@ -180,25 +180,137 @@ def unsatisfiable(crd):
     been rejected on the next apply, surfacing at the PORTAL step, after frontend reported success.
     """
     out = []
-    def walk(node, path):
-        if isinstance(node, dict):
-            req, props = node.get("required"), node.get("properties")
-            if isinstance(req, list):
-                if isinstance(props, dict):
-                    for r in req:
-                        if r not in props:
-                            out.append((path or ".", r, sorted(props)))
-                else:
-                    for r in req:
-                        out.append((path or ".", r, "NO sibling `properties` at all"))
-            for k, v in node.items():
-                if isinstance(v, (dict, list)):
-                    walk(v, "%s.%s" % (path, k))
-        elif isinstance(node, list):
-            for i, v in enumerate(node):
-                walk(v, "%s[%d]" % (path, i))
-    walk(crd.get("spec", {}), "")
+    def walk(node, path, anc):
+        # `anc` is (property names, keeps_unknown) of the nearest enclosing STRUCTURAL node when
+        # `node` is a logic branch (anyOf/oneOf/allOf/not), else None. A branch's `required`
+        # constrains the SAME object its parent describes, so it is checked against the parent's
+        # properties (unioned with its own): measured on frontend-crd 1.8.229 and
+        # gcp-configconnector-crd 0.1.5, `anyOf: [{required: [percent]}, {required: [segments]}]`
+        # is a legal "one of these must be present" with no `properties` in the branch.
+        if not isinstance(node, dict):
+            return
+        props = node.get("properties")
+        names = set(props) if isinstance(props, dict) else set()
+        keeps = keeps_unknown(node)
+        if anc:
+            names |= anc[0]
+            keeps = keeps or anc[1]
+        req = node.get("required")
+        if isinstance(req, list):
+            for r in req:
+                if r not in names and not keeps:
+                    out.append((path or ".", r, sorted(names) if names else
+                                "NO sibling `properties` at all"))
+        for k, v in node.items():
+            if k == "properties" and isinstance(v, dict):
+                for n, sub in v.items():
+                    walk(sub, "%s.%s" % (path, n), None)
+            elif k in ("items", "additionalProperties") and isinstance(v, dict):
+                walk(v, "%s.%s" % (path, k), None)
+            elif k in ("anyOf", "oneOf", "allOf") and isinstance(v, list):
+                for i, sub in enumerate(v):
+                    walk(sub, "%s.%s[%d]" % (path, k, i), (names, keeps))
+            elif k == "not" and isinstance(v, dict):
+                walk(v, "%s.not" % path, (names, keeps))
+    for i, v in enumerate((crd.get("spec", {}).get("versions") or [])):
+        walk((v.get("schema") or {}).get("openAPIV3Schema") or {}, ".versions[%d]" % i, None)
+    legacy = (crd.get("spec", {}).get("validation") or {}).get("openAPIV3Schema")
+    if legacy:
+        walk(legacy, ".validation", None)
     return out
+
+def keeps_unknown(node):
+    """True when the apiserver does NOT prune a key this node's `properties` omits, so a
+    `required` entry naming such a key can still be supplied and validated.
+
+    Source: k8s.io/apiextensions-apiserver/pkg/apiserver/schema/pruning/algorithm.go, `prune`:
+    for each key of an object, a key found in `Properties` is pruned recursively; otherwise, if
+    `AdditionalProperties != nil` the key is KEPT and its value is pruned against that schema
+    (AdditionalProperties with Bool=true has no sub-schema and keeps the value whole); otherwise
+    the key is deleted unless the node has `XPreserveUnknownFields`. Docs:
+    https://kubernetes.io/docs/tasks/extend-kubernetes/custom-resources/custom-resource-definitions/#field-pruning
+    (a map via `additionalProperties`, and `x-kubernetes-preserve-unknown-fields: true`, both
+    stop pruning at that node). `additionalProperties: false` or absent keeps pruning.
+    """
+    if node.get("x-kubernetes-preserve-unknown-fields") is True:
+        return True
+    ap = node.get("additionalProperties")
+    return ap is True or isinstance(ap, dict)
+
+def standalone_failures(side, label, ver):
+    """Failure strings for every unsatisfiable CRD in `side` ({name: crd})."""
+    out = []
+    for cname, cobj in sorted(side.items()):
+        bad = unsatisfiable(cobj)
+        if bad:
+            shown = "; ".join("%s requires %r but siblings are %s" % (pth, r, sib)
+                              for pth, r, sib in bad[:3])
+            out.append(
+                "%s %s ships an UNSATISFIABLE CRD %s: %d `required` entry/entries name a "
+                "property their sibling `properties` does not define (and the node neither "
+                "declares additionalProperties nor preserves unknown fields) -- %s%s. Pruning "
+                "strips unknown fields BEFORE validation, so supplying the field does not help: it "
+                "is pruned, then `required` fails. No object can ever validate against this."
+                % (label, ver, cname, len(bad), shown,
+                   " (+%d more)" % (len(bad) - 3) if len(bad) > 3 else ""))
+    return out
+
+def check_equal_pair(render_fn, repo, crd_chart, crd_name, cv):
+    """Standalone check for a pair whose versions are EQUAL. The comparison is skipped for such a
+    pair (nothing to compare), but a satisfiability bug shipped in lockstep is still a bug."""
+    docs, why = render_fn(repo, crd_chart, cv)
+    if docs is None:
+        return ["%s %s could not be READ (%s) so its satisfiability cannot be checked. NOT skipped: "
+                "an unreadable CRD is indistinguishable from an unsatisfiable one." % (crd_name, cv, why)]
+    return standalone_failures(crds_of(docs), crd_name, cv)
+
+def _crd(spec_schema):
+    return {"kind": "CustomResourceDefinition", "metadata": {"name": "x.y"},
+            "spec": {"versions": [{"name": "v1", "schema": {"openAPIV3Schema": {
+                "type": "object", "properties": {"spec": spec_schema}}}}]}}
+
+def self_test():
+    obj = {"type": "object"}
+    cases = [
+        ("required-in-properties", {"type": "object", "required": ["a"], "properties": {"a": obj}}, False),
+        ("required-missing-no-additionalProperties", {"type": "object", "required": ["a"], "properties": {"b": obj}}, True),
+        ("required-with-no-properties-at-all", {"type": "object", "required": ["a"]}, True),
+        ("map-with-additionalProperties-object", {"type": "object", "required": ["pages"], "additionalProperties": obj}, False),
+        ("additionalProperties-true", {"type": "object", "required": ["a"], "properties": {"b": obj}, "additionalProperties": True}, False),
+        ("additionalProperties-false", {"type": "object", "required": ["a"], "properties": {"b": obj}, "additionalProperties": False}, True),
+        ("preserve-unknown-fields", {"type": "object", "required": ["a"], "x-kubernetes-preserve-unknown-fields": True}, False),
+        ("preserve-unknown-fields-false", {"type": "object", "required": ["a"], "x-kubernetes-preserve-unknown-fields": False}, True),
+        ("anyOf-branch-required-names-parent-property", {"type": "object", "properties": {"a": obj, "b": obj}, "anyOf": [{"required": ["a"]}, {"required": ["b"]}]}, False),
+        ("anyOf-branch-required-names-nothing-anywhere", {"type": "object", "properties": {"a": obj}, "anyOf": [{"required": ["zz"]}]}, True),
+        ("nested-unsatisfiable-under-a-map-item", {"type": "object", "additionalProperties": {"type": "object", "required": ["id"], "properties": {"x": obj}}}, True),
+    ]
+    bad = 0
+    for name, schema, want in cases:
+        got = bool(unsatisfiable(_crd(schema)))
+        ok = got == want
+        bad += not ok
+        print("  %-5s %-44s expect %-9s got %s" % ("ok" if ok else "FAIL", name,
+              "flagged" if want else "satisfied", "flagged" if got else "satisfied"))
+    # an EQUAL-version pair carrying an unsatisfiable CRD must be flagged; a good one must not
+    def fake(doc):
+        return lambda repo, chart, ver: ([doc], None)
+    for name, schema, want in (("equal-pair-unsatisfiable", {"type": "object", "required": ["a"], "properties": {"b": obj}}, True),
+                               ("equal-pair-satisfiable", {"type": "object", "required": ["a"], "properties": {"a": obj}}, False)):
+        got = bool(check_equal_pair(fake(_crd(schema)), "oci://r", "c-crd", "c-crd", "1.0.0"))
+        ok = got == want
+        bad += not ok
+        print("  %-5s %-44s expect %-9s got %s" % ("ok" if ok else "FAIL", name,
+              "flagged" if want else "satisfied", "flagged" if got else "satisfied"))
+    unread = check_equal_pair(lambda *a: (None, "unreadable"), "oci://r", "c-crd", "c-crd", "1.0.0")
+    ok = bool(unread)
+    bad += not ok
+    print("  %-5s %-44s expect flagged   got %s" % ("ok" if ok else "FAIL", "equal-pair-unreadable-is-not-skipped",
+          "flagged" if unread else "skipped"))
+    print("self-test: %d case(s), %d failure(s)" % (len(cases) + 3, bad))
+    return 1 if bad else 0
+
+if "--self-test" in sys.argv:
+    sys.exit(self_test())
 
 def constraints(crd):
     """{path: {key: value}} for every CONSTRAINT-bearing schema node.
@@ -280,7 +392,10 @@ for app_name, crd_name, app, crd in pairs:
     crd_chart = crd.get("chart", crd_name)
     repo = crd.get("repo") or DEFAULT_REPO
     if av == cv:
-        print("  OK      %-26s %-10s == %-26s %s" % (app_name, av, crd_name, cv))
+        # Versions equal: nothing to COMPARE, but the pinned CRD must still be satisfiable.
+        bad_eq = check_equal_pair(render, repo, crd_chart, crd_name, cv)
+        failures.extend(bad_eq)
+        print("  %-7s %-26s %-10s == %-26s %s" % ("BAD" if bad_eq else "OK", app_name, av, crd_name, cv))
         checked += 1
         continue
 
@@ -332,18 +447,7 @@ for app_name, crd_name, app, crd in pairs:
     # Needs no pair, no baseline, no cluster. Runs on the PINNED side, because that is what the
     # cluster gets. Also on the app side, since that is what the pin is being compared against.
     for side, label, ver in ((cp, crd_name, cv), (ca, crd_chart, av)):
-        for cname, cobj in sorted(side.items()):
-            bad = unsatisfiable(cobj)
-            if bad:
-                shown = "; ".join("%s requires %r but siblings are %s" % (pth, r, sib)
-                                  for pth, r, sib in bad[:3])
-                failures.append(
-                    "%s %s ships an UNSATISFIABLE CRD %s: %d `required` entry/entries name a "
-                    "property their sibling `properties` does not define -- %s%s. Pruning strips "
-                    "unknown fields BEFORE validation, so supplying the field does not help: it is "
-                    "pruned, then `required` fails. No object can ever validate against this."
-                    % (label, ver, cname, len(bad), shown,
-                       " (+%d more)" % (len(bad) - 3) if len(bad) > 3 else ""))
+        failures.extend(standalone_failures(side, label, ver))
 
     # --- CONSTRAINT TIGHTENING between the two sides, which the property-path set cannot see
     for cname in sorted(set(ca) & set(cp)):

@@ -1,0 +1,251 @@
+# componentValues.portal.marketplace.registries.apiServerEgress and apiServerPorts: read by portal 1.8.312, which is
+# not pinned yet. apiServerEgress is "address" or "port"; apiServerPorts is a list of integers, each 1024 to 65535.
+# Both optional, NO default. The schema carries only the bounds: the chart refuses port without a port, port together
+# with apiServerCidrs, ports together with address, and a port below 1024. apiServerCidrs is declared too and accepts
+# an empty list. The nodes are closed and the Installer CRD is compiled from this schema, so an undeclared key would
+# be pruned silently.
+suite: portal marketplace.registries apiServerEgress and apiServerPorts pass through and are bounded
+templates:
+  - templates/compositions.yaml
+tests:
+  - it: "port with ports and an empty apiServerCidrs reaches the spec, the empty list as []"
+    set:
+      features.portal: true
+      bootstrap.coreProvider.enabled: false
+      componentValues:
+        portal:
+          marketplace:
+            registries:
+              apiServerEgress: port
+              apiServerPorts: [6443, 8443]
+              apiServerCidrs: []
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v1-8-312/Portal":
+          gvr: {group: composition.krateo.io, version: v1-8-312, resource: portals}
+          namespaced: true
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: portals.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: Portal}, versions: [{name: v1-8-312, served: true}]}}
+        - {apiVersion: composition.krateo.io/v1-8-312, kind: Portal, metadata: {name: portal, namespace: krateo-system}}
+    asserts:
+      - notFailedTemplate: {}
+      - equal: {path: 'spec.marketplace.registries.apiServerEgress', value: port}
+        documentSelector: {path: kind, value: Portal}
+      - equal: {path: 'spec.marketplace.registries.apiServerPorts', value: [6443, 8443]}
+        documentSelector: {path: kind, value: Portal}
+      - equal: {path: 'spec.marketplace.registries.apiServerCidrs', value: []}
+        documentSelector: {path: kind, value: Portal}
+
+  - it: "address passes through verbatim"
+    set:
+      features.portal: true
+      bootstrap.coreProvider.enabled: false
+      componentValues:
+        portal:
+          marketplace:
+            registries:
+              apiServerEgress: address
+              apiServerCidrs: [192.0.2.0/24]
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v1-8-312/Portal":
+          gvr: {group: composition.krateo.io, version: v1-8-312, resource: portals}
+          namespaced: true
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: portals.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: Portal}, versions: [{name: v1-8-312, served: true}]}}
+        - {apiVersion: composition.krateo.io/v1-8-312, kind: Portal, metadata: {name: portal, namespace: krateo-system}}
+    asserts:
+      - equal: {path: 'spec.marketplace.registries.apiServerEgress', value: address}
+        documentSelector: {path: kind, value: Portal}
+      - equal: {path: 'spec.marketplace.registries.apiServerCidrs', value: [192.0.2.0/24]}
+        documentSelector: {path: kind, value: Portal}
+
+  - it: "unset leaves both keys out of the spec"
+    set:
+      features.portal: true
+      bootstrap.coreProvider.enabled: false
+      componentValues:
+        portal:
+          marketplace:
+            registries:
+              apiServerCidrs: []
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v1-8-312/Portal":
+          gvr: {group: composition.krateo.io, version: v1-8-312, resource: portals}
+          namespaced: true
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: portals.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: Portal}, versions: [{name: v1-8-312, served: true}]}}
+        - {apiVersion: composition.krateo.io/v1-8-312, kind: Portal, metadata: {name: portal, namespace: krateo-system}}
+    asserts:
+      - notFailedTemplate: {}
+      - notExists: {path: 'spec.marketplace.registries.apiServerEgress'}
+        documentSelector: {path: kind, value: Portal}
+      - notExists: {path: 'spec.marketplace.registries.apiServerPorts'}
+        documentSelector: {path: kind, value: Portal}
+
+  - it: "the bounds 1024 and 65535 are accepted"
+    set:
+      features.portal: true
+      bootstrap.coreProvider.enabled: false
+      componentValues:
+        portal:
+          marketplace:
+            registries:
+              apiServerPorts: [1024, 65535]
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v1-8-312/Portal":
+          gvr: {group: composition.krateo.io, version: v1-8-312, resource: portals}
+          namespaced: true
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: portals.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: Portal}, versions: [{name: v1-8-312, served: true}]}}
+        - {apiVersion: composition.krateo.io/v1-8-312, kind: Portal, metadata: {name: portal, namespace: krateo-system}}
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: "FALSIFIER: another apiServerEgress value is refused"
+    set:
+      features.portal: true
+      bootstrap.coreProvider.enabled: false
+      componentValues:
+        portal:
+          marketplace:
+            registries:
+              apiServerEgress: any
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v1-8-312/Portal":
+          gvr: {group: composition.krateo.io, version: v1-8-312, resource: portals}
+          namespaced: true
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: portals.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: Portal}, versions: [{name: v1-8-312, served: true}]}}
+        - {apiVersion: composition.krateo.io/v1-8-312, kind: Portal, metadata: {name: portal, namespace: krateo-system}}
+    asserts:
+      - failedTemplate:
+          errorPattern: "registries/apiServerEgress"
+
+  - it: "FALSIFIER: a non-string apiServerEgress is refused"
+    set:
+      features.portal: true
+      bootstrap.coreProvider.enabled: false
+      componentValues:
+        portal:
+          marketplace:
+            registries:
+              apiServerEgress: true
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v1-8-312/Portal":
+          gvr: {group: composition.krateo.io, version: v1-8-312, resource: portals}
+          namespaced: true
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: portals.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: Portal}, versions: [{name: v1-8-312, served: true}]}}
+        - {apiVersion: composition.krateo.io/v1-8-312, kind: Portal, metadata: {name: portal, namespace: krateo-system}}
+    asserts:
+      - failedTemplate:
+          errorPattern: "registries/apiServerEgress"
+
+  - it: "FALSIFIER: a port of 1023 is refused"
+    set:
+      features.portal: true
+      bootstrap.coreProvider.enabled: false
+      componentValues:
+        portal:
+          marketplace:
+            registries:
+              apiServerPorts: [1023]
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v1-8-312/Portal":
+          gvr: {group: composition.krateo.io, version: v1-8-312, resource: portals}
+          namespaced: true
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: portals.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: Portal}, versions: [{name: v1-8-312, served: true}]}}
+        - {apiVersion: composition.krateo.io/v1-8-312, kind: Portal, metadata: {name: portal, namespace: krateo-system}}
+    asserts:
+      - failedTemplate:
+          errorPattern: "registries/apiServerPorts"
+
+  - it: "FALSIFIER: a port of 65536 is refused"
+    set:
+      features.portal: true
+      bootstrap.coreProvider.enabled: false
+      componentValues:
+        portal:
+          marketplace:
+            registries:
+              apiServerPorts: [65536]
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v1-8-312/Portal":
+          gvr: {group: composition.krateo.io, version: v1-8-312, resource: portals}
+          namespaced: true
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: portals.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: Portal}, versions: [{name: v1-8-312, served: true}]}}
+        - {apiVersion: composition.krateo.io/v1-8-312, kind: Portal, metadata: {name: portal, namespace: krateo-system}}
+    asserts:
+      - failedTemplate:
+          errorPattern: "registries/apiServerPorts"
+
+  - it: "FALSIFIER: a non-integer port is refused"
+    set:
+      features.portal: true
+      bootstrap.coreProvider.enabled: false
+      componentValues:
+        portal:
+          marketplace:
+            registries:
+              apiServerPorts: ["6443"]
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v1-8-312/Portal":
+          gvr: {group: composition.krateo.io, version: v1-8-312, resource: portals}
+          namespaced: true
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: portals.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: Portal}, versions: [{name: v1-8-312, served: true}]}}
+        - {apiVersion: composition.krateo.io/v1-8-312, kind: Portal, metadata: {name: portal, namespace: krateo-system}}
+    asserts:
+      - failedTemplate:
+          errorPattern: "registries/apiServerPorts"
+
+  - it: "FALSIFIER: an unknown key in registries is refused"
+    set:
+      features.portal: true
+      bootstrap.coreProvider.enabled: false
+      componentValues:
+        portal:
+          marketplace:
+            registries:
+              bogus: true
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v1-8-312/Portal":
+          gvr: {group: composition.krateo.io, version: v1-8-312, resource: portals}
+          namespaced: true
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: portals.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: Portal}, versions: [{name: v1-8-312, served: true}]}}
+        - {apiVersion: composition.krateo.io/v1-8-312, kind: Portal, metadata: {name: portal, namespace: krateo-system}}
+    asserts:
+      - failedTemplate:
+          errorPattern: "additional properties 'bogus' not allowed"

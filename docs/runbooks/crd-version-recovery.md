@@ -25,7 +25,7 @@ So during a recovery the API will actively tell you data is gone that is present
 that reads an object to decide whether to proceed is unsafe unless it reads through a version
 that declares the field.
 
-### On GKE that appeal is not available. Measured on krateo-057:
+### On GKE that appeal is not available. Measured on a GKE cluster running the platform with 68 compositions:
 
 ```
 control-plane pods visible in kube-system      0   (no etcd, no kube-apiserver — managed)
@@ -38,7 +38,7 @@ composition.krateo.io CRDs                    68
 Put together: there is **exactly one served version per CRD**, `vacuum` is never served, and
 there is no etcd endpoint. An undeclared field under `spec` is therefore **preserved in storage
 and unreadable by any means available on the cluster**. The etcd read that settled
-installer#524 was run on kind, where the control plane is local. It cannot be repeated on 057
+installer#524 was run on kind, where the control plane is local. It cannot be repeated on the measured GKE cluster
 or on the demo parent.
 
 **Consequence for this runbook:** on a managed cluster you cannot distinguish *pruned on read*
@@ -83,7 +83,7 @@ estate this takes out the whole cluster cache, not just the affected Application
 
 A CRD with **one** version that is both `served` and `storage` has no `vacuum` and is
 **healthy** — `vacuum` is injected only when a *second* version is appended, so a component
-that has never been version-bumped simply does not have one. On krateo-057 **9 of 68**
+that has never been version-bumped simply does not have one. On the measured GKE cluster **9 of 68**
 composition CRDs are in that state and all are fine.
 
 The damaged state is narrower: **objects encoded at a version the CRD no longer declares.**
@@ -99,12 +99,12 @@ DAMAGED                 storedVersions contains a name absent from spec.versions
 ### So "`vacuum` is absent" is NOT the damage state, and any repair keyed on it does harm
 
 This matters beyond diagnosis, because it is the difference between a correct fix and a destructive
-one. `vacuum` is the storage version in **59 of the 59** CRDs that have one on krateo-057 — zero
+one. `vacuum` is the storage version in **59 of the 59** CRDs that have one on the measured GKE cluster — zero
 exceptions. So restoring it unconditionally, on the grounds that the injection is idempotent,
 necessarily **demotes a never-bumped CRD's only version to `storage: false` and adds `vacuum` to
 `status.storedVersions`** — which the apiserver will not release without a storage migration.
 
-On 057 that would permanently alter **9 healthy CRDs** to repair a state that occurs **0** times.
+On that cluster that would permanently alter **9 healthy CRDs** to repair a state that occurs **0** times.
 
 A repair must therefore key on `status.storedVersions` naming a version `spec.versions` does not —
 never on the absence of `vacuum`. "Idempotent" is a claim about a function, not about a cluster; the
@@ -211,7 +211,7 @@ while the Installer CR reports `Ready=False`, *"waiting for an in-flight helm op
 ### The pruning is NOT the fault
 
 A `1.8.11 -> 1.8.12` pin bump prunes `v1-8-11` from the `frontends` CRD. **That is normal:**
-krateo-057 did exactly the same on the same step and did not wedge — its compositions were recreated
+The measured GKE cluster did exactly the same on the same step and did not wedge — its compositions were recreated
 at `v1-8-12` within the reconcile and its release never went pending. The fault is an *interrupted*
 upgrade leaving the release `pending-rollback`, after which the rollback cannot build a manifest that
 references the pruned version.
@@ -390,15 +390,15 @@ The progression is worth keeping, because it shows the rule is not getting less 
 
 Each fix traded a worse failure for a better one, and the row above is kept rather than deleted
 **because a runbook describes the engine a cluster is actually running, not the newest one that
-exists.** krateo-057 is on **2.13.30** as of 2026-10-28, so three of these four are live there right
-now. Delete the rows only when no cluster you operate is below the version that fixes them.
+exists.** A cluster still on an older core-provider, such as 2.13.30, has three of these four live.
+Delete the rows only when no cluster you operate is below the version that fixes them.
 
 **So the two-phase rule is no longer load-bearing for this mechanism at >= 2.13.37** — and it is
 still the procedure, because the engine-roll race is independent of all four and a collapsed re-home
 is harder to reason about than two applies. Carry the namespace/readerGroups change alone in phase 2
 regardless.
 
-**Not reachable on krateo-057, measured here rather than taken on report** (2026-10-27): 68
+**Not reachable on the measured GKE cluster, measured here rather than taken on report** (2026-10-27): 68
 CompositionDefinitions, **68 distinct Kinds, none held by more than one definition**, and **none
 Terminating**. The installer never emits two definitions on one Kind by itself, so the only way to
 reach any of the four is the installer#522 re-home — which is exactly the operation the two-phase
@@ -477,7 +477,7 @@ and delete/recreate the *composition CR*, never the definition. Measured across 
 version moved.
 
 **Do not pin backwards to avoid any of this.** Below core-provider 2.13.29 the #199
-standalone-composition protection is lost, and that is live and load-bearing on krateo-057.
+standalone-composition protection is lost, and any cluster running a build below it is exposed.
 
 **One sibling gate still reads status only** (core-provider#212's review): the reference count behind
 served-version retirement, `versionReferencedByAnotherDefinition`. An unreconciled definition

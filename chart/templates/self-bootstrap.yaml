@@ -188,10 +188,26 @@ data:
        components-patch.json + the post-upgrade branch), so chart-side pins reach the cluster
        while spec.features and other runtime edits are preserved (not clobbered by a full
        re-apply). Single-entry in-place CR edits remain safe (whole list shipped). */}}
+{{- /* WHAT THE FRESH-INSTALL CR CARRIES. The Installer CR's spec IS the umbrella's .Values in composition mode,
+       so a top-level key missing from this pick is accepted by `helm install -f values.yaml` and then
+       silently dropped: every template that reads it in composition mode sees the chart default, never the
+       user's value (installer#1187). components and bootstrap are set below. The first ten are the original pick; the seven after them were
+       missing and are each read in composition mode:
+         adminsGroups, groupsFullPath, groupsFullPathTransition  admins-read-auditrecords.yaml, compositions.yaml
+         authn          secret.yaml and compositions.yaml (jwt.keyGeneration / overlapGenerations; integers only)
+         externalDns    compositions.yaml and inst.externalDnsEffective
+         localModel     compositions.yaml
+         selfservicePlatform  selfservice-platform.yaml (rendered ONLY in composition mode)
+       NOT carried, on purpose: componentValuesUnset and
+       valuesOwnedFeatures (read only while this chart builds a patch, never by a composition render);
+       global, core-provider, core-provider-crds (subchart passthroughs, unused in composition mode).
+       check-self-cr-carries-keys.py fails CI for a top-level schema property that is neither carried
+       here nor listed, with a reason, in its exclusion table. This block does NOT change the upgrade patch
+       (components-patch.json below): a default carried there could revert a live setting. */}}
 {{- /* componentInstances rides the fresh-install CR like componentValues (pick omits an absent key, so a cluster that declares none
        writes the same CR as before). Validated here too: a bad instance must refuse the install, not surface on the first reconcile. */}}
 {{- $_ := include "inst.componentInstances" (list . ((include "inst.componentsYaml" . | fromYaml).components) true) }}
-{{- $spec := pick .Values "ociRepo" "installDefinitions" "namespaces" "exposure" "features" "vertexAI" "hitlApproval" "componentValues" "componentInstances" "registryAuth" "internalTls" }}
+{{- $spec := pick .Values "ociRepo" "installDefinitions" "namespaces" "exposure" "features" "vertexAI" "hitlApproval" "componentValues" "componentInstances" "registryAuth" "internalTls" "adminsGroups" "authn" "externalDns" "groupsFullPath" "groupsFullPathTransition" "localModel" "selfservicePlatform" }}
 {{- /* componentValues goes through inst.componentValuesResolved so the FRESH-INSTALL CR carries the
        same derived required keys as the surgical upgrade patch. Without this the two paths differ:
        an upgrade would supply keycloak-config-kog's baseUrl and a fresh install would not, so the

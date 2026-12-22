@@ -1,0 +1,139 @@
+# krateo-tag-governance 0.7.18 adds portal.tenantGroups: a DENY list of group strings refused as readers of the
+# administration page. The key must be DECLARED in componentValues['krateo-tag-governance'].portal, because the
+# Installer CRD is compiled from this schema and prunes an undeclared key silently. Nothing sets it
+# in any pin: the chart default ["tenants"] applies when it is absent.
+#
+# CASE 1 asserts the EMITTED spec (the value reaches the Composition); CASES 2-5 are the CONTROLS:
+# the node stays closed and the new leaf is typed and constrained like the chart's own.
+suite: krateo-tag-governance portal.tenantGroups is declared, typed and reaches the Composition
+templates:
+  - templates/compositions.yaml
+tests:
+  - it: "CASE 1 -- a set tenantGroups lands in the emitted krateo-tag-governance spec"
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.tagGovernance: true
+      features.portal: false
+      componentValues:
+        krateo-tag-governance:
+          portal:
+            tenantGroups:
+              - /tenants
+              - tenants
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+      objects:
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: krateotaggovernances.composition.krateo.io
+          spec:
+            group: composition.krateo.io
+            names:
+              kind: KrateoTagGovernance
+            versions:
+              - name: v0-7-18
+                served: true
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: alerts.observability.krateo.io
+          spec:
+            group: observability.krateo.io
+            names:
+              kind: Alert
+            versions:
+              - name: v1
+                served: true
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: clusterpolicies.policies.kyverno.io
+          spec:
+            group: policies.kyverno.io
+            names:
+              kind: ClusterPolicy
+            versions:
+              - name: v1
+                served: true
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: buttons.widgets.templates.krateo.io
+          spec:
+            group: widgets.templates.krateo.io
+            names:
+              kind: Button
+            versions:
+              - name: v1
+                served: true
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: restactions.templates.krateo.io
+          spec:
+            group: templates.krateo.io
+            names:
+              kind: RESTAction
+            versions:
+              - name: v1
+                served: true
+    asserts:
+      - notFailedTemplate: {}
+      - equal:
+          path: spec.portal.tenantGroups
+          value:
+            - /tenants
+            - tenants
+        documentSelector:
+          path: metadata.name
+          value: krateo-tag-governance
+
+  - it: "CASE 2 CONTROL -- an unknown key inside portal is refused (closed node)"
+    set:
+      bootstrap.coreProvider.enabled: true
+      componentValues:
+        krateo-tag-governance:
+          portal:
+            junk: 1
+    asserts:
+      - failedTemplate:
+          errorPattern: 'portal.*(additional|Additional) propert'
+
+  - it: "CASE 3 CONTROL -- tenantGroups must be an array"
+    set:
+      bootstrap.coreProvider.enabled: true
+      componentValues:
+        krateo-tag-governance:
+          portal:
+            tenantGroups: tenants
+    asserts:
+      - failedTemplate:
+          errorPattern: 'tenantGroups.*(array|type)'
+
+  - it: "CASE 4 CONTROL -- an empty group string is refused"
+    set:
+      bootstrap.coreProvider.enabled: true
+      componentValues:
+        krateo-tag-governance:
+          portal:
+            tenantGroups:
+              - ""
+    asserts:
+      - failedTemplate:
+          errorPattern: 'tenantGroups.*(minLength|length|at least)'
+
+  - it: "CASE 5 CONTROL -- a duplicate group is refused (uniqueItems)"
+    set:
+      bootstrap.coreProvider.enabled: true
+      componentValues:
+        krateo-tag-governance:
+          portal:
+            tenantGroups:
+              - tenants
+              - tenants
+    asserts:
+      - failedTemplate:
+          errorPattern: 'tenantGroups.*items at 0 and 1 are equal'

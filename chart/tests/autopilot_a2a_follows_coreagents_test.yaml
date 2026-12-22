@@ -25,13 +25,13 @@ tests:
       scheme:
         "apiextensions.k8s.io/v1/CustomResourceDefinition":
           gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
-        "composition.krateo.io/v0-2-102/AlertProvider":
-          gvr: {group: composition.krateo.io, version: v0-2-102, resource: alertproviders}
+        "composition.krateo.io/v0-2-104/AlertProvider":
+          gvr: {group: composition.krateo.io, version: v0-2-104, resource: alertproviders}
           namespaced: true
       objects:
-        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: alertproviders.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: AlertProvider}, versions: [{name: v0-2-102, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: alertproviders.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: AlertProvider}, versions: [{name: v0-2-104, served: true}]}}
         - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: alerts.observability.krateo.io}, spec: {group: observability.krateo.io, names: {kind: Alert}, versions: [{name: v1, served: true}]}}
-        - {apiVersion: composition.krateo.io/v0-2-102, kind: AlertProvider, metadata: {name: alert-provider, namespace: krateo-system}}
+        - {apiVersion: composition.krateo.io/v0-2-104, kind: AlertProvider, metadata: {name: alert-provider, namespace: krateo-system}}
     asserts:
       - notFailedTemplate: {}
       - equal:
@@ -77,7 +77,7 @@ tests:
       - equal: {path: spec.config.autopilotA2aUrl, value: "http://operator.example.invalid:9/a2a"}
         documentSelector: {path: kind, value: AlertProvider}
 
-  - it: "agents OFF: an operator-set EMPTY string stays empty; sibling config (authnUrl) is still filled"
+  - it: "agents OFF: an operator-set EMPTY string stays empty; sibling config.authnUrl is written (empty); the cases below cover authnUrl"
     set:
       features.portal: true
       features.agentGateway: true
@@ -88,7 +88,7 @@ tests:
     asserts:
       - equal: {path: spec.config.autopilotA2aUrl, value: ""}
         documentSelector: {path: kind, value: AlertProvider}
-      - exists: {path: spec.config.authnUrl}
+      - equal: {path: spec.config.authnUrl, value: ""}
         documentSelector: {path: kind, value: AlertProvider}
 
   - it: "agents OFF + gateway OFF: the block is not entered, key stays absent (chart default stands)"
@@ -100,4 +100,62 @@ tests:
     kubernetesProvider: *fixture
     asserts:
       - notExists: {path: spec.config.autopilotA2aUrl}
+        documentSelector: {path: kind, value: AlertProvider}
+
+  # config.authnUrl follows features.coreAgents as well. A non-empty value
+  # makes the alert-provider chart render an authn ServiceAccount identity in group krateo:alert-provider, whose
+  # only caller is the RCA call to incident-agent; with the agents off nobody uses it, so "" is written (the
+  # chart's own default, which renders no identity). Explicit componentValues win on both arms.
+  - it: "authnUrl: agents ON + gateway ON fills authn's in-cluster URL, exactly as before"
+    set: *base
+    kubernetesProvider: *fixture
+    asserts:
+      - equal: {path: spec.config.authnUrl, value: "http://authn.krateo-system.svc.cluster.local:8082"}
+        documentSelector: {path: kind, value: AlertProvider}
+
+  - it: "authnUrl: agents OFF + gateway ON writes the empty string, so no identity is created"
+    set:
+      features.portal: true
+      features.agentGateway: true
+      features.coreAgents: false
+      bootstrap.coreProvider.enabled: false
+    kubernetesProvider: *fixture
+    asserts:
+      - equal: {path: spec.config.authnUrl, value: ""}
+        documentSelector: {path: kind, value: AlertProvider}
+
+  - it: "authnUrl: agents OFF, an operator-set URL WINS"
+    set:
+      features.portal: true
+      features.agentGateway: true
+      features.coreAgents: false
+      componentValues.alert-provider.config.authnUrl: http://operator.example.invalid:9
+      bootstrap.coreProvider.enabled: false
+    kubernetesProvider: *fixture
+    asserts:
+      - equal: {path: spec.config.authnUrl, value: "http://operator.example.invalid:9"}
+        documentSelector: {path: kind, value: AlertProvider}
+
+  - it: "authnUrl: agents ON, an operator-set EMPTY string WINS (identity stays off)"
+    set:
+      features.portal: true
+      features.agentGateway: true
+      features.coreAgents: true
+      componentValues.alert-provider.config.authnUrl: ""
+      bootstrap.coreProvider.enabled: false
+    kubernetesProvider: *fixture
+    asserts:
+      - equal: {path: spec.config.authnUrl, value: ""}
+        documentSelector: {path: kind, value: AlertProvider}
+
+  - it: "authnUrl: agents ON, an operator-set URL WINS"
+    set:
+      features.portal: true
+      features.agentGateway: true
+      features.coreAgents: true
+      componentValues.alert-provider.config.authnUrl: http://operator.example.invalid:9
+      bootstrap.coreProvider.enabled: false
+    kubernetesProvider: *fixture
+    asserts:
+      - equal: {path: spec.config.authnUrl, value: "http://operator.example.invalid:9"}
         documentSelector: {path: kind, value: AlertProvider}

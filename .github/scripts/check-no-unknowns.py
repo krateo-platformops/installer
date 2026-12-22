@@ -53,9 +53,23 @@ K8S_NATIVE_OPEN = {
     # only matches a node whose path ends in `/items`.
     "resources",
 }
+# RULE for opening a node of a component's own values (decided 2026-12-22). A node may be made open
+# here, to save shipped schema, ONLY when the pinned chart's OWN schema is closed and typed at that
+# node (named `properties` and `additionalProperties: false`). Then the chart refuses a typo at
+# render, with the exact path (ChartRenderable=False / ValuesSchemaViolation on the component's
+# composition; the Installer shows only the component's name). If the chart is open there too,
+# nothing refuses a typo and it vanishes silently: type the node instead. A Kubernetes-native
+# passthrough is a different case and lives in K8S_NATIVE_OPEN / DECLARED_OPEN with its own reason.
+# The closed-in-the-chart half is VERIFIED against the published chart, every run, by
+# check-open-verified-against-chart.py (table OPEN_OVER_CLOSED_CHART): add the path there too.
 # Open objects that are NOT k8s-native and are deliberate. Each needs a reason, because an entry
 # here is a reviewed decision to accept an unbounded subtree on the live CRD.
 DECLARED_OPEN = {
+    "/properties/componentValues/properties/identity-lifecycle/properties/accessRequest/properties/hubspot":
+        "identity-lifecycle accessRequest.hubspot: the node has to stay and stay open. The chart refuses an "
+        "active old block with a message that names the new keys (accessRequest.crm.*). If the installer closed "
+        "or dropped the node, the API server would prune the block silently, the refusal would never fire, and a "
+        "configured CRM copy would vanish without a word. Path-exact",
     "/properties/componentValues/properties/otel-collector-export/properties/networkPolicy/properties/peers/items/properties/podSelector/properties/matchLabels":
         "otel-collector-export networkPolicy.peers[].podSelector.matchLabels: a Kubernetes "
         "LabelSelector matchLabels map. The chart's own schema leaves peers[] items fully open "
@@ -139,6 +153,14 @@ DECLARED_OPEN = {
         "x-kubernetes-preserve-unknown-fields on it means a live CR's contents are preserved rather "
         "than pruned -- which is the behaviour an adoption needs. "
         "Delete this entry if the wrapper ever gains a typed values schema worth mirroring.",
+    "/properties/componentValues/properties/krateo-secret-stores/properties/stores/items/properties/provider/additionalProperties":
+        "VENDOR PASSTHROUGH, the open node is the point. krateo-secret-stores 0.9.0 takes `provider` as ONE generic "
+        "key (the External Secrets Operator provider name) whose value is that provider's spec exactly as ESO "
+        "declares it, passed verbatim to ClusterSecretStore spec.provider. The chart enumerates no provider and "
+        "this schema must not either: typing one would re-declare ESO's API and prune or refuse every provider "
+        "but the one typed. The literal x-kubernetes-preserve-unknown-fields is allowed ONLY at a DECLARED_OPEN "
+        "path, so that nothing below it is pruned. The enclosing provider object is bounded (exactly one key) and "
+        "the store itself is closed (name, provider, conditions). Delete this entry if the chart ever types the node.",
     "/properties/componentValues/properties/child-platform-profile/properties/vcluster":
         "VENDOR PASSTHROUGH, the open node is the point. child-platform-profile's `vcluster` is the "
         "loft/vcluster chart's own values (controlPlane, sync, experimental, ...), spread by the "
@@ -149,6 +171,22 @@ DECLARED_OPEN = {
         "x-kubernetes-preserve-unknown-fields on it means a live CR's contents are preserved, not pruned. "
         "Delete this entry if the chart ever types the node.",
 }
+
+# The nine guardrail classes of agentgateway-policies guardrails.regex. Each class is an open object here
+# on purpose: the chart's own values.schema.json validates INSIDE a class (action, enabled, matches, request,
+# response, builtins) and refuses a wrong key or value at render, naming the exact path, while declaring the
+# same ~1.2 KB block nine times in this schema costs about 10 KB of the shipped-schema budget (the Installer
+# CRD carries it once per served version). The class NAMES and the parent `regex` stay declared and closed, so
+# an unknown class name is still pruned. Path-exact, not a name match. The price: a typo INSIDE a class is not
+# caught by the Installer CRD and reaches the chart, which refuses it loudly on the child Composition.
+GUARDRAIL_CLASSES = ("pii", "secrets", "companyData", "promptInjection", "jailbreak", "systemPromptLeak",
+                     "encodingEvasion", "harmfulContent", "selfHarmAndHate")
+DECLARED_OPEN.update({
+    "/properties/componentValues/properties/agentgateway-policies/properties/guardrails/properties/regex/properties/" + c:
+        "agentgateway-policies guardrails.regex." + c + ": open on purpose, the chart's own schema validates inside the "
+        "class and refuses a mistake at render with its path; declaring the block here nine times costs about 10 KB of "
+        "the shipped-schema budget. The class name stays declared, so an unknown class is still pruned. Path-exact"
+    for c in GUARDRAIL_CLASSES})
 # An open object under one of these ARRAY paths is a k8s-native list element (volumes, tolerations,
 # imagePullSecrets, env, listeners, tls): same reasoning as K8S_NATIVE_OPEN.
 K8S_NATIVE_ARRAYS = {
@@ -192,7 +230,7 @@ def walk(node, path):
         if node.get("additionalProperties") is True:
             violations.append((path or "<root>", "additionalProperties: true (use additionalProperties: false + typed properties, or a typed map)"))
         for k, v in node.items():
-            if k == "x-kubernetes-preserve-unknown-fields" and v is True:
+            if k == "x-kubernetes-preserve-unknown-fields" and v is True and path not in DECLARED_OPEN:
                 violations.append((path or "<root>", "x-kubernetes-preserve-unknown-fields: true (type the subtree explicitly)"))
             # `additionalProperties` is a keyword whose value is a schema (or bool) — recurse into it
             # under a readable path; every other key recurses normally.

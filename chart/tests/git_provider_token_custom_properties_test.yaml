@@ -1,0 +1,97 @@
+# git-provider-token 0.2.163 adds componentValues.git-provider-token.tenantStore.enabled (boolean) and two permission
+# keys: repository_custom_properties (enum write) and organization_custom_properties (enum admin). The node is closed, so
+# each must be DECLARED or the Installer CRD prunes it silently. They are declared WITHOUT a default (an installer
+# default is materialised into the CR and would beat the chart's own values.yaml). tenantStore.enabled is set nowhere in
+# this repository: the chart's default (true) is today's behaviour.
+#
+# helm validates .Values against values.schema.json before rendering, so a render that succeeds proves the key is
+# declared and a failed render proves the node is closed or constrained. The CONTROLS (an undeclared sibling, a wrong
+# enum, a wrong type) are what make the settable cases a test.
+suite: git-provider-token tenantStore.enabled and the custom-property permissions are declared, closed and constrained
+templates:
+  - templates/definitions.yaml
+set:
+  bootstrap.coreProvider.enabled: false
+  installDefinitions: true
+tests:
+  - it: "CASE 1 -- tenantStore.enabled false is accepted"
+    set:
+      componentValues:
+        git-provider-token:
+          tenantStore:
+            enabled: false
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: "CASE 2 -- tenantStore.enabled true is accepted"
+    set:
+      componentValues:
+        git-provider-token:
+          tenantStore:
+            enabled: true
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: "CASE 3 -- repository_custom_properties write and organization_custom_properties admin are accepted"
+    set:
+      componentValues:
+        git-provider-token:
+          tenantStore:
+            enabled: false
+          permissions:
+            administration: write
+            metadata: read
+            repository_custom_properties: write
+            organization_custom_properties: admin
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: "CASE 4 CONTROL -- an undeclared sibling under tenantStore is refused (the node is closed)"
+    set:
+      componentValues:
+        git-provider-token:
+          tenantStore:
+            enabledd: false
+    asserts:
+      - failedTemplate:
+          errorPattern: '(additional|Additional) propert'
+
+  - it: "CASE 5 CONTROL -- a non-boolean tenantStore.enabled is refused"
+    set:
+      componentValues:
+        git-provider-token:
+          tenantStore:
+            enabled: "false"
+    asserts:
+      - failedTemplate:
+          errorPattern: '(boolean|type)'
+
+  - it: "CASE 6 CONTROL -- an undeclared permissions key is refused (the node is closed)"
+    set:
+      componentValues:
+        git-provider-token:
+          permissions:
+            organization_custom_propertiez: admin
+    asserts:
+      - failedTemplate:
+          errorPattern: '(additional|Additional) propert'
+
+  - it: "CASE 7 CONTROL -- organization_custom_properties other than admin is refused (bad enum)"
+    set:
+      componentValues:
+        git-provider-token:
+          permissions:
+            organization_custom_properties: write
+    asserts:
+      - failedTemplate:
+          errorPattern: "value must be '(admin|write)'"
+
+  - it: "CASE 8 CONTROL -- repository_custom_properties other than write is refused (bad enum)"
+    set:
+      componentValues:
+        git-provider-token:
+          permissions:
+            repository_custom_properties: admin
+    asserts:
+      - failedTemplate:
+          errorPattern: "value must be '(admin|write)'"

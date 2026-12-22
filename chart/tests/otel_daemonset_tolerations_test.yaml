@@ -1,0 +1,99 @@
+# componentValues.otel-collector-daemonset.opentelemetry-collector.tolerations: an array of core/v1
+# tolerations, optional, no default. An EXPLICIT EMPTY LIST must be accepted and must REACH the
+# component's Composition spec as [] and not be dropped: a child cluster relies on it to override a
+# toleration list the chart may later default. Fixtures use neutral keys.
+suite: otel-collector-daemonset tolerations reach the Composition, including an empty list
+templates:
+  - templates/compositions.yaml
+set:
+  bootstrap.coreProvider.enabled: false
+  installDefinitions: true
+kubernetesProvider:
+  scheme:
+    "apiextensions.k8s.io/v1/CustomResourceDefinition":
+      gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+    "composition.krateo.io/v0-1-57/OtelCollectorDaemonset":
+      gvr: {version: v0-1-57, group: composition.krateo.io, resource: otelcollectordaemonsets}
+      namespaced: true
+  objects:
+    - apiVersion: apiextensions.k8s.io/v1
+      kind: CustomResourceDefinition
+      metadata: {name: otelcollectordaemonsets.composition.krateo.io}
+      spec: {group: composition.krateo.io, names: {kind: OtelCollectorDaemonset}, versions: [{name: v0-1-57, served: true}]}
+    # A live instance stands in for the dependency gate: the component is emitted while it already exists
+    # (inst.compositionExistsAny), so the suite does not have to fake the Ready conditions of its dependency.
+    - apiVersion: composition.krateo.io/v0-1-57
+      kind: OtelCollectorDaemonset
+      metadata: {name: otel-collector-daemonset, namespace: krateo-system}
+tests:
+  - it: "CASE 1: an explicit empty list reaches the Composition spec as []"
+    set:
+      componentValues:
+        otel-collector-daemonset:
+          opentelemetry-collector:
+            tolerations: []
+    asserts:
+      - equal:
+          path: spec["opentelemetry-collector"].tolerations
+          value: []
+        documentSelector:
+          path: metadata.name
+          value: otel-collector-daemonset
+
+  - it: "CASE 2: a full toleration reaches the Composition spec unchanged"
+    set:
+      componentValues:
+        otel-collector-daemonset:
+          opentelemetry-collector:
+            tolerations:
+              - {key: example/dedicated, operator: Equal, value: infra, effect: NoSchedule, tolerationSeconds: 60}
+              - {operator: Exists}
+    asserts:
+      - equal:
+          path: spec["opentelemetry-collector"].tolerations
+          value:
+            - {key: example/dedicated, operator: Equal, value: infra, effect: NoSchedule, tolerationSeconds: 60}
+            - {operator: Exists}
+        documentSelector:
+          path: metadata.name
+          value: otel-collector-daemonset
+
+  - it: "CASE 3: unset leaves tolerations out of the Composition spec"
+    asserts:
+      - notExists:
+          path: spec["opentelemetry-collector"].tolerations
+        documentSelector:
+          path: metadata.name
+          value: otel-collector-daemonset
+
+  - it: "CASE 4 FALSIFIER: an operator other than Equal or Exists is refused"
+    template: templates/feature-dependencies.yaml
+    set:
+      componentValues:
+        otel-collector-daemonset:
+          opentelemetry-collector:
+            tolerations:
+              - {key: example/dedicated, operator: Gt}
+    asserts:
+      - failedTemplate: {}
+
+  - it: "CASE 5 FALSIFIER: a mistyped item key is refused"
+    template: templates/feature-dependencies.yaml
+    set:
+      componentValues:
+        otel-collector-daemonset:
+          opentelemetry-collector:
+            tolerations:
+              - {keys: example/dedicated}
+    asserts:
+      - failedTemplate: {}
+
+  - it: "CASE 6 FALSIFIER: a non-array tolerations is refused"
+    template: templates/feature-dependencies.yaml
+    set:
+      componentValues:
+        otel-collector-daemonset:
+          opentelemetry-collector:
+            tolerations: {key: example/dedicated}
+    asserts:
+      - failedTemplate: {}

@@ -63,6 +63,12 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 PINS = "chart/files/component-pins.min.yaml"
 KUBE_VERSION = "1.40.0"  # generous: oasgen-provider requires kubeVersion >=1.36
 RENDER_VALUES = os.path.join(HERE, "image-lock-render-values.yaml")
+
+import importlib.util as _ilu
+_spec = _ilu.spec_from_file_location("chart_price_sets", os.path.join(HERE, "chart_price_sets.py"))
+_price_sets = _ilu.module_from_spec(_spec)
+_spec.loader.exec_module(_price_sets)
+
 NAMESPACE = "krateo-system"
 
 
@@ -160,6 +166,10 @@ def render_chart(name, chart_dir, api_versions, runner=run_helm, values=None):
     """-> (text, None) | (None, reason). The flag list is an ARRAY: zsh/word-split bugs cannot happen.
     `values` (a dict) is written to a temp file and passed with -f: render-only placeholders."""
     args = ["template", name, chart_dir, "--namespace", NAMESPACE, "--kube-version", KUBE_VERSION]
+    try:
+        values = _price_sets.resolve(values, chart_dir)
+    except ValueError as e:
+        return None, str(e)
     for a in api_versions:
         args += ["--api-versions", a]
     vf = None
