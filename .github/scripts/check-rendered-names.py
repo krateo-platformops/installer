@@ -56,6 +56,11 @@ MERGE_TARGETS = ("origin/main", "main")
 # THE VALUES MUST NOT MASK A REGRESSION. The chart is rendered WITHOUT them first, and if it renders
 # fine the gate REFUSES: either the fail-closed guard was removed -- a change worth failing on -- or
 # the entry is stale. Values that silently substitute for a guard are worse than no entry.
+import importlib.util as _ilu
+_spec = _ilu.spec_from_file_location("chart_price_sets", os.path.join(os.path.dirname(os.path.abspath(__file__)), "chart_price_sets.py"))
+_price_sets = _ilu.module_from_spec(_spec)
+_spec.loader.exec_module(_price_sets)
+
 RENDER_VALUES = {
     "internal-ca-bundle": {"target": {"namespaces": ["krateo-system"]}},
     # break-glass 0.2.153. Fails closed: the template aborts ("pamHop.serviceAccount.name is required ...") while that name is empty, and the chart
@@ -76,6 +81,10 @@ RENDER_VALUES = {
     # fails and this gate could never clear the chart. In the installer the URL is supplied by the
     # pin's internalPeerUrls; this is a placeholder in the same shape, not a real address.
     "cmp-usage-collector": {"showback": {"url": "http://showback.example.svc:8080"}},
+    # demo-pricing 0.2.0. Fails closed: with no `priceSet` (no default) and no `priceList`, templates/pricelist.yaml refuses the render,
+    # naming the sets. The gate asks the PULLED chart for one of its own sets (chart_price_sets.py) instead of naming one here; the
+    # without-values pass still proves the guard.
+    "demo-pricing": {"priceSet": _price_sets.SENTINEL},
     # krateo-secret-stores 0.9.0. Fails closed: an empty `stores` (the default) fails with ".Values.stores
     # is empty, so this chart would render NOTHING and report success" (templates/clustersecretstore.yaml:2).
     # Measured: the bare render of 0.7.9 exited 0 with 0 objects (refused both ways by this gate), 0.7.11 and
@@ -408,6 +417,10 @@ def rendered_names(repo, chart, version):
                               "it. Either its fail-closed guard was removed -- which is a change "
                               "worth failing on -- or the entry is stale. Remove the entry or "
                               "restore the guard; do not leave values that mask it." % chart)
+            try:
+                extra = _price_sets.resolve(extra, root)
+            except ValueError as e:
+                return None, str(e)
             vf = tempfile.NamedTemporaryFile("w", suffix=".yaml", delete=False)
             yaml.safe_dump(extra, vf, default_flow_style=False)
             vf.close()
