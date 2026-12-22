@@ -2050,6 +2050,413 @@
           "additionalProperties": false,
           "description": "JWT authentication and three-layer RBAC for the Krateo kagent fleet, rendered as agentgateway Gateway/HTTPRoute/AgentgatewayPolicy/AgentgatewayBackend objects. Values double as the Composition spec (a partial override merged over the chart defaults), so no property is schema-required; array items still require their own keys.",
           "properties": {
+            "audio": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "Provider-neutral audio routes on the OpenAI audio contract (POST <routePrefix>/audio/transcriptions, POST <routePrefix>/audio/speech) on the TLS platform listener. Raw passthrough (route type Detect): no translation, no token usage; only `model` is rewritten. Signed-in callers only (Strict JWT, then `subjects`); the caller's credential is never forwarded. Outside the guardrails by construction. Off by default: nothing renders. See docs/configuration.md.",
+              "properties": {
+                "routePrefix": {
+                  "type": "string",
+                  "description": "Path prefix of both routes on the TLS listener; must start with '/' and not equal or nest with the LLM, bench, A2A, /api/sessions/ or /mcp prefixes."
+                },
+                "subjects": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "description": "Who may call, among callers with a valid JWT. Same matcher shape as every other subjects block (anyAuthenticated is ignored when users or groups is set).",
+                  "properties": {
+                    "anyAuthenticated": {
+                      "type": "boolean",
+                      "description": "Any caller with a valid token."
+                    },
+                    "users": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      },
+                      "description": "Allowed user claim values."
+                    },
+                    "groups": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      },
+                      "description": "Allowed group claim values."
+                    }
+                  }
+                },
+                "transcription": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "description": "Speech-to-text on the OpenAI audio contract at <audio.routePrefix>/audio/transcriptions. Off by default; independent of the other service, with its own upstream, model and credential. Render fails when enabled without upstream.host, upstream.port, upstream.tls and model (none has a default).",
+                  "properties": {
+                    "enabled": {
+                      "type": "boolean",
+                      "description": "Render the Speech-to-text route, its backend and its gate. Requires a TLS platform listener and jwt.enabled."
+                    },
+                    "upstream": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "description": "The server that speaks the OpenAI audio API.",
+                      "properties": {
+                        "host": {
+                          "type": "string",
+                          "description": "REQUIRED when enabled, no default. Hostname or in-cluster Service DNS name; also sent as the upstream Host."
+                        },
+                        "port": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 65535,
+                          "description": "REQUIRED when enabled (1-65535), no default; 0 means unset."
+                        },
+                        "tls": {
+                          "type": [
+                            "boolean",
+                            "null"
+                          ],
+                          "description": "REQUIRED when enabled, no default (null = unset, fails the render): true originates TLS to the upstream with the system CAs, false is plaintext."
+                        },
+                        "pathPrefix": {
+                          "type": "string",
+                          "description": "Upstream base path: the request goes to <pathPrefix>/audio/transcriptions. '/' means the root. Must start with '/'."
+                        }
+                      }
+                    },
+                    "model": {
+                      "type": "string",
+                      "description": "REQUIRED when enabled, no default. Written into the request's `model` field (multipart or JSON) whatever the client sent."
+                    },
+                    "credential": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "description": "Optional bearer key for the upstream.",
+                      "properties": {
+                        "secretRef": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "description": "A REFERENCE to a Secret in the release namespace, name and key both or neither. Unset = no Authorization header is sent to the upstream (an in-cluster server with no key). The key is never in values.",
+                          "properties": {
+                            "name": {
+                              "type": "string",
+                              "description": "Secret name."
+                            },
+                            "key": {
+                              "type": "string",
+                              "description": "Key inside the Secret holding the bearer token."
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "limits": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "description": "Bounds on the route. Audio has no token usage, so these count requests and request bytes. Buckets are per proxy replica.",
+                      "properties": {
+                        "perUser": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "description": "One bucket per signed-in user, keyed on the verified user claim (jwt.userClaim). A request whose key cannot be computed falls into one shared bucket, never into no limit.",
+                          "properties": {
+                            "requestsPerMinute": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "description": "Requests per minute; 0 = off. Kept per proxy replica."
+                            },
+                            "burst": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "description": "Burst allowance on that bucket; 0 = none."
+                            }
+                          }
+                        },
+                        "total": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "description": "One bucket for every caller together: protects the server behind the route. Set it to what that server can take.",
+                          "properties": {
+                            "requestsPerMinute": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "description": "Requests per minute; 0 = off. Kept per proxy replica."
+                            },
+                            "burst": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "description": "Burst allowance on that bucket; 0 = none."
+                            }
+                          }
+                        },
+                        "maxRequestBytes": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "description": "Request body cap, buffered in proxy memory; over => 413 (the proxy's own plain-text body). Keep it near what clients send. 0 = off."
+                        },
+                        "timeout": {
+                          "type": "string",
+                          "description": "Whole-request timeout, e.g. 60s; \"\" = off."
+                        }
+                      }
+                    }
+                  }
+                },
+                "speech": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "description": "Text-to-speech on the OpenAI audio contract at <audio.routePrefix>/audio/speech. Off by default; independent of the other service, with its own upstream, model and credential. Render fails when enabled without upstream.host, upstream.port, upstream.tls and model (none has a default).",
+                  "properties": {
+                    "enabled": {
+                      "type": "boolean",
+                      "description": "Render the Text-to-speech route, its backend and its gate. Requires a TLS platform listener and jwt.enabled."
+                    },
+                    "upstream": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "description": "The server that speaks the OpenAI audio API.",
+                      "properties": {
+                        "host": {
+                          "type": "string",
+                          "description": "REQUIRED when enabled, no default. Hostname or in-cluster Service DNS name; also sent as the upstream Host."
+                        },
+                        "port": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 65535,
+                          "description": "REQUIRED when enabled (1-65535), no default; 0 means unset."
+                        },
+                        "tls": {
+                          "type": [
+                            "boolean",
+                            "null"
+                          ],
+                          "description": "REQUIRED when enabled, no default (null = unset, fails the render): true originates TLS to the upstream with the system CAs, false is plaintext."
+                        },
+                        "pathPrefix": {
+                          "type": "string",
+                          "description": "Upstream base path: the request goes to <pathPrefix>/audio/speech. '/' means the root. Must start with '/'."
+                        }
+                      }
+                    },
+                    "model": {
+                      "type": "string",
+                      "description": "REQUIRED when enabled, no default. Written into the request's `model` field (multipart or JSON) whatever the client sent."
+                    },
+                    "credential": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "description": "Optional bearer key for the upstream.",
+                      "properties": {
+                        "secretRef": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "description": "A REFERENCE to a Secret in the release namespace, name and key both or neither. Unset = no Authorization header is sent to the upstream (an in-cluster server with no key). The key is never in values.",
+                          "properties": {
+                            "name": {
+                              "type": "string",
+                              "description": "Secret name."
+                            },
+                            "key": {
+                              "type": "string",
+                              "description": "Key inside the Secret holding the bearer token."
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "voice": {
+                      "type": "string",
+                      "description": "Default voice, used only when the request has no `voice` or an empty one; a client's voice always wins. Empty = nothing is added."
+                    },
+                    "limits": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "description": "Bounds on the route. Audio has no token usage, so these count requests and request bytes. Buckets are per proxy replica.",
+                      "properties": {
+                        "perUser": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "description": "One bucket per signed-in user, keyed on the verified user claim (jwt.userClaim). A request whose key cannot be computed falls into one shared bucket, never into no limit.",
+                          "properties": {
+                            "requestsPerMinute": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "description": "Requests per minute; 0 = off. Kept per proxy replica."
+                            },
+                            "burst": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "description": "Burst allowance on that bucket; 0 = none."
+                            }
+                          }
+                        },
+                        "total": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "description": "One bucket for every caller together: protects the server behind the route. Set it to what that server can take.",
+                          "properties": {
+                            "requestsPerMinute": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "description": "Requests per minute; 0 = off. Kept per proxy replica."
+                            },
+                            "burst": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "description": "Burst allowance on that bucket; 0 = none."
+                            }
+                          }
+                        },
+                        "maxInputCharacters": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 8192,
+                          "description": "The most CHARACTERS of the JSON `input`, counted as Unicode code points (not bytes, not UTF-16 units: an emoji is 1); over => 413 with a JSON reason. Counted by a CEL regex on the buffered body; the regex's compiled size grows with the number and above a point the proxy cannot compile it (measured on v1.8.1: fine at 8192, broken from 12000), so the schema refuses more than 8192, the highest value proven live (the e2e run tests exactly that, so a proxy that lowers the edge fails it). A byte-size backstop (4 bytes per character) still applies if the regex ever fails. 0 = off."
+                        },
+                        "maxRequestBytes": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "description": "Request body cap (the text to speak); over => 413. 0 = off."
+                        },
+                        "timeout": {
+                          "type": "string",
+                          "description": "Whole-request timeout, e.g. 60s; \"\" = off."
+                        }
+                      }
+                    }
+                  }
+                },
+                "networkPolicy": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "description": "Egress of the proxy pods that carry the audio routes. OFF by default: a NetworkPolicy selecting those pods isolates ALL their egress, so everything else they reach must be listed in extraEgress. Needs the global networkPolicy.enabled too.",
+                  "properties": {
+                    "enabled": {
+                      "type": "boolean",
+                      "description": "Render the egress NetworkPolicy."
+                    },
+                    "transcriptionPeers": {
+                      "type": "array",
+                      "items": {
+                        "type": "object"
+                      },
+                      "description": "NetworkPolicyPeer items for the transcription upstream; required when the policy renders for it."
+                    },
+                    "speechPeers": {
+                      "type": "array",
+                      "items": {
+                        "type": "object"
+                      },
+                      "description": "NetworkPolicyPeer items for the speech upstream; required when the policy renders for it."
+                    },
+                    "extraEgress": {
+                      "type": "array",
+                      "items": {
+                        "type": "object"
+                      },
+                      "description": "Further NetworkPolicyEgressRule items, appended as given (DNS, JWKS, collectors)."
+                    }
+                  }
+                }
+              }
+            },
+            "edge": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "What every public Gateway says and accepts before routing: HSTS, the minimum TLS version and the client address behind a load balancer that hides it. All off by default; nothing here changes an install that sets none of it.",
+              "properties": {
+                "hstsMaxAgeSeconds": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 63072000,
+                  "description": "Strict-Transport-Security max-age in seconds, sent over HTTPS only (no includeSubDomains, no preload). 0 = off. Start with 86400."
+                },
+                "minTlsVersion": {
+                  "type": "string",
+                  "enum": [
+                    "",
+                    "1.2",
+                    "1.3"
+                  ],
+                  "description": "The lowest TLS version the Gateways accept. Empty = agentgateway's default."
+                },
+                "extraTargetGateways": {
+                  "type": "array",
+                  "description": "Gateways in the release namespace that this release does not own and that get HSTS and the minimum TLS version as well: [{name}]. Their owner must agree.",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "name"
+                    ],
+                    "properties": {
+                      "name": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "The Gateway's name (same namespace as the release)."
+                      }
+                    }
+                  }
+                },
+                "clientAddress": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "gateway": {
+                      "type": "string",
+                      "description": "The ONE Gateway behind the load balancer (release namespace), one this release renders or one someone else owns. Required when proxyProtocol.mode is set."
+                    },
+                    "routes": {
+                      "type": "array",
+                      "description": "HTTPRoutes in the release namespace that carry the client's address in X-Krateo-Client-Address: [{name}].",
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "name"
+                        ],
+                        "properties": {
+                          "name": {
+                            "type": "string",
+                            "minLength": 1,
+                            "description": "The HTTPRoute's name (same namespace as the release)."
+                          }
+                        }
+                      }
+                    },
+                    "proxyProtocol": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "mode": {
+                          "type": "string",
+                          "enum": [
+                            "",
+                            "Transition",
+                            "Required"
+                          ],
+                          "description": "The PROXY protocol on edge.clientAddress.gateway. Empty = off. Transition: the balancer with or without a header, vouches for nothing. Required: a header from the balancer, the address is vouched for. Order: Transition, switch the balancer, check, Required."
+                        },
+                        "trustedPeers": {
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "description": "CIDRs the load balancer's connections come from (the address that really connected). A connection from here must carry a header."
+                        },
+                        "inClusterPeers": {
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "description": "CIDRs of the pods that call the public names from inside the cluster. A connection from here must not carry a header."
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            },
             "authorization": {
               "additionalProperties": false,
               "properties": {
@@ -3565,7 +3972,8 @@
                                 "description": "Mask redacts the match and lets the exchange continue; Reject ends it with the message below. `Mask` is NOT applied to a streamed response — matched content already in flight passes through unmodified and nothing is recorded, so use Reject to protect a stream.",
                                 "enum": [
                                   "Mask",
-                                  "Reject"
+                                  "Reject",
+                                  "Audit"
                                 ],
                                 "type": "string"
                               },
@@ -3616,7 +4024,8 @@
                                 "description": "Mask redacts the match and lets the exchange continue; Reject ends it with the message below. `Mask` is NOT applied to a streamed response — matched content already in flight passes through unmodified and nothing is recorded, so use Reject to protect a stream.",
                                 "enum": [
                                   "Mask",
-                                  "Reject"
+                                  "Reject",
+                                  "Audit"
                                 ],
                                 "type": "string"
                               },
@@ -7469,7 +7878,8 @@
                       "mode": {
                         "enum": [
                           "public",
-                          "optional"
+                          "optional",
+                          "authenticated"
                         ],
                         "type": "string"
                       }

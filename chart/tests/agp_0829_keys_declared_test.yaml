@@ -1,0 +1,150 @@
+# The values keys that agentgateway-policies 0.8.29 adds are declared in the Installer's closed schema: edge.*, audio.*, and Audit as a
+# third value of the custom filter's request and response action. The Installer CRD is compiled from the schema, so an undeclared key
+# would be pruned silently. Each case is accepted, and the closed objects stay closed (a misspelt key, a value outside an enum, a number
+# outside its bounds is refused). All values are placeholders.
+suite: agentgateway-policies 0.8.29 keys are declared
+templates:
+  - templates/definitions.yaml
+set:
+  bootstrap.coreProvider.enabled: false
+tests:
+  - it: "the planned edge values are accepted"
+    set:
+      componentValues.agentgateway-policies.edge:
+        minTlsVersion: "1.2"
+        hstsMaxAgeSeconds: 86400
+        extraTargetGateways:
+          - name: example-gateway
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: "edge.clientAddress is accepted with every key"
+    set:
+      componentValues.agentgateway-policies.edge.clientAddress:
+        gateway: example-gateway
+        routes:
+          - name: example-route
+        proxyProtocol:
+          mode: Transition
+          trustedPeers: ["192.0.2.0/24"]
+          inClusterPeers: ["198.51.100.0/24"]
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: "audio is accepted with every key"
+    set:
+      componentValues.agentgateway-policies.audio:
+        routePrefix: /example
+        subjects: {anyAuthenticated: false, users: [example-user], groups: [example-group]}
+        networkPolicy:
+          enabled: true
+          extraEgress: [{}]
+          speechPeers: [{}]
+          transcriptionPeers: [{}]
+        transcription:
+          enabled: true
+          upstream: {host: example.invalid, port: 443, tls: true, pathPrefix: /v1}
+          model: example-model
+          credential: {secretRef: {name: example-secret, key: example-key}}
+          limits:
+            maxRequestBytes: 1024
+            timeout: 30s
+            perUser: {burst: 2, requestsPerMinute: 10}
+            total: {burst: 4, requestsPerMinute: 20}
+        speech:
+          enabled: true
+          upstream: {host: example.invalid, port: 443, tls: null, pathPrefix: /v1}
+          model: example-model
+          voice: example-voice
+          credential: {secretRef: {name: example-secret, key: example-key}}
+          limits:
+            maxInputCharacters: 4096
+            maxRequestBytes: 1024
+            timeout: 30s
+            perUser: {burst: 2, requestsPerMinute: 10}
+            total: {burst: 4, requestsPerMinute: 20}
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: "Audit is accepted as the action of a custom filter, on both sides"
+    set:
+      componentValues.agentgateway-policies.guardrails.regex.custom:
+        - name: example
+          request: {action: Audit}
+          response: {action: Audit}
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: "FALSIFIER: an action outside Mask, Reject and Audit is refused"
+    set:
+      componentValues.agentgateway-policies.guardrails.regex.custom:
+        - name: example
+          request: {action: Allow}
+    asserts:
+      - failedTemplate:
+          errorPattern: "action"
+
+  - it: "FALSIFIER: a misspelt edge key is refused"
+    set:
+      componentValues.agentgateway-policies.edge.hstsMaxAge: 1
+    asserts:
+      - failedTemplate:
+          errorPattern: "hstsMaxAge"
+
+  - it: "FALSIFIER: a TLS version outside the enum is refused"
+    set:
+      componentValues.agentgateway-policies.edge.minTlsVersion: "1.1"
+    asserts:
+      - failedTemplate:
+          errorPattern: "minTlsVersion"
+
+  - it: "FALSIFIER: an HSTS age above two years is refused"
+    set:
+      componentValues.agentgateway-policies.edge.hstsMaxAgeSeconds: 63072001
+    asserts:
+      - failedTemplate:
+          errorPattern: "hstsMaxAgeSeconds"
+
+  - it: "FALSIFIER: a proxy protocol mode outside the enum is refused"
+    set:
+      componentValues.agentgateway-policies.edge.clientAddress.proxyProtocol.mode: Optional
+    asserts:
+      - failedTemplate:
+          errorPattern: "mode"
+
+  - it: "FALSIFIER: a misspelt audio key is refused"
+    set:
+      componentValues.agentgateway-policies.audio.transcription.modell: example
+    asserts:
+      - failedTemplate:
+          errorPattern: "modell"
+
+  - it: "FALSIFIER: an audio port above 65535 is refused"
+    set:
+      componentValues.agentgateway-policies.audio.speech.upstream.port: 65536
+    asserts:
+      - failedTemplate:
+          errorPattern: "port"
+
+  - it: "platformRoutes[].auth.mode accepts every value the chart accepts"
+    set:
+      componentValues.agentgateway-policies.platformRoutes:
+        - name: example
+          listener: {name: example, port: 443}
+          pathPrefix: /example
+          backend: {name: example, port: 8080}
+          auth: {mode: authenticated}
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: "FALSIFIER: an invented platformRoutes[].auth.mode is refused"
+    set:
+      componentValues.agentgateway-policies.platformRoutes:
+        - name: example
+          listener: {name: example, port: 443}
+          pathPrefix: /example
+          backend: {name: example, port: 8080}
+          auth: {mode: example}
+    asserts:
+      - failedTemplate:
+          errorPattern: "mode"
