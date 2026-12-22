@@ -1,14 +1,11 @@
-# access-requests-page requires identity-lifecycle (installer#1394). The page installs into a namespace
-# the identity-lifecycle release owns, so with identityLifecycle off it must not be emitted at all.
+# access-requests-page needs identity-lifecycle (installer#1394) AND access requests really on. The page installs into
+# the namespace the identity-lifecycle release creates, and that chart creates it only when accessRequest.enabled is
+# true. With access requests off the page stayed "namespaces krateo-access-requests not found" forever and the Installer
+# never became Ready. "On" is the EFFECTIVE value (inst.featureEnabled "accessRequests"): features.accessRequests OR
+# componentValues.identity-lifecycle.accessRequest.enabled, so a cluster that has it on through componentValues keeps
+# the page (requiresFeatures on a pinned component deletes it when the answer turns false).
 #
-# HOW ABSENCE IS ASSERTED. helm-unittest cannot assert that a selector matches nothing (a selector with
-# no match is an error and containsDocument does not discriminate). So the OFF case asserts the exact
-# document count of definitions.yaml in a render where the ONLY difference from the ON case's page
-# is the page: every other identity-lifecycle-gated component is demoted to registerOnly in both
-# cases, and a registerOnly component's CompositionDefinition is emitted regardless of its feature.
-# ON = OFF + 1, and the ON case also finds the page's CompositionDefinition by name. If a component is
-# added to the identityLifecycle feature, list it under `components` in both cases.
-suite: access-requests-page needs identityLifecycle as well as portal
+suite: access-requests-page needs identityLifecycle, accessRequests (effective) and portal
 templates:
   - templates/definitions.yaml
 set:
@@ -20,9 +17,10 @@ set:
     - {name: kyverno, registerOnly: true}
     - {name: identity-lifecycle, registerOnly: true}
 tests:
-  - it: "ON -- portal and identityLifecycle both on: the page's CompositionDefinition IS emitted"
+  - it: "ON via the feature -- identityLifecycle and features.accessRequests: the page IS emitted"
     set:
       features.identityLifecycle: true
+      features.accessRequests: true
     asserts:
       - isKind:
           of: CompositionDefinition
@@ -32,10 +30,64 @@ tests:
       - hasDocuments:
           count: 47
 
-  - it: "OFF -- identityLifecycle off: the page is NOT emitted (one document fewer than ON)"
+  - it: "ON via componentValues -- the live-cluster shape (feature off, the leaf on): the page IS emitted"
     set:
-      features.identityLifecycle: false
+      features.identityLifecycle: true
+      features.accessRequests: false
+      componentValues.identity-lifecycle.accessRequest.enabled: true
+    asserts:
+      - isKind:
+          of: CompositionDefinition
+        documentSelector:
+          path: metadata.name
+          value: access-requests-page
+      - hasDocuments:
+          count: 47
+
+  - it: "OFF -- identityLifecycle on, access requests off both ways: the page is NOT emitted (one document fewer)"
+    set:
+      features.identityLifecycle: true
+      features.accessRequests: false
     asserts:
       - hasDocuments:
           count: 46
 
+  - it: "OFF -- the leaf explicitly false and the feature off: the page is NOT emitted"
+    set:
+      features.identityLifecycle: true
+      componentValues.identity-lifecycle.accessRequest.enabled: false
+    asserts:
+      - hasDocuments:
+          count: 46
+
+  - it: "OFF -- identityLifecycle off even with access requests on: the page is NOT emitted"
+    set:
+      features.identityLifecycle: false
+      features.accessRequests: true
+    asserts:
+      - hasDocuments:
+          count: 46
+
+  - it: "NULL on the way: identity-lifecycle null is refused by the values schema before any template runs (no dig crash)"
+    set:
+      features.identityLifecycle: true
+      componentValues.identity-lifecycle: null
+    asserts:
+      - failedTemplate:
+          errorPattern: "got null, want object"
+
+  - it: "NULL on the way: accessRequest null is refused by the values schema before any template runs (no dig crash)"
+    set:
+      features.identityLifecycle: true
+      componentValues.identity-lifecycle.accessRequest: null
+    asserts:
+      - failedTemplate:
+          errorPattern: "got null, want object"
+
+  - it: "NULL leaf: accessRequest.enabled null is refused by the values schema before any template runs (no dig crash)"
+    set:
+      features.identityLifecycle: true
+      componentValues.identity-lifecycle.accessRequest.enabled: null
+    asserts:
+      - failedTemplate:
+          errorPattern: "got null"
