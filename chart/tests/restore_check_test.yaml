@@ -1,0 +1,277 @@
+# restore-check 0.2.164: the weekly automated restore test of the platform's backups, a platform singleton,
+# opt-in on features.restoreCheck.
+#
+# WHAT IS ASSERTED
+#   1. OFF by default: no restore-check CompositionDefinition. ON: exactly one more, at the pinned chart and
+#      version, and the flag brings none of its prerequisites (the counts show it).
+#   2. With its API groups served (its three, and cert-manager.io which plugin-barman-cloud needs) the Composition is emitted at the pinned version (its dependencies
+#      are skipped while their own features are off).
+#   3. WITHHELD, naming the group, while postgresql.cnpg.io, barmancloud.cnpg.io or observability.krateo.io
+#      is not served (each one is the negative control for the case above).
+#   4. WITHHELD on a dependency that is enabled and not Ready, naming it.
+#   5. The values reach the Composition spec, and the node is CLOSED: an undeclared key is refused.
+# Fake names throughout. Not proven here: that the chart renders anything (it renders nothing until its own
+# `enabled` and a set are on), and that a live cluster restores.
+suite: restore-check is opt-in (features.restoreCheck)
+templates:
+  - templates/definitions.yaml
+  - templates/compositions.yaml
+  - templates/withheld-components.yaml
+set:
+  bootstrap.coreProvider.enabled: false
+  installDefinitions: true
+tests:
+  - it: "OFF by default: no restore-check CompositionDefinition (the baseline count)"
+    template: templates/definitions.yaml
+    asserts:
+      - hasDocuments:
+          count: 44
+
+  - it: "ON: exactly one more CompositionDefinition, at the pinned chart and version, and no prerequisite comes with it"
+    template: templates/definitions.yaml
+    set:
+      features.restoreCheck: true
+    asserts:
+      - hasDocuments:
+          count: 45
+      - equal:
+          path: spec.chart.version
+          value: 0.2.164
+        documentSelector:
+          path: spec.chart.url
+          value: oci://ghcr.io/krateo-blueprints/charts/restore-check
+      - isKind:
+          of: CompositionDefinition
+        documentSelector:
+          path: spec.chart.url
+          value: oci://ghcr.io/krateo-blueprints/charts/restore-check
+
+  - it: "its API groups served (its three, and cert-manager.io which plugin-barman-cloud needs), dependencies' features OFF: the Composition is emitted at the pinned version"
+    template: templates/compositions.yaml
+    set:
+      features.restoreCheck: true
+    kubernetesProvider:
+      scheme: &scheme
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v0-2-164/RestoreCheck":
+          gvr: {group: composition.krateo.io, version: v0-2-164, resource: restorechecks}
+          namespaced: true
+        "composition.krateo.io/v0-2-103/AlertProviderCrds":
+          gvr: {group: composition.krateo.io, version: v0-2-103, resource: alertprovidercrdses}
+          namespaced: true
+        "composition.krateo.io/v0-29-1/CloudnativePg":
+          gvr: {group: composition.krateo.io, version: v0-29-1, resource: cloudnativepgs}
+          namespaced: true
+      objects:
+        - &crdRc
+          apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: restorechecks.composition.krateo.io}
+          spec: {group: composition.krateo.io, names: {kind: RestoreCheck}, versions: [{name: v0-2-164, served: true}]}
+        - &crdApc
+          apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: alertprovidercrds.composition.krateo.io}
+          spec: {group: composition.krateo.io, names: {kind: AlertProviderCrds}, versions: [{name: v0-2-103, served: true}]}
+        - &apcReady
+          apiVersion: composition.krateo.io/v0-2-103
+          kind: AlertProviderCrds
+          metadata: {name: alert-provider-crd, namespace: krateo-system}
+          status: {conditions: [{type: Ready, status: "True"}, {type: Synced, status: "True"}]}
+        - &crdCnpgComp
+          apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: cloudnativepgs.composition.krateo.io}
+          spec: {group: composition.krateo.io, names: {kind: CloudnativePg}, versions: [{name: v0-29-1, served: true}]}
+        - &crdCluster
+          apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: clusters.postgresql.cnpg.io}
+          spec: {group: postgresql.cnpg.io, names: {kind: Cluster}, versions: [{name: v1, served: true}]}
+        - &crdStore
+          apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: objectstores.barmancloud.cnpg.io}
+          spec: {group: barmancloud.cnpg.io, names: {kind: ObjectStore}, versions: [{name: v1, served: true}]}
+        - &crdCert
+          apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: certificates.cert-manager.io}
+          spec: {group: cert-manager.io, names: {kind: Certificate}, versions: [{name: v1, served: true}]}
+        - &crdAlert
+          apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: alerts.observability.krateo.io}
+          spec: {group: observability.krateo.io, names: {kind: Alert}, versions: [{name: v1alpha1, served: true}]}
+    asserts:
+      - isKind:
+          of: RestoreCheck
+        documentSelector:
+          path: metadata.name
+          value: restore-check
+      - equal:
+          path: apiVersion
+          value: composition.krateo.io/v0-2-164
+        documentSelector:
+          path: metadata.name
+          value: restore-check
+      - equal:
+          path: metadata.namespace
+          value: krateo-system
+        documentSelector:
+          path: metadata.name
+          value: restore-check
+
+  - it: "flag OFF with every prerequisite present: not emitted and not in the withheld report"
+    template: templates/withheld-components.yaml
+    set:
+      features.restoreCheck: false
+    kubernetesProvider:
+      scheme: *scheme
+      objects: [*crdRc, *crdApc, *apcReady, *crdCnpgComp, *crdCluster, *crdStore, *crdCert, *crdAlert]
+    asserts:
+      - notMatchRegex:
+          path: data["withheld.yaml"]
+          pattern: 'restore-check'
+
+  - it: "barmancloud.cnpg.io NOT served (the plugin is absent): withheld, and the reason names the group"
+    template: templates/withheld-components.yaml
+    set:
+      features.restoreCheck: true
+    kubernetesProvider:
+      scheme: *scheme
+      objects: [*crdRc, *crdApc, *apcReady, *crdCnpgComp, *crdCluster, *crdCert, *crdAlert]
+    asserts:
+      - matchRegex:
+          path: data["withheld.yaml"]
+          pattern: '"restore-check": ".*barmancloud\.cnpg\.io'
+
+  - it: "postgresql.cnpg.io NOT served (the operator is absent): withheld, and the reason names the group"
+    template: templates/withheld-components.yaml
+    set:
+      features.restoreCheck: true
+    kubernetesProvider:
+      scheme: *scheme
+      objects: [*crdRc, *crdApc, *apcReady, *crdCnpgComp, *crdStore, *crdCert, *crdAlert]
+    asserts:
+      - matchRegex:
+          path: data["withheld.yaml"]
+          pattern: '"restore-check": ".*postgresql\.cnpg\.io'
+
+  - it: "observability.krateo.io NOT served (no alert provider CRD): withheld, and the reason names the group"
+    template: templates/withheld-components.yaml
+    set:
+      features.restoreCheck: true
+    kubernetesProvider:
+      scheme: *scheme
+      objects: [*crdRc, *crdApc, *apcReady, *crdCnpgComp, *crdCluster, *crdStore, *crdCert]
+    asserts:
+      - matchRegex:
+          path: data["withheld.yaml"]
+          pattern: '"restore-check": ".*observability\.krateo\.io'
+
+  - it: "cloudnative-pg ENABLED and not Ready: withheld on the dependency, naming it"
+    template: templates/withheld-components.yaml
+    set:
+      features.restoreCheck: true
+      features.cloudnativePg: true
+    kubernetesProvider:
+      scheme: *scheme
+      objects:
+        - *crdRc
+        - *crdApc
+        - *apcReady
+        - *crdCnpgComp
+        - *crdCluster
+        - *crdStore
+        - *crdCert
+        - *crdAlert
+        - apiVersion: composition.krateo.io/v0-29-1
+          kind: CloudnativePg
+          metadata: {name: cloudnative-pg, namespace: krateo-system}
+          status: {conditions: [{type: Ready, status: "False"}, {type: Synced, status: "True"}]}
+    asserts:
+      - matchRegex:
+          path: data["withheld.yaml"]
+          pattern: '"restore-check": ".*dependencies not Ready yet.*cloudnative-pg'
+
+  - it: "the values reach the Composition spec"
+    template: templates/compositions.yaml
+    set:
+      features.restoreCheck: true
+      componentValues:
+        restore-check:
+          enabled: true
+          scratchNamespace: restore-check-example
+          s3Reader:
+            externalSecret:
+              enabled: true
+              store: {kind: ClusterSecretStore, name: example-store}
+              remoteKeys: {accessKeyId: example-key-id, secretAccessKey: example-key-secret}
+          sets:
+            keycloak:
+              enabled: true
+              serverName: example-server
+              database: example_db
+              objectStore:
+                destinationPath: s3://example-bucket/example-prefix
+                endpointURL: https://s3.example.invalid
+              source: {namespace: example-ns, clusterName: example-cluster}
+    kubernetesProvider:
+      scheme: *scheme
+      objects: [*crdRc, *crdApc, *apcReady, *crdCnpgComp, *crdCluster, *crdStore, *crdCert, *crdAlert]
+    asserts:
+      - equal: {path: spec.enabled, value: true}
+        documentSelector: {path: kind, value: RestoreCheck}
+      - equal: {path: spec.scratchNamespace, value: restore-check-example}
+        documentSelector: {path: kind, value: RestoreCheck}
+      - equal: {path: spec.sets.keycloak.objectStore.endpointURL, value: https://s3.example.invalid}
+        documentSelector: {path: kind, value: RestoreCheck}
+      - equal: {path: spec.sets.keycloak.source.clusterName, value: example-cluster}
+        documentSelector: {path: kind, value: RestoreCheck}
+      - equal: {path: spec.s3Reader.externalSecret.store.name, value: example-store}
+        documentSelector: {path: kind, value: RestoreCheck}
+
+  - it: "no value is set by default: the Composition spec carries none of the chart's keys"
+    template: templates/compositions.yaml
+    set:
+      features.restoreCheck: true
+    kubernetesProvider:
+      scheme: *scheme
+      objects: [*crdRc, *crdApc, *apcReady, *crdCnpgComp, *crdCluster, *crdStore, *crdCert, *crdAlert]
+    asserts:
+      - notExists: {path: spec.enabled}
+        documentSelector: {path: kind, value: RestoreCheck}
+      - notExists: {path: spec.sets}
+        documentSelector: {path: kind, value: RestoreCheck}
+
+  - it: "an UNKNOWN key is REFUSED (the node is closed)"
+    template: templates/definitions.yaml
+    set:
+      features.restoreCheck: true
+      componentValues:
+        restore-check:
+          sets:
+            keycloak:
+              notAKey: true
+    asserts:
+      - failedTemplate: {}
+
+  - it: "an unknown TOP-LEVEL key is REFUSED too"
+    template: templates/definitions.yaml
+    set:
+      componentValues:
+        restore-check:
+          notAKey: true
+    asserts:
+      - failedTemplate: {}
+
+  - it: "a scratch namespace that does not start with restore-check- is REFUSED (the chart's own pattern, mirrored)"
+    template: templates/definitions.yaml
+    set:
+      componentValues:
+        restore-check:
+          scratchNamespace: krateo-system
+    asserts:
+      - failedTemplate: {}
