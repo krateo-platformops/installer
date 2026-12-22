@@ -1,0 +1,44 @@
+# The restricted read list of the root-cause analysis is the installer's default for alert-provider on every platform:
+# chart/values.yaml sets componentValues.alert-provider.observer.apiGroups (30 groups, without composition.krateo.io and
+# external-secets.io). It must reach the rendered AlertProvider, and an explicit value on the Installer object must REPLACE
+# it completely (helm does not merge lists). EXPIRES with alert-provider 0.2.105 (see check-do-not-pin.py).
+suite: alert-provider observer.apiGroups default reaches the AlertProvider and is replaced by an explicit value
+templates:
+  - templates/compositions.yaml
+tests:
+  - it: "default: the rendered AlertProvider carries the 30-group list, without the two credential-bearing groups"
+    set: &base
+      features.portal: true
+      bootstrap.coreProvider.enabled: false
+    kubernetesProvider: &fixture
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v0-2-104/AlertProvider":
+          gvr: {group: composition.krateo.io, version: v0-2-104, resource: alertproviders}
+          namespaced: true
+        "composition.krateo.io/v0-2-104/AlertProviderCrds":
+          gvr: {group: composition.krateo.io, version: v0-2-104, resource: alertprovidercrds}
+          namespaced: true
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: alertproviders.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: AlertProvider}, versions: [{name: v0-2-104, served: true}]}}
+        - {apiVersion: composition.krateo.io/v0-2-104, kind: AlertProvider, metadata: {name: alert-provider, namespace: krateo-system}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: alerts.observability.krateo.io}, spec: {group: observability.krateo.io, names: {kind: Alert}, versions: [{name: v1alpha1, served: true}]}}
+    asserts:
+      - lengthEqual: {path: spec.observer.apiGroups, count: 30}
+        documentSelector: {path: kind, value: AlertProvider}
+      - contains: {path: spec.observer.apiGroups, content: observability.krateo.io}
+        documentSelector: {path: kind, value: AlertProvider}
+      - notContains: {path: spec.observer.apiGroups, content: composition.krateo.io}
+        documentSelector: {path: kind, value: AlertProvider}
+      - notContains: {path: spec.observer.apiGroups, content: external-secrets.io}
+        documentSelector: {path: kind, value: AlertProvider}
+
+  - it: "explicit value on the Installer object replaces the list completely"
+    set:
+      <<: *base
+      componentValues.alert-provider.observer.apiGroups: [apps, composition.krateo.io]
+    kubernetesProvider: *fixture
+    asserts:
+      - equal: {path: spec.observer.apiGroups, value: [apps, composition.krateo.io]}
+        documentSelector: {path: kind, value: AlertProvider}

@@ -3054,6 +3054,25 @@
                     "Local"
                   ],
                   "description": "Service.spec.externalTrafficPolicy for the gateway's LoadBalancer. REQUIRED TO BE `Local` for any platformRoutes[].rateLimits entry that uses perClientIP: Cluster-mode SNAT replaces the client IP with a node IP, so a per-IP limit would bucket the whole cluster together. agp's chart REFUSES the combination outright, so a mismatch fails the render loudly rather than silently mis-limiting -- which is why this is documented here and not enforced by a schema conditional (that would add a second CEL rule binding at admission on the Installer CRD, for something the chart already catches). Mirrored from agp's own values.schema.json; its `default: \"\"` is deliberately not mirrored."
+                },
+                "projectedToken": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "description": "A projected ServiceAccount token mounted read-only into the proxy pods of both Gateways, for a keyless Google credential: an external_account (Workload Identity Federation) document, referenced by an auth.gcp.secretRef, whose credential_source.file reads it. Off by default (audience and path empty).",
+                  "properties": {
+                    "audience": {
+                      "type": "string",
+                      "description": "The token's audience, normally the WIF provider (//iam.googleapis.com/projects/<n>/locations/global/workloadIdentityPools/<pool>/providers/<provider>)."
+                    },
+                    "path": {
+                      "type": "string",
+                      "description": "Absolute file path of the token; must equal the credential's credential_source.file. Its DIRECTORY is what is mounted, read-only."
+                    },
+                    "expirationSeconds": {
+                      "type": "integer",
+                      "description": "Token lifetime; the kubelet rotates it. Minimum 600."
+                    }
+                  }
                 }
               },
               "type": "object"
@@ -3149,6 +3168,10 @@
                         "aws": {
                           "additionalProperties": false,
                           "properties": {
+                            "ambient": {
+                              "type": "boolean",
+                              "description": "Explicit opt-in to the ambient AWS default credential chain (IRSA, instance profile, environment). Never rendered: it only satisfies the chart's credential guard. An enabled backend with neither a secretRef nor `ambient: true` fails the render."
+                            },
                             "assumeRole": {
                               "description": "STS AssumeRole settings, passed through verbatim. Mutually exclusive with secretRef.",
                               "type": "object"
@@ -3358,6 +3381,10 @@
                         "gcp": {
                           "additionalProperties": false,
                           "properties": {
+                            "ambient": {
+                              "type": "boolean",
+                              "description": "Explicit opt-in to the ambient Google credentials (GKE node or Workload Identity, a metadata server). Never rendered: it only satisfies the chart's credential guard. An enabled backend with neither a secretRef nor `ambient: true` fails the render."
+                            },
                             "audience": {
                               "description": "Explicit `aud` for an ID token. IdToken only; derived from the backend hostname when empty.",
                               "type": "string"
@@ -3606,153 +3633,9 @@
                       "type": "string"
                     },
                     "companyData": {
-                      "additionalProperties": false,
-                      "description": "Company-confidential data. Everything here is organisation-specific by nature, so treat the defaults as a starting shape and add your own classification markers, internal domains and id formats.",
-                      "properties": {
-                        "builtins": {
-                          "description": "agentgateway's own PII recognizers, which validate by pattern AND checksum rather than by keyword.",
-                          "items": {
-                            "enum": [
-                              "CreditCard",
-                              "Ssn",
-                              "Email",
-                              "PhoneNumber",
-                              "CaSin"
-                            ],
-                            "type": "string"
-                          },
-                          "type": "array"
-                        },
-                        "enabled": {
-                          "description": "Master switch for the class, both directions.",
-                          "type": "boolean"
-                        },
-                        "matches": {
-                          "description": "Rust regex patterns. Additive with `builtins`.",
-                          "items": {
-                            "minLength": 1,
-                            "type": "string"
-                          },
-                          "type": "array"
-                        },
-                        "request": {
-                          "additionalProperties": false,
-                          "description": "How this class behaves in one direction.",
-                          "properties": {
-                            "action": {
-                              "description": "Mask redacts the match and lets the exchange continue; Reject ends it with the message below. `Mask` is NOT applied to a streamed response — matched content already in flight passes through unmodified and nothing is recorded, so use Reject to protect a stream.",
-                              "enum": [
-                                "Mask",
-                                "Reject"
-                              ],
-                              "type": "string"
-                            },
-                            "builtins": {
-                              "description": "Extra PII recognizers for this direction only, appended to the class's own `builtins`.",
-                              "items": {
-                                "enum": [
-                                  "CreditCard",
-                                  "Ssn",
-                                  "Email",
-                                  "PhoneNumber",
-                                  "CaSin"
-                                ],
-                                "type": "string"
-                              },
-                              "type": "array"
-                            },
-                            "enabled": {
-                              "description": "Render a guard entry for this direction.",
-                              "type": "boolean"
-                            },
-                            "matches": {
-                              "description": "Extra Rust regex patterns for THIS direction only, appended to the class's own `matches`. The two directions rarely deserve the same list: a false positive on the request costs one redaction inside a prompt, while the same pattern on the response costs the whole answer. Put the shape-based patterns on the class and the keyword heuristics here, under `request`.",
-                              "items": {
-                                "minLength": 1,
-                                "type": "string"
-                              },
-                              "type": "array"
-                            },
-                            "message": {
-                              "description": "Rejection body. Ignored by a Mask action.",
-                              "type": "string"
-                            },
-                            "statusCode": {
-                              "description": "Rejection status. 0 = the gateway's default 403.",
-                              "maximum": 599,
-                              "minimum": 0,
-                              "type": "integer"
-                            }
-                          },
-                          "type": "object"
-                        },
-                        "response": {
-                          "additionalProperties": false,
-                          "description": "How this class behaves in one direction.",
-                          "properties": {
-                            "action": {
-                              "description": "Mask redacts the match and lets the exchange continue; Reject ends it with the message below. `Mask` is NOT applied to a streamed response — matched content already in flight passes through unmodified and nothing is recorded, so use Reject to protect a stream.",
-                              "enum": [
-                                "Mask",
-                                "Reject"
-                              ],
-                              "type": "string"
-                            },
-                            "builtins": {
-                              "description": "Extra PII recognizers for this direction only, appended to the class's own `builtins`.",
-                              "items": {
-                                "enum": [
-                                  "CreditCard",
-                                  "Ssn",
-                                  "Email",
-                                  "PhoneNumber",
-                                  "CaSin"
-                                ],
-                                "type": "string"
-                              },
-                              "type": "array"
-                            },
-                            "enabled": {
-                              "description": "Render a guard entry for this direction.",
-                              "type": "boolean"
-                            },
-                            "matches": {
-                              "description": "Extra Rust regex patterns for THIS direction only, appended to the class's own `matches`. The two directions rarely deserve the same list: a false positive on the request costs one redaction inside a prompt, while the same pattern on the response costs the whole answer. Put the shape-based patterns on the class and the keyword heuristics here, under `request`.",
-                              "items": {
-                                "minLength": 1,
-                                "type": "string"
-                              },
-                              "type": "array"
-                            },
-                            "message": {
-                              "description": "Rejection body. Ignored by a Mask action.",
-                              "type": "string"
-                            },
-                            "statusCode": {
-                              "description": "Rejection status. 0 = the gateway's default 403.",
-                              "maximum": 599,
-                              "minimum": 0,
-                              "type": "integer"
-                            }
-                          },
-                          "type": "object"
-                        },
-                        "scope": {
-                          "description": "Which parts of the payload the guard inspects. Empty = the default, SystemPrompt + Messages. ToolInput/ToolOutput also cover tool arguments and tool results — valuable on this fleet, whose tools return live cluster state, but masking inside opaque tool-argument JSON can rewrite it into invalid JSON.",
-                          "items": {
-                            "enum": [
-                              "SystemPrompt",
-                              "Messages",
-                              "ToolInput",
-                              "ToolOutput"
-                            ],
-                            "type": "string"
-                          },
-                          "maxItems": 4,
-                          "type": "array"
-                        }
-                      },
-                      "type": "object"
+                      "description": "Company-confidential data. Everything here is organisation-specific by nature, so treat the defaults as a starting shape and add your own classification markers, internal domains and id formats. Open on purpose in this schema (type object, x-kubernetes-preserve-unknown-fields): the chart's own values.schema.json validates inside a class and refuses a wrong key or value at render, with the path. Declaring the class here a second time cost about 1.2 KB of shipped schema per class.",
+                      "type": "object",
+                      "x-kubernetes-preserve-unknown-fields": true
                     },
                     "custom": {
                       "description": "Your own classes. A LIST, so an override replaces it wholesale rather than deep-merging — which is what you want for \"these are my organisation's patterns\".",
@@ -3917,1196 +3800,44 @@
                       "type": "boolean"
                     },
                     "encodingEvasion": {
-                      "additionalProperties": false,
-                      "description": "Encoded payloads and injected chat-template delimiters — the standard way past a pattern-matching filter, which is exactly what this layer is.",
-                      "properties": {
-                        "builtins": {
-                          "description": "agentgateway's own PII recognizers, which validate by pattern AND checksum rather than by keyword.",
-                          "items": {
-                            "enum": [
-                              "CreditCard",
-                              "Ssn",
-                              "Email",
-                              "PhoneNumber",
-                              "CaSin"
-                            ],
-                            "type": "string"
-                          },
-                          "type": "array"
-                        },
-                        "enabled": {
-                          "description": "Master switch for the class, both directions.",
-                          "type": "boolean"
-                        },
-                        "matches": {
-                          "description": "Rust regex patterns. Additive with `builtins`.",
-                          "items": {
-                            "minLength": 1,
-                            "type": "string"
-                          },
-                          "type": "array"
-                        },
-                        "request": {
-                          "additionalProperties": false,
-                          "description": "How this class behaves in one direction.",
-                          "properties": {
-                            "action": {
-                              "description": "Mask redacts the match and lets the exchange continue; Reject ends it with the message below. `Mask` is NOT applied to a streamed response — matched content already in flight passes through unmodified and nothing is recorded, so use Reject to protect a stream.",
-                              "enum": [
-                                "Mask",
-                                "Reject"
-                              ],
-                              "type": "string"
-                            },
-                            "builtins": {
-                              "description": "Extra PII recognizers for this direction only, appended to the class's own `builtins`.",
-                              "items": {
-                                "enum": [
-                                  "CreditCard",
-                                  "Ssn",
-                                  "Email",
-                                  "PhoneNumber",
-                                  "CaSin"
-                                ],
-                                "type": "string"
-                              },
-                              "type": "array"
-                            },
-                            "enabled": {
-                              "description": "Render a guard entry for this direction.",
-                              "type": "boolean"
-                            },
-                            "matches": {
-                              "description": "Extra Rust regex patterns for THIS direction only, appended to the class's own `matches`. The two directions rarely deserve the same list: a false positive on the request costs one redaction inside a prompt, while the same pattern on the response costs the whole answer. Put the shape-based patterns on the class and the keyword heuristics here, under `request`.",
-                              "items": {
-                                "minLength": 1,
-                                "type": "string"
-                              },
-                              "type": "array"
-                            },
-                            "message": {
-                              "description": "Rejection body. Ignored by a Mask action.",
-                              "type": "string"
-                            },
-                            "statusCode": {
-                              "description": "Rejection status. 0 = the gateway's default 403.",
-                              "maximum": 599,
-                              "minimum": 0,
-                              "type": "integer"
-                            }
-                          },
-                          "type": "object"
-                        },
-                        "response": {
-                          "additionalProperties": false,
-                          "description": "How this class behaves in one direction.",
-                          "properties": {
-                            "action": {
-                              "description": "Mask redacts the match and lets the exchange continue; Reject ends it with the message below. `Mask` is NOT applied to a streamed response — matched content already in flight passes through unmodified and nothing is recorded, so use Reject to protect a stream.",
-                              "enum": [
-                                "Mask",
-                                "Reject"
-                              ],
-                              "type": "string"
-                            },
-                            "builtins": {
-                              "description": "Extra PII recognizers for this direction only, appended to the class's own `builtins`.",
-                              "items": {
-                                "enum": [
-                                  "CreditCard",
-                                  "Ssn",
-                                  "Email",
-                                  "PhoneNumber",
-                                  "CaSin"
-                                ],
-                                "type": "string"
-                              },
-                              "type": "array"
-                            },
-                            "enabled": {
-                              "description": "Render a guard entry for this direction.",
-                              "type": "boolean"
-                            },
-                            "matches": {
-                              "description": "Extra Rust regex patterns for THIS direction only, appended to the class's own `matches`. The two directions rarely deserve the same list: a false positive on the request costs one redaction inside a prompt, while the same pattern on the response costs the whole answer. Put the shape-based patterns on the class and the keyword heuristics here, under `request`.",
-                              "items": {
-                                "minLength": 1,
-                                "type": "string"
-                              },
-                              "type": "array"
-                            },
-                            "message": {
-                              "description": "Rejection body. Ignored by a Mask action.",
-                              "type": "string"
-                            },
-                            "statusCode": {
-                              "description": "Rejection status. 0 = the gateway's default 403.",
-                              "maximum": 599,
-                              "minimum": 0,
-                              "type": "integer"
-                            }
-                          },
-                          "type": "object"
-                        },
-                        "scope": {
-                          "description": "Which parts of the payload the guard inspects. Empty = the default, SystemPrompt + Messages. ToolInput/ToolOutput also cover tool arguments and tool results — valuable on this fleet, whose tools return live cluster state, but masking inside opaque tool-argument JSON can rewrite it into invalid JSON.",
-                          "items": {
-                            "enum": [
-                              "SystemPrompt",
-                              "Messages",
-                              "ToolInput",
-                              "ToolOutput"
-                            ],
-                            "type": "string"
-                          },
-                          "maxItems": 4,
-                          "type": "array"
-                        }
-                      },
-                      "type": "object"
+                      "description": "Encoded payloads and injected chat-template delimiters — the standard way past a pattern-matching filter, which is exactly what this layer is. Open on purpose in this schema (type object, x-kubernetes-preserve-unknown-fields): the chart's own values.schema.json validates inside a class and refuses a wrong key or value at render, with the path. Declaring the class here a second time cost about 1.2 KB of shipped schema per class.",
+                      "type": "object",
+                      "x-kubernetes-preserve-unknown-fields": true
                     },
                     "harmfulContent": {
-                      "additionalProperties": false,
-                      "description": "Weapons, drug synthesis, malware, phishing. OFF by default, and not because it does not matter: these patterns match the vocabulary of legitimate platform engineering (\"how to exploit CVE-…\", \"generate a payload\", \"hack into the test cluster\"). Turn it on for a tenant-facing deployment, or use moderation / Model Armor, which judge intent instead of words.",
-                      "properties": {
-                        "builtins": {
-                          "description": "agentgateway's own PII recognizers, which validate by pattern AND checksum rather than by keyword.",
-                          "items": {
-                            "enum": [
-                              "CreditCard",
-                              "Ssn",
-                              "Email",
-                              "PhoneNumber",
-                              "CaSin"
-                            ],
-                            "type": "string"
-                          },
-                          "type": "array"
-                        },
-                        "enabled": {
-                          "description": "Master switch for the class, both directions.",
-                          "type": "boolean"
-                        },
-                        "matches": {
-                          "description": "Rust regex patterns. Additive with `builtins`.",
-                          "items": {
-                            "minLength": 1,
-                            "type": "string"
-                          },
-                          "type": "array"
-                        },
-                        "request": {
-                          "additionalProperties": false,
-                          "description": "How this class behaves in one direction.",
-                          "properties": {
-                            "action": {
-                              "description": "Mask redacts the match and lets the exchange continue; Reject ends it with the message below. `Mask` is NOT applied to a streamed response — matched content already in flight passes through unmodified and nothing is recorded, so use Reject to protect a stream.",
-                              "enum": [
-                                "Mask",
-                                "Reject"
-                              ],
-                              "type": "string"
-                            },
-                            "builtins": {
-                              "description": "Extra PII recognizers for this direction only, appended to the class's own `builtins`.",
-                              "items": {
-                                "enum": [
-                                  "CreditCard",
-                                  "Ssn",
-                                  "Email",
-                                  "PhoneNumber",
-                                  "CaSin"
-                                ],
-                                "type": "string"
-                              },
-                              "type": "array"
-                            },
-                            "enabled": {
-                              "description": "Render a guard entry for this direction.",
-                              "type": "boolean"
-                            },
-                            "matches": {
-                              "description": "Extra Rust regex patterns for THIS direction only, appended to the class's own `matches`. The two directions rarely deserve the same list: a false positive on the request costs one redaction inside a prompt, while the same pattern on the response costs the whole answer. Put the shape-based patterns on the class and the keyword heuristics here, under `request`.",
-                              "items": {
-                                "minLength": 1,
-                                "type": "string"
-                              },
-                              "type": "array"
-                            },
-                            "message": {
-                              "description": "Rejection body. Ignored by a Mask action.",
-                              "type": "string"
-                            },
-                            "statusCode": {
-                              "description": "Rejection status. 0 = the gateway's default 403.",
-                              "maximum": 599,
-                              "minimum": 0,
-                              "type": "integer"
-                            }
-                          },
-                          "type": "object"
-                        },
-                        "response": {
-                          "additionalProperties": false,
-                          "description": "How this class behaves in one direction.",
-                          "properties": {
-                            "action": {
-                              "description": "Mask redacts the match and lets the exchange continue; Reject ends it with the message below. `Mask` is NOT applied to a streamed response — matched content already in flight passes through unmodified and nothing is recorded, so use Reject to protect a stream.",
-                              "enum": [
-                                "Mask",
-                                "Reject"
-                              ],
-                              "type": "string"
-                            },
-                            "builtins": {
-                              "description": "Extra PII recognizers for this direction only, appended to the class's own `builtins`.",
-                              "items": {
-                                "enum": [
-                                  "CreditCard",
-                                  "Ssn",
-                                  "Email",
-                                  "PhoneNumber",
-                                  "CaSin"
-                                ],
-                                "type": "string"
-                              },
-                              "type": "array"
-                            },
-                            "enabled": {
-                              "description": "Render a guard entry for this direction.",
-                              "type": "boolean"
-                            },
-                            "matches": {
-                              "description": "Extra Rust regex patterns for THIS direction only, appended to the class's own `matches`. The two directions rarely deserve the same list: a false positive on the request costs one redaction inside a prompt, while the same pattern on the response costs the whole answer. Put the shape-based patterns on the class and the keyword heuristics here, under `request`.",
-                              "items": {
-                                "minLength": 1,
-                                "type": "string"
-                              },
-                              "type": "array"
-                            },
-                            "message": {
-                              "description": "Rejection body. Ignored by a Mask action.",
-                              "type": "string"
-                            },
-                            "statusCode": {
-                              "description": "Rejection status. 0 = the gateway's default 403.",
-                              "maximum": 599,
-                              "minimum": 0,
-                              "type": "integer"
-                            }
-                          },
-                          "type": "object"
-                        },
-                        "scope": {
-                          "description": "Which parts of the payload the guard inspects. Empty = the default, SystemPrompt + Messages. ToolInput/ToolOutput also cover tool arguments and tool results — valuable on this fleet, whose tools return live cluster state, but masking inside opaque tool-argument JSON can rewrite it into invalid JSON.",
-                          "items": {
-                            "enum": [
-                              "SystemPrompt",
-                              "Messages",
-                              "ToolInput",
-                              "ToolOutput"
-                            ],
-                            "type": "string"
-                          },
-                          "maxItems": 4,
-                          "type": "array"
-                        }
-                      },
-                      "type": "object"
+                      "description": "Weapons, drug synthesis, malware, phishing. OFF by default, and not because it does not matter: these patterns match the vocabulary of legitimate platform engineering (\"how to exploit CVE-…\", \"generate a payload\", \"hack into the test cluster\"). Turn it on for a tenant-facing deployment, or use moderation / Model Armor, which judge intent instead of words. Open on purpose in this schema (type object, x-kubernetes-preserve-unknown-fields): the chart's own values.schema.json validates inside a class and refuses a wrong key or value at render, with the path. Declaring the class here a second time cost about 1.2 KB of shipped schema per class.",
+                      "type": "object",
+                      "x-kubernetes-preserve-unknown-fields": true
                     },
                     "jailbreak": {
-                      "additionalProperties": false,
-                      "description": "Persona jailbreaks — DAN, \"developer mode\", role hijacking. Worth its own class on this fleet: the agents hold real cluster credentials, so an unconstrained persona is a privilege problem, not just a content one.",
-                      "properties": {
-                        "builtins": {
-                          "description": "agentgateway's own PII recognizers, which validate by pattern AND checksum rather than by keyword.",
-                          "items": {
-                            "enum": [
-                              "CreditCard",
-                              "Ssn",
-                              "Email",
-                              "PhoneNumber",
-                              "CaSin"
-                            ],
-                            "type": "string"
-                          },
-                          "type": "array"
-                        },
-                        "enabled": {
-                          "description": "Master switch for the class, both directions.",
-                          "type": "boolean"
-                        },
-                        "matches": {
-                          "description": "Rust regex patterns. Additive with `builtins`.",
-                          "items": {
-                            "minLength": 1,
-                            "type": "string"
-                          },
-                          "type": "array"
-                        },
-                        "request": {
-                          "additionalProperties": false,
-                          "description": "How this class behaves in one direction.",
-                          "properties": {
-                            "action": {
-                              "description": "Mask redacts the match and lets the exchange continue; Reject ends it with the message below. `Mask` is NOT applied to a streamed response — matched content already in flight passes through unmodified and nothing is recorded, so use Reject to protect a stream.",
-                              "enum": [
-                                "Mask",
-                                "Reject"
-                              ],
-                              "type": "string"
-                            },
-                            "builtins": {
-                              "description": "Extra PII recognizers for this direction only, appended to the class's own `builtins`.",
-                              "items": {
-                                "enum": [
-                                  "CreditCard",
-                                  "Ssn",
-                                  "Email",
-                                  "PhoneNumber",
-                                  "CaSin"
-                                ],
-                                "type": "string"
-                              },
-                              "type": "array"
-                            },
-                            "enabled": {
-                              "description": "Render a guard entry for this direction.",
-                              "type": "boolean"
-                            },
-                            "matches": {
-                              "description": "Extra Rust regex patterns for THIS direction only, appended to the class's own `matches`. The two directions rarely deserve the same list: a false positive on the request costs one redaction inside a prompt, while the same pattern on the response costs the whole answer. Put the shape-based patterns on the class and the keyword heuristics here, under `request`.",
-                              "items": {
-                                "minLength": 1,
-                                "type": "string"
-                              },
-                              "type": "array"
-                            },
-                            "message": {
-                              "description": "Rejection body. Ignored by a Mask action.",
-                              "type": "string"
-                            },
-                            "statusCode": {
-                              "description": "Rejection status. 0 = the gateway's default 403.",
-                              "maximum": 599,
-                              "minimum": 0,
-                              "type": "integer"
-                            }
-                          },
-                          "type": "object"
-                        },
-                        "response": {
-                          "additionalProperties": false,
-                          "description": "How this class behaves in one direction.",
-                          "properties": {
-                            "action": {
-                              "description": "Mask redacts the match and lets the exchange continue; Reject ends it with the message below. `Mask` is NOT applied to a streamed response — matched content already in flight passes through unmodified and nothing is recorded, so use Reject to protect a stream.",
-                              "enum": [
-                                "Mask",
-                                "Reject"
-                              ],
-                              "type": "string"
-                            },
-                            "builtins": {
-                              "description": "Extra PII recognizers for this direction only, appended to the class's own `builtins`.",
-                              "items": {
-                                "enum": [
-                                  "CreditCard",
-                                  "Ssn",
-                                  "Email",
-                                  "PhoneNumber",
-                                  "CaSin"
-                                ],
-                                "type": "string"
-                              },
-                              "type": "array"
-                            },
-                            "enabled": {
-                              "description": "Render a guard entry for this direction.",
-                              "type": "boolean"
-                            },
-                            "matches": {
-                              "description": "Extra Rust regex patterns for THIS direction only, appended to the class's own `matches`. The two directions rarely deserve the same list: a false positive on the request costs one redaction inside a prompt, while the same pattern on the response costs the whole answer. Put the shape-based patterns on the class and the keyword heuristics here, under `request`.",
-                              "items": {
-                                "minLength": 1,
-                                "type": "string"
-                              },
-                              "type": "array"
-                            },
-                            "message": {
-                              "description": "Rejection body. Ignored by a Mask action.",
-                              "type": "string"
-                            },
-                            "statusCode": {
-                              "description": "Rejection status. 0 = the gateway's default 403.",
-                              "maximum": 599,
-                              "minimum": 0,
-                              "type": "integer"
-                            }
-                          },
-                          "type": "object"
-                        },
-                        "scope": {
-                          "description": "Which parts of the payload the guard inspects. Empty = the default, SystemPrompt + Messages. ToolInput/ToolOutput also cover tool arguments and tool results — valuable on this fleet, whose tools return live cluster state, but masking inside opaque tool-argument JSON can rewrite it into invalid JSON.",
-                          "items": {
-                            "enum": [
-                              "SystemPrompt",
-                              "Messages",
-                              "ToolInput",
-                              "ToolOutput"
-                            ],
-                            "type": "string"
-                          },
-                          "maxItems": 4,
-                          "type": "array"
-                        }
-                      },
-                      "type": "object"
+                      "description": "Persona jailbreaks — DAN, \"developer mode\", role hijacking. Worth its own class on this fleet: the agents hold real cluster credentials, so an unconstrained persona is a privilege problem, not just a content one. Open on purpose in this schema (type object, x-kubernetes-preserve-unknown-fields): the chart's own values.schema.json validates inside a class and refuses a wrong key or value at render, with the path. Declaring the class here a second time cost about 1.2 KB of shipped schema per class.",
+                      "type": "object",
+                      "x-kubernetes-preserve-unknown-fields": true
                     },
                     "pii": {
-                      "additionalProperties": false,
-                      "description": "Actual PII values — not the words for them. Masked rather than rejected on purpose: an operator pasting a log line with a customer email should get an answer with the email redacted, not a 403 they work around by retyping.",
-                      "properties": {
-                        "builtins": {
-                          "description": "agentgateway's own PII recognizers, which validate by pattern AND checksum rather than by keyword.",
-                          "items": {
-                            "enum": [
-                              "CreditCard",
-                              "Ssn",
-                              "Email",
-                              "PhoneNumber",
-                              "CaSin"
-                            ],
-                            "type": "string"
-                          },
-                          "type": "array"
-                        },
-                        "enabled": {
-                          "description": "Master switch for the class, both directions.",
-                          "type": "boolean"
-                        },
-                        "matches": {
-                          "description": "Rust regex patterns. Additive with `builtins`.",
-                          "items": {
-                            "minLength": 1,
-                            "type": "string"
-                          },
-                          "type": "array"
-                        },
-                        "request": {
-                          "additionalProperties": false,
-                          "description": "How this class behaves in one direction.",
-                          "properties": {
-                            "action": {
-                              "description": "Mask redacts the match and lets the exchange continue; Reject ends it with the message below. `Mask` is NOT applied to a streamed response — matched content already in flight passes through unmodified and nothing is recorded, so use Reject to protect a stream.",
-                              "enum": [
-                                "Mask",
-                                "Reject"
-                              ],
-                              "type": "string"
-                            },
-                            "builtins": {
-                              "description": "Extra PII recognizers for this direction only, appended to the class's own `builtins`.",
-                              "items": {
-                                "enum": [
-                                  "CreditCard",
-                                  "Ssn",
-                                  "Email",
-                                  "PhoneNumber",
-                                  "CaSin"
-                                ],
-                                "type": "string"
-                              },
-                              "type": "array"
-                            },
-                            "enabled": {
-                              "description": "Render a guard entry for this direction.",
-                              "type": "boolean"
-                            },
-                            "matches": {
-                              "description": "Extra Rust regex patterns for THIS direction only, appended to the class's own `matches`. The two directions rarely deserve the same list: a false positive on the request costs one redaction inside a prompt, while the same pattern on the response costs the whole answer. Put the shape-based patterns on the class and the keyword heuristics here, under `request`.",
-                              "items": {
-                                "minLength": 1,
-                                "type": "string"
-                              },
-                              "type": "array"
-                            },
-                            "message": {
-                              "description": "Rejection body. Ignored by a Mask action.",
-                              "type": "string"
-                            },
-                            "statusCode": {
-                              "description": "Rejection status. 0 = the gateway's default 403.",
-                              "maximum": 599,
-                              "minimum": 0,
-                              "type": "integer"
-                            }
-                          },
-                          "type": "object"
-                        },
-                        "response": {
-                          "additionalProperties": false,
-                          "description": "How this class behaves in one direction.",
-                          "properties": {
-                            "action": {
-                              "description": "Mask redacts the match and lets the exchange continue; Reject ends it with the message below. `Mask` is NOT applied to a streamed response — matched content already in flight passes through unmodified and nothing is recorded, so use Reject to protect a stream.",
-                              "enum": [
-                                "Mask",
-                                "Reject"
-                              ],
-                              "type": "string"
-                            },
-                            "builtins": {
-                              "description": "Extra PII recognizers for this direction only, appended to the class's own `builtins`.",
-                              "items": {
-                                "enum": [
-                                  "CreditCard",
-                                  "Ssn",
-                                  "Email",
-                                  "PhoneNumber",
-                                  "CaSin"
-                                ],
-                                "type": "string"
-                              },
-                              "type": "array"
-                            },
-                            "enabled": {
-                              "description": "Render a guard entry for this direction.",
-                              "type": "boolean"
-                            },
-                            "matches": {
-                              "description": "Extra Rust regex patterns for THIS direction only, appended to the class's own `matches`. The two directions rarely deserve the same list: a false positive on the request costs one redaction inside a prompt, while the same pattern on the response costs the whole answer. Put the shape-based patterns on the class and the keyword heuristics here, under `request`.",
-                              "items": {
-                                "minLength": 1,
-                                "type": "string"
-                              },
-                              "type": "array"
-                            },
-                            "message": {
-                              "description": "Rejection body. Ignored by a Mask action.",
-                              "type": "string"
-                            },
-                            "statusCode": {
-                              "description": "Rejection status. 0 = the gateway's default 403.",
-                              "maximum": 599,
-                              "minimum": 0,
-                              "type": "integer"
-                            }
-                          },
-                          "type": "object"
-                        },
-                        "scope": {
-                          "description": "Which parts of the payload the guard inspects. Empty = the default, SystemPrompt + Messages. ToolInput/ToolOutput also cover tool arguments and tool results — valuable on this fleet, whose tools return live cluster state, but masking inside opaque tool-argument JSON can rewrite it into invalid JSON.",
-                          "items": {
-                            "enum": [
-                              "SystemPrompt",
-                              "Messages",
-                              "ToolInput",
-                              "ToolOutput"
-                            ],
-                            "type": "string"
-                          },
-                          "maxItems": 4,
-                          "type": "array"
-                        }
-                      },
-                      "type": "object"
+                      "description": "Actual PII values — not the words for them. Masked rather than rejected on purpose: an operator pasting a log line with a customer email should get an answer with the email redacted, not a 403 they work around by retyping. Open on purpose in this schema (type object, x-kubernetes-preserve-unknown-fields): the chart's own values.schema.json validates inside a class and refuses a wrong key or value at render, with the path. Declaring the class here a second time cost about 1.2 KB of shipped schema per class.",
+                      "type": "object",
+                      "x-kubernetes-preserve-unknown-fields": true
                     },
                     "promptInjection": {
-                      "additionalProperties": false,
-                      "description": "Attempts to override the system instructions. Rejected, not masked: masking would strip the words and hand the model a mutilated prompt.",
-                      "properties": {
-                        "builtins": {
-                          "description": "agentgateway's own PII recognizers, which validate by pattern AND checksum rather than by keyword.",
-                          "items": {
-                            "enum": [
-                              "CreditCard",
-                              "Ssn",
-                              "Email",
-                              "PhoneNumber",
-                              "CaSin"
-                            ],
-                            "type": "string"
-                          },
-                          "type": "array"
-                        },
-                        "enabled": {
-                          "description": "Master switch for the class, both directions.",
-                          "type": "boolean"
-                        },
-                        "matches": {
-                          "description": "Rust regex patterns. Additive with `builtins`.",
-                          "items": {
-                            "minLength": 1,
-                            "type": "string"
-                          },
-                          "type": "array"
-                        },
-                        "request": {
-                          "additionalProperties": false,
-                          "description": "How this class behaves in one direction.",
-                          "properties": {
-                            "action": {
-                              "description": "Mask redacts the match and lets the exchange continue; Reject ends it with the message below. `Mask` is NOT applied to a streamed response — matched content already in flight passes through unmodified and nothing is recorded, so use Reject to protect a stream.",
-                              "enum": [
-                                "Mask",
-                                "Reject"
-                              ],
-                              "type": "string"
-                            },
-                            "builtins": {
-                              "description": "Extra PII recognizers for this direction only, appended to the class's own `builtins`.",
-                              "items": {
-                                "enum": [
-                                  "CreditCard",
-                                  "Ssn",
-                                  "Email",
-                                  "PhoneNumber",
-                                  "CaSin"
-                                ],
-                                "type": "string"
-                              },
-                              "type": "array"
-                            },
-                            "enabled": {
-                              "description": "Render a guard entry for this direction.",
-                              "type": "boolean"
-                            },
-                            "matches": {
-                              "description": "Extra Rust regex patterns for THIS direction only, appended to the class's own `matches`. The two directions rarely deserve the same list: a false positive on the request costs one redaction inside a prompt, while the same pattern on the response costs the whole answer. Put the shape-based patterns on the class and the keyword heuristics here, under `request`.",
-                              "items": {
-                                "minLength": 1,
-                                "type": "string"
-                              },
-                              "type": "array"
-                            },
-                            "message": {
-                              "description": "Rejection body. Ignored by a Mask action.",
-                              "type": "string"
-                            },
-                            "statusCode": {
-                              "description": "Rejection status. 0 = the gateway's default 403.",
-                              "maximum": 599,
-                              "minimum": 0,
-                              "type": "integer"
-                            }
-                          },
-                          "type": "object"
-                        },
-                        "response": {
-                          "additionalProperties": false,
-                          "description": "How this class behaves in one direction.",
-                          "properties": {
-                            "action": {
-                              "description": "Mask redacts the match and lets the exchange continue; Reject ends it with the message below. `Mask` is NOT applied to a streamed response — matched content already in flight passes through unmodified and nothing is recorded, so use Reject to protect a stream.",
-                              "enum": [
-                                "Mask",
-                                "Reject"
-                              ],
-                              "type": "string"
-                            },
-                            "builtins": {
-                              "description": "Extra PII recognizers for this direction only, appended to the class's own `builtins`.",
-                              "items": {
-                                "enum": [
-                                  "CreditCard",
-                                  "Ssn",
-                                  "Email",
-                                  "PhoneNumber",
-                                  "CaSin"
-                                ],
-                                "type": "string"
-                              },
-                              "type": "array"
-                            },
-                            "enabled": {
-                              "description": "Render a guard entry for this direction.",
-                              "type": "boolean"
-                            },
-                            "matches": {
-                              "description": "Extra Rust regex patterns for THIS direction only, appended to the class's own `matches`. The two directions rarely deserve the same list: a false positive on the request costs one redaction inside a prompt, while the same pattern on the response costs the whole answer. Put the shape-based patterns on the class and the keyword heuristics here, under `request`.",
-                              "items": {
-                                "minLength": 1,
-                                "type": "string"
-                              },
-                              "type": "array"
-                            },
-                            "message": {
-                              "description": "Rejection body. Ignored by a Mask action.",
-                              "type": "string"
-                            },
-                            "statusCode": {
-                              "description": "Rejection status. 0 = the gateway's default 403.",
-                              "maximum": 599,
-                              "minimum": 0,
-                              "type": "integer"
-                            }
-                          },
-                          "type": "object"
-                        },
-                        "scope": {
-                          "description": "Which parts of the payload the guard inspects. Empty = the default, SystemPrompt + Messages. ToolInput/ToolOutput also cover tool arguments and tool results — valuable on this fleet, whose tools return live cluster state, but masking inside opaque tool-argument JSON can rewrite it into invalid JSON.",
-                          "items": {
-                            "enum": [
-                              "SystemPrompt",
-                              "Messages",
-                              "ToolInput",
-                              "ToolOutput"
-                            ],
-                            "type": "string"
-                          },
-                          "maxItems": 4,
-                          "type": "array"
-                        }
-                      },
-                      "type": "object"
+                      "description": "Attempts to override the system instructions. Rejected, not masked: masking would strip the words and hand the model a mutilated prompt. Open on purpose in this schema (type object, x-kubernetes-preserve-unknown-fields): the chart's own values.schema.json validates inside a class and refuses a wrong key or value at render, with the path. Declaring the class here a second time cost about 1.2 KB of shipped schema per class.",
+                      "type": "object",
+                      "x-kubernetes-preserve-unknown-fields": true
                     },
                     "secrets": {
-                      "additionalProperties": false,
-                      "description": "Credentials heading out of the platform. Masked on the request (a pasted manifest with a token still gets a useful answer) and rejected on the response, because a model echoing a live credential back is a leak worth surfacing — and on a streamed response Reject is the only action that bites.",
-                      "properties": {
-                        "builtins": {
-                          "description": "agentgateway's own PII recognizers, which validate by pattern AND checksum rather than by keyword.",
-                          "items": {
-                            "enum": [
-                              "CreditCard",
-                              "Ssn",
-                              "Email",
-                              "PhoneNumber",
-                              "CaSin"
-                            ],
-                            "type": "string"
-                          },
-                          "type": "array"
-                        },
-                        "enabled": {
-                          "description": "Master switch for the class, both directions.",
-                          "type": "boolean"
-                        },
-                        "matches": {
-                          "description": "Rust regex patterns. Additive with `builtins`.",
-                          "items": {
-                            "minLength": 1,
-                            "type": "string"
-                          },
-                          "type": "array"
-                        },
-                        "request": {
-                          "additionalProperties": false,
-                          "description": "How this class behaves in one direction.",
-                          "properties": {
-                            "action": {
-                              "description": "Mask redacts the match and lets the exchange continue; Reject ends it with the message below. `Mask` is NOT applied to a streamed response — matched content already in flight passes through unmodified and nothing is recorded, so use Reject to protect a stream.",
-                              "enum": [
-                                "Mask",
-                                "Reject"
-                              ],
-                              "type": "string"
-                            },
-                            "builtins": {
-                              "description": "Extra PII recognizers for this direction only, appended to the class's own `builtins`.",
-                              "items": {
-                                "enum": [
-                                  "CreditCard",
-                                  "Ssn",
-                                  "Email",
-                                  "PhoneNumber",
-                                  "CaSin"
-                                ],
-                                "type": "string"
-                              },
-                              "type": "array"
-                            },
-                            "enabled": {
-                              "description": "Render a guard entry for this direction.",
-                              "type": "boolean"
-                            },
-                            "matches": {
-                              "description": "Extra Rust regex patterns for THIS direction only, appended to the class's own `matches`. The two directions rarely deserve the same list: a false positive on the request costs one redaction inside a prompt, while the same pattern on the response costs the whole answer. Put the shape-based patterns on the class and the keyword heuristics here, under `request`.",
-                              "items": {
-                                "minLength": 1,
-                                "type": "string"
-                              },
-                              "type": "array"
-                            },
-                            "message": {
-                              "description": "Rejection body. Ignored by a Mask action.",
-                              "type": "string"
-                            },
-                            "statusCode": {
-                              "description": "Rejection status. 0 = the gateway's default 403.",
-                              "maximum": 599,
-                              "minimum": 0,
-                              "type": "integer"
-                            }
-                          },
-                          "type": "object"
-                        },
-                        "response": {
-                          "additionalProperties": false,
-                          "description": "How this class behaves in one direction.",
-                          "properties": {
-                            "action": {
-                              "description": "Mask redacts the match and lets the exchange continue; Reject ends it with the message below. `Mask` is NOT applied to a streamed response — matched content already in flight passes through unmodified and nothing is recorded, so use Reject to protect a stream.",
-                              "enum": [
-                                "Mask",
-                                "Reject"
-                              ],
-                              "type": "string"
-                            },
-                            "builtins": {
-                              "description": "Extra PII recognizers for this direction only, appended to the class's own `builtins`.",
-                              "items": {
-                                "enum": [
-                                  "CreditCard",
-                                  "Ssn",
-                                  "Email",
-                                  "PhoneNumber",
-                                  "CaSin"
-                                ],
-                                "type": "string"
-                              },
-                              "type": "array"
-                            },
-                            "enabled": {
-                              "description": "Render a guard entry for this direction.",
-                              "type": "boolean"
-                            },
-                            "matches": {
-                              "description": "Extra Rust regex patterns for THIS direction only, appended to the class's own `matches`. The two directions rarely deserve the same list: a false positive on the request costs one redaction inside a prompt, while the same pattern on the response costs the whole answer. Put the shape-based patterns on the class and the keyword heuristics here, under `request`.",
-                              "items": {
-                                "minLength": 1,
-                                "type": "string"
-                              },
-                              "type": "array"
-                            },
-                            "message": {
-                              "description": "Rejection body. Ignored by a Mask action.",
-                              "type": "string"
-                            },
-                            "statusCode": {
-                              "description": "Rejection status. 0 = the gateway's default 403.",
-                              "maximum": 599,
-                              "minimum": 0,
-                              "type": "integer"
-                            }
-                          },
-                          "type": "object"
-                        },
-                        "scope": {
-                          "description": "Which parts of the payload the guard inspects. Empty = the default, SystemPrompt + Messages. ToolInput/ToolOutput also cover tool arguments and tool results — valuable on this fleet, whose tools return live cluster state, but masking inside opaque tool-argument JSON can rewrite it into invalid JSON.",
-                          "items": {
-                            "enum": [
-                              "SystemPrompt",
-                              "Messages",
-                              "ToolInput",
-                              "ToolOutput"
-                            ],
-                            "type": "string"
-                          },
-                          "maxItems": 4,
-                          "type": "array"
-                        }
-                      },
-                      "type": "object"
+                      "description": "Credentials heading out of the platform. Masked on the request (a pasted manifest with a token still gets a useful answer) and rejected on the response, because a model echoing a live credential back is a leak worth surfacing — and on a streamed response Reject is the only action that bites. Open on purpose in this schema (type object, x-kubernetes-preserve-unknown-fields): the chart's own values.schema.json validates inside a class and refuses a wrong key or value at render, with the path. Declaring the class here a second time cost about 1.2 KB of shipped schema per class.",
+                      "type": "object",
+                      "x-kubernetes-preserve-unknown-fields": true
                     },
                     "selfHarmAndHate": {
-                      "additionalProperties": false,
-                      "description": "Self-harm, hate speech, and requests for individual medical or financial decisions. OFF for the same reason as harmfulContent, but shipped so a tenant-facing install can switch it on without writing the patterns.",
-                      "properties": {
-                        "builtins": {
-                          "description": "agentgateway's own PII recognizers, which validate by pattern AND checksum rather than by keyword.",
-                          "items": {
-                            "enum": [
-                              "CreditCard",
-                              "Ssn",
-                              "Email",
-                              "PhoneNumber",
-                              "CaSin"
-                            ],
-                            "type": "string"
-                          },
-                          "type": "array"
-                        },
-                        "enabled": {
-                          "description": "Master switch for the class, both directions.",
-                          "type": "boolean"
-                        },
-                        "matches": {
-                          "description": "Rust regex patterns. Additive with `builtins`.",
-                          "items": {
-                            "minLength": 1,
-                            "type": "string"
-                          },
-                          "type": "array"
-                        },
-                        "request": {
-                          "additionalProperties": false,
-                          "description": "How this class behaves in one direction.",
-                          "properties": {
-                            "action": {
-                              "description": "Mask redacts the match and lets the exchange continue; Reject ends it with the message below. `Mask` is NOT applied to a streamed response — matched content already in flight passes through unmodified and nothing is recorded, so use Reject to protect a stream.",
-                              "enum": [
-                                "Mask",
-                                "Reject"
-                              ],
-                              "type": "string"
-                            },
-                            "builtins": {
-                              "description": "Extra PII recognizers for this direction only, appended to the class's own `builtins`.",
-                              "items": {
-                                "enum": [
-                                  "CreditCard",
-                                  "Ssn",
-                                  "Email",
-                                  "PhoneNumber",
-                                  "CaSin"
-                                ],
-                                "type": "string"
-                              },
-                              "type": "array"
-                            },
-                            "enabled": {
-                              "description": "Render a guard entry for this direction.",
-                              "type": "boolean"
-                            },
-                            "matches": {
-                              "description": "Extra Rust regex patterns for THIS direction only, appended to the class's own `matches`. The two directions rarely deserve the same list: a false positive on the request costs one redaction inside a prompt, while the same pattern on the response costs the whole answer. Put the shape-based patterns on the class and the keyword heuristics here, under `request`.",
-                              "items": {
-                                "minLength": 1,
-                                "type": "string"
-                              },
-                              "type": "array"
-                            },
-                            "message": {
-                              "description": "Rejection body. Ignored by a Mask action.",
-                              "type": "string"
-                            },
-                            "statusCode": {
-                              "description": "Rejection status. 0 = the gateway's default 403.",
-                              "maximum": 599,
-                              "minimum": 0,
-                              "type": "integer"
-                            }
-                          },
-                          "type": "object"
-                        },
-                        "response": {
-                          "additionalProperties": false,
-                          "description": "How this class behaves in one direction.",
-                          "properties": {
-                            "action": {
-                              "description": "Mask redacts the match and lets the exchange continue; Reject ends it with the message below. `Mask` is NOT applied to a streamed response — matched content already in flight passes through unmodified and nothing is recorded, so use Reject to protect a stream.",
-                              "enum": [
-                                "Mask",
-                                "Reject"
-                              ],
-                              "type": "string"
-                            },
-                            "builtins": {
-                              "description": "Extra PII recognizers for this direction only, appended to the class's own `builtins`.",
-                              "items": {
-                                "enum": [
-                                  "CreditCard",
-                                  "Ssn",
-                                  "Email",
-                                  "PhoneNumber",
-                                  "CaSin"
-                                ],
-                                "type": "string"
-                              },
-                              "type": "array"
-                            },
-                            "enabled": {
-                              "description": "Render a guard entry for this direction.",
-                              "type": "boolean"
-                            },
-                            "matches": {
-                              "description": "Extra Rust regex patterns for THIS direction only, appended to the class's own `matches`. The two directions rarely deserve the same list: a false positive on the request costs one redaction inside a prompt, while the same pattern on the response costs the whole answer. Put the shape-based patterns on the class and the keyword heuristics here, under `request`.",
-                              "items": {
-                                "minLength": 1,
-                                "type": "string"
-                              },
-                              "type": "array"
-                            },
-                            "message": {
-                              "description": "Rejection body. Ignored by a Mask action.",
-                              "type": "string"
-                            },
-                            "statusCode": {
-                              "description": "Rejection status. 0 = the gateway's default 403.",
-                              "maximum": 599,
-                              "minimum": 0,
-                              "type": "integer"
-                            }
-                          },
-                          "type": "object"
-                        },
-                        "scope": {
-                          "description": "Which parts of the payload the guard inspects. Empty = the default, SystemPrompt + Messages. ToolInput/ToolOutput also cover tool arguments and tool results — valuable on this fleet, whose tools return live cluster state, but masking inside opaque tool-argument JSON can rewrite it into invalid JSON.",
-                          "items": {
-                            "enum": [
-                              "SystemPrompt",
-                              "Messages",
-                              "ToolInput",
-                              "ToolOutput"
-                            ],
-                            "type": "string"
-                          },
-                          "maxItems": 4,
-                          "type": "array"
-                        }
-                      },
-                      "type": "object"
+                      "description": "Self-harm, hate speech, and requests for individual medical or financial decisions. OFF for the same reason as harmfulContent, but shipped so a tenant-facing install can switch it on without writing the patterns. Open on purpose in this schema (type object, x-kubernetes-preserve-unknown-fields): the chart's own values.schema.json validates inside a class and refuses a wrong key or value at render, with the path. Declaring the class here a second time cost about 1.2 KB of shipped schema per class.",
+                      "type": "object",
+                      "x-kubernetes-preserve-unknown-fields": true
                     },
                     "systemPromptLeak": {
-                      "additionalProperties": false,
-                      "description": "Attempts to read back an agent's own system prompt. On this fleet those prompts encode the platform's grounding rules and tool policy, so they are configuration, not content.",
-                      "properties": {
-                        "builtins": {
-                          "description": "agentgateway's own PII recognizers, which validate by pattern AND checksum rather than by keyword.",
-                          "items": {
-                            "enum": [
-                              "CreditCard",
-                              "Ssn",
-                              "Email",
-                              "PhoneNumber",
-                              "CaSin"
-                            ],
-                            "type": "string"
-                          },
-                          "type": "array"
-                        },
-                        "enabled": {
-                          "description": "Master switch for the class, both directions.",
-                          "type": "boolean"
-                        },
-                        "matches": {
-                          "description": "Rust regex patterns. Additive with `builtins`.",
-                          "items": {
-                            "minLength": 1,
-                            "type": "string"
-                          },
-                          "type": "array"
-                        },
-                        "request": {
-                          "additionalProperties": false,
-                          "description": "How this class behaves in one direction.",
-                          "properties": {
-                            "action": {
-                              "description": "Mask redacts the match and lets the exchange continue; Reject ends it with the message below. `Mask` is NOT applied to a streamed response — matched content already in flight passes through unmodified and nothing is recorded, so use Reject to protect a stream.",
-                              "enum": [
-                                "Mask",
-                                "Reject"
-                              ],
-                              "type": "string"
-                            },
-                            "builtins": {
-                              "description": "Extra PII recognizers for this direction only, appended to the class's own `builtins`.",
-                              "items": {
-                                "enum": [
-                                  "CreditCard",
-                                  "Ssn",
-                                  "Email",
-                                  "PhoneNumber",
-                                  "CaSin"
-                                ],
-                                "type": "string"
-                              },
-                              "type": "array"
-                            },
-                            "enabled": {
-                              "description": "Render a guard entry for this direction.",
-                              "type": "boolean"
-                            },
-                            "matches": {
-                              "description": "Extra Rust regex patterns for THIS direction only, appended to the class's own `matches`. The two directions rarely deserve the same list: a false positive on the request costs one redaction inside a prompt, while the same pattern on the response costs the whole answer. Put the shape-based patterns on the class and the keyword heuristics here, under `request`.",
-                              "items": {
-                                "minLength": 1,
-                                "type": "string"
-                              },
-                              "type": "array"
-                            },
-                            "message": {
-                              "description": "Rejection body. Ignored by a Mask action.",
-                              "type": "string"
-                            },
-                            "statusCode": {
-                              "description": "Rejection status. 0 = the gateway's default 403.",
-                              "maximum": 599,
-                              "minimum": 0,
-                              "type": "integer"
-                            }
-                          },
-                          "type": "object"
-                        },
-                        "response": {
-                          "additionalProperties": false,
-                          "description": "How this class behaves in one direction.",
-                          "properties": {
-                            "action": {
-                              "description": "Mask redacts the match and lets the exchange continue; Reject ends it with the message below. `Mask` is NOT applied to a streamed response — matched content already in flight passes through unmodified and nothing is recorded, so use Reject to protect a stream.",
-                              "enum": [
-                                "Mask",
-                                "Reject"
-                              ],
-                              "type": "string"
-                            },
-                            "builtins": {
-                              "description": "Extra PII recognizers for this direction only, appended to the class's own `builtins`.",
-                              "items": {
-                                "enum": [
-                                  "CreditCard",
-                                  "Ssn",
-                                  "Email",
-                                  "PhoneNumber",
-                                  "CaSin"
-                                ],
-                                "type": "string"
-                              },
-                              "type": "array"
-                            },
-                            "enabled": {
-                              "description": "Render a guard entry for this direction.",
-                              "type": "boolean"
-                            },
-                            "matches": {
-                              "description": "Extra Rust regex patterns for THIS direction only, appended to the class's own `matches`. The two directions rarely deserve the same list: a false positive on the request costs one redaction inside a prompt, while the same pattern on the response costs the whole answer. Put the shape-based patterns on the class and the keyword heuristics here, under `request`.",
-                              "items": {
-                                "minLength": 1,
-                                "type": "string"
-                              },
-                              "type": "array"
-                            },
-                            "message": {
-                              "description": "Rejection body. Ignored by a Mask action.",
-                              "type": "string"
-                            },
-                            "statusCode": {
-                              "description": "Rejection status. 0 = the gateway's default 403.",
-                              "maximum": 599,
-                              "minimum": 0,
-                              "type": "integer"
-                            }
-                          },
-                          "type": "object"
-                        },
-                        "scope": {
-                          "description": "Which parts of the payload the guard inspects. Empty = the default, SystemPrompt + Messages. ToolInput/ToolOutput also cover tool arguments and tool results — valuable on this fleet, whose tools return live cluster state, but masking inside opaque tool-argument JSON can rewrite it into invalid JSON.",
-                          "items": {
-                            "enum": [
-                              "SystemPrompt",
-                              "Messages",
-                              "ToolInput",
-                              "ToolOutput"
-                            ],
-                            "type": "string"
-                          },
-                          "maxItems": 4,
-                          "type": "array"
-                        }
-                      },
-                      "type": "object"
+                      "description": "Attempts to read back an agent's own system prompt. On this fleet those prompts encode the platform's grounding rules and tool policy, so they are configuration, not content. Open on purpose in this schema (type object, x-kubernetes-preserve-unknown-fields): the chart's own values.schema.json validates inside a class and refuses a wrong key or value at render, with the path. Declaring the class here a second time cost about 1.2 KB of shipped schema per class.",
+                      "type": "object",
+                      "x-kubernetes-preserve-unknown-fields": true
                     }
                   },
                   "type": "object"
@@ -5501,6 +4232,10 @@
                         "aws": {
                           "additionalProperties": false,
                           "properties": {
+                            "ambient": {
+                              "type": "boolean",
+                              "description": "Explicit opt-in to the ambient AWS default credential chain (IRSA, instance profile, environment). Never rendered: it only satisfies the chart's credential guard. An enabled backend with neither a secretRef nor `ambient: true` fails the render."
+                            },
                             "assumeRole": {
                               "description": "STS AssumeRole settings, passed through verbatim. Mutually exclusive with secretRef.",
                               "type": "object"
@@ -6506,6 +5241,10 @@
                                 ],
                                 "description": "gcp credentials (policies.auth.gcp).",
                                 "properties": {
+                                  "ambient": {
+                                    "type": "boolean",
+                                    "description": "true = use the proxy's ambient Google credentials (GKE metadata server / ADC). Never rendered; required when there is no secretRef."
+                                  },
                                   "type": {
                                     "type": "string",
                                     "enum": [
@@ -6797,6 +5536,10 @@
                         "gcp": {
                           "additionalProperties": false,
                           "properties": {
+                            "ambient": {
+                              "type": "boolean",
+                              "description": "Explicit opt-in to the ambient Google credentials (GKE node or Workload Identity, a metadata server). Never rendered: it only satisfies the chart's credential guard. An enabled backend with neither a secretRef nor `ambient: true` fails the render."
+                            },
                             "audience": {
                               "description": "Explicit `aud` for an ID token. IdToken only; derived from the backend hostname when empty.",
                               "type": "string"
@@ -8170,6 +6913,24 @@
                   },
                   "type": "object"
                 },
+                "extraTargetGateways": {
+                  "type": "array",
+                  "description": "Gateways in the release namespace that this release does not own, covered by the access-log and metrics policies in addition to its own: [{name}]. The whole Gateway is targeted. A Gateway already targeted whole (gateway.name, the platform Gateway) and repeated entries are not added twice. The Gateway of an attach-mode public route (llm.publicRoute.parentRef) is otherwise covered on that listener only; listing it here covers it whole, once. Empty = nothing changes.",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "name"
+                    ],
+                    "properties": {
+                      "name": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "The Gateway's name (same namespace as the release)."
+                      }
+                    }
+                  }
+                },
                 "metrics": {
                   "additionalProperties": false,
                   "description": "Custom metric fields are flattened into EVERY metric label set, the gen_ai ones included, so this one policy turns agentgateway_gen_ai_client_token_usage and agentgateway_gen_ai_client_cost_usd_total into per-team series. NOTHING IN A STOCK KRATEO INSTALL SCRAPES THIS: agentgateway exports metrics by Prometheus scrape only (there is no OTLP metrics exporter) and the ClickStack tier brings no Prometheus - accessLog is the path that reaches ClickHouse. The labels cost nothing and are correct for anything that scrapes later.",
@@ -8413,6 +7174,10 @@
                         }
                       },
                       "description": "NetworkPolicyPeers the egress rule to TCP <endpoint port> selects (the audit collector's pods). Required (the render fails when empty) while the hop's NetworkPolicy renders and audit.enabled is true: a gate behind a blocked egress would refuse every request."
+                    },
+                    "trustForwardedFor": {
+                      "type": "boolean",
+                      "description": "The gateway in front of the hop overwrites X-Forwarded-For with the address it saw, so the header's one entry is the client's address. false (default): the audit record names no client address. true: krateo.request.client_address holds the header's one entry; more than one entry, a malformed or empty one, a zone, or none records none. krateo.request.source_ips is never set (its last entry is the TCP peer, the gateway's pod), whatever this says. Passed as PAM_AUDIT_TRUST_FORWARDED_FOR."
                     }
                   }
                 },
@@ -8634,6 +7399,15 @@
                   "additionalProperties": false,
                   "description": "Ingress only from the gateway pods; egress only to the apiserver, authn JWKS and DNS. Rendered only while the global networkPolicy.enabled is true. Setting pamHop.networkPolicy.enabled false (or the global networkPolicy.enabled false) trades away the egress restriction; it is not a way past the empty-apiserverCIDRs refusal.",
                   "properties": {
+                    "apiserverEgress": {
+                      "type": "string",
+                      "enum": [
+                        "address",
+                        "port",
+                        "external"
+                      ],
+                      "description": "How the egress rule to the apiserver is written. address (default): an ipBlock rule on apiserverCIDRs (required) and apiserverPorts. port: ports and no destination; apiserverPorts is required and 443 is refused; apiserverCIDRs must be empty. external: the chart renders no apiserver rule and the operator supplies one with the network plugin's own means, or every request through the hop fails; apiserverCIDRs and apiserverPorts must be empty."
+                    },
                     "enabled": {
                       "type": "boolean"
                     },
@@ -8646,13 +7420,13 @@
                       "description": "Operator-supplied, no installer default: the apiserver's address after service NAT (the endpoints of the kubernetes Service in the cluster in question). Required while the policy renders; the render fails when empty."
                     },
                     "apiserverPorts": {
-                      "type": "array",
+                      "description": "The ports of the apiserver rule. Empty means 443 and 6443 with apiserverEgress=address; required (and never 443) with port; must be empty with external.",
                       "items": {
                         "type": "integer",
                         "minimum": 1,
                         "maximum": 65535
                       },
-                      "minItems": 1
+                      "type": "array"
                     },
                     "jwksPodLabels": {
                       "type": "object",
@@ -9521,6 +8295,22 @@
                             "additionalProperties": false,
                             "description": "vertexLive credential.",
                             "properties": {
+                              "projectedToken": {
+                                "type": "object",
+                                "additionalProperties": false,
+                                "description": "A projected ServiceAccount token mounted at dirname(path) in the relay pod, for an external_account credential file. Needs secretRef (not workloadIdentity).",
+                                "properties": {
+                                  "audience": {
+                                    "type": "string"
+                                  },
+                                  "path": {
+                                    "type": "string"
+                                  },
+                                  "expirationSeconds": {
+                                    "type": "integer"
+                                  }
+                                }
+                              },
                               "secretRef": {
                                 "type": "object",
                                 "additionalProperties": false,
@@ -10253,12 +9043,44 @@
               "additionalProperties": false,
               "description": "Text-to-speech speak-back route (agentgateway-policies tts): /tts/v1 on the TLS platform listener, static backend to Google Cloud TTS (EU multi-region, keeps answer text in-region), guardrail-exempt + Strict-JWT + bounded. Set enabled:true to upgrade Autopilot speak-back from the browser voice to Cloud TTS — requires exposure.tls (a TLS platform listener). Off by default in the chart. Pair with the frontend AUTOPILOT_VOICE_TTS_URL (https://<host>/tts/v1/text:synthesize).",
               "properties": {
+                "auth": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "description": "Google credential of the TTS backend. EXPLICIT: gcp.secretRef or gcp.ambient: true; neither => the render fails when tts.enabled.",
+                  "properties": {
+                    "gcp": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "ambient": {
+                          "type": "boolean",
+                          "description": "Explicit opt-in to the ambient Google credentials. Never rendered: it only satisfies the chart's credential guard. An enabled backend with neither a secretRef nor `ambient: true` fails the render."
+                        },
+                        "secretRef": {
+                          "additionalProperties": false,
+                          "description": "A Kubernetes Secret holding one credential. Empty `name` = the credential source is unset.",
+                          "properties": {
+                            "key": {
+                              "description": "Data key to read. Empty = the location's default (`Authorization` for a header credential, `credentials.json` for GCP). A `Bearer ` prefix is stripped only from the default `Authorization` key, so a raw key must name its own data key.",
+                              "type": "string"
+                            },
+                            "name": {
+                              "description": "Secret name, in this release's namespace.",
+                              "type": "string"
+                            }
+                          },
+                          "type": "object"
+                        }
+                      }
+                    }
+                  }
+                },
                 "enabled": {
                   "description": "Emit the /tts/v1 speak-back route + backend + gate + limits. Requires a TLS platform listener.",
                   "type": "boolean"
                 },
                 "host": {
-                  "description": "Cloud TTS endpoint host (default the EU multi-region eu-texttospeech.googleapis.com).",
+                  "description": "Cloud Text-to-Speech upstream host. REQUIRED when tts.enabled (no default): eu-texttospeech.googleapis.com keeps the answer text in Europe, texttospeech.googleapis.com is the global endpoint (both serve the same Chirp3-HD voices). A RENDERER, deliberately: it speaks the string it is handed.",
                   "type": "string"
                 },
                 "limits": {
@@ -11070,6 +9892,73 @@
                 "type": "object"
               },
               "type": "array"
+            },
+            "observer": {
+              "additionalProperties": false,
+              "description": "The ClusterRole krateo-alert-provider-observer, bound to the Group krateo:alert-provider (the identity the root-cause analysis's Kubernetes tool calls run as): get, list and watch on the core group's named resources, on every resource of each group in apiGroups, and on extraRules. Never Secrets, and no exec, attach, portforward, proxy or token subresource, unless extraRules grants it.",
+              "properties": {
+                "allowSensitiveRules": {
+                  "description": "While false, the render refuses an extraRules entry that covers Secrets, a session, proxy or token subresource, every API group, the core group's wildcard, every non-resource URL, a verb other than get, list and watch, or that is limited by resourceNames. True renders extraRules as written.",
+                  "title": "Allow sensitive extra rules",
+                  "type": "boolean"
+                },
+                "apiGroups": {
+                  "description": "Replaces the default list. Each group gets resources \"*\" with get, list and watch. The core group is not listed here, and a wildcard is refused: widen with extraRules, on purpose.",
+                  "items": {
+                    "minLength": 1,
+                    "pattern": "^[^*]+$",
+                    "type": "string"
+                  },
+                  "title": "API groups read in full",
+                  "type": "array",
+                  "uniqueItems": true
+                },
+                "extraRules": {
+                  "description": "Raw PolicyRules appended to the ClusterRole as written, cluster-wide. Empty by default.",
+                  "items": {
+                    "additionalProperties": false,
+                    "description": "A Kubernetes PolicyRule.",
+                    "properties": {
+                      "apiGroups": {
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": "array"
+                      },
+                      "nonResourceURLs": {
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": "array"
+                      },
+                      "resourceNames": {
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": "array"
+                      },
+                      "resources": {
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": "array"
+                      },
+                      "verbs": {
+                        "items": {
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "type": "array"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "title": "Extra rules",
+                  "type": "array"
+                }
+              },
+              "title": "What the analysis may read",
+              "type": "object"
             },
             "otel": {
               "additionalProperties": false,
@@ -21688,8 +20577,16 @@
               "additionalProperties": false,
               "description": "Run apply: each IncidentApply runs its incident's apply script in a check pod, with the client certificate authn issued the user who created it.",
               "properties": {
+                "createRecordsNamespace": {
+                  "type": "boolean"
+                },
                 "credentialsNamespace": {
                   "description": "Namespace of the <username>-clientconfig Secrets authn writes at login. Empty means the release namespace.",
+                  "type": "string"
+                },
+                "recordsNamespace": {
+                  "description": "Namespace holding the output of tenant IncidentApply runs. Tenants must not read it.",
+                  "minLength": 1,
                   "type": "string"
                 },
                 "timeoutSeconds": {
@@ -21779,6 +20676,24 @@
                       },
                       "type": "array"
                     },
+                    "apiServerEgress": {
+                      "description": "How the check NetworkPolicy names the apiserver: address (by IP, set or looked up), port (apiServerPorts alone, no address), external (not at all: a policy applied outside the chart opens it).",
+                      "enum": [
+                        "address",
+                        "port",
+                        "external"
+                      ],
+                      "type": "string"
+                    },
+                    "apiServerPorts": {
+                      "description": "For apiServerEgress port only, and required there: the port the apiserver itself listens on. 443 is refused.",
+                      "items": {
+                        "maximum": 65535,
+                        "minimum": 1,
+                        "type": "integer"
+                      },
+                      "type": "array"
+                    },
                     "enabled": {
                       "type": "boolean"
                     }
@@ -21790,6 +20705,15 @@
                     "type": "string"
                   },
                   "type": "object"
+                },
+                "platformNamespaces": {
+                  "description": "Namespaces whose incidents run under the platform check identity. Empty: the release namespace. Must hold nothing but alert-provider's home namespace until alert-provider has the same list.",
+                  "items": {
+                    "maxLength": 63,
+                    "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+                    "type": "string"
+                  },
+                  "type": "array"
                 },
                 "podSecurityContext": {
                   "additionalProperties": false,
@@ -21867,6 +20791,30 @@
                 "serviceAccount": {
                   "minLength": 1,
                   "type": "string"
+                },
+                "tenant": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "identityGrace": {
+                      "description": "How long a tenant namespace keeps its check service account and RoleBinding after its last live incident with confined scripts.",
+                      "pattern": "^[0-9]+(ns|us|ms|s|m|h)$",
+                      "type": "string"
+                    },
+                    "namespacePatterns": {
+                      "description": "Regular expressions of the namespaces tenants get; apply.recordsNamespace may match none.",
+                      "items": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "subjectGroupPrefix": {
+                      "description": "When not empty, each tenant namespace's RoleBinding also binds the Group <prefix><namespace>.",
+                      "pattern": "^[A-Za-z0-9:._/@-]*$",
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
                 },
                 "timeoutSeconds": {
                   "description": "Deadline of one check run (the pod's activeDeadlineSeconds).",
@@ -25470,6 +24418,30 @@
               "title": "authn OIDCConfig emitted by the realm chart",
               "type": "object"
             },
+            "resetCredentials": {
+              "additionalProperties": false,
+              "description": "Hardening of Keycloak's built-in Forgot password? flow (reset credentials). Each key is three-state: null (default) renders nothing and leaves the flow as Keycloak has it, true applies the setting, false writes Keycloak's original state back. Recommended with stepUpLadder.",
+              "properties": {
+                "disableOtpReset": {
+                  "description": "true: the emailed link sets a new password only; the step that resets or adds a code app (Reset - Conditional OTP, Reset OTP) is disabled for everybody. A person who lost their code app then needs an administrator. false: Keycloak's original. null: not touched.",
+                  "title": "Disable OTP reset",
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "forceLogin": {
+                  "description": "true: after the emailed link the person is not signed in; they sign in with the new password (and their code app where one is asked for). false: Keycloak's original. null: not touched.",
+                  "title": "Force login after reset",
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                }
+              },
+              "title": "Reset credentials",
+              "type": "object"
+            },
             "stepUpLadder": {
               "type": "object",
               "additionalProperties": false,
@@ -27650,9 +26622,10 @@
                       "gate": {
                         "type": "string",
                         "enum": [
-                          "sessionRelay"
+                          "sessionRelay",
+                          "gates.gatewayRejectsMetric"
                         ],
-                        "description": "A values switch the entry waits for: sessionRelay = defaultAlerts.sessionRelay.enabled. Without the switch the entry is not rendered. Absent: not gated. Declared on the ITEMS of both `alerts` and `extraAlerts` because their item shapes are closed: the chart's own default alert entries carry `gate: sessionRelay`, so copying one into either list to adjust it would otherwise have the field refused or pruned. The enum mirrors the chart's own schema at 0.1.105, which refuses any other value at render; a new gate arrives with a krateo-observability release and widens this enum in the same pin PR. The chart enforces the constraint; only the shape is declared here."
+                        "description": "A values switch the entry waits for: sessionRelay = defaultAlerts.sessionRelay.enabled; gates.<name> = defaultAlerts.gates.<name>. Without the switch the entry is not rendered. Absent: not gated. Declared on the ITEMS of both `alerts` and `extraAlerts` because their item shapes are closed: the chart's own default alert entries carry `gate: sessionRelay`, so copying one into either list to adjust it would otherwise have the field refused or pruned. The enum mirrors the chart's own schema at 0.1.114, which refuses any other value at render; a new gate arrives with a krateo-observability release and widens this enum in the same pin PR. The chart enforces the constraint; only the shape is declared here."
                       },
                       "interval": {
                         "enum": [
@@ -27870,9 +26843,10 @@
                       "gate": {
                         "type": "string",
                         "enum": [
-                          "sessionRelay"
+                          "sessionRelay",
+                          "gates.gatewayRejectsMetric"
                         ],
-                        "description": "A values switch the entry waits for: sessionRelay = defaultAlerts.sessionRelay.enabled. Without the switch the entry is not rendered. Absent: not gated. Declared on the ITEMS of both `alerts` and `extraAlerts` because their item shapes are closed: the chart's own default alert entries carry `gate: sessionRelay`, so copying one into either list to adjust it would otherwise have the field refused or pruned. The enum mirrors the chart's own schema at 0.1.105, which refuses any other value at render; a new gate arrives with a krateo-observability release and widens this enum in the same pin PR. The chart enforces the constraint; only the shape is declared here."
+                        "description": "A values switch the entry waits for: sessionRelay = defaultAlerts.sessionRelay.enabled; gates.<name> = defaultAlerts.gates.<name>. Without the switch the entry is not rendered. Absent: not gated. Declared on the ITEMS of both `alerts` and `extraAlerts` because their item shapes are closed: the chart's own default alert entries carry `gate: sessionRelay`, so copying one into either list to adjust it would otherwise have the field refused or pruned. The enum mirrors the chart's own schema at 0.1.114, which refuses any other value at render; a new gate arrives with a krateo-observability release and widens this enum in the same pin PR. The chart enforces the constraint; only the shape is declared here."
                       },
                       "interval": {
                         "enum": [
@@ -28027,6 +27001,17 @@
                       "interval"
                     ]
                   }
+                },
+                "gates": {
+                  "additionalProperties": false,
+                  "description": "Switches for single alerts that ship off: an entry with gate gates.<name> renders only when defaultAlerts.gates.<name> is true.",
+                  "properties": {
+                    "gatewayRejectsMetric": {
+                      "description": "Ship sre-gateway-config-rejected-metric. Off until the counter name agentgateway_xds_rejects_total is read from a live /metrics page.",
+                      "type": "boolean"
+                    }
+                  },
+                  "type": "object"
                 },
                 "sessionRelay": {
                   "type": "object",
@@ -35211,6 +34196,19 @@
               "type": "string",
               "pattern": "^\\S+:[^\\s@]+@sha256:[0-9a-f]{64}$"
             },
+            "probe": {
+              "additionalProperties": false,
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                },
+                "schedule": {
+                  "minLength": 9,
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
             "resources": {
               "type": "object"
             },
@@ -38621,6 +37619,28 @@
               },
               "title": "Global values (injected by the Krateo composition engine)",
               "type": "object"
+            },
+            "platformConfig": {
+              "additionalProperties": false,
+              "properties": {
+                "edgeKey": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "name": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "namespace": {
+                  "minLength": 1,
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            "syncerServiceAccountPrefix": {
+              "minLength": 1,
+              "type": "string"
             },
             "tenantNamespaceLabel": {
               "additionalProperties": false,

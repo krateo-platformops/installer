@@ -290,9 +290,10 @@
      ON writes true AUTHORITATIVELY (forcePath, before the componentValues merge), so an explicit
      componentValues false loses while the feature is on. Off => explicit null, which LOSES to a
      componentValues override of the same leaf, so an operator-set accessRequest.enabled=true survives
-     with the feature off. */}}
+     with the feature off. Reads the RAW feature on purpose: inst.featureEnabled answers "accessRequests" as
+     feature OR that very leaf, so using it here would feed the leaf back into itself. */}}
 {{- if eq $c.name "identity-lifecycle" }}
-{{- include "inst.forceOrClear" (dict "target" $spec "path" (list "accessRequest" "enabled") "value" true "on" (eq (include "inst.featureEnabled" (list $top "accessRequests")) "true")) }}
+{{- include "inst.forceOrClear" (dict "target" $spec "path" (list "accessRequest" "enabled") "value" true "on" (eq (toString (index $top.Values.features "accessRequests")) "true")) }}
 {{- end }}
 {{- /* identity-lifecycle's keycloak Configuration references (groupMemberships, agentClientRequests), DERIVED from the realm
        component by inst.idlConfigRefs (see there for the rules). forcePath BEFORE the componentValues merge, so the derived value
@@ -719,6 +720,18 @@
 {{- end }}
 {{- $custom := default dict (index ($top.Values.componentValues | default dict) $c.name) }}
 {{- $spec = merge $spec (deepCopy $custom) }}
+{{- /* identity-lifecycle accessRequest.keycloak url / realm / issuer, DERIVED by inst.idlAccessRequestKeycloak (see there for
+       when, and why the issuer is what tokens carry). fillPath AFTER the componentValues merge: the merge destination wins,
+       so a value written before it would beat the operator's. An explicit componentValues value therefore always wins.
+       Nothing is derived for an external Keycloak or without an http(s):// hostname, and nothing here can fail the render. */}}
+{{- if eq $c.name "identity-lifecycle" }}
+{{- $ark := include "inst.idlAccessRequestKeycloak" (list $top $components) | fromJson }}
+{{- if $ark.derive }}
+{{- range $leaf := list "url" "realm" "issuer" }}
+{{- include "inst.fillPath" (dict "target" $spec "path" (list "accessRequest" "keycloak" $leaf) "value" (index $ark $leaf)) }}
+{{- end }}
+{{- end }}
+{{- end }}
 {{- /* agentgateway-policies mcpServersEnabled: the chart renders a FIXED list of 7 `mcpServers` entries,
        and some of them front installer components that may be disabled -- a route to a Service that
        does not exist. The chart's keep-list key says which entries render (absent = all, [] = none).
