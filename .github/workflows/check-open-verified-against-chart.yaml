@@ -41,7 +41,17 @@ jobs:
       - name: Install PyYAML
         run: pip install --quiet pyyaml
       - name: Log in to GHCR
-        run: echo "${{ secrets.GITHUB_TOKEN }}" | helm registry login ghcr.io -u ${{ github.actor }} --password-stdin
+        # secrets.PACKAGES_TOKEN, NOT GITHUB_TOKEN: the table OPEN_OVER_CLOSED_CHART reads a chart of the private
+        # krateo-agentiko org (agentgateway-policies), and GITHUB_TOKEN can only pull public packages. Same login as
+        # check-componentvalues-coverage. FAIL-CLOSED on a missing secret: a gate that skips when its credential is
+        # absent reports success for charts it never read.
+        run: |
+          if [ -z "${{ secrets.PACKAGES_TOKEN }}" ]; then
+            echo "::error::PACKAGES_TOKEN is not set or not visible to this repository. This gate pulls each"
+            echo "::error::pinned chart's own schema, and private packages answer 401 to an unauthenticated runner."
+            exit 1
+          fi
+          echo "${{ secrets.PACKAGES_TOKEN }}" | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
       # FIRST: the verifier must DISCRIMINATE. A checker that calls everything open is useless and
       # one that calls everything closed blocks every legitimate entry, so both halves are asserted
       # -- including that `properties` with no additionalProperties is CLOSED, which is the subtle
