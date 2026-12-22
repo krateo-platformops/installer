@@ -75,7 +75,26 @@
 {{- end }}
 {{- if $missing }}
 {{- fail (printf "components[github-provider-kog-config]: componentValues.github-provider-kog.kinds omits %s, which this component requires. It renders a RepositoryConfiguration and a PullRequestConfiguration, so both RestDefinitions must exist. Neither `deps` nor `requiresApiGroups: github.krateo.io` can detect this — the component is Ready and the API group exists — so without this guard the chart would fail with an endless chart-inspector 500. Fix: add %s to componentValues.github-provider-kog.kinds, or leave `kinds` empty to render all 32, or set features.githubProviderKogConfig=false." (join ", " $missing) (join " and " $missing)) }}
-{{- end }}{{- end }}{{- end }}
+{{- end }}{{- end }}
+{{/* The extra instances of this component (componentInstances.github-provider-kog-config[]) render a <Kind>Configuration for each kind of
+     their OWN `kinds` (chart default: Repository and PullRequest), so each of those kinds must be a RestDefinition too. Same rule and same
+     escape as above: an empty or UNSET componentValues.github-provider-kog.kinds means "all kinds are there" and always passes. The primary
+     instance keeps the check above, unchanged. */}}
+{{- if $kinds }}
+{{- range $row := (include "inst.componentInstances" (list $ $components) | fromJson).rows }}
+{{- if eq $row.component "github-provider-kog-config" }}
+{{- $ikinds := default (list "Repository" "PullRequest") (dig "kinds" nil $row.values) }}
+{{- $imissing := list }}
+{{- range $need := $ikinds }}
+{{- if not (has $need $kinds) }}{{- $imissing = append $imissing $need }}{{- end }}
+{{- end }}
+{{- if $imissing }}
+{{- fail (printf "componentInstances.github-provider-kog-config[%s]: its kinds include %s, which componentValues.github-provider-kog.kinds omits. The instance renders a <Kind>Configuration per kind, so each kind's RestDefinition must exist, and neither `deps` nor `requiresApiGroups: github.krateo.io` can detect this. Fix: add %s to componentValues.github-provider-kog.kinds, or leave that list empty or unset to render all kinds, or remove the instance." $row.instance (join ", " $imissing) (join " and " $imissing)) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
 {{- if ne $cdNamespace $.Values.namespaces.krateo }}
 {{/* Emit the namespace unless it already exists and is not this release's. keep: uninstalling the
      installer must not delete a namespace other things may have been put into; core-provider

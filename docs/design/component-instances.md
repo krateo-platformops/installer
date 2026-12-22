@@ -36,7 +36,7 @@ A map keyed by component, each a list of `{name, values}`. Chosen over a flat li
 
 `multiInstance: true` on the component's entry in `chart/files/component-pins.yaml`. It is **pin-owned**: it is not in the `components[]` override whitelist (a cluster cannot opt a component in) and it is stripped from the Installer CR by `inst.componentsPatchList` (as `namespace` and `readerGroups` are), so the CR of a cluster that never uses instances is unchanged. It is declared in `values.schema.json` `components[].items.properties` because `check-pin-fields` requires every pin-file field to be declared there.
 
-git-provider-token opts in at its current pin (0.2.144). The chart bump to >= 0.2.162 (which the `definitions` instance needs) is a separate PR.
+git-provider-token and github-provider-kog-config opt in at their current pins. The `definitions` instance of git-provider-token needs chart >= 0.2.162; the pin is past that.
 
 ## The closed per-instance schema
 
@@ -91,17 +91,23 @@ Removing an instance from the values removes it from the CR (below), the composi
 - A roll that does not mention `componentInstances` leaves the CR's instances alone (they survive a roll).
 - `inst.componentInstances` also runs in `self-bootstrap.yaml`, so a bad instance refuses the install or upgrade at the umbrella instead of surfacing on the first reconcile of the CR.
 
+## github-provider-kog-config and the kinds guard
+
+github-provider-kog-config opts in as well. An instance renders one `<Kind>Configuration` per entry of its own `kinds` (chart default `[Repository, PullRequest]`), named by its own `configurationName`, so a second instance with `kinds: [CustomProperty]` and its own `configurationName` and `secretName` adds exactly one `CustomPropertyConfiguration` and collides with nothing the primary renders.
+
+`definitions.yaml` already refused a `componentValues.github-provider-kog.kinds` list that omits Repository or PullRequest (the primary needs both). For an instance the same refusal applies to the instance's OWN kinds: each must be in that list. An empty or UNSET list passes, because it means every kind is rendered. The primary's check is unchanged.
+
 ## Schema-size budget
 
 Measured with `.github/scripts/check-schema-size-budget.py` at the base commit and at this change:
 
 | Quantity | Base | This change | Delta | Budget / limit |
 | --- | --- | --- | --- | --- |
-| Shipped (description-stripped) minified schema, wall 1 and wall 2 | 469,367 | 471,709 | +2,342 | wall 2 budget 480,000 (headroom 10,633 -> 8,291); wall 1 hard limit 1,048,576 |
-| Committed file, minified | 1,224,512 | 1,231,290 | +6,778 | not a wall |
-| Dep-free packaged archive, wall 3 | 283,254 | 287,664 | +4,410 | 350,000 |
+| Shipped (description-stripped) minified schema, wall 1 and wall 2 | 472,179 | 475,707 | +3,528 (git-provider-token 2,401, github-provider-kog-config 1,127) | wall 2 budget 480,000 (headroom 7,821 -> 4,293); wall 1 hard limit 1,048,576 |
+| Committed file, minified | 1,241,468 | 1,251,300 | +9,832 | not a wall |
+| Dep-free packaged archive, wall 3 | 289,622 | 294,523 | +4,901 | 350,000 |
 
-Each opted-in component costs about as much again as its `componentValues` node (about 2.3 KB shipped for git-provider-token, one of the smaller nodes). Headroom against wall 2 is now 8,291 bytes, so opting in several large components needs the budget conversation the gate's header describes, not a quiet bump.
+Each opted-in component costs about as much again as its `componentValues` node (about 2.3 KB shipped for git-provider-token, one of the smaller nodes). Headroom against wall 2 is now 4,293 bytes, so opting in several large components needs the budget conversation the gate's header describes, not a quiet bump.
 
 ## Zero change for existing clusters: the proof
 

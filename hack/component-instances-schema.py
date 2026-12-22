@@ -115,14 +115,44 @@ def dump(schema):
     return json.dumps(schema, indent=2, ensure_ascii=False) + "\n"
 
 
+def _span(text, key):
+    """(start, end) of the VALUE of the top-level property `key` (4-space indent) in the schema text, or None."""
+    marker = '\n    "%s": ' % key
+    i = text.find(marker)
+    if i < 0:
+        return None
+    start = i + len(marker)
+    _, end = json.JSONDecoder().raw_decode(text, start)
+    return start, end
+
+
+def splice(have, node):
+    """The schema text with properties.componentInstances set to `node`, every other byte kept. The file is not a json.dumps
+    round trip (a few short arrays are written on one line, restated titles are dropped by a text tool), so a whole-file dump
+    would rewrite lines this generator does not own."""
+    body = json.dumps(node, indent=2, ensure_ascii=False).replace("\n", "\n    ")
+    sp = _span(have, "componentInstances")
+    if sp:
+        return have[: sp[0]] + body + have[sp[1]:]
+    anchor = _span(have, "componentValuesUnset")
+    if not anchor:
+        raise SystemExit("::error::properties.componentValuesUnset not found; cannot place componentInstances")
+    return have[: anchor[1]] + ',\n    "componentInstances": ' + body + have[anchor[1]:]
+
+
 def run(check):
     schema, pins = load()
     if "multiInstance" not in schema["properties"]["components"]["items"]["properties"]:
         print("::error::components[].items.properties.multiInstance is not declared in %s; the Installer CR would be rejected with an unknown field" % SCHEMA)
         return 1
     names = opted_in(pins)
-    want = dump(place(schema, build(schema, names)))
+    node = build(schema, names)
     have = open(SCHEMA).read()
+    want = splice(have, node)
+    # the spliced text must parse to exactly the schema with the node placed after componentValuesUnset
+    if json.loads(want) != place(schema, node) or list(json.loads(want)["properties"]) != list(place(schema, node)["properties"]):
+        print("::error::%s: properties.componentInstances is not in place (position or content); run hack/component-instances-schema.py" % SCHEMA)
+        return 1
     if check:
         if want != have:
             print("::error::%s: properties.componentInstances is not what hack/component-instances-schema.py generates for the %d opted-in "
@@ -141,20 +171,24 @@ def self_test():
     if not names:
         print("::error::self-test: no pin opts in, so the gate would prove nothing")
         return 1
-    good = dump(place(schema, build(schema, names)))
+    have0 = open(SCHEMA).read()
+    good = splice(have0, build(schema, names))
     # 1. a drifted inlined copy must be detected
+    want_node = build(schema, names)
     drift = json.loads(good)
     n = names[0]
     vals = drift["properties"]["componentInstances"]["properties"][n]["items"]["properties"]["values"]
     vals["properties"]["__drift__"] = {"type": "string"}
-    if dump(drift) == good:
+    drifted_text = splice(good, drift["properties"]["componentInstances"])
+    if splice(drifted_text, want_node) == drifted_text:
         print("::error::self-test: a drifted copy compares equal")
         return 1
     # 2. a copy missing one componentValues key must differ
     short = json.loads(good)
     sv = short["properties"]["componentInstances"]["properties"][n]["items"]["properties"]["values"]["properties"]
     sv.pop(sorted(sv)[0])
-    if dump(short) == good:
+    short_text = splice(good, short["properties"]["componentInstances"])
+    if splice(short_text, want_node) == short_text:
         print("::error::self-test: a copy with a dropped key compares equal")
         return 1
     # 3. an opt-in with no componentValues node must be refused

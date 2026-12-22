@@ -1,0 +1,180 @@
+# NAMED INSTANCES for the two github components (installer#1932): git-provider-token and github-provider-kog-config both opt in with
+# `multiInstance: true`. Design: docs/design/component-instances.md.
+#
+# The second pair these tests spell out is the one the platform needs for the organisation's custom-property definitions, next to the
+# primary pair that serves tenants:
+#   git-provider-token       instance `definitions`: its own token Secret (github-property-definitions-token), no tenant door
+#                            (tenantStore.enabled false), and the one permission that writes definitions (organization_custom_properties).
+#   github-provider-kog-config  instance `definitions`: kinds [CustomProperty], its own Configuration name (github-property-definitions) and
+#                            the Secret above (secretName github-property-definitions-token, secretKey token).
+# The chart (github-provider-kog-config 0.26.0) renders one <Kind>Configuration per entry of `kinds`, named by `configurationName`; the
+# primary renders RepositoryConfiguration and PullRequestConfiguration named github-blueprints-config. So the extra instance adds exactly one
+# CustomPropertyConfiguration and no name collides: that part is the chart's, shown here at the installer layer by the two distinct
+# compositions (distinct names and release names) and their untouched, distinct specs.
+#
+# GUARD (definitions.yaml). componentValues.github-provider-kog.kinds, when non-empty, must list every kind an instance renders a
+# Configuration for. EMPTY or UNSET means "all kinds are there" and passes: that is the state of the real platform.
+suite: component instances for the github components
+templates:
+  - templates/compositions.yaml
+  - templates/definitions.yaml
+tests:
+  - it: "CASE 1 -- the `definitions` instances of git-provider-token and github-provider-kog-config render beside their primaries, each with its own name, release name and spec"
+    template: templates/compositions.yaml
+    set: &base
+      bootstrap.coreProvider.enabled: false
+      features.gitProviderToken: true
+      features.githubProviderKogConfig: true
+      features.portal: false
+      components: &comps
+        - {"name": "git-provider-token", "version": "0.2.168"}
+        - {"name": "github-provider-kog-config", "version": "0.26.0"}
+      componentInstances: &inst
+        git-provider-token:
+          - name: definitions
+            values:
+              tokenSecretName: github-property-definitions-token
+              tenantStore: {enabled: false}
+              permissions: {metadata: read, organization_custom_properties: admin}
+        github-provider-kog-config:
+          - name: definitions
+            values:
+              kinds: [CustomProperty]
+              configurationName: github-property-definitions
+              secretName: github-property-definitions-token
+              secretKey: token
+    kubernetesProvider: &fixture
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: gitprovidertokens.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: GitProviderToken}, versions: [{name: v0-2-168, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: githubproviderkogconfigs.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: GithubProviderKogConfig}, versions: [{name: v0-26-0, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: externalsecrets.external-secrets.io}, spec: {group: external-secrets.io, names: {kind: ExternalSecret}, versions: [{name: v1, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: githubaccesstokens.generators.external-secrets.io}, spec: {group: generators.external-secrets.io, names: {kind: GithubAccessToken}, versions: [{name: v1alpha1, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: repositories.github.krateo.io}, spec: {group: github.krateo.io, names: {kind: Repository}, versions: [{name: v2022-11-28, served: true}]}}
+    asserts:
+      - notFailedTemplate: {}
+      - containsDocument: {kind: GitProviderToken, apiVersion: composition.krateo.io/v0-2-168, name: git-provider-token-definitions, namespace: krateo-system, any: true}
+      - containsDocument: {kind: GithubProviderKogConfig, apiVersion: composition.krateo.io/v0-26-0, name: github-provider-kog-config, namespace: krateo-system, any: true}
+      - containsDocument: {kind: GithubProviderKogConfig, apiVersion: composition.krateo.io/v0-26-0, name: github-provider-kog-config-definitions, namespace: krateo-system, any: true}
+      - equal: {path: 'metadata.labels["krateo.io/release-name"]', value: github-provider-kog-config-definitions}
+        documentSelector: {path: metadata.name, value: github-provider-kog-config-definitions}
+      - equal: {path: spec, value: {tokenSecretName: github-property-definitions-token, tenantStore: {enabled: false}, permissions: {metadata: read, organization_custom_properties: admin}}}
+        documentSelector: {path: metadata.name, value: git-provider-token-definitions}
+      - equal: {path: spec, value: {kinds: [CustomProperty], configurationName: github-property-definitions, secretName: github-property-definitions-token, secretKey: token}}
+        documentSelector: {path: metadata.name, value: github-provider-kog-config-definitions}
+      # the primary kog-config is untouched and does not carry the instance's values (no merge, no name reuse)
+      - equal: {path: 'metadata.labels["krateo.io/release-name"]', value: github-provider-kog-config}
+        documentSelector: {path: metadata.name, value: github-provider-kog-config}
+      - notExists: {path: spec.configurationName}
+        documentSelector: {path: metadata.name, value: github-provider-kog-config}
+      # exactly one extra document per component (4 in all), and no two documents share a name
+      - hasDocuments: {count: 4}
+
+  - it: "CASE 2 -- the Configuration name of the extra instance differs from the chart's default, so the instances cannot collide on a <Kind>Configuration"
+    template: templates/compositions.yaml
+    set: *base
+    kubernetesProvider: *fixture
+    asserts:
+      - notEqual: {path: spec.configurationName, value: github-blueprints-config}
+        documentSelector: {path: metadata.name, value: github-provider-kog-config-definitions}
+      - notEqual: {path: spec.secretName, value: git-provider-credentials}
+        documentSelector: {path: metadata.name, value: github-provider-kog-config-definitions}
+
+  - it: "CASE 3 FALSIFIER -- an instance spec that is not in the closed node is refused (a key the chart does not have)"
+    template: templates/compositions.yaml
+    set:
+      <<: *base
+      componentInstances:
+        github-provider-kog-config:
+          - {name: definitions, values: {bogus: true}}
+    kubernetesProvider: *fixture
+    asserts:
+      - failedTemplate: {}
+
+  - it: "CASE 4 FALSIFIER -- a kind that is not a github-provider-kog kind is refused, as for the primary"
+    template: templates/compositions.yaml
+    set:
+      <<: *base
+      componentInstances:
+        github-provider-kog-config:
+          - {name: definitions, values: {kinds: [NotARealKind]}}
+    kubernetesProvider: *fixture
+    asserts:
+      - failedTemplate: {}
+
+  - it: "CASE 5 ZERO CHANGE -- no instances: the primaries only, 2 documents"
+    template: templates/compositions.yaml
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.gitProviderToken: true
+      features.githubProviderKogConfig: true
+      features.portal: false
+      components: *comps
+    kubernetesProvider: *fixture
+    asserts:
+      - notFailedTemplate: {}
+      - hasDocuments: {count: 2}
+
+  # ---- the guard in definitions.yaml -------------------------------------------------------------------------------------------------
+  - it: "GUARD 1 FALSIFIER -- an instance with kinds [CustomProperty] while componentValues.github-provider-kog.kinds lists neither it is refused, naming the instance and the kind"
+    template: templates/definitions.yaml
+    set:
+      <<: *base
+      installDefinitions: true
+      componentValues:
+        github-provider-kog: {kinds: [Repository, PullRequest]}
+    kubernetesProvider: *fixture
+    asserts:
+      - failedTemplate:
+          errorPattern: 'componentInstances\.github-provider-kog-config\[definitions\].*CustomProperty.*omits'
+
+  - it: "GUARD 2 -- the same instance passes once CustomProperty is in componentValues.github-provider-kog.kinds (positive control for GUARD 1)"
+    template: templates/definitions.yaml
+    set:
+      <<: *base
+      installDefinitions: true
+      componentValues:
+        github-provider-kog: {kinds: [Repository, PullRequest, CustomProperty]}
+    kubernetesProvider: *fixture
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: "GUARD 3 -- componentValues.github-provider-kog.kinds UNSET (the real platform) passes: unset means every kind is there"
+    template: templates/definitions.yaml
+    set:
+      <<: *base
+      installDefinitions: true
+    kubernetesProvider: *fixture
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: "GUARD 4 -- an instance with NO kinds of its own is checked against the chart default (Repository, PullRequest), which the list holds, so it passes"
+    template: templates/definitions.yaml
+    set:
+      <<: *base
+      installDefinitions: true
+      componentInstances:
+        github-provider-kog-config:
+          - {name: bare}
+      componentValues:
+        github-provider-kog: {kinds: [Repository, PullRequest, CustomProperty]}
+    kubernetesProvider: *fixture
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: "GUARD 5 FALSIFIER -- a kinds list that has the primary's two kinds but not the instance's second kind is refused for the instance, not for the primary"
+    template: templates/definitions.yaml
+    set:
+      <<: *base
+      installDefinitions: true
+      componentInstances:
+        github-provider-kog-config:
+          - {name: wide, values: {kinds: [Repository, CustomProperty, RepoTopics]}}
+      componentValues:
+        github-provider-kog: {kinds: [Repository, PullRequest, CustomProperty]}
+    kubernetesProvider: *fixture
+    asserts:
+      - failedTemplate:
+          errorPattern: 'github-provider-kog-config\[wide\].*RepoTopics.*omits'
