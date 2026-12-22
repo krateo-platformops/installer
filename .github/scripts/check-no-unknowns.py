@@ -56,6 +56,11 @@ K8S_NATIVE_OPEN = {
 # Open objects that are NOT k8s-native and are deliberate. Each needs a reason, because an entry
 # here is a reviewed decision to accept an unbounded subtree on the live CRD.
 DECLARED_OPEN = {
+    "/properties/componentValues/properties/identity-lifecycle/properties/accessRequest/properties/hubspot":
+        "identity-lifecycle accessRequest.hubspot: the node has to stay and stay open. The chart refuses an "
+        "active old block with a message that names the new keys (accessRequest.crm.*). If the installer closed "
+        "or dropped the node, the API server would prune the block silently, the refusal would never fire, and a "
+        "configured CRM copy would vanish without a word. Path-exact",
     "/properties/componentValues/properties/otel-collector-export/properties/networkPolicy/properties/peers/items/properties/podSelector/properties/matchLabels":
         "otel-collector-export networkPolicy.peers[].podSelector.matchLabels: a Kubernetes "
         "LabelSelector matchLabels map. The chart's own schema leaves peers[] items fully open "
