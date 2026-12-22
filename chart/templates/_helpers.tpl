@@ -290,6 +290,19 @@ component renders none of that group's kinds.
 {{- $on -}}
 {{- end -}}
 
+{{/* inst.digSafe -- sprig's dig that treats a null or non-map step as ABSENT. args: (dict "from" <map> "path" (list "a" "b") "default" X). Returns JSON {"v": value}.
+     sprig's dig stops the whole render with "interface conversion: interface {} is nil, not map[string]interface {}" when an
+     intermediate value is null, and inst.featureEnabled runs for every component of every render, so one explicit null written
+     by an operator (or by the unset mechanism) must not be able to stop the umbrella. A leaf that is itself null returns the default. */}}
+{{- define "inst.digSafe" -}}
+{{- $cur := .from -}}
+{{- $ok := true -}}
+{{- range $k := .path -}}
+{{- if and $ok (kindIs "map" $cur) (hasKey $cur $k) -}}{{- $cur = index $cur $k -}}{{- else -}}{{- $ok = false -}}{{- end -}}
+{{- end -}}
+{{- if and $ok (not (kindIs "invalid" $cur)) -}}{{- dict "v" $cur | toJson -}}{{- else -}}{{- dict "v" .default | toJson -}}{{- end -}}
+{{- end -}}
+
 {{/* inst.featureEnabled -- is this FEATURE on? args: (list $top "<feature>").
 
      ONE NAME IS EFFECTIVE, NOT LITERAL: "accessRequests". features.accessRequests is only one way of
@@ -305,7 +318,7 @@ component renders none of that group's kinds.
 {{- if not $feat -}}true
 {{- else if has $feat (splitList " " (include "inst.coreFeatures" .)) -}}true
 {{- else if index $top.Values.features $feat -}}true
-{{- else if and (eq $feat "accessRequests") (eq (toString (dig "identity-lifecycle" "accessRequest" "enabled" false (default dict $top.Values.componentValues))) "true") -}}true{{- end -}}
+{{- else if and (eq $feat "accessRequests") (eq (toString ((include "inst.digSafe" (dict "from" (default dict $top.Values.componentValues) "path" (list "identity-lifecycle" "accessRequest" "enabled") "default" false) | fromJson).v)) "true") -}}true{{- end -}}
 {{- end -}}
 
 {{/* inst.agpKagentHop -- the two agentgateway-policies switches that name a kagent which may not be
@@ -2077,8 +2090,10 @@ the surgical upgrade patch — so the two paths cannot drift.
 
      derive is true only when ALL hold: access requests are effectively on (inst.featureEnabled "accessRequests": the feature
      or the leaf), the installer itself renders Keycloak (the `keycloak` pin is not registerOnly and inst.compEnabled) and the
-     platform realm (the krateo-keycloak-realm pin, same test), and componentValues.keycloak.keycloak.hostname is a non-empty
-     string. With an external Keycloak, no realm component, or no hostname, NOTHING is derived: the chart then asks for the
+     platform realm (the krateo-keycloak-realm pin, same test), and componentValues.keycloak.keycloak.hostname is a string that
+     starts with http:// or https:// (the keycloak chart's own schema requires https://<host>[/path], no trailing slash, and
+     builds the token issuer from it; a value without a scheme would give a wrong issuer, which nothing refuses, so nothing is
+     derived from it). With an external Keycloak, no realm component, or no hostname, NOTHING is derived: the chart then asks for the
      leaves itself. The caller fills with inst.fillPath, so an explicit componentValues value always wins.
 
        url    <- componentValues.keycloak.keycloak.hostname, one trailing "/" trimmed. This is the string Keycloak itself
@@ -2102,8 +2117,8 @@ the surgical upgrade patch — so the two paths cannot drift.
 {{- if eq $m.name "krateo-keycloak-realm" -}}{{- $realm = true -}}{{- end -}}
 {{- end -}}
 {{- end -}}
-{{- $host := dig "keycloak" "keycloak" "hostname" "" (default dict $top.Values.componentValues) -}}
-{{- if and $kc $realm (kindIs "string" $host) (ne (trimSuffix "/" $host) "") -}}
+{{- $host := (include "inst.digSafe" (dict "from" (default dict $top.Values.componentValues) "path" (list "keycloak" "keycloak" "hostname") "default" "") | fromJson).v -}}
+{{- if and $kc $realm (kindIs "string" $host) (or (hasPrefix "https://" $host) (hasPrefix "http://" $host)) (ne (trimSuffix "/" $host) "") -}}
 {{- $url := trimSuffix "/" $host -}}
 {{- $rn := include "inst.platformRealm" $top -}}
 {{- $_ := set $out "derive" true -}}{{- $_ := set $out "url" $url -}}{{- $_ := set $out "realm" $rn -}}{{- $_ := set $out "issuer" (printf "%s/realms/%s" $url $rn) -}}
