@@ -61,6 +61,11 @@ import tempfile
 
 import yaml
 
+import importlib.util as _ilu
+_spec = _ilu.spec_from_file_location("chart_price_sets", os.path.join(os.path.dirname(os.path.abspath(__file__)), "chart_price_sets.py"))
+_price_sets = _ilu.module_from_spec(_spec)
+_spec.loader.exec_module(_price_sets)
+
 SCHEMA = pathlib.Path("chart/values.schema.json")
 PINS = pathlib.Path("chart/files/component-pins.yaml")
 DEFAULT_REPO = "oci://ghcr.io/krateo-platformops/charts"
@@ -405,6 +410,11 @@ SYNTHETIC = [
                "NOT covered by the contamination guard."},
     {"component": "git-provider-token", "path": "tokenSecretName",
      "reason": "name of the Secret the minted token is kept in; environment-chosen, no default, never an image."},
+    {"component": "demo-pricing", "path": "priceSet", "value": _price_sets.SENTINEL,
+     "reason": "demo-pricing 0.2.0 refuses a render with no priceSet (no default, no source in the installer) and refuses a name that is "
+               "not one of the chart's own sets, so the placeholder marker cannot be used. The value is the sentinel of "
+               "chart_price_sets.py, resolved against the PULLED chart (its first set, by file name) at render time: no set name is "
+               "kept in this repository. Feeds a PriceList, never an image."},
     {"component": "krateo-secret-stores", "path": "stores",
      "value": [{"name": "gate-synthetic-placeholder", "provider": {"gate-synthetic-placeholder": {"server": "https://gate-synthetic-placeholder.invalid"}},
                 "conditions": [{"namespaces": ["gate-synthetic-placeholder"]}]}],
@@ -638,6 +648,10 @@ def fetch_chart(pin, workdir, values=None):
     if len(chart_dirs) != 1:
         return {"pull_err": "pulled archive did not unpack to exactly one chart directory (found %d)" % len(chart_dirs)}
     cdir = chart_dirs[0]
+    try:
+        values = _price_sets.resolve(values, cdir)
+    except ValueError as e:
+        return {"render_err": str(e)}
     try:
         av = (yaml.safe_load((cdir / "Chart.yaml").read_text(encoding="utf-8")) or {}).get("appVersion")
     except yaml.YAMLError:
