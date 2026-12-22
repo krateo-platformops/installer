@@ -53,7 +53,17 @@ CASES = [
     ({"create": True}, True, "CONTROL: create true needs no name"),
     ({"create": True, "name": ""}, True, "CONTROL: the rule must not fire when create is true"),
 ]
-EXPECTED_CONDITIONALS = 5  # Changing this is a DECISION. Each entry below is one admission rule.
+# componentValues.authn.edge: the conditional added with authn 0.81.0 (entry 6 above).
+EDGE_CASES = [
+    (None, True, "CONTROL: no authn.edge at all, every existing Installer object"),
+    ({"clientAddress": {"enabled": False}}, True, "clientAddress off"),
+    ({"clientAddress": {"enabled": True}, "networkPolicy": {"managedExternally": False, "from": [{"podSelector": {"matchLabels": {"a": "b"}}}]}}, True, "on, not managed externally, with from"),
+    ({"clientAddress": {"enabled": True}, "networkPolicy": {"managedExternally": False}}, False, "on, not managed externally, without from"),
+    ({"clientAddress": {"enabled": True}, "networkPolicy": {"managedExternally": False, "from": []}}, False, "on, not managed externally, empty from"),
+    ({"clientAddress": {"enabled": True}, "networkPolicy": {"managedExternally": True}}, True, "on, managed externally: no from needed"),
+    ({"clientAddress": {"enabled": True}}, True, "on, managedExternally unset: the condition needs the key present, the chart refuses later"),
+]
+EXPECTED_CONDITIONALS = 6  # Changing this is a DECISION. Each entry below is one admission rule.
 #   1. componentValues.authn.serviceAccount
 #        if create is false then name is required (minLength 1). Mirrored from authn's own schema
 #        (#170); the chart has enforced it with a template `fail` since 0.53.0.
@@ -117,6 +127,16 @@ EXPECTED_CONDITIONALS = 5  # Changing this is a DECISION. Each entry below is on
 #        but the apiserver's cost estimate for these two rules under one unbounded array has not
 #        been measured by a server-side dry-run of the generated CRD. Open item for the tag
 #        notice.
+#   6. componentValues.authn.edge                                      ADDED 2026-12-22
+#        if clientAddress.enabled is true and networkPolicy.managedExternally is false then
+#        networkPolicy.from is required (minItems 1). Mirrored from authn's OWN values.schema.json
+#        (0.81.0): an empty `from` would admit everyone to the edge port.
+#        WHY IT IS SAFE TO ADD: it cannot wedge an existing Installer object. authn.edge did not
+#        exist before 0.81.0, so no object carries it, and without the key the condition does not
+#        apply. The `if` requires BOTH clientAddress and networkPolicy.managedExternally to be
+#        present, so enabled:true alone, with managedExternally unset, is accepted here (the chart
+#        itself then refuses the render). It is NOT under an unbounded collection: componentValues ->
+#        authn -> edge is object hops only. Behaviour is asserted by EDGE_CASES below.
 
 
 def node_at(schema, path):
@@ -281,6 +301,18 @@ def main() -> int:
         bad += 0 if ok else 1
         print("  %-4s %-34s %s  (%s)%s"
               % ("ok" if ok else "FAIL", json.dumps(value),
+                 "accepted" if got_ok else "refused", label,
+                 "" if ok else "  <-- expected %s" % ("accepted" if want_ok else "refused")))
+
+    # --- 2b. authn.edge: the conditional added with 0.81.0 behaves on every shape
+    for value, want_ok, label in EDGE_CASES:
+        inst = {"componentValues": {"authn": ({} if value is None else {"edge": value})}}
+        errs = list(v.iter_errors(inst))
+        got_ok = not errs
+        ok = got_ok == want_ok
+        bad += 0 if ok else 1
+        print("  %-4s edge %-60s %s  (%s)%s"
+              % ("ok" if ok else "FAIL", json.dumps(value)[:60],
                  "accepted" if got_ok else "refused", label,
                  "" if ok else "  <-- expected %s" % ("accepted" if want_ok else "refused")))
 

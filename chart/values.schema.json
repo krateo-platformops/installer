@@ -9751,6 +9751,13 @@
                   "title": "Incident comparison ModelConfig",
                   "type": "string"
                 },
+                "compareModelSecretName": {
+                  "description": "The Secret, in the release namespace, named by the comparison ModelConfig's apiKeySecret: the only Secret the pod may read, by name (get). Empty grants no Secret, which is right for a ModelConfig with apiKeyPassthrough. A ModelConfig that names an apiKeySecret while this is empty gives the comparison no verdict, with the reason 'no access to the key Secret'.",
+                  "maxLength": 253,
+                  "pattern": "^$|^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$",
+                  "title": "Comparison ModelConfig key Secret",
+                  "type": "string"
+                },
                 "defaultAlerts": {
                   "items": {
                     "additionalProperties": false,
@@ -10005,6 +10012,14 @@
           "additionalProperties": false,
           "description": "The alerts-page chart, one of the fifteen page charts split out of the portal shell at 1.8.80 (portal#261/#323). It creates its own namespace and renders only into it, because `resourceNames` cannot narrow `list`: the namespace is the only boundary page visibility has. Every key here is an OVERRIDE of the chart's own values.yaml and carries NO `default:` -- crdgen propagates a chart schema default into the generated composition CRD, where the apiserver materialises it into the leaf CR spec and the chart's values.yaml never runs (measured at 1.8.78: the marketplacepages CRD defaulted readerGroups to [admins] and the live CR carried it with nothing having written it). So leave a key UNSET to take the chart's value; `namespace` and `readerGroups` both come from the chart unless an install needs to move a page or grant another group.",
           "properties": {
+            "creatorGroups": {
+              "description": "Groups that may /call the RESTActions for creating and editing alerts, three of which read the telemetry store with the platform's credential (alert-signal, alert-formdef, alerts-services, alert-editdef). A group in `readerGroups` and not here (a tenant) sees the alerts and incidents of the namespaces it may read, drawn without the telemetry query and the console links, and cannot /call those four. Hold it to the groups that may create alerts. No schema default: the installer applies schema defaults, which would silently re-assert themselves over a group set through componentValues.",
+              "items": {
+                "type": "string"
+              },
+              "title": "creatorGroups",
+              "type": "array"
+            },
             "namespace": {
               "description": "The namespace this chart CREATES and installs its page objects into. It is the RBAC boundary the whole chart exists for — a group with no RoleBinding here cannot `list` the page roots, so the portal's sidebar never shows them and the page body 403s on a deep link. The release itself stays wherever the composition is created (krateo-system on the platform install); only the page objects live here.",
               "minLength": 1,
@@ -10240,6 +10255,184 @@
                 }
               }
             },
+            "edge": {
+              "additionalProperties": false,
+              "description": "authn's edge listener (authn#252): the public routes on a port of their own, for the one proxy you trust to say who the client is, served by the ClusterIP Service <release>-edge. Always on. With clientAddress.enabled authn records krateo.request.client_address from one header, only when the request arrived on this port.",
+              "if": {
+                "properties": {
+                  "clientAddress": {
+                    "properties": {
+                      "enabled": {
+                        "const": true
+                      }
+                    },
+                    "required": [
+                      "enabled"
+                    ]
+                  },
+                  "networkPolicy": {
+                    "properties": {
+                      "managedExternally": {
+                        "const": false
+                      }
+                    },
+                    "required": [
+                      "managedExternally"
+                    ]
+                  }
+                },
+                "required": [
+                  "clientAddress",
+                  "networkPolicy"
+                ]
+              },
+              "properties": {
+                "clientAddress": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "enabled": {
+                      "description": "Read the client's address from the header below, on the edge port only. Off: ignored on every port.",
+                      "type": "boolean"
+                    },
+                    "header": {
+                      "description": "The header the proxy overwrites with the address it established, and removes when it has none. Letters, digits and hyphens; never X-Forwarded-For.",
+                      "not": {
+                        "pattern": "^[Xx]-[Ff][Oo][Rr][Ww][Aa][Rr][Dd][Ee][Dd]-[Ff][Oo][Rr]$"
+                      },
+                      "pattern": "^[A-Za-z0-9-]+$",
+                      "type": "string"
+                    }
+                  },
+                  "title": "Client address",
+                  "type": "object"
+                },
+                "networkPolicy": {
+                  "additionalProperties": false,
+                  "description": "Rendered with clientAddress.enabled: the edge port admits only `from`. Policies on the same pods add up, so the internal policy never opens it then.",
+                  "properties": {
+                    "from": {
+                      "description": "NetworkPolicy ingress peers (namespaceSelector and/or podSelector) allowed to reach the edge port. Required, never empty, with clientAddress.enabled unless managedExternally: an empty `from` admits everyone. A pod label is not proof: whoever may create pods in the namespace can copy it.",
+                      "items": {
+                        "additionalProperties": false,
+                        "minProperties": 1,
+                        "properties": {
+                          "namespaceSelector": {
+                            "additionalProperties": false,
+                            "description": "A Kubernetes LabelSelector, typed rather than left open: this schema is fed to crdgen, and an open object becomes x-kubernetes-preserve-unknown-fields on the live Installer CRD.",
+                            "properties": {
+                              "matchExpressions": {
+                                "items": {
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "key": {
+                                      "type": "string"
+                                    },
+                                    "operator": {
+                                      "enum": [
+                                        "In",
+                                        "NotIn",
+                                        "Exists",
+                                        "DoesNotExist"
+                                      ],
+                                      "type": "string"
+                                    },
+                                    "values": {
+                                      "items": {
+                                        "type": "string"
+                                      },
+                                      "type": "array"
+                                    }
+                                  },
+                                  "type": "object"
+                                },
+                                "type": "array"
+                              },
+                              "matchLabels": {
+                                "additionalProperties": {
+                                  "type": "string"
+                                },
+                                "type": "object"
+                              }
+                            },
+                            "type": "object"
+                          },
+                          "podSelector": {
+                            "additionalProperties": false,
+                            "description": "A Kubernetes LabelSelector, typed rather than left open: this schema is fed to crdgen, and an open object becomes x-kubernetes-preserve-unknown-fields on the live Installer CRD.",
+                            "properties": {
+                              "matchExpressions": {
+                                "items": {
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "key": {
+                                      "type": "string"
+                                    },
+                                    "operator": {
+                                      "enum": [
+                                        "In",
+                                        "NotIn",
+                                        "Exists",
+                                        "DoesNotExist"
+                                      ],
+                                      "type": "string"
+                                    },
+                                    "values": {
+                                      "items": {
+                                        "type": "string"
+                                      },
+                                      "type": "array"
+                                    }
+                                  },
+                                  "type": "object"
+                                },
+                                "type": "array"
+                              },
+                              "matchLabels": {
+                                "additionalProperties": {
+                                  "type": "string"
+                                },
+                                "type": "object"
+                              }
+                            },
+                            "type": "object"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "managedExternally": {
+                      "description": "Render no edge rule: it is made outside this cluster (a virtual cluster whose proxy runs in the host cluster). That rule must allow TCP ingress to the edge port from the proxy's pods only.",
+                      "type": "boolean"
+                    }
+                  },
+                  "title": "Edge listener NetworkPolicy",
+                  "type": "object"
+                },
+                "port": {
+                  "description": "The edge listener's port. Must differ from service.port and internal.port.",
+                  "maximum": 65535,
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              },
+              "then": {
+                "properties": {
+                  "networkPolicy": {
+                    "properties": {
+                      "from": {
+                        "minItems": 1
+                      }
+                    },
+                    "required": [
+                      "from"
+                    ]
+                  }
+                }
+              },
+              "title": "Edge listener",
+              "type": "object"
+            },
             "env": {
               "additionalProperties": {
                 "type": "string"
@@ -10335,6 +10528,35 @@
                 }
               },
               "title": "Global values (injected by the Krateo composition engine)",
+              "type": "object"
+            },
+            "groups": {
+              "additionalProperties": false,
+              "description": "Group names an identity may carry. authn already refuses system: groups on every path, krateo: groups from an identity source, and kubeadm: groups from an identity source (an administrator-provisioned identity may carry one unless it is listed in reserved). Rendered as AUTHN_RESERVED_GROUPS and AUTHN_REQUIRE_FULL_PATH.",
+              "properties": {
+                "requireFullPath": {
+                  "description": "true: every group an identity source (ldap, oauth, oidc) sends must start with \"/\", else the identity is refused 403 GroupNameNotAllowed. authn's own markers and administrator-provisioned identities are exempt. For LDAP set the LDAPConfig's spec.groupPrefix.",
+                  "title": "Require full-path groups",
+                  "type": "boolean"
+                },
+                "reserved": {
+                  "description": "Names no identity may carry, on every sign-in method and on POST /delegate: an entry ending in \":\" is a prefix, any other is an exact name. Entries are compared verbatim with the group, no slash trimmed on either side (Kubernetes compares names exactly: a binding for \"viewers\" never matches the full-path group \"/viewers\"); the comparison is case-sensitive. An identity carrying one is refused 403 GroupNameNotAllowed. An entry may not be empty, have whitespace at its start or end, hold a control character, or be only \":\" or \"/\"; authn refuses to start with one too. Empty by default.",
+                  "items": {
+                    "not": {
+                      "enum": [
+                        ":",
+                        "/",
+                        "/:"
+                      ]
+                    },
+                    "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]([^\\x00-\\x1f\\x7f-\\x9f]*[^\\s\\x00-\\x1f\\x7f-\\x9f])?$",
+                    "type": "string"
+                  },
+                  "title": "Reserved group names",
+                  "type": "array"
+                }
+              },
+              "title": "Group names",
               "type": "object"
             },
             "image": {
@@ -17997,6 +18219,11 @@
                   "default": "http://localhost:8083",
                   "type": "string"
                 },
+                "SERVICE_ACTIONS": {
+                  "description": "The services a widget's service action (actions.service[]) may change with the person's token: a JSON object as a string, {\"<service>\": {\"prefix\": \"/groups/api/v1\", \"acr\": \"...\", \"maxAgeSeconds\": 300, \"audience\": \"...\"}}. prefix is required: the one same-origin path prefix every request of the service goes under. acr and maxAgeSeconds come together (the second factor the service asks for, and the oldest verification it accepts); audience needs both, and is the audience the sign-in service makes the token for. An entry that is complete or invalid, never partly used: an invalid entry is logged in the browser console and its actions are drawn disabled. Unset: no service is listed, and every service action is drawn disabled. Not defaulted.",
+                  "title": "Service Actions",
+                  "type": "string"
+                },
                 "SNOWPLOW_API_BASE_URL": {
                   "default": "http://localhost:8081",
                   "type": "string"
@@ -18013,6 +18240,15 @@
               "description": "Free-form extra environment variables for the frontend container.",
               "title": "Environment variables",
               "type": "object"
+            },
+            "frameAncestors": {
+              "description": "The origins allowed to embed the portal in a frame (the Content-Security-Policy frame-ancestors list). Empty or unset: nobody may, and the portal answers with frame-ancestors 'none' and X-Frame-Options: DENY. With origins listed, X-Frame-Options is left out, because it cannot express a list. Each is an origin: https://host or https://host:port, optionally https://*.host; a value that is not one stops the container at start.",
+              "items": {
+                "pattern": "^https?://(\\*\\.)?[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:[0-9]{1,5})?$",
+                "type": "string"
+              },
+              "title": "Origins that may show the portal in a frame",
+              "type": "array"
             },
             "fullnameOverride": {
               "default": "",
@@ -24208,6 +24444,74 @@
               "description": "Only with groupsFullPath true: oidcConfig allowedGroups admit both the bare name and the full path of each top-level group (nested paths: path only), for the window while the mappers of a live realm are reconciled. Set it false in a second roll after one authn certificate lifetime. No installer default is declared here: a default: in this schema is materialised into the Installer CR by crdgen and would beat the chart. The platform-wide switch is the installer's root key of the same name; a value here that differs from it is refused at render.",
               "type": "boolean"
             },
+            "groupsClient": {
+              "additionalProperties": false,
+              "description": "The client of identity-lifecycle's groups service (the portal's group management): confidential, service account only, built like identityLifecycle's. Its secret is generated once into a Secret in the release namespace that the service mounts (groups.keycloak.clientSecretRef), and its service account holds exactly `roles` of `roleClientId` (keycloak-config-kog >= 0.8.0). Off by default.",
+              "properties": {
+                "clientId": {
+                  "description": "The client's clientId (identity-lifecycle's groups.keycloak.clientId).",
+                  "maxLength": 255,
+                  "title": "Client ID",
+                  "type": "string"
+                },
+                "enabled": {
+                  "description": "Render the client, its secret and the role mapping.",
+                  "title": "Enabled",
+                  "type": "boolean"
+                },
+                "extraDefaultClientScopes": {
+                  "description": "Client scopes assigned to the client as DEFAULT scopes, one KeycloakClientDefaultClientScope each (keycloak-config-kog >= 0.26.0). Keycloak >= 26.8.2 answers 401 on the Admin REST API to a token without the built-in `kc-admin-api` scope; set [] on Keycloak < 26.8.2, which has no such scope.",
+                  "items": {
+                    "maxLength": 255,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "maxItems": 32,
+                  "title": "Extra default client scopes",
+                  "type": "array",
+                  "uniqueItems": true
+                },
+                "roleClientId": {
+                  "description": "clientId of the client that owns the roles.",
+                  "maxLength": 255,
+                  "title": "Role client",
+                  "type": "string"
+                },
+                "roles": {
+                  "description": "Exactly the roles of roleClientId the service account holds; a role added by hand is removed. manage-users covers creating, renaming and deleting groups, changing membership and reading members and users; view-identity-providers covers reading the providers and their mappers.",
+                  "items": {
+                    "maxLength": 255,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "maxItems": 32,
+                  "title": "Roles",
+                  "type": "array"
+                },
+                "secret": {
+                  "additionalProperties": false,
+                  "description": "The Secret the client secret is generated into, in the release namespace (identity-lifecycle's groups.keycloak.clientSecretRef).",
+                  "properties": {
+                    "key": {
+                      "description": "Key of the client secret in it.",
+                      "maxLength": 253,
+                      "title": "Secret key",
+                      "type": "string"
+                    },
+                    "name": {
+                      "description": "Name of the generated Secret.",
+                      "maxLength": 253,
+                      "title": "Secret name",
+                      "type": "string"
+                    }
+                  },
+                  "title": "Client secret",
+                  "type": "object"
+                }
+              },
+              "title": "Groups service client",
+              "type": "object"
+            },
             "hermesClient": {
               "type": "object",
               "description": "Hermes Agent, pre-registered public client (PKCE S256), redirect http://127.0.0.1/callback.",
@@ -24464,6 +24768,20 @@
                   "pattern": "^[a-z0-9][a-z0-9-]*$",
                   "maxLength": 63,
                   "description": "Alias of the step-up authentication flow. The pattern and maxLength mirror the component chart's own values.schema.json and must stay in agreement with it. NO DEFAULT."
+                },
+                "realmFlow": {
+                  "description": "The realm's sign-in flow records levels. NO DEFAULT.",
+                  "type": "boolean"
+                },
+                "realmFlowAlias": {
+                  "description": "Alias of the realm's sign-in flow that records levels. The pattern and maxLength follow the component chart's schema for flow aliases. NO DEFAULT.",
+                  "maxLength": 63,
+                  "pattern": "^[a-z0-9][a-z0-9-]*$",
+                  "type": "string"
+                },
+                "realmFlowSecurityKeys": {
+                  "description": "The realm's sign-in flow records levels (security keys). NO DEFAULT.",
+                  "type": "boolean"
                 }
               }
             },
