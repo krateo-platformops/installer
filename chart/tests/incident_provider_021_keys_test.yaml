@@ -1,0 +1,66 @@
+# incident-provider 0.21.0: the nine optional keys are declared in the Installer's closed schema (no defaults: the chart sets its own).
+suite: incident-provider 0.21 keys (records namespace, platform namespaces, tenant, apiServerEgress/Ports)
+templates:
+  - templates/definitions.yaml
+set:
+  bootstrap.coreProvider.enabled: false
+tests:
+  - it: "all nine keys are accepted"
+    set:
+      componentValues.incident-provider:
+        apply:
+          recordsNamespace: krateo-incident-records
+          createRecordsNamespace: false
+        checks:
+          platformNamespaces: [krateo-system]
+          tenant:
+            identityGrace: 10m
+            namespacePatterns: ["^team-.*"]
+            subjectGroupPrefix: "krateo:incident-analysis:tenant-"
+          networkPolicy:
+            apiServerEgress: port
+            apiServerPorts: [6443]
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: "apply.recordsNamespace refuses an empty name"
+    set:
+      componentValues.incident-provider.apply.recordsNamespace: ""
+    asserts:
+      - failedTemplate:
+          errorPattern: "recordsNamespace"
+
+  - it: "checks.platformNamespaces refuses a name that is not a DNS label"
+    set:
+      componentValues.incident-provider.checks.platformNamespaces: ["Not_A_Label"]
+    asserts:
+      - failedTemplate:
+          errorPattern: "platformNamespaces"
+
+  - it: "checks.tenant.identityGrace refuses a bare number"
+    set:
+      componentValues.incident-provider.checks.tenant.identityGrace: "10"
+    asserts:
+      - failedTemplate:
+          errorPattern: "identityGrace"
+
+  - it: "checks.tenant is closed: a misspelt key is refused"
+    set:
+      componentValues.incident-provider.checks.tenant.identityGrac: 10m
+    asserts:
+      - failedTemplate:
+          errorPattern: "identityGrac"
+
+  - it: "apiServerEgress takes only address, port or external"
+    set:
+      componentValues.incident-provider.checks.networkPolicy.apiServerEgress: elsewhere
+    asserts:
+      - failedTemplate:
+          errorPattern: "apiServerEgress"
+
+  - it: "apiServerPorts takes integers from 1 to 65535"
+    set:
+      componentValues.incident-provider.checks.networkPolicy.apiServerPorts: [0]
+    asserts:
+      - failedTemplate:
+          errorPattern: "apiServerPorts"

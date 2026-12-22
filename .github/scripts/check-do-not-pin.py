@@ -9,6 +9,7 @@ put two different kinds of statement in one code path.
 It is offline and reads only files in the checkout, so it cannot be skipped by a missing token.
 Fails closed: an unreadable or malformed list, or an entry without a `reason`, is an error.
 """
+import re
 import sys
 from pathlib import Path
 
@@ -62,6 +63,43 @@ def pinned(pins_text, chart_text):
     return res
 
 
+# EXPIRING DEFAULTS. A default this repo's own chart/values.yaml sets on a component that the component's
+# chart later replaces with a better default of its own. Each entry names the pin whose version ends the
+# default, the dotted path the file must then no longer set, and what to do. The gate refuses a pin at or
+# above `from` while the path is still set, so the default cannot outlive the reason for it.
+EXPIRING = [
+    {"component": "alert-provider", "from": "0.2.105",
+     "path": ("componentValues", "alert-provider", "observer", "apiGroups"),
+     "todo": "alert-provider %(v)s ships its own default for the analysis's read list. Remove componentValues.alert-provider.observer.apiGroups from chart/values.yaml (the whole list) so the chart's default applies; if a platform still needs a narrower list it sets it on its own Installer object."},
+]
+VALUES = Path("chart/values.yaml")
+
+
+def vkey(v):
+    """Numeric x.y.z -> tuple; anything else (a pre-release, a suffix) -> None, which the caller refuses."""
+    m = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", str(v))
+    return tuple(int(x) for x in m.groups()) if m else None
+
+
+def expired(rules, pins, values_text):
+    errs = []
+    vals = yaml.safe_load(values_text) or {}
+    for r in rules:
+        found = [(src, ver) for src, ch, ver in pins if ch == r["component"] and src.startswith("component ")]
+        if not found:
+            errs.append("expiring default for %s: no such pin (a rename must update the table, not silently stop checking)" % r["component"])
+            continue
+        node = vals
+        for k in r["path"]:
+            node = node.get(k) if isinstance(node, dict) else None
+        for src, ver in found:
+            if vkey(ver) is None or vkey(r["from"]) is None:
+                errs.append("%s: version %r is not x.y.z, cannot compare. FAILING CLOSED." % (src, ver))
+            elif vkey(ver) >= vkey(r["from"]) and node is not None:
+                errs.append("%s is pinned at %s and chart/values.yaml still sets %s: %s" % (src, ver, ".".join(r["path"]), r["todo"] % {"v": ver}))
+    return errs
+
+
 def evaluate(entries, pins):
     return ["%s pins chart %s at %s, which this repo refuses: %s" % (src, ch, v, entries[(ch, v)])
             for src, ch, v in pins if (ch, v) in entries]
@@ -77,6 +115,7 @@ def main(argv=()):
     # An UNKNOWN flag now fails loudly for the same reason: a silently-swallowed typo is a gate that
     # proves nothing while looking green.
     pins_path = PINS
+    values_path = VALUES
     rest = list(argv)
     while rest:
         a = rest.pop(0)
@@ -85,12 +124,17 @@ def main(argv=()):
                 print("::error::--pins needs a FILE argument. FAILING CLOSED.")
                 return 1
             pins_path = Path(rest.pop(0))
+        elif a == "--values":
+            if not rest:
+                print("::error::--values needs a FILE argument. FAILING CLOSED.")
+                return 1
+            values_path = Path(rest.pop(0))
         elif a == "--all":
             pass  # accepted for compatibility; this gate always checks every pin
         else:
             print("::error::unknown argument %r. FAILING CLOSED rather than ignoring it." % a)
             return 1
-    for p in (LIST, pins_path, CHART):
+    for p in (LIST, pins_path, CHART, values_path):
         if not p.is_file():
             print("::error::%s not found -- run from the repo root. FAILING CLOSED." % p)
             return 1
@@ -103,13 +147,13 @@ def main(argv=()):
     if not pins:
         print("::error::do-not-pin: read 0 pins -- FAILING CLOSED, a gate that read nothing proves nothing.")
         return 1
-    bad = evaluate(entries, pins)
+    bad = evaluate(entries, pins) + expired(EXPIRING, pins, values_path.read_text())
     if bad:
         for b in bad:
             print("::error::do-not-pin: " + b)
         return 1
-    print("do-not-pin: %d pin(s) checked against %d entr%s, none refused"
-          % (len(pins), len(entries), "y" if len(entries) == 1 else "ies"))
+    print("do-not-pin: %d pin(s) checked against %d entr%s and %d expiring default(s), none refused"
+          % (len(pins), len(entries), "y" if len(entries) == 1 else "ies", len(EXPIRING)))
     return 0
 
 
@@ -153,6 +197,21 @@ def self_test():
     check("entry keyed on the COMPONENT name does not match (documented)", not evaluate(ent3, p))
     ent4, _ = parse_list('core-provider:\n  "9.9.9":\n    reason: r\n')
     check("Chart.yaml dependency is checked", len(evaluate(ent4, p)) == 1)
+
+    rule = [{"component": "x", "from": "0.2.105", "path": ("a", "b"), "todo": "remove it (%(v)s)"}]
+    vset, vunset = "a:\n  b:\n  - one\n", "a:\n  c: 1\n"
+    pn = lambda v: [("component x", "x", v)]
+    check("expiry FIRES at the boundary version with the key still set, message says what to do",
+          len(expired(rule, pn("0.2.105"), vset)) == 1 and "remove it" in expired(rule, pn("0.2.105"), vset)[0])
+    check("expiry FIRES above the boundary (0.3.0, 0.10.0 compared numerically)",
+          len(expired(rule, pn("0.3.0"), vset)) == 1 and len(expired(rule, pn("0.2.1000"), vset)) == 1)
+    check("expiry quiet below the boundary (0.2.104, and 0.2.99 not read as a string)",
+          not expired(rule, pn("0.2.104"), vset) and not expired(rule, pn("0.2.99"), vset))
+    check("expiry quiet at the boundary once the key is gone", not expired(rule, pn("0.2.105"), vunset))
+    check("expiry refuses a pin it cannot find (fail closed)", len(expired(rule, [("component y", "y", "1.0.0")], vset)) == 1)
+    check("expiry refuses a non-x.y.z version (fail closed)", len(expired(rule, pn("0.2.105-rc1"), vset)) == 1)
+    check("the real table's component is pinned in the real pins file",
+          not any("no such pin" in e for e in expired(EXPIRING, pinned(PINS.read_text(), CHART.read_text()), VALUES.read_text())))
 
     for pth in (LIST, PINS, CHART):
         if not pth.is_file():
