@@ -76,26 +76,18 @@ RENDER_VALUES = {
     # fails and this gate could never clear the chart. In the installer the URL is supplied by the
     # pin's internalPeerUrls; this is a placeholder in the same shape, not a real address.
     "cmp-usage-collector": {"showback": {"url": "http://showback.example.svc:8080"}},
-    # krateo-secret-stores 0.7.11. Fails closed: an empty `stores` (the default) fails with ".Values.stores
+    # krateo-secret-stores 0.9.0. Fails closed: an empty `stores` (the default) fails with ".Values.stores
     # is empty, so this chart would render NOTHING and report success" (templates/clustersecretstore.yaml:2).
-    # Measured: the bare render of 0.7.9 exited 0 with 0 objects (refused both ways by this gate), 0.7.11
-    # exits 1. So the gate needs one store to render anything, and the without-values pass above still
-    # proves the guard is present. Placeholder values in the chart's documented shape, not a real project.
+    # Measured: the bare render of 0.7.9 exited 0 with 0 objects (refused both ways by this gate), 0.7.11 and
+    # later exit 1. So the gate needs one store to render anything, and the without-values pass above still
+    # proves the guard is present. Placeholder values in the chart's 0.9.0 shape (provider is ONE generic key,
+    # conditions is required), not a real provider or address.
     "krateo-secret-stores": {
         "stores": [
             {
-                "name": "gcp-secret-manager",
-                "provider": "gcpsm",
-                "gcpsm": {
-                    "projectID": "example-project",
-                    "auth": {
-                        "workloadIdentity": {
-                            "serviceAccountRef": {"name": "external-secrets", "namespace": "krateo-system"},
-                            "clusterLocation": "example-location",
-                            "clusterName": "example-cluster",
-                        }
-                    },
-                },
+                "name": "render-only",
+                "provider": {"render-only": {"server": "https://render-only.invalid"}},
+                "conditions": [{"namespaces": ["krateo-system"]}],
             }
         ]
     },

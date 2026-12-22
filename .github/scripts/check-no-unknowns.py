@@ -139,6 +139,14 @@ DECLARED_OPEN = {
         "x-kubernetes-preserve-unknown-fields on it means a live CR's contents are preserved rather "
         "than pruned -- which is the behaviour an adoption needs. "
         "Delete this entry if the wrapper ever gains a typed values schema worth mirroring.",
+    "/properties/componentValues/properties/krateo-secret-stores/properties/stores/items/properties/provider/additionalProperties":
+        "VENDOR PASSTHROUGH, the open node is the point. krateo-secret-stores 0.9.0 takes `provider` as ONE generic "
+        "key (the External Secrets Operator provider name) whose value is that provider's spec exactly as ESO "
+        "declares it, passed verbatim to ClusterSecretStore spec.provider. The chart enumerates no provider and "
+        "this schema must not either: typing one would re-declare ESO's API and prune or refuse every provider "
+        "but the one typed. The literal x-kubernetes-preserve-unknown-fields is allowed ONLY at a DECLARED_OPEN "
+        "path, so that nothing below it is pruned. The enclosing provider object is bounded (exactly one key) and "
+        "the store itself is closed (name, provider, conditions). Delete this entry if the chart ever types the node.",
     "/properties/componentValues/properties/child-platform-profile/properties/vcluster":
         "VENDOR PASSTHROUGH, the open node is the point. child-platform-profile's `vcluster` is the "
         "loft/vcluster chart's own values (controlPlane, sync, experimental, ...), spread by the "
@@ -192,7 +200,7 @@ def walk(node, path):
         if node.get("additionalProperties") is True:
             violations.append((path or "<root>", "additionalProperties: true (use additionalProperties: false + typed properties, or a typed map)"))
         for k, v in node.items():
-            if k == "x-kubernetes-preserve-unknown-fields" and v is True:
+            if k == "x-kubernetes-preserve-unknown-fields" and v is True and path not in DECLARED_OPEN:
                 violations.append((path or "<root>", "x-kubernetes-preserve-unknown-fields: true (type the subtree explicitly)"))
             # `additionalProperties` is a keyword whose value is a schema (or bool) — recurse into it
             # under a readable path; every other key recurses normally.

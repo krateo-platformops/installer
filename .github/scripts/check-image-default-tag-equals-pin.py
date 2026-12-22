@@ -406,11 +406,10 @@ SYNTHETIC = [
     {"component": "git-provider-token", "path": "tokenSecretName",
      "reason": "name of the Secret the minted token is kept in; environment-chosen, no default, never an image."},
     {"component": "krateo-secret-stores", "path": "stores",
-     "value": [{"name": "gate-synthetic-placeholder", "provider": "gcpsm", "gcpsm": {"projectID": "gate-synthetic-placeholder", "auth": {"workloadIdentity": {
-         "serviceAccountRef": {"name": "gate-synthetic-placeholder", "namespace": "gate-synthetic-placeholder"},
-         "clusterLocation": "gate-synthetic-placeholder", "clusterName": "gate-synthetic-placeholder"}}}}],
+     "value": [{"name": "gate-synthetic-placeholder", "provider": {"gate-synthetic-placeholder": {"server": "https://gate-synthetic-placeholder.invalid"}},
+                "conditions": [{"namespaces": ["gate-synthetic-placeholder"]}]}],
      "reason": "which secret stores exist is the operator's content: the installer's schema declares the path with no default "
-               "and nothing in the installer derives it; the chart renders nothing without one. Shape forced by the chart's schema; "
+               "and nothing in the installer derives it; the chart renders nothing without one. Shape forced by the chart's 0.9.0 schema (generic provider block, conditions required); "
                "feeds ClusterSecretStore objects, never an image."},
     {"component": "krateo-scheduled-export", "path": "exports",
      "value": [{"name": "gate-synthetic-placeholder", "schedule": "0 0 * * *",
