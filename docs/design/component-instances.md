@@ -95,7 +95,7 @@ Removing an instance from the values removes it from the CR (below), the composi
 
 github-provider-kog-config opts in as well. An instance renders one `<Kind>Configuration` per entry of its own `kinds` (chart default `[Repository, PullRequest]`), named by its own `configurationName`, so a second instance with `kinds: [CustomProperty]` and its own `configurationName` and `secretName` adds exactly one `CustomPropertyConfiguration` and collides with nothing the primary renders.
 
-`definitions.yaml` already refused a `componentValues.github-provider-kog.kinds` list that omits Repository or PullRequest (the primary needs both). For an instance the same refusal applies to the instance's OWN kinds: each must be in that list. An empty or UNSET list passes, because it means every kind is rendered. The primary's check is unchanged.
+`definitions.yaml` refuses a `componentValues.github-provider-kog.kinds` list that omits a kind github-provider-kog-config renders a Configuration for. The same rule applies to the primary (its own `componentValues.github-provider-kog-config.kinds`, otherwise the chart default Repository and PullRequest, which is the check as it was) and to each instance (its own `kinds`, same default). An empty or UNSET list passes, because it means every kind is rendered.
 
 ## Schema-size budget
 
