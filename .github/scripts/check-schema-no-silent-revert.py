@@ -15,6 +15,11 @@ TARGET ref (default origin/main, --base to override), read with `git show <base>
 `git diff base...HEAD`: the three-dot form shows what the branch added since the merge base and
 says nothing about what the base moved on to, which is exactly the blind spot.
 
+ONE exception, and only this one: a removed `title` leaf is not a loss when it restates the name of the property it
+sits on (same definition as hack/drop-restated-titles.py, which this gate loads) AND that property still exists on the
+branch. A title that says something else, a restated title whose property is gone, and a property NAMED title are removals
+as before.
+
 Every JSON Schema leaf PATH is enumerated in each document (dict keys, list items by index; list
 members that are plain scalars -- `enum`, `required` -- by VALUE, so a reorder is not a removal but
 a dropped enum member or dropped required name is). REMOVED = base_paths - head_paths. Every
@@ -36,6 +41,7 @@ import json
 import os
 import pathlib
 import re
+import importlib.util
 import subprocess
 import sys
 import tempfile
@@ -50,6 +56,15 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 SCHEMA = "chart/values.schema.json"
 ALLOW = ".github/schema-removals.yaml"
 ALLOW_FIELDS = ("path", "pr", "reason")
+_RT = pathlib.Path(__file__).resolve().parents[2] / "hack" / "drop-restated-titles.py"
+
+
+def _restated():
+    """hack/drop-restated-titles.py, loaded by path: the ONE definition of 'a title that restates its key'."""
+    spec = importlib.util.spec_from_file_location("drop_restated_titles", _RT)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 CAP = 200
 
 
@@ -126,12 +141,50 @@ def load_allow(path):
     return validate_allow(doc)
 
 
+def _at(doc, path_keys):
+    for k in path_keys:
+        if isinstance(doc, dict) and k in doc:
+            doc = doc[k]
+        elif isinstance(doc, list) and isinstance(k, int) and 0 <= k < len(doc):
+            doc = doc[k]
+        else:
+            return None
+    return doc
+
+
+def allowed_title_removals(base_doc, head_doc):
+    """Leaf paths of base titles that restate their property and whose property is still in head."""
+    rt = _restated()
+    return {p for p, keys in _title_paths_with_keys(base_doc, rt) if isinstance(_at(head_doc, keys), dict)}
+
+
+def _title_paths_with_keys(node, rt, keys=(), prefix="", is_props=False, acc=None):
+    acc = [] if acc is None else acc
+    if isinstance(node, list):
+        for i, v in enumerate(node):
+            _title_paths_with_keys(v, rt, keys + (i,), f"{prefix}[{i}]", False, acc)
+    elif isinstance(node, dict):
+        for k, v in node.items():
+            kk = _key(str(k))
+            p = f"{prefix}.{kk}" if prefix else kk
+            if is_props:
+                if isinstance(v, dict) and "title" in v and rt.restates(k, v["title"]):
+                    acc.append((f"{p}.title", keys + (k,)))
+                _title_paths_with_keys(v, rt, keys + (k,), p, False, acc)
+            elif k in rt.DATA:
+                continue
+            else:
+                _title_paths_with_keys(v, rt, keys + (k,), p, k == "properties", acc)
+    return acc
+
+
 def evaluate(base_doc, head_doc, entries):
     """(undeclared_removed, declared_removed, stale_entries) -- pure."""
     head_paths = leaf_paths(head_doc)
+    restated_ok = allowed_title_removals(base_doc, head_doc)
     # An EMPTY container leaf in base (`properties: {}`) that head has POPULATED is not removed.
     removed = sorted(r for r in leaf_paths(base_doc) - head_paths
-                     if not any(covers(r, h) for h in head_paths))
+                     if r not in restated_ok and not any(covers(r, h) for h in head_paths))
     undeclared = [r for r in removed if not any(covers(e["path"], r) for e in entries)]
     declared = [r for r in removed if r not in undeclared]
     stale = [e for e in entries if not any(covers(e["path"], r) for r in removed)]
@@ -261,6 +314,37 @@ def self_test():
         check(f"FALSIFIER malformed allow-list rejected: {label}", bool(errs), True)
     _, errs = validate_allow({"removals": [{"path": "a", "pr": 5, "reason": "r"}]})
     check("well-formed allow-list accepted", not errs)
+
+    # restated titles: the one allowed removal, and the four ways it must not widen
+    def tdoc(title, name="logLevel", keep=True, extra=None):
+        props = {"other": {"type": "string"}}
+        if keep:
+            props[name] = {"type": "string"}
+            if title is not None:
+                props[name]["title"] = title
+        if extra:
+            props.update(extra)
+        return {"type": "object", "properties": {"componentValues": {"type": "object", "properties": props}}}
+
+    base_t = tdoc("Log level")
+    u, _, _ = evaluate(base_t, tdoc(None), [])
+    check("restated title removed, property kept -> allowed", not u)
+    u, _, _ = evaluate(base_t, tdoc(None, keep=False), [])
+    check("FALSIFIER restated title removed, property gone -> removal (the title and the type)",
+          any(r.endswith("logLevel.title") for r in u) and any(r.endswith("logLevel.type") for r in u), True)
+    u, _, _ = evaluate(tdoc("How loud the controller is"), tdoc(None), [])
+    check("FALSIFIER a title that says something else, removed -> removal", any(r.endswith("logLevel.title") for r in u), True)
+    u, _, _ = evaluate(tdoc("Title", name="title"), tdoc(None, name="title"), [])
+    check("FALSIFIER a property NAMED title, its title removed -> removal", any(r.endswith("title.title") for r in u), True)
+    u, _, _ = evaluate(tdoc("Log level"), tdoc("Log level"), [])
+    check("restated title kept -> nothing removed", not u)
+    nested = {"type": "object", "properties": {"a": {"type": "object", "default": {"title": "x"}, "properties": {}}}}
+    nested2 = {"type": "object", "properties": {"a": {"type": "object", "properties": {}}}}
+    u, _, _ = evaluate(nested, nested2, [])
+    check("FALSIFIER a `default` that is gone is still a removal (title inside it is data)", any(r.startswith("properties.a.default") for r in u), True)
+    root_t = {"title": "root", "type": "object"}
+    u, _, _ = evaluate(root_t, {"type": "object"}, [])
+    check("FALSIFIER a title that is not a property value (root) removed -> removal", u == ["title"], True)
 
     # end-to-end through the real CLI against a throwaway git repo
     me = os.path.abspath(__file__)
