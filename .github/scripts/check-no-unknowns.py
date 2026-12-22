@@ -157,6 +157,22 @@ DECLARED_OPEN = {
         "x-kubernetes-preserve-unknown-fields on it means a live CR's contents are preserved, not pruned. "
         "Delete this entry if the chart ever types the node.",
 }
+
+# The nine guardrail classes of agentgateway-policies guardrails.regex. Each class is an open object here
+# on purpose: the chart's own values.schema.json validates INSIDE a class (action, enabled, matches, request,
+# response, builtins) and refuses a wrong key or value at render, naming the exact path, while declaring the
+# same ~1.2 KB block nine times in this schema costs about 10 KB of the shipped-schema budget (the Installer
+# CRD carries it once per served version). The class NAMES and the parent `regex` stay declared and closed, so
+# an unknown class name is still pruned. Path-exact, not a name match. The price: a typo INSIDE a class is not
+# caught by the Installer CRD and reaches the chart, which refuses it loudly on the child Composition.
+GUARDRAIL_CLASSES = ("pii", "secrets", "companyData", "promptInjection", "jailbreak", "systemPromptLeak",
+                     "encodingEvasion", "harmfulContent", "selfHarmAndHate")
+DECLARED_OPEN.update({
+    "/properties/componentValues/properties/agentgateway-policies/properties/guardrails/properties/regex/properties/" + c:
+        "agentgateway-policies guardrails.regex." + c + ": open on purpose, the chart's own schema validates inside the "
+        "class and refuses a mistake at render with its path; declaring the block here nine times costs about 10 KB of "
+        "the shipped-schema budget. The class name stays declared, so an unknown class is still pruned. Path-exact"
+    for c in GUARDRAIL_CLASSES})
 # An open object under one of these ARRAY paths is a k8s-native list element (volumes, tolerations,
 # imagePullSecrets, env, listeners, tls): same reasoning as K8S_NATIVE_OPEN.
 K8S_NATIVE_ARRAYS = {
