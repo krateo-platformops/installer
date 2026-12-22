@@ -5351,7 +5351,8 @@ components:
   # is unchanged.
   # 0.2.164 (from 0.2.161). No keys added.
   # 0.2.165 (from 0.2.164). No keys added.
-  version: 0.2.165
+  # 0.2.166 (from 0.2.165). No keys added.
+  version: 0.2.166
   repo: oci://ghcr.io/krateo-blueprints/charts
   deps:
     - snowplow
@@ -5400,7 +5401,8 @@ components:
   # PROBED `helm show chart`: 0.2.145 resolves; 0.2.144 resolves (positive control, the outgoing pin); 0.2.9991 does not (negative control).
   # 0.2.164 (from 0.2.145). No keys added.
   # 0.2.165 (from 0.2.164). No keys added.
-  version: 0.2.165
+  # 0.2.166 (from 0.2.165). No keys added.
+  version: 0.2.166
   tier: platform
   feature: selfservice
 - name: child-platform-profile
@@ -5457,7 +5459,8 @@ components:
   # PROBED `helm show chart`: 0.2.145 resolves; 0.2.144 resolves (positive control, the outgoing pin); 0.2.9991 does not (negative control).
   # 0.2.164 (from 0.2.145). Keys added to the installer schema node: childKrateo.keycloak, childKrateo.ssoFederation.openstack, etcdSnapshots.alertAfterHours, etcdSnapshots.maxAgeHours, etcdSnapshots.schedule.
   # 0.2.165 (from 0.2.164). No keys added.
-  version: 0.2.165
+  # 0.2.166 (from 0.2.165). No keys added.
+  version: 0.2.166
   deps:
     - child-platform-profile-crd
   tier: platform
@@ -11719,13 +11722,64 @@ components:
   repo: oci://ghcr.io/krateo-blueprints/charts
   # 0.2.164 (from 0.2.161). Keys added to the installer schema node: jobs[].destination.conditionalWrite, jobs[].source.conditionalWrite, networkPolicy.apiServer.
   # 0.2.165 (from 0.2.164). Keys added to the installer schema node: networkPolicy.apiServerEgress.
-  version: 0.2.165
+  # 0.2.166 (from 0.2.165). Keys added to the installer schema node: jobs[].destination.egress.exceptExtra, jobs[].destination.egress.publicInternet, jobs[].source.egress.exceptExtra, jobs[].source.egress.publicInternet.
+  version: 0.2.166
   tier: platform
   feature: backupCopy
   deps:
   - alert-provider-crd
   - external-secrets
   requiresApiGroups:
+  - observability.krateo.io
+- name: restore-check
+  # NEW COMPONENT, OFF by default (features.restoreCheck). A weekly automated restore test of the platform's backups: it restores the
+  # Keycloak PostgreSQL backup (CloudNativePG + plugin-barman-cloud) from the protected backup COPY into a throwaway one-instance
+  # Cluster in its own scratch namespace (restore-check-scratch, created by the chart), checks the data, prints one JSON result line per
+  # set that an Alert watches (RTO, RPO), and deletes the copy. Live data is never written. A platform SINGLETON. KRATEO-BLUEPRINTS chart
+  # (selfservice line: its version moves with the other selfservice charts, see .github/pin-version-lines.yaml), NOT upstream:
+  # oci://ghcr.io/krateo-blueprints/charts/restore-check.
+  #
+  # PINNED AT 0.2.164, the version on the line today. PROBES: `helm show chart oci://ghcr.io/krateo-blueprints/charts/restore-check`
+  # --version 0.2.164 resolves; 0.2.165 is "not found" (not published when this pin was written). Pulled 0.2.164 and compared its
+  # values.schema.json (parsed, key-sorted) and values.yaml with krateo-selfservice-blueprint restore-check/ at main: identical. So the
+  # installer node below mirrors the published chart. The bump to 0.2.165 is the same one-number move as every other member of the line.
+  #
+  # NO VALUE IS SET BY THE INSTALLER. The chart renders NOTHING until its own `enabled` is true AND a set is enabled (sets.keycloak.enabled),
+  # and a set has no default for its bucket path, endpoint, serverName, source cluster or database. All of those are the operator's, set per
+  # cluster through componentValues.restore-check. Turning features.restoreCheck on alone emits a Composition that renders nothing.
+  #
+  # NEEDS (and does not bring), each shown to the operator as a withheld reason while absent:
+  #   cloudnative-pg        -> `deps` (ORDER, when its feature is on) AND requiresApiGroups postgresql.cnpg.io (the job creates Clusters).
+  #   plugin-barman-cloud   -> `deps` AND requiresApiGroups barmancloud.cnpg.io (the job creates an ObjectStore per run). A Cluster without
+  #                            the plugin's ObjectStore kind cannot restore, so this is a hard requirement, not a courtesy.
+  #   alert-provider-crd    -> `deps` AND requiresApiGroups observability.krateo.io (two Alerts per set), exactly as backup-copy does.
+  #                            Set componentValues.restore-check.alerts.enabled false on a cluster with no alert provider; the group is
+  #                            still required here, as for backup-copy, because the default is alerts on.
+  #   external-secrets      -> `deps` ONLY (ORDER). NOT requiresApiGroups: the ExternalSecret is rendered only with
+  #                            s3Reader.externalSecret.enabled (default false); a plain Secret works without ESO.
+  # It enables none of them (cnpgBackups brings plugin-barman-cloud; cloudnativePg/keycloak bring the operator; features.alertProvider-side
+  # components bring the Alert CRD). With one absent it is WITHHELD and says which group is missing.
+  #
+  # RIGHTS (chart, measured by reading its templates at main of krateo-selfservice-blueprint): NO ClusterRole. A Role in the scratch namespace
+  # (clusters.postgresql.cnpg.io and objectstores.barmancloud.cnpg.io create/delete, pods get/list/watch, pods/log get, pods/exec create, PVC
+  # get/list) and a Role for the sweeper, plus ONE read-only Role (get on the one Cluster) in the SOURCE cluster's namespace. The chart
+  # creates the Namespace itself, so the composition's identity must be able to create a Namespace and Roles in two namespaces; that is
+  # derived from the rendered objects, like every composition, and is not granted here.
+  kind: RestoreCheck
+  chart: restore-check
+  repo: oci://ghcr.io/krateo-blueprints/charts
+  # 0.2.166 (from 0.2.164). Keys added to the installer schema node: sets.audit, sets.billing.
+  version: 0.2.166
+  tier: platform
+  feature: restoreCheck
+  deps:
+  - cloudnative-pg
+  - plugin-barman-cloud
+  - alert-provider-crd
+  - external-secrets
+  requiresApiGroups:
+  - postgresql.cnpg.io
+  - barmancloud.cnpg.io
   - observability.krateo.io
 - name: external-secrets
   # NEW COMPONENT, wired 2026-11-11 for demo Phase 2. PROVIDES external-secrets.io and
@@ -13166,7 +13220,8 @@ components:
   # Bare `helm template` at 0.2.140: exit 0, 9 templated documents.
   # 0.2.164 (from 0.2.140). No keys added.
   # 0.2.165 (from 0.2.164). No keys added.
-  version: 0.2.165
+  # 0.2.166 (from 0.2.165). No keys added.
+  version: 0.2.166
   requiresApiGroups:
   - policies.kyverno.io
   tier: platform
@@ -13205,7 +13260,8 @@ components:
   repo: oci://ghcr.io/krateo-blueprints/charts
   # 0.2.164 (from 0.2.112). Keys added to the installer schema node: podIdentity, resourceRequests.
   # 0.2.165 (from 0.2.164). No keys added.
-  version: 0.2.165
+  # 0.2.166 (from 0.2.165). No keys added.
+  version: 0.2.166
   deps:
   - blueprint-rollout
   requiresApiGroups:
@@ -13447,7 +13503,8 @@ components:
   # default, so the schema is unchanged here.
   # 0.2.164 (from 0.2.161). No keys added.
   # 0.2.165 (from 0.2.164). No keys added.
-  version: 0.2.165
+  # 0.2.166 (from 0.2.165). No keys added.
+  version: 0.2.166
   requiresApiGroups:
   - policies.kyverno.io
   tier: platform
@@ -13498,7 +13555,8 @@ components:
   repo: oci://ghcr.io/krateo-blueprints/charts
   # 0.2.164 (from 0.2.142). No keys added.
   # 0.2.165 (from 0.2.164). No keys added.
-  version: 0.2.165
+  # 0.2.166 (from 0.2.165). No keys added.
+  version: 0.2.166
   tier: platform
   feature: trialReaper
 # user-layouts 0.2.102: per-person dashboard layouts. A NEW COMPONENT, behind features.userLayouts (off
@@ -13535,7 +13593,8 @@ components:
   - policies.kyverno.io
   # 0.2.164 (from 0.2.116). No keys added.
   # 0.2.165 (from 0.2.164). No keys added.
-  version: 0.2.165
+  # 0.2.166 (from 0.2.165). No keys added.
+  version: 0.2.166
   tier: platform
   feature: userLayouts
 - name: tenant-access
@@ -13580,7 +13639,8 @@ components:
   # overrides capability.rules REPLACES the list, so it must carry the incidents resource itself.
   # 0.2.164 (from 0.2.160). No keys added.
   # 0.2.165 (from 0.2.164). No keys added.
-  version: 0.2.165
+  # 0.2.166 (from 0.2.165). No keys added.
+  version: 0.2.166
   chart: tenant-access
   repo: oci://ghcr.io/krateo-blueprints/charts
   tier: platform
@@ -13607,7 +13667,8 @@ components:
   - policies.kyverno.io
   # 0.2.164 (from 0.2.112). No keys added.
   # 0.2.165 (from 0.2.164). No keys added.
-  version: 0.2.165
+  # 0.2.166 (from 0.2.165). No keys added.
+  version: 0.2.166
   tier: platform
   feature: tenantCapacity
 - name: blueprint-sandbox
@@ -13666,7 +13727,8 @@ components:
   repo: oci://ghcr.io/krateo-blueprints/charts
   # 0.2.164 (from 0.2.161). No keys added.
   # 0.2.165 (from 0.2.164). No keys added.
-  version: 0.2.165
+  # 0.2.166 (from 0.2.165). No keys added.
+  version: 0.2.166
   deps:
   - blueprint-rollout
   requiresApiGroups:
@@ -13702,7 +13764,8 @@ components:
   repo: oci://ghcr.io/krateo-blueprints/charts
   # 0.2.164 (from 0.2.102). No keys added.
   # 0.2.165 (from 0.2.164). No keys added.
-  version: 0.2.165
+  # 0.2.166 (from 0.2.165). No keys added.
+  version: 0.2.166
   tier: platform
   feature: tenantPlacement
 # that is not gated. Needs ValidatingAdmissionPolicy (GA in Kubernetes 1.30; acmp measured demo at v1.36.4). The chart renders
@@ -13719,7 +13782,8 @@ components:
   repo: oci://ghcr.io/krateo-blueprints/charts
   # 0.2.164 (from 0.2.102). No keys added.
   # 0.2.165 (from 0.2.164). No keys added.
-  version: 0.2.165
+  # 0.2.166 (from 0.2.165). No keys added.
+  version: 0.2.166
   tier: platform
   feature: tenantAdmission
 # otel-collector-gateway 0.1.2 (observability): the host-side OTLP gateway that sandbox and tenant child
@@ -13778,7 +13842,8 @@ components:
   repo: oci://ghcr.io/krateo-blueprints/charts
   # 0.2.164 (from 0.2.163). No keys added.
   # 0.2.165 (from 0.2.164). No keys added.
-  version: 0.2.165
+  # 0.2.166 (from 0.2.165). No keys added.
+  version: 0.2.166
   requiresApiGroups:
   - external-secrets.io
   - generators.external-secrets.io
@@ -13826,7 +13891,8 @@ components:
   repo: oci://ghcr.io/krateo-blueprints/charts
   # 0.2.164 (from 0.2.163). No keys added.
   # 0.2.165 (from 0.2.164). No keys added.
-  version: 0.2.165
+  # 0.2.166 (from 0.2.165). No keys added.
+  version: 0.2.166
   requiresApiGroups:
   - widgets.templates.krateo.io
   - templates.krateo.io
@@ -13847,7 +13913,8 @@ components:
   repo: oci://ghcr.io/krateo-blueprints/charts
   # 0.2.164 (from 0.2.153). No keys added.
   # 0.2.165 (from 0.2.164). No keys added.
-  version: 0.2.165
+  # 0.2.166 (from 0.2.165). No keys added.
+  version: 0.2.166
   ciRepo: krateo-blueprints/krateo-selfservice-blueprint
   requiresApiGroups:
   - widgets.templates.krateo.io
