@@ -38,9 +38,11 @@ tests:
         subjects: {anyAuthenticated: false, users: [example-user], groups: [example-group]}
         networkPolicy:
           enabled: true
-          extraEgress: [{}]
-          speechPeers: [{}]
-          transcriptionPeers: [{}]
+          extraEgress:
+            - to: [{ipBlock: {cidr: 192.0.2.0/24}}]
+              ports: [{port: 53, protocol: UDP}, {port: https, protocol: TCP}, {port: 8000, endPort: 8100}]
+          speechPeers: [{namespaceSelector: {matchLabels: {example.invalid/name: example}}}]
+          transcriptionPeers: [{ipBlock: {cidr: 198.51.100.0/24}}]
         transcription:
           enabled: true
           upstream: {host: example.invalid, port: 443, tls: true, pathPrefix: /v1}
@@ -148,3 +150,31 @@ tests:
     asserts:
       - failedTemplate:
           errorPattern: "mode"
+
+  - it: "FALSIFIER: an audio.networkPolicy peer with an invented key is refused"
+    set:
+      componentValues.agentgateway-policies.audio.networkPolicy.speechPeers: [{cidr: 192.0.2.0/24}]
+    asserts:
+      - failedTemplate:
+          errorPattern: "additional properties 'cidr' not allowed"
+
+  - it: "FALSIFIER: an empty audio.networkPolicy peer is refused"
+    set:
+      componentValues.agentgateway-policies.audio.networkPolicy.transcriptionPeers: [{}]
+    asserts:
+      - failedTemplate:
+          errorPattern: "minProperties"
+
+  - it: "FALSIFIER: an audio.networkPolicy.extraEgress rule with an invented key is refused"
+    set:
+      componentValues.agentgateway-policies.audio.networkPolicy.extraEgress: [{from: []}]
+    asserts:
+      - failedTemplate:
+          errorPattern: "additional properties 'from' not allowed"
+
+  - it: "FALSIFIER: an audio.networkPolicy.extraEgress protocol outside TCP, UDP and SCTP is refused"
+    set:
+      componentValues.agentgateway-policies.audio.networkPolicy.extraEgress: [{ports: [{port: 53, protocol: ICMP}]}]
+    asserts:
+      - failedTemplate:
+          errorPattern: "protocol"
