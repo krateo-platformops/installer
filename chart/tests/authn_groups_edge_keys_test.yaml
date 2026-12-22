@@ -1,0 +1,75 @@
+# authn 0.81.0 keys are declared in the Installer's closed schema, in the published form and without defaults:
+# groups.reserved, groups.requireFullPath and edge (port, clientAddress, networkPolicy).
+suite: authn groups and edge keys
+templates:
+  - templates/definitions.yaml
+set:
+  bootstrap.coreProvider.enabled: false
+tests:
+  - it: "groups.reserved and groups.requireFullPath are accepted"
+    set:
+      componentValues.authn.groups:
+        reserved: ["ops:", "operators"]
+        requireFullPath: true
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: "groups.reserved refuses a string"
+    set:
+      componentValues.authn.groups.reserved: ops
+    asserts:
+      - failedTemplate:
+          errorPattern: "reserved"
+
+  - it: "groups.reserved refuses an entry that is only a colon"
+    set:
+      componentValues.authn.groups.reserved: [":"]
+    asserts:
+      - failedTemplate:
+          errorPattern: "reserved"
+
+  - it: "groups refuses a misspelt key"
+    set:
+      componentValues.authn.groups.reserve: [ops]
+    asserts:
+      - failedTemplate:
+          errorPattern: "reserve"
+
+  - it: "edge keys are accepted"
+    set:
+      componentValues.authn.edge:
+        port: 8092
+        clientAddress:
+          enabled: true
+          header: X-Krateo-Client-Address
+        networkPolicy:
+          managedExternally: true
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: "edge refuses a misspelt key"
+    set:
+      componentValues.authn.edge.clientAdress.enabled: true
+    asserts:
+      - failedTemplate:
+          errorPattern: "clientAdress"
+
+  - it: "edge.networkPolicy.from takes typed peers and refuses an unknown selector key"
+    set:
+      componentValues.authn.edge.networkPolicy.from:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: gateway}
+          podSelector:
+            matchLabels: {gateway.networking.k8s.io/gateway-name: gw}
+        - podSelector:
+            matchExpressions: [{key: x, operator: Exists}]
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: "edge.networkPolicy.from refuses a misspelt selector key"
+    set:
+      componentValues.authn.edge.networkPolicy.from:
+        - podSelector: {matchLabel: {a: b}}
+    asserts:
+      - failedTemplate:
+          errorPattern: "matchLabel"
