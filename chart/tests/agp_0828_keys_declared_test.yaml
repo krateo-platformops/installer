@@ -1,0 +1,56 @@
+# The values keys that agentgateway-policies 0.8.28 adds are declared in the Installer's closed schema, so a later pin can use them.
+# Schema only: no pin moves here. Each case is accepted by the values schema, and the closed objects stay closed (a misspelt key is refused).
+suite: agentgateway-policies 0.8.28 keys are declared
+templates:
+  - templates/definitions.yaml
+set:
+  bootstrap.coreProvider.enabled: false
+tests:
+  - it: "the no-model-yet block is accepted"
+    set:
+      componentValues.agentgateway-policies:
+        llm: {enabled: false, publicRoute: {enabled: false}}
+        guardrails: {enabled: false}
+        gateway: {internalDataPlane: false, parameters: {enabled: true, service: {type: ClusterIP}}}
+        observability:
+          extraTargetGateways:
+            - name: example-gateway
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: "extraTargetGateways entries are closed objects with a required, non-empty name"
+    set:
+      componentValues.agentgateway-policies.observability.extraTargetGateways:
+        - nome: example-gateway
+    asserts:
+      - failedTemplate:
+          errorPattern: "extraTargetGateways"
+
+  - it: "ambient, projectedToken, apiserverEgress and trustForwardedFor are accepted"
+    set:
+      componentValues.agentgateway-policies:
+        gateway:
+          projectedToken: {audience: example, path: /var/run/example/token, expirationSeconds: 3600}
+        llm:
+          vertexai: {auth: {gcp: {ambient: true}}}
+          bedrock: {auth: {aws: {ambient: true}}}
+        tts: {auth: {gcp: {ambient: true}}}
+        pamHop:
+          audit: {trustForwardedFor: true}
+          networkPolicy: {apiserverEgress: external, apiserverPorts: []}
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: "a misspelt key inside a new object is still refused"
+    set:
+      componentValues.agentgateway-policies.gateway.projectedToken.audiance: example
+    asserts:
+      - failedTemplate:
+          errorPattern: "projectedToken"
+
+  - it: "apiserverEgress takes only its three values"
+    set:
+      componentValues.agentgateway-policies.pamHop.networkPolicy.apiserverEgress: elsewhere
+    asserts:
+      - failedTemplate:
+          errorPattern: "apiserverEgress"
