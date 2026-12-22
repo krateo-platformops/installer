@@ -1,0 +1,119 @@
+# access-review 0.2.6 adds portal.tenantGroups: a DENY list of group strings refused as readers of
+# the admin page. The key must be DECLARED in componentValues['access-review'].portal, because the
+# Installer CRD is compiled from this schema and prunes an undeclared key silently. Nothing sets it
+# in any pin: the chart default ["tenants"] applies when it is absent.
+#
+# CASE 1 asserts the EMITTED spec (the value reaches the Composition), CASES 2-5 are the CONTROLS:
+# the node stays closed and the new leaf is typed and constrained like the chart's own.
+suite: access-review portal.tenantGroups is declared, typed and reaches the Composition
+templates:
+  - templates/compositions.yaml
+tests:
+  - it: "CASE 1 -- a set tenantGroups lands in the emitted access-review spec"
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.accessReview: true
+      componentValues:
+        access-review:
+          portal:
+            tenantGroups:
+              - /tenants
+              - tenants
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v0-2-6/AccessReviewCrds":
+          gvr: {group: composition.krateo.io, version: v0-2-6, resource: accessreviewcrdses}
+          namespaced: true
+      objects:
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: accessreviews.composition.krateo.io
+          spec:
+            group: composition.krateo.io
+            names:
+              kind: AccessReview
+            versions:
+              - name: v0-2-6
+                served: true
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: accessreviewcrdses.composition.krateo.io
+          spec:
+            group: composition.krateo.io
+            names:
+              kind: AccessReviewCrds
+            versions:
+              - name: v0-2-6
+                served: true
+        - apiVersion: composition.krateo.io/v0-2-6
+          kind: AccessReviewCrds
+          metadata:
+            name: access-review-crd
+            namespace: krateo-system
+          status:
+            conditions:
+              - type: Ready
+                status: "True"
+              - type: Synced
+                status: "True"
+    asserts:
+      - notFailedTemplate: {}
+      - equal:
+          path: spec.portal.tenantGroups
+          value:
+            - /tenants
+            - tenants
+        documentSelector:
+          path: metadata.name
+          value: access-review
+
+  - it: "CASE 2 CONTROL -- an unknown key inside portal is refused (closed node)"
+    set:
+      bootstrap.coreProvider.enabled: true
+      componentValues:
+        access-review:
+          portal:
+            junk: 1
+    asserts:
+      - failedTemplate:
+          errorPattern: 'portal.*(additional|Additional) propert'
+
+  - it: "CASE 3 CONTROL -- tenantGroups must be an array"
+    set:
+      bootstrap.coreProvider.enabled: true
+      componentValues:
+        access-review:
+          portal:
+            tenantGroups: tenants
+    asserts:
+      - failedTemplate:
+          errorPattern: 'tenantGroups.*(array|type)'
+
+  - it: "CASE 4 CONTROL -- an empty group string is refused"
+    set:
+      bootstrap.coreProvider.enabled: true
+      componentValues:
+        access-review:
+          portal:
+            tenantGroups:
+              - ""
+    asserts:
+      - failedTemplate:
+          errorPattern: 'tenantGroups.*(minLength|length|at least)'
+
+  - it: "CASE 5 CONTROL -- a duplicate group is refused (uniqueItems)"
+    set:
+      bootstrap.coreProvider.enabled: true
+      componentValues:
+        access-review:
+          portal:
+            tenantGroups:
+              - tenants
+              - tenants
+    asserts:
+      - failedTemplate:
+          errorPattern: 'tenantGroups.*items at 0 and 1 are equal'
