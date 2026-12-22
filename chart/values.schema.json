@@ -2724,6 +2724,14 @@
               "additionalProperties": false,
               "description": "Model cost catalog. agentgateway meters tokens on its own but prices nothing without one: llm.cost.* stays unset and agentgateway_gen_ai_client_cost_usd_total stays 0, and the pinned proxy ships no built-in catalog. The pricing data is a vendored artefact in the chart, rendered into a ConfigMap and named from gateway.parameters. THE CATALOG IS KEYED BY GATEWAY PROVIDER ID AND THE ID FOLLOWS THE ENDPOINT, NOT THE MODEL VENDOR: gemini by API key is gcp.gemini, the same model via Vertex is gcp.vertex_ai, and Claude served by Vertex prices under gcp.vertex_ai rather than anthropic.",
               "properties": {
+                "freeModels": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "description": "Model ids on a custom provider outside the cluster that are free on purpose: priced at 0 (cost_status priced) instead of failing the render for want of a price. A model with a rate in overrides.custom needs no entry here."
+                },
                 "enabled": {
                   "description": "false = no ConfigMap and no modelCatalog source. Token metering and budgets are unaffected; only the dollar figures disappear.",
                   "type": "boolean"
@@ -4296,6 +4304,14 @@
             "jwt": {
               "additionalProperties": false,
               "properties": {
+                "teamLabelExcludePrefixes": {
+                  "type": "array",
+                  "description": "Groups starting with one of these are left out of the team of a metric label and of a span. [] = the full list. Never applies to the access-log row.",
+                  "items": {
+                    "type": "string",
+                    "pattern": "^[^\"\\\\\\x00-\\x1f]+$"
+                  }
+                },
                 "audiences": {
                   "description": "Allowed aud values. MUST stay empty for authn, which emits no aud claim.",
                   "items": {
@@ -4680,6 +4696,42 @@
                   "additionalProperties": false,
                   "description": "A self-hosted or non-managed OpenAI-compatible upstream (vLLM, Ollama behind a Service, a corporate LLM proxy). Give it EITHER `backendRef` OR `host`+`port` — agentgateway rejects both together — and at least one format.",
                   "properties": {
+                    "tls": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "description": "TLS to a custom provider's upstream. The certificate is always verified: against the system CAs, or the one CA named by caCertificateRef.",
+                      "properties": {
+                        "enabled": {
+                          "type": "boolean",
+                          "description": "Unset: a host on port 443 is TLS, anything else plain text. true forces TLS, false forces plain text."
+                        },
+                        "sni": {
+                          "type": "string",
+                          "description": "Server name for the handshake and the certificate check. Empty = the provider's host; required with a backendRef."
+                        },
+                        "caCertificateRef": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "description": "The CA bundle (PEM) that signed the upstream's certificate. Empty name = the system CAs.",
+                          "properties": {
+                            "kind": {
+                              "type": "string",
+                              "enum": [
+                                "Secret",
+                                "ConfigMap"
+                              ]
+                            },
+                            "name": {
+                              "type": "string"
+                            },
+                            "key": {
+                              "type": "string",
+                              "description": "Data key holding the PEM. Empty = ca.crt."
+                            }
+                          }
+                        }
+                      }
+                    },
                     "auth": {
                       "additionalProperties": false,
                       "description": "An API-key credential. Set `secretRef` (preferred) or `key`; `secretRef` wins if both are given.",
@@ -4827,6 +4879,42 @@
                       "custom": {
                         "additionalProperties": false,
                         "properties": {
+                          "tls": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "description": "TLS to a custom provider's upstream. The certificate is always verified: against the system CAs, or the one CA named by caCertificateRef.",
+                            "properties": {
+                              "enabled": {
+                                "type": "boolean",
+                                "description": "Unset: a host on port 443 is TLS, anything else plain text. true forces TLS, false forces plain text."
+                              },
+                              "sni": {
+                                "type": "string",
+                                "description": "Server name for the handshake and the certificate check. Empty = the provider's host; required with a backendRef."
+                              },
+                              "caCertificateRef": {
+                                "type": "object",
+                                "additionalProperties": false,
+                                "description": "The CA bundle (PEM) that signed the upstream's certificate. Empty name = the system CAs.",
+                                "properties": {
+                                  "kind": {
+                                    "type": "string",
+                                    "enum": [
+                                      "Secret",
+                                      "ConfigMap"
+                                    ]
+                                  },
+                                  "name": {
+                                    "type": "string"
+                                  },
+                                  "key": {
+                                    "type": "string",
+                                    "description": "Data key holding the PEM. Empty = ca.crt."
+                                  }
+                                }
+                              }
+                            }
+                          },
                           "auth": {
                             "additionalProperties": false,
                             "properties": {
