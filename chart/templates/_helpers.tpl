@@ -2159,8 +2159,9 @@ the surgical upgrade patch — so the two paths cannot drift.
              pruned and the exchange never turns on). The break-glass chart declares no krateo.io/requires-authn annotation, so
              check-chart-requires-floors cannot see this floor and it is enforced here, as the mcpServersEnabled version gate is;
            - componentValues['break-glass'].scopes is unset or empty (NO default: the chart's own default offers cluster-admin);
-           - certGroupPrefix or credentialsNamespace is unset (the installer schema defaults both, so unset means the CR was not
-             defaulted; there is deliberately no second copy of the default here);
+           - certGroupPrefix or credentialsNamespace is unset (values.yaml carries both, and that is what reaches the CR: a schema
+             `default:` arrives only when values.yaml has the same key, core-provider#686, so unset means the CR was written
+             without this chart's values; there is deliberately no second copy of the default here);
            - an explicit componentValues.authn.pam.credentialsNamespace or .certGroupPrefix DIFFERS from the source (an equal one
              passes, as a CR that pins what it would have been given must keep rendering).
          authn.pam.credentialsNamespace is what turns authn's exchange on, so writing it IS "forced on in the same render".
@@ -2208,7 +2209,7 @@ the surgical upgrade patch — so the two paths cannot drift.
 {{- range $leaf := (list "certGroupPrefix" "credentialsNamespace") -}}
 {{- $v := index $bg $leaf -}}
 {{- if or (not (kindIs "string" $v)) (eq $v "") -}}
-{{- fail (printf "installer: features.breakGlass is true but componentValues['break-glass'].%s is unset or empty. It is the one source of this value for break-glass and authn, and the installer schema defaults it, so an unset leaf means the CR carries no defaulted break-glass node. Set it explicitly (the schema's default is the chart's own)." $leaf) -}}
+{{- fail (printf "installer: features.breakGlass is true but componentValues['break-glass'].%s is unset or empty. It is the one source of this value for break-glass and authn, and chart/values.yaml carries it (the schema's `default:` does not reach the CR by itself: core-provider builds the composition CRD from values.yaml), so an unset leaf means the CR was written without this chart's values. Set it explicitly (the chart's own default is the value in values.yaml)." $leaf) -}}
 {{- end -}}
 {{- $_ := set $src $leaf $v -}}
 {{- end -}}

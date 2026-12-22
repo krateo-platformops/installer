@@ -1,7 +1,8 @@
 # features.breakGlass: ONE SOURCE for every value break-glass, authn and agentgateway-policies must agree on (inst.breakGlass, written by
 # compositions.yaml through inst.forcePath / inst.forceOrClear, BEFORE the componentValues merge).
 #
-# The group prefix and the credentials namespace live in componentValues['break-glass'] (the installer schema defaults them) and the
+# The group prefix and the credentials namespace live in componentValues['break-glass'] (chart/values.yaml carries them; the schema's
+# `default:` alone would not reach a fresh install's CR, core-provider#686, which is how every such install was once refused) and the
 # installer writes BOTH the break-glass leaf and authn's pam leaf from that one value, so that authn issues a certificate whose group a
 # binding names and writes it where the PAM gateway reads. authn's pam.credentialsNamespace is what turns its exchange on. An explicit
 # authn value that disagrees is refused, naming the leaf and both values; with the feature OFF an explicit one that turns the exchange on
@@ -9,7 +10,8 @@
 #
 # FIXTURE. authn and break-glass are both "already compositions" (the deps gate's `$exists` escape), served at the version the suite
 # pins through `components:` so the suite does not move when the authn pin does. The render does not read the CRD defaults of the
-# installer schema (helm applies none), so every ON case sets the two source leaves the way a defaulted CR carries them.
+# installer schema (helm applies none), so most ON cases set the two source leaves themselves; CASE 2b does NOT, and that is the case
+# that matters: it renders with what a fresh install carries (values.yaml plus scopes, which an operator must choose).
 suite: break-glass derivation (features.breakGlass)
 templates:
   - templates/compositions.yaml
@@ -93,6 +95,21 @@ tests:
         documentSelector: {path: kind, value: BreakGlass}
       # positive control for CASE 1's `not: true`: the same selector DOES match here
       - containsDocument: {kind: BreakGlass, apiVersion: composition.krateo.io/v0-2-165, name: break-glass, namespace: krateo-system, any: true}
+
+  - it: "CASE 2b ON with ONLY scopes -- the two source leaves come from chart/values.yaml, as on a fresh install (the case that was refused)"
+    set:
+      <<: *off
+      features.breakGlass: true
+      componentValues.break-glass.scopes: [{name: view, clusterRole: view}]
+    kubernetesProvider: *fixture
+    asserts:
+      - notFailedTemplate: {}
+      - equal: {path: spec.certGroupPrefix, value: "krateo:pam:"}
+        documentSelector: {path: kind, value: BreakGlass}
+      - equal: {path: spec.credentialsNamespace, value: krateo-pam-credentials}
+        documentSelector: {path: kind, value: BreakGlass}
+      - equal: {path: spec.pam.certGroupPrefix, value: "krateo:pam:"}
+        documentSelector: {path: kind, value: Authn}
 
   - it: "CASE 3 -- an override of the prefix and namespace on the break-glass side is followed on the authn side"
     set:
@@ -259,11 +276,14 @@ tests:
       - containsDocument: {kind: BreakGlass, apiVersion: composition.krateo.io/v0-2-165, name: break-glass, namespace: krateo-system, any: true}
         not: true
 
-  - it: "CASE 15 FALSIFIER -- the source leaves unset (a CR that was not defaulted) are refused, naming the leaf; no second copy of the default"
+  - it: "CASE 15 FALSIFIER -- the source leaves unset (a CR written without values.yaml) are refused, naming the leaf; no second copy of the default"
     set:
       <<: *off
       features.breakGlass: true
       componentValues.break-glass.scopes: [{name: view, clusterRole: view}]
+      # null DELETES the key values.yaml carries; an empty string would be refused by the schema's pattern before the template ran
+      componentValues.break-glass.certGroupPrefix: null
+      componentValues.break-glass.credentialsNamespace: null
     kubernetesProvider: *fixture
     asserts:
       - failedTemplate:
