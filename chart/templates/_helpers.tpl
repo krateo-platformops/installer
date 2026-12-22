@@ -297,6 +297,32 @@ component renders none of that group's kinds.
 {{- else if index $top.Values.features $feat -}}true{{- end -}}
 {{- end -}}
 
+{{/* inst.agpKagentHop -- the two agentgateway-policies switches that name a kagent which may not be
+     installed: kagent.enabled (the agent API route, the sub-agent routes, the policies and
+     NetworkPolicies scoped to them) and uiTokenHop.enabled (the dashboard token hop). arg: the root
+     context. Returns JSON {kagent: bool, hop: bool, kagentSet: bool, hopSet: bool}.
+
+     With features.coreAgents off there is no kagent (kagent's pin `feature` is coreAgents), so both
+     default to false and the chart renders routes to a component that isn't installed no more. With
+     it on they default to true, which is today's behaviour. An explicit componentValues value wins
+     in both directions (it is read from componentValues, which is why the old values.yaml seed
+     `uiTokenHop.enabled: true` is gone: a seeded default cannot be told from an explicit one).
+     The hop follows the EFFECTIVE kagent switch, so setting only kagent.enabled false does not trip
+     the chart's own refusal; only an explicit hop true with kagent off remains, and the caller
+     fails that with a message. */}}
+{{- define "inst.agpKagentHop" -}}
+{{- $top := . -}}
+{{- $cv := default dict $top.Values.componentValues -}}
+{{- $agents := eq (include "inst.featureEnabled" (list $top "coreAgents")) "true" -}}
+{{- $kSet := hasKey (dig "agentgateway-policies" "kagent" dict $cv) "enabled" -}}
+{{- $hSet := hasKey (dig "agentgateway-policies" "uiTokenHop" dict $cv) "enabled" -}}
+{{- $k := $agents -}}
+{{- if $kSet }}{{- $k = dig "agentgateway-policies" "kagent" "enabled" false $cv -}}{{- end -}}
+{{- $h := $k -}}
+{{- if $hSet }}{{- $h = dig "agentgateway-policies" "uiTokenHop" "enabled" false $cv -}}{{- end -}}
+{{- dict "kagent" $k "hop" $h "kagentSet" $kSet "hopSet" $hSet | toJson -}}
+{{- end -}}
+
 {{/* inst.fillPath — set a nested key on a spec dict only if absent, creating intermediate maps.
      args: (dict "target" $spec "path" (list "a" "b") "value" X). Mutates `target`, renders
      nothing, so a componentValues override always wins over the injection. */}}

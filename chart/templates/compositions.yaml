@@ -879,7 +879,7 @@
      Paired with the hop rather than with features.agentGateway: with the gateway on but the hop
      off, nothing supplies a token and repointing the UI would turn "fetch failed" into a 403.
      Fill-if-absent, so an explicit componentValues override still wins; off => never written. */ -}}
-{{- if dig "agentgateway-policies" "uiTokenHop" "enabled" false (default dict $top.Values.componentValues) -}}
+{{- if (include "inst.agpKagentHop" $top | fromJson).hop -}}
 {{- $_ := include "inst.fillPath" (dict "target" $spec "path" (list "kagentapp" "ui" "backendInternalUrl") "value" (printf "http://%s.%s.svc.cluster.local:%v/api" $gwName $top.Values.namespaces.krateo $gwPort)) -}}
 {{- end -}}
 {{- end -}}
@@ -1025,7 +1025,20 @@
 {{- $authnPort := 8082 -}}
 {{- range $d := $components -}}{{- if eq $d.name "authn" -}}{{- $authnPort = $d.exposePort -}}{{- end -}}{{- end -}}
 {{- if and $isLB $top.Values.exposure.port -}}{{- $authnPort = $top.Values.exposure.port -}}{{- end -}}
-{{- $_ := include "inst.fillPath" (dict "target" $spec "path" (list "config" "authnUrl") "value" (printf "http://authn.%s.svc.cluster.local:%v" $top.Values.namespaces.krateo (int $authnPort))) -}}
+{{- /* config.authnUrl follows features.coreAgents too, for a reason sharper than autopilotA2aUrl's: a non-empty
+     value makes the alert-provider chart render a serviceaccount.authn.krateo.io ServiceAccount (identity
+     in group krateo:alert-provider, which holds RBAC that reads every resource including Secrets). The
+     only caller of that identity is the RCA call to incident-agent, and incident-agent ships with
+     features.coreAgents (its own pin `feature`; kagent's too). With the agents off nobody uses the
+     identity, so it is not created: the value is "" (the chart's own default, which disables the
+     exchange and renders no ServiceAccount CR). "" is a WRITTEN value, not an omitted key, so a URL
+     filled by an earlier render is overwritten rather than stranded and the identity is retired on the
+     next reconcile. Still fill-if-absent: an operator value wins on both arms. */ -}}
+{{- $authnUrl := "" -}}
+{{- if eq (include "inst.featureEnabled" (list $top "coreAgents")) "true" -}}
+{{- $authnUrl = printf "http://authn.%s.svc.cluster.local:%v" $top.Values.namespaces.krateo (int $authnPort) -}}
+{{- end -}}
+{{- $_ := include "inst.fillPath" (dict "target" $spec "path" (list "config" "authnUrl") "value" $authnUrl) -}}
 {{- /* And route its A2A call to incident-agent THROUGH the gateway so the minted JWT is gateway-
      validated and per-agent RBAC is enforced on that hop — not merely presented to a directly-dialed
      Service (kagent agents get this for free via the controller's proxy.url rewrite; a plain webhook
@@ -1309,6 +1322,27 @@
        The count is NOT asserted anywhere — the only check is len > 0 — and the live count is 10, not
        the 11 this comment claimed. Read an expected count from the RENDERED chart, never from a note.
        */ -}}
+{{- /* kagent.enabled and uiTokenHop.enabled follow features.coreAgents (kagent's own pin `feature`).
+       With the agents off nothing serves kagent, and the chart's defaults (both true) rendered the
+       agent API route, the ten sub-agent routes and the dashboard token hop -- routes to a component
+       that isn't installed. Written ONLY when off: with the agents on nothing is added here, so that
+       render is what it was (uiTokenHop.enabled true is written below, where the old values.yaml
+       seed used to supply it; kagent.enabled stays the chart default). The value false is a WRITTEN
+       leaf, so a true filled by an earlier render is overwritten rather than stranded. Fill-if-absent:
+       an explicit componentValues value wins either way. The chart refuses uiTokenHop on with kagent
+       off, so that explicit half-setting is stopped here with a message naming both leaves. */ -}}
+{{- if (eq $c.name "agentgateway-policies") }}
+{{- $kh := include "inst.agpKagentHop" $top | fromJson }}
+{{- if and $kh.hop (not $kh.kagent) }}
+{{- fail "componentValues.agentgateway-policies.uiTokenHop.enabled is true but kagent.enabled is false (explicitly, or because features.coreAgents is off, which installs no kagent): the dashboard token hop fronts kagent-ui and the chart refuses it without kagent. Set uiTokenHop.enabled to false, or turn features.coreAgents on." }}
+{{- end }}
+{{- if not $kh.kagent }}
+{{- $_ := include "inst.fillPath" (dict "target" $spec "path" (list "kagent" "enabled") "value" false) }}
+{{- end }}
+{{- if or $kh.hop (not $kh.hopSet) }}
+{{- $_ := include "inst.fillPath" (dict "target" $spec "path" (list "uiTokenHop" "enabled") "value" $kh.hop) }}
+{{- end }}
+{{- end }}
 {{- if (eq $c.name "agentgateway-policies") }}
 {{- if not (hasKey $spec "subAgents") }}
 {{- $derived := (include "inst.subAgents" (list $top $components)) | fromYamlArray }}
