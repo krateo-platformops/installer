@@ -12723,6 +12723,15 @@
                             "maximum": 65535
                           }
                         }
+                      },
+                      "conditionalWrite": {
+                        "type": "string",
+                        "maxLength": 16,
+                        "enum": [
+                          "ifNoneMatch",
+                          "gcsGeneration"
+                        ],
+                        "description": "Destination only, REQUIRED for layout locked-versions. The create-only precondition the destination store enforces on every write, which is then a single PUT (never multipart; an object above 5 GiB is refused by name): ifNoneMatch sends `If-None-Match: *` (S3, RustFS, MinIO), gcsGeneration sends `x-goog-if-generation-match: 0` (Google Cloud Storage's S3-compatible API, https only). Never guessed from the endpoint."
                       }
                     }
                   },
@@ -12977,6 +12986,15 @@
                             "maximum": 65535
                           }
                         }
+                      },
+                      "conditionalWrite": {
+                        "type": "string",
+                        "maxLength": 16,
+                        "enum": [
+                          "ifNoneMatch",
+                          "gcsGeneration"
+                        ],
+                        "description": "Destination only, REQUIRED for layout locked-versions. The create-only precondition the destination store enforces on every write, which is then a single PUT (never multipart; an object above 5 GiB is refused by name): ifNoneMatch sends `If-None-Match: *` (S3, RustFS, MinIO), gcsGeneration sends `x-goog-if-generation-match: 0` (Google Cloud Storage's S3-compatible API, https only). Never guessed from the endpoint."
                       }
                     }
                   }
@@ -13004,6 +13022,61 @@
                   "items": {
                     "type": "string"
                   }
+                },
+                "apiServer": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "cidrs": {
+                      "type": "array",
+                      "items": {
+                        "description": "An IPv4 or IPv6 CIDR with a prefix length of at least 1. The chart parses it again at render time (a prefix of 0 in any spelling, and a malformed address, are refused there too).",
+                        "type": "string",
+                        "anyOf": [
+                          {
+                            "pattern": "^((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\\.){3}(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])/([1-9]|[12][0-9]|3[0-2])$"
+                          },
+                          {
+                            "pattern": "^[0-9a-fA-F]*:[0-9a-fA-F:.]*/([1-9]|[1-9][0-9]|1[01][0-9]|12[0-8])$"
+                          }
+                        ]
+                      }
+                    },
+                    "to": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "ipBlock": {
+                            "type": "object",
+                            "properties": {
+                              "cidr": {
+                                "description": "An IPv4 or IPv6 CIDR with a prefix length of at least 1. The chart parses it again at render time (a prefix of 0 in any spelling, and a malformed address, are refused there too).",
+                                "type": "string",
+                                "anyOf": [
+                                  {
+                                    "pattern": "^((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\\.){3}(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])/([1-9]|[12][0-9]|3[0-2])$"
+                                  },
+                                  {
+                                    "pattern": "^[0-9a-fA-F]*:[0-9a-fA-F:.]*/([1-9]|[1-9][0-9]|1[01][0-9]|12[0-8])$"
+                                  }
+                                ]
+                              }
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "port": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 65535
+                    }
+                  }
+                },
+                "apiServerEgress": {
+                  "type": "string",
+                  "enum": ["address", "port"]
                 }
               }
             },
@@ -13984,6 +14057,64 @@
                 "enforce": {
                   "type": "boolean",
                   "description": "Render the Deny policy krateo-blueprint-descriptor-sandbox (failurePolicy Fail, scoped to labelled ConfigMaps in stamped run namespaces), and make the Audit descriptor policy leave those namespaces to it. When false neither is rendered: stamped sandbox namespaces are then evaluated by the Audit descriptor policy only, and the contract is not enforced in the sandbox run."
+                }
+              }
+            },
+            "podIdentity": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "The pod identity policy (rendered only when record.enabled is true).",
+              "properties": {
+                "enabled": {
+                  "type": "boolean",
+                  "title": "Render the pod identity policy",
+                  "default": true
+                },
+                "validationActions": {
+                  "type": "array",
+                  "description": "Audit reports a violation and blocks nothing; Deny blocks the write. The default is Audit.",
+                  "minItems": 1,
+                  "maxItems": 1,
+                  "uniqueItems": true,
+                  "items": {
+                    "type": "string",
+                    "enum": [
+                      "Audit",
+                      "Deny"
+                    ]
+                  },
+                  "default": [
+                    "Audit"
+                  ]
+                },
+                "blueprints": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "description": "The kind the policy lists to learn which Kinds are blueprints.",
+                  "properties": {
+                    "apiVersion": {
+                      "type": "string",
+                      "default": "core.krateo.io/v1alpha1",
+                      "pattern": "^([a-z0-9.-]+/)?v[0-9]+[a-z0-9]*$"
+                    },
+                    "resource": {
+                      "type": "string",
+                      "default": "compositiondefinitions",
+                      "pattern": "^[a-z0-9]+$"
+                    }
+                  }
+                }
+              }
+            },
+            "resourceRequests": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "The resource requests policy (Audit only; rendered only when record.enabled is true).",
+              "properties": {
+                "enabled": {
+                  "type": "boolean",
+                  "title": "Render the resource requests policy",
+                  "default": true
                 }
               }
             }
@@ -15242,6 +15373,25 @@
                   "type": "integer",
                   "minimum": 1,
                   "description": "How many ready snapshots are kept."
+                },
+                "schedule": {
+                  "type": "string",
+                  "pattern": "^$|^\\S+( \\S+){4}$",
+                  "description": "Cron schedule (UTC) of the snapshot job. Empty: every hour, at a minute that depends on the child's namespace. The job skips unless the newest ready snapshot is older than maxAgeHours."
+                },
+                "maxAgeHours": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 168,
+                  "default": 24,
+                  "description": "A run takes a snapshot only when the newest ready one of the child is older than this many hours."
+                },
+                "alertAfterHours": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 60,
+                  "default": 26,
+                  "description": "An Alert fires when no good snapshot of the child has been seen for this many hours. At least maxAgeHours."
                 }
               }
             },
@@ -15787,6 +15937,40 @@
                     "keystoneImage": {
                       "type": "string",
                       "description": "mod_auth_openidc-enabled Keystone image baked onto the Openstack CR."
+                    },
+                    "openstack": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "description": "Operator-owned OpenStack settings of the federation release.",
+                      "properties": {
+                        "adoptExisting": {
+                          "type": "boolean",
+                          "description": "Migration only, off by default. Set for the upgrade that moves existing federated children whose Openstack object an older federation job created (no krateo.io/created-by label), then remove it: the job labels that object and changes nothing else. An assertion by the operator that the object came from the federation chart; an object carrying another creator's label is never adopted. Operator-only: a tenant cannot set it, because it switches off the ownership check."
+                        },
+                        "caBundleRef": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "description": "A private CA for the identity provider (Keycloak), by name only: a ConfigMap or Secret in the Openstack object's namespace in the child that holds the CA certificate (PEM). Passed to child-sso-federation's openstack.caBundleRef (0.1.27 or later), which puts it at keystone's oidc.caBundleRef and, with back-channel logout on, Horizon's backchannel_logout.ca_bundle_ref. The bundle is never read or copied here. Empty: the system trust store. Operator-only.",
+                          "properties": {
+                            "kind": {
+                              "type": "string",
+                              "enum": [
+                                "ConfigMap",
+                                "Secret"
+                              ],
+                              "description": "ConfigMap (the default when empty) or Secret. No schema default: a CRD default would fill kind into an empty reference and make it look set."
+                            },
+                            "name": {
+                              "type": "string",
+                              "description": "Name of the ConfigMap or Secret. Required when the reference is set."
+                            },
+                            "key": {
+                              "type": "string",
+                              "description": "The data key holding the PEM certificate(s), e.g. ca.crt. Required when the reference is set."
+                            }
+                          }
+                        }
+                      }
                     }
                   }
                 },
@@ -15894,6 +16078,52 @@
                       "type": "string",
                       "pattern": "^[A-Za-z0-9_.-]{1,64}$",
                       "description": "Optional voice name (provider-specific). Unset means the provider's built-in voice."
+                    }
+                  }
+                },
+                "keycloak": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "description": "Where a child's Keycloak and its Postgres operator come from: the init-helm entries of operators (profile, the default) or the child installer's keycloak feature (installer). See docs/child-keycloak-one-source.md.",
+                  "properties": {
+                    "source": {
+                      "type": "string",
+                      "enum": [
+                        "profile",
+                        "installer"
+                      ],
+                      "description": "profile (default): operators.cnpg and operators.keycloak as init-helm entries, as before. installer: the installer's keycloak feature, with a one-shot handover of the live objects. Refused unless installerSource.federationMinVersion is set and ssoFederation.chart.version is at least it."
+                    },
+                    "revertHandover": {
+                      "type": "boolean",
+                      "description": "With source profile: run the handover Job in revert mode (CloudNativePG CRDs back to the profile's release). The Job refuses once the Keycloak server runs a migrated database."
+                    },
+                    "installerSource": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "description": "Read only when source is installer.",
+                      "properties": {
+                        "federationMinVersion": {
+                          "type": "string",
+                          "description": "The first child-sso-federation release that skips its own keycloak CompositionDefinition and Keycloak CR. Empty: none exists yet, and source installer is refused.",
+                          "pattern": "^([0-9]+\\.[0-9]+\\.[0-9]+)?$"
+                        },
+                        "clusterName": {
+                          "type": "string",
+                          "description": "Name of the Keycloak's CloudNativePG Cluster in the child (child-sso-federation creates keycloak-db).",
+                          "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
+                        },
+                        "storageSize": {
+                          "type": "string",
+                          "description": "Storage size of that Cluster, passed to the keycloak chart so the move does not resize it.",
+                          "pattern": "^[0-9]+(Mi|Gi|Ti)$"
+                        },
+                        "dumpSize": {
+                          "type": "string",
+                          "description": "Size of the volume that holds the logical dump taken before the handover.",
+                          "pattern": "^[0-9]+(Mi|Gi|Ti)$"
+                        }
+                      }
                     }
                   }
                 }
