@@ -10247,6 +10247,184 @@
                 }
               }
             },
+            "edge": {
+              "additionalProperties": false,
+              "description": "authn's edge listener (authn#252): the public routes on a port of their own, for the one proxy you trust to say who the client is, served by the ClusterIP Service <release>-edge. Always on. With clientAddress.enabled authn records krateo.request.client_address from one header, only when the request arrived on this port.",
+              "if": {
+                "properties": {
+                  "clientAddress": {
+                    "properties": {
+                      "enabled": {
+                        "const": true
+                      }
+                    },
+                    "required": [
+                      "enabled"
+                    ]
+                  },
+                  "networkPolicy": {
+                    "properties": {
+                      "managedExternally": {
+                        "const": false
+                      }
+                    },
+                    "required": [
+                      "managedExternally"
+                    ]
+                  }
+                },
+                "required": [
+                  "clientAddress",
+                  "networkPolicy"
+                ]
+              },
+              "properties": {
+                "clientAddress": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "enabled": {
+                      "description": "Read the client's address from the header below, on the edge port only. Off: ignored on every port.",
+                      "type": "boolean"
+                    },
+                    "header": {
+                      "description": "The header the proxy overwrites with the address it established, and removes when it has none. Letters, digits and hyphens; never X-Forwarded-For.",
+                      "not": {
+                        "pattern": "^[Xx]-[Ff][Oo][Rr][Ww][Aa][Rr][Dd][Ee][Dd]-[Ff][Oo][Rr]$"
+                      },
+                      "pattern": "^[A-Za-z0-9-]+$",
+                      "type": "string"
+                    }
+                  },
+                  "title": "Client address",
+                  "type": "object"
+                },
+                "networkPolicy": {
+                  "additionalProperties": false,
+                  "description": "Rendered with clientAddress.enabled: the edge port admits only `from`. Policies on the same pods add up, so the internal policy never opens it then.",
+                  "properties": {
+                    "from": {
+                      "description": "NetworkPolicy ingress peers (namespaceSelector and/or podSelector) allowed to reach the edge port. Required, never empty, with clientAddress.enabled unless managedExternally: an empty `from` admits everyone. A pod label is not proof: whoever may create pods in the namespace can copy it.",
+                      "items": {
+                        "additionalProperties": false,
+                        "minProperties": 1,
+                        "properties": {
+                          "namespaceSelector": {
+                            "additionalProperties": false,
+                            "description": "A Kubernetes LabelSelector, typed rather than left open: this schema is fed to crdgen, and an open object becomes x-kubernetes-preserve-unknown-fields on the live Installer CRD.",
+                            "properties": {
+                              "matchExpressions": {
+                                "items": {
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "key": {
+                                      "type": "string"
+                                    },
+                                    "operator": {
+                                      "enum": [
+                                        "In",
+                                        "NotIn",
+                                        "Exists",
+                                        "DoesNotExist"
+                                      ],
+                                      "type": "string"
+                                    },
+                                    "values": {
+                                      "items": {
+                                        "type": "string"
+                                      },
+                                      "type": "array"
+                                    }
+                                  },
+                                  "type": "object"
+                                },
+                                "type": "array"
+                              },
+                              "matchLabels": {
+                                "additionalProperties": {
+                                  "type": "string"
+                                },
+                                "type": "object"
+                              }
+                            },
+                            "type": "object"
+                          },
+                          "podSelector": {
+                            "additionalProperties": false,
+                            "description": "A Kubernetes LabelSelector, typed rather than left open: this schema is fed to crdgen, and an open object becomes x-kubernetes-preserve-unknown-fields on the live Installer CRD.",
+                            "properties": {
+                              "matchExpressions": {
+                                "items": {
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "key": {
+                                      "type": "string"
+                                    },
+                                    "operator": {
+                                      "enum": [
+                                        "In",
+                                        "NotIn",
+                                        "Exists",
+                                        "DoesNotExist"
+                                      ],
+                                      "type": "string"
+                                    },
+                                    "values": {
+                                      "items": {
+                                        "type": "string"
+                                      },
+                                      "type": "array"
+                                    }
+                                  },
+                                  "type": "object"
+                                },
+                                "type": "array"
+                              },
+                              "matchLabels": {
+                                "additionalProperties": {
+                                  "type": "string"
+                                },
+                                "type": "object"
+                              }
+                            },
+                            "type": "object"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "managedExternally": {
+                      "description": "Render no edge rule: it is made outside this cluster (a virtual cluster whose proxy runs in the host cluster). That rule must allow TCP ingress to the edge port from the proxy's pods only.",
+                      "type": "boolean"
+                    }
+                  },
+                  "title": "Edge listener NetworkPolicy",
+                  "type": "object"
+                },
+                "port": {
+                  "description": "The edge listener's port. Must differ from service.port and internal.port.",
+                  "maximum": 65535,
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              },
+              "then": {
+                "properties": {
+                  "networkPolicy": {
+                    "properties": {
+                      "from": {
+                        "minItems": 1
+                      }
+                    },
+                    "required": [
+                      "from"
+                    ]
+                  }
+                }
+              },
+              "title": "Edge listener",
+              "type": "object"
+            },
             "env": {
               "additionalProperties": {
                 "type": "string"
@@ -10342,6 +10520,35 @@
                 }
               },
               "title": "Global values (injected by the Krateo composition engine)",
+              "type": "object"
+            },
+            "groups": {
+              "additionalProperties": false,
+              "description": "Group names an identity may carry. authn already refuses system: groups on every path, krateo: groups from an identity source, and kubeadm: groups from an identity source (an administrator-provisioned identity may carry one unless it is listed in reserved). Rendered as AUTHN_RESERVED_GROUPS and AUTHN_REQUIRE_FULL_PATH.",
+              "properties": {
+                "requireFullPath": {
+                  "description": "true: every group an identity source (ldap, oauth, oidc) sends must start with \"/\", else the identity is refused 403 GroupNameNotAllowed. authn's own markers and administrator-provisioned identities are exempt. For LDAP set the LDAPConfig's spec.groupPrefix.",
+                  "title": "Require full-path groups",
+                  "type": "boolean"
+                },
+                "reserved": {
+                  "description": "Names no identity may carry, on every sign-in method and on POST /delegate: an entry ending in \":\" is a prefix, any other is an exact name. Entries are compared verbatim with the group, no slash trimmed on either side (Kubernetes compares names exactly: a binding for \"viewers\" never matches the full-path group \"/viewers\"); the comparison is case-sensitive. An identity carrying one is refused 403 GroupNameNotAllowed. An entry may not be empty, have whitespace at its start or end, hold a control character, or be only \":\" or \"/\"; authn refuses to start with one too. Empty by default.",
+                  "items": {
+                    "not": {
+                      "enum": [
+                        ":",
+                        "/",
+                        "/:"
+                      ]
+                    },
+                    "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]([^\\x00-\\x1f\\x7f-\\x9f]*[^\\s\\x00-\\x1f\\x7f-\\x9f])?$",
+                    "type": "string"
+                  },
+                  "title": "Reserved group names",
+                  "type": "array"
+                }
+              },
+              "title": "Group names",
               "type": "object"
             },
             "image": {
