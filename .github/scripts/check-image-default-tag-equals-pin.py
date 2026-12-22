@@ -415,6 +415,14 @@ SYNTHETIC = [
                "not one of the chart's own sets, so the placeholder marker cannot be used. The value is the sentinel of "
                "chart_price_sets.py, resolved against the PULLED chart (its first set, by file name) at render time: no set name is "
                "kept in this repository. Feeds a PriceList, never an image."},
+    {"component": "trial-reaper", "path": "trial.defaultPlan", "value": "standard",
+     "reason": "trial-reaper 0.2.169 refuses a render with no trial.defaultPlan, on purpose: a wrong silent value either ends tenants that "
+               "should keep running or never ends any, so the chart has no default. The chart's schema allows trial or standard, so the "
+               "text marker cannot be used. Feeds the tenant-onboarding ConfigMap, never an image."},
+    {"component": "trial-reaper", "path": "trial.durationHours", "value": 168,
+     "reason": "trial-reaper 0.2.169 refuses a render with no trial.durationHours, on purpose (no default, as trial.defaultPlan); the "
+               "chart's schema demands a number. Feeds the tenant-onboarding ConfigMap, never an image. NOT covered by the "
+               "contamination guard (a number cannot be told from a tag)."},
     {"component": "krateo-secret-stores", "path": "stores",
      "value": [{"name": "gate-synthetic-placeholder", "provider": {"gate-synthetic-placeholder": {"server": "https://gate-synthetic-placeholder.invalid"}},
                 "conditions": [{"namespaces": ["gate-synthetic-placeholder"]}]}],
