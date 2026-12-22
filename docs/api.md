@@ -124,7 +124,9 @@ Two `.Values.components` interactions (validated by name against the pins,
 - **Pool override** — an entry whose `name` matches a pinned component may set `pool` to
   move its CompositionDefinition into that shared cdc (`spec.controller.pool`) instead of a
   dedicated controller. Dropping the entry on the next `helm upgrade` returns it to the pin's
-  value. A pool's size is `core-provider.cdc.pool.default`/`overrides`.
+  value. A pool's size is `core-provider.cdc.pool.default`/`overrides`. By default the pins put
+  the page charts in `pages`, the CRD-only charts in `crds` and the platform components in
+  `platform`; kyverno and the installer's own definition keep dedicated controllers.
 - **Catalog append** — an unknown `name` is accepted only with `registerOnly: true`
   (+ `tier: catalog`): a blueprint registered for the portal catalog but never
   auto-emitted. Anything else fails the render loudly — a typo'd component name would
