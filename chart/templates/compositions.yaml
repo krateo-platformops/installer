@@ -936,6 +936,11 @@
 {{- if $top.Values.vertexAI.secretName -}}
 {{- $_ := include "inst.fillPath" (dict "target" $spec "path" (list "llm" "vertexai" "auth" "gcp" "secretRef" "name") "value" $top.Values.vertexAI.secretName) -}}
 {{- $_ := include "inst.fillPath" (dict "target" $spec "path" (list "llm" "vertexai" "auth" "gcp" "secretRef" "key") "value" $top.Values.vertexAI.secretKey) -}}
+{{- else if eq (toString $top.Values.vertexAI.ambient) "true" -}}
+{{- /* vertexAI.ambient is the operator's explicit choice of the identity the cluster gives the pods. agentgateway-policies 0.8.29
+     refuses a Google backend that names no credential, so state the choice there too. Only when ambient is really chosen and no
+     secretName is set, never as a fallback; a componentValues value still wins (fillPath). */ -}}
+{{- $_ := include "inst.fillPath" (dict "target" $spec "path" (list "llm" "vertexai" "auth" "gcp" "ambient") "value" true) -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
@@ -987,6 +992,12 @@
 {{- if and (eq $c.name "agentgateway-policies") $voice -}}
 {{- $_ := include "inst.forcePath" (dict "target" $spec "path" (list "stt" "enabled") "value" true) -}}
 {{- $_ := include "inst.forcePath" (dict "target" $spec "path" (list "tts" "enabled") "value" true) -}}
+{{- /* The speak-back route needs the host of the speech provider, and agentgateway-policies 0.8.29 has no default for it. The
+     host is the provider's, not something of our exposure, so it is neither derived nor defaulted: refuse here, where the
+     component that needs it is rendered, so a render without agentgateway-policies is not affected. */ -}}
+{{- if not (dig "tts" "host" "" $spec) -}}
+{{- fail "installer: exposure.voice is on and agentgateway-policies serves the speak-back route (tts), which needs the host of your speech provider and has no default: set componentValues.agentgateway-policies.tts.host to it, for example <provider's speech host>." -}}
+{{- end -}}
 {{- end -}}
 {{- /* external-dns (#115, features.externalDns). (a) Pass the top-level externalDns block straight
      through to the external-dns component's curated `external-dns` values (helm deep-merges it over the
