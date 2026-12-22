@@ -534,8 +534,8 @@ def main() -> int:
             for path in s:
                 print("::error::  NEW    %-28s %s" % (comp, path))
         print("::error::Declare the key in componentValues.%s (mirroring the chart's own schema, "
-              "with NO `default:` -- crdgen materialises installer-schema defaults into every CR, "
-              "where the CR beats the chart's values.yaml), then re-run --write-baseline."
+              "with NO `default:` -- a schema default reaches the CR when chart/values.yaml carries the key "
+              "(and did for every key under older core-provider), where the CR beats the chart's own values.yaml), then re-run --write-baseline."
               % sorted(new_sites)[0])
         bad += 1
 

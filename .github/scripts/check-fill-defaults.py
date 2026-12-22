@@ -3,10 +3,13 @@
 that same path with inst.fillPath.
 
 inst.fillPath is fill-if-ABSENT: it writes only when the key is missing, so an override in
-componentValues wins. That is the intended contract. But core-provider applies THIS schema's defaults
-into the Installer CR spec before the platform render reads them, so a `default` on such a leaf is not
-documentation — it pre-occupies the key with a value nobody typed, and the fill silently no-ops. The
-declared behaviour and the shipped behaviour then disagree with nothing logged anywhere.
+componentValues wins. That is the intended contract. But a schema `default` reaches the Installer CR only
+through chart/values.yaml: core-provider builds the composition CRD from values.yaml (core-provider#686,
+since 2.13.137), so a `default` on a leaf values.yaml also carries pre-occupies the key with a value nobody
+typed, and the fill silently no-ops. (Older core-provider versions applied every schema default, which is
+how the incident below shipped.) This gate is deliberately conservative and still flags a schema `default`
+on a leaf values.yaml does not carry: it is inert today and bites the day someone adds the key to
+values.yaml. The declared behaviour and the shipped behaviour then disagree with nothing logged anywhere.
 
 This shipped on componentValues.frontend.agentgateway.enabled (`default: false`). compositions.yaml
 fills it with true when features.agentGateway is on, the default blocked it, and the frontend chart
@@ -62,8 +65,9 @@ if bad:
     for comp, leaf, dval in bad:
         print(f"  componentValues.{comp}.{leaf}  default={dval!r}")
     sys.exit(
-        "\nEach of these silently disables its own fill-if-absent write: core-provider applies the "
-        "default into the Installer CR spec, so the key is never absent and inst.fillPath never runs. "
+        "\nEach of these silently disables its own fill-if-absent write once the key is in the Installer CR "
+        "(an older core-provider put every schema default there; today only a key chart/values.yaml carries "
+        "arrives), so inst.fillPath never runs. "
         "Remove the `default` and state the intent in `description` instead — the fill is what sets "
         "the value. If the write is meant to be unconditional, use inst.forcePath, which a default "
         "cannot block."

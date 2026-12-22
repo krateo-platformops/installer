@@ -296,7 +296,9 @@ def template_lines(chart, path):
 
 
 # ---------------------------------------------------------------- the check
-def check(work, label):
+def check(work, label, quick=False):
+    """quick: ONE shape (lb) and no feature-alone cases. For the self-test's falsifiers only; the real run is never quick."""
+    shapes = {"lb": VARIANTS["lb"]} if quick else VARIANTS
     chart = os.path.join(work, "chart")
     dropped = dropped_defaults(chart)
     fx = fixture(chart)
@@ -307,7 +309,7 @@ def check(work, label):
         return {"features." + f: v for f in feats}
 
     cases = []
-    for vn, vset in VARIANTS.items():
+    for vn, vset in shapes.items():
         base = {**on(True), **OPERATOR_INPUTS, "bootstrap.coreProvider.enabled": False, **vset}
         cases.append(case("nodef-" + vn, base, {}, fx))
         cases.append(case("alldef-" + vn, base, dropped, fx))
@@ -317,13 +319,13 @@ def check(work, label):
             s["features." + comp] = True
         return s
 
-    for f in feats:
+    for f in ([] if quick else feats):
         cases.append(case("alone-" + f, alone_set(f), {}, fx))
     res = run_cases(work, cases, "main")
 
     problems = []
-    for vn in VARIANTS:
-        base = {**on(True), **OPERATOR_INPUTS, "bootstrap.coreProvider.enabled": False, **VARIANTS[vn]}
+    for vn in shapes:
+        base = {**on(True), **OPERATOR_INPUTS, "bootstrap.coreProvider.enabled": False, **shapes[vn]}
         n, a = res["nodef-" + vn], res["alldef-" + vn]
         if a[0] != "ok":
             problems.append(("alldef-%s does not render, so this check cannot judge that shape: %s" % (vn, a[1]), None, base))
@@ -334,14 +336,14 @@ def check(work, label):
         d = differences(strip_leaves(n[1], dropped), strip_leaves(a[1], dropped))
         if d:
             problems.append(("RENDERS DIFFERENTLY without the schema defaults (shape %s): %s" % (vn, d[:6]), "differs", base))
-    for f in feats:
+    for f in ([] if quick else feats):
         if res["alone-" + f][0] != "ok":
             problems.append(("features.%s alone does not render without the schema defaults: %s" % (f, res["alone-" + f][1]),
                              "refused", alone_set(f)))
 
     if not problems:
         say("  %s: no template reads a default that does not arrive (%d shapes, %d features alone)"
-            % (label, len(VARIANTS), len(feats)))
+            % (label, len(shapes), 0 if quick else len(feats)))
         return [], set()
 
     # name the paths, by group testing so that it costs a handful of renders and not one per path.
@@ -446,18 +448,16 @@ def main():
     selftest = "--self-test" in sys.argv
     work = scratch("chart")
     try:
-        problems, implicated = check(work, "chart")
+        problems, implicated = ([], set()) if selftest else check(work, "chart")
         if not selftest:
             report(os.path.join(work, "chart"), problems, implicated)
             if problems:
                 return 1
             say("check-schema-defaults-reach-the-cr: OK")
             return 0
-        # the real chart must pass before falsifiers mean anything
-        if problems:
-            report(os.path.join(work, "chart"), problems, implicated)
-            say("::error::self-test: the unmodified chart already fails, so a falsifier proves nothing")
-            return 1
+        # NOT run here: the clean full check, which the real run that follows in the workflow is. A self-test that
+        # repeated it would double the time of every PR for no information. The falsifiers use ONE shape (quick).
+        pass
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
@@ -475,7 +475,7 @@ def main():
         # remove the block textually so comments stay valid; fall back to a dump
         new = re.sub(r"(?ms)^  break-glass:\n(?:    .*\n)+", "", text)
         open(vp, "w").write(new if new != text else yaml.safe_dump(v))
-        problems, implicated = check(work, "falsifier A (no break-glass leaves)")
+        problems, implicated = check(work, "falsifier A (no break-glass leaves)", quick=True)
         want = {"componentValues.break-glass.certGroupPrefix", "componentValues.break-glass.credentialsNamespace"}
         if not problems or not want <= implicated:
             say("::error::self-test A FAILED: expected the break-glass refusal with %s named; got problems=%d implicated=%s"
@@ -501,7 +501,7 @@ def main():
         if "componentValues.portal.enableAdminUser" not in dropped:
             say("::error::self-test B: componentValues.portal.enableAdminUser is no longer a dropped default; pick another probe")
             return 1
-        problems, implicated = check(work, "falsifier B (silent read of portal.enableAdminUser)")
+        problems, implicated = check(work, "falsifier B (silent read of portal.enableAdminUser)", quick=True)
         if "componentValues.portal.enableAdminUser" not in implicated:
             say("::error::self-test B FAILED: the silent read was not found; problems=%d implicated=%s"
                 % (len(problems), sorted(implicated)))
@@ -509,7 +509,7 @@ def main():
         say("  falsifier B found: %s" % sorted(implicated))
     finally:
         shutil.rmtree(work, ignore_errors=True)
-    say("check-schema-defaults-reach-the-cr --self-test: OK (clean passes, both falsifiers found)")
+    say("check-schema-defaults-reach-the-cr --self-test: OK (both falsifiers found; the clean chart is the real run)")
     return 0
 
 

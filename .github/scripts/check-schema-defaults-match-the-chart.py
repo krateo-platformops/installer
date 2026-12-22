@@ -73,10 +73,11 @@ def evaluate(dropped, pins, get_values):
         for lp, lv in leaves(rest, dropped[path]):
             found, cv = dig(vals, lp)
             if found and cv != lv:
-                out.append(("FAIL", "componentValues.%s.%s: the schema default is %r, the %s chart at %s defaults %r, "
-                            "and values.yaml does not carry the key, so an install without an explicit value gets the "
-                            "chart's. Add the key to chart/values.yaml, or remove the schema default."
-                            % (comp, ".".join(lp), lv, comp, pin["version"], cv)))
+                # the chart's own value is NOT printed: some pinned charts are private, and a CI log is public
+                out.append(("FAIL", "componentValues.%s.%s: the schema default is %r, which differs from the default of the chart "
+                            "pinned for %s, and values.yaml does not carry the key, so an install without an explicit "
+                            "value gets the chart's. Add the key to chart/values.yaml, or remove the schema default."
+                            % (comp, ".".join(lp), lv, comp)))
     return out
 
 
@@ -85,7 +86,7 @@ def self_test():
     gv = lambda v: (lambda pin: (v, None))
     cases = [
         ("equal leaf passes", {"componentValues.c.a": "x"}, gv({"a": "x"}), None),
-        ("differing leaf fails, naming both", {"componentValues.c.a": "x"}, gv({"a": "y"}), "FAIL"),
+        ("differing leaf fails, naming the path and the schema value", {"componentValues.c.a": "x"}, gv({"a": "y"}), "FAIL"),
         ("object default is compared leaf by leaf", {"componentValues.c.o": {"p": 1, "q": 2}}, gv({"o": {"p": 1, "q": 3}}), "FAIL"),
         ("a leaf the chart lacks is not a difference", {"componentValues.c.a": "x"}, gv({}), None),
         ("an unreadable chart is an instrument failure", {"componentValues.c.a": "x"}, lambda p: (None, "401"), "INSTRUMENT"),
@@ -98,7 +99,7 @@ def self_test():
         ok = (not res) if want is None else kinds == {want}
         if want == "FAIL":
             blob = "\n".join(m for _, m in res)
-            ok = ok and ("'x'" in blob or "'q'" in blob or "q" in blob)  # names the leaf and the schema value
+            ok = ok and ("'x'" in blob or "'q'" in blob or ".o.q" in blob) and "'y'" not in blob  # the chart value is never printed
         print("  %s %s" % ("ok  " if ok else "FAIL", label))
         bad += 0 if ok else 1
     print("%d self-test cases, %d failed" % (len(cases), bad))
