@@ -14,7 +14,7 @@ It was caught only because a human-equivalent read main's pins before cutting a 
 noticed a commit they had not made. That is not a control; that is luck. Measured exposure
 had it shipped: 057 and demo were both 0 objects outside the 47 (frontend's census: 326
 values / 683 objects, and 298 values / 596 objects), so neither cluster I roll would have
-broken. alpitour had THREE objects outside it -- Page/blueprints-page and
+broken. an older cluster had THREE objects outside it -- Page/blueprints-page and
 Page/compositions-page on `datagrids`, RoutesLoader/routes-loader on `routes`. And a CRD
 tightening bites AT THE NEXT WRITE, not at the CRD apply, because stored objects are not
 revalidated: the symptom would have been a failed helm release for whichever component next
