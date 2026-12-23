@@ -1,0 +1,101 @@
+# krateo-audit-worm 0.2.1: checkpoint, status and timeZone are declared in the closed componentValues schema exactly as the
+# published chart's schema has them, and verify.silentAfterSeconds beside the verify keys already declared, with no default of
+# ours (all off, as the chart ships them). NOT declared: export (comes with the pin that switches the export on), images,
+# workVolume and checkpointTable (a ruling in .github/componentvalues-coverage-intentional.yaml says so). The nodes are closed
+# and the Installer CRD is compiled from this schema, so an undeclared key is pruned in a CR; here, in chart values, it is
+# refused. Cases named GUARD refuse on the schema before this too. Nothing needs a cluster.
+suite: krateo-audit-worm 0.2.1 checkpoint, status and timeZone are declared
+templates:
+  - templates/compositions.yaml
+set:
+  bootstrap.coreProvider.enabled: false
+tests:
+- it: every checkpoint, status and timeZone key of the chart, and verify.silentAfterSeconds, is accepted (the chart defaults)
+  set:
+    componentValues:
+      krateo-audit-worm:
+        checkpoint:
+          enabled: false
+          graceSeconds: 3600
+          signer:
+            source: transit
+            timeoutSeconds: 10
+            transit:
+              address: ''
+              mountPath: transit
+              keyName: ''
+              namespace: ''
+              head:
+                mountPath: secret
+                path: audit-worm/head
+              auth:
+                mountPath: kubernetes
+                sealRole: ''
+                verifyRole: ''
+                audience: ''
+              tls:
+                caConfigMapName: ''
+                caKey: ca.crt
+                serverName: ''
+          publicKeys: []
+        status:
+          labels:
+            database: ''
+            keyService: ''
+        timeZone: Etc/UTC
+        verify:
+          silentAfterSeconds: 5400
+  asserts:
+  - notFailedTemplate: {}
+- it: checkpoint with the signer filled in is accepted
+  set:
+    componentValues:
+      krateo-audit-worm:
+        checkpoint:
+          enabled: true
+          signer:
+            transit:
+              address: https://keys.example.invalid:8200
+              keyName: audit
+              auth:
+                sealRole: seal
+                verifyRole: verify
+                audience: example
+  asserts:
+  - notFailedTemplate: {}
+- it: export is not declared yet, so naming it is refused (it comes with the pin that switches the export on)
+  set:
+    componentValues:
+      krateo-audit-worm:
+        export:
+          enabled: true
+  asserts:
+  - failedTemplate:
+      errorPattern: export
+- it: GUARD, a checkpoint key the chart does not have is refused
+  set:
+    componentValues:
+      krateo-audit-worm:
+        checkpoint:
+          signerr: {}
+  asserts:
+  - failedTemplate:
+      errorPattern: checkpoint
+- it: GUARD, a status key the chart does not have is refused
+  set:
+    componentValues:
+      krateo-audit-worm:
+        status:
+          nope: 1
+  asserts:
+  - failedTemplate:
+      errorPattern: status
+- it: images and workVolume are deliberately not declared and are refused
+  set:
+    componentValues:
+      krateo-audit-worm:
+        workVolume:
+          sizeLimit: 64Mi
+  asserts:
+  - failedTemplate:
+      errorPattern: workVolume
