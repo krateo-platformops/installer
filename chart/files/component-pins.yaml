@@ -7296,6 +7296,7 @@ components:
 #   having tested nothing. That fork produces the very stream this redaction targets.
 # EXPECT AFTER THE ROLL: the deployment collector restarts on the new image.
 - name: otel-collector-deployment
+  # 0.3.33 -> 0.3.34: adds config.selfTelemetry (declared in componentValues here; the chart refuses to switch it on with this image). Nothing restarts.
   # 0.3.16 (observability#131) drops k8s.container.ready for incident-provider's run-to-
   # completion CHECK pods (pod label app.kubernetes.io/component=incident-check). Those bare
   # pods kept sre-container-not-ready in PENDING on a healthy 057.
@@ -7381,7 +7382,7 @@ components:
   # PROBES oci://ghcr.io/krateo-platformops/charts: 0.3.32 resolves; 0.3.31 (positive control) resolves; 9.9.9 not found.
   # 0.3.32 -> 0.3.33: pulled both and diffed every file. Chart.yaml source annotations; values.yaml gains the same URL-credential masking statements as the daemonset 0.1.57 on both log pipelines and the pod annotation checksum/clickhouse-credentials (templates/_credential-fingerprint.tpl is new). No schema change; no value removed or renamed.
   # PROBES oci://ghcr.io/krateo-platformops/charts/otel-collector-deployment: 0.3.33 resolves; 0.3.32 (outgoing, positive control) resolves; 9.9.9 not found. Digests are in the PR body.
-  version: 0.3.33
+  version: 0.3.34
   deps:
   - krateo-observability
   tier: observability
@@ -7505,6 +7506,7 @@ components:
 # No -crd pin and no componentValues change. The certificate-alert fix is NOT in this chart; it
 # comes with the later krateo-observability chart.
 - name: otel-collector-tailsampling
+  # 0.1.26 -> 0.1.27: adds config.selfTelemetry (declared in componentValues here). Its pods restart once.
   # AMENDED TO 0.1.6 BEFORE MERGE. My control in this PR's first commit recorded 0.1.6 as ABSENT,
   # which was true at ~15:00Z; it published at 15:5xZ and its owner asked for it instead. I had
   # promised exactly this: re-check the next version immediately before cutting and take the newer
@@ -7598,7 +7600,7 @@ components:
   # PROBES oci://ghcr.io/krateo-platformops/charts/otel-collector-tailsampling: 0.1.25 resolves; 0.1.24 (outgoing, positive control) resolves. Digests are in the PR body.
   # 0.1.25 -> 0.1.26: pulled both and diffed every file. Chart.yaml source annotations, the pod annotation checksum/clickhouse-credentials (templates/_credential-fingerprint.tpl is new). No schema change; values otherwise identical.
   # PROBES oci://ghcr.io/krateo-platformops/charts/otel-collector-tailsampling: 0.1.26 resolves; 0.1.25 (outgoing, positive control) resolves. Digests are in the PR body.
-  version: 0.1.26
+  version: 0.1.27
   deps:
     - otel-collector-deployment
   tier: observability
@@ -7803,7 +7805,8 @@ components:
   # 0.1.56 -> 0.1.57: pulled both and diffed every file. (1) URL credentials are masked on logs, attributes and spans (userinfo; the values of credential-named query parameters; `state` stays), and the agent gateway's own rows lose everything after the `?` (the path stays). Not retroactive: older rows stay until their table TTL (7 days for logs) is over. (2) pod annotation checksum/clickhouse-credentials (templates/_credential-fingerprint.tpl is new), so the pods roll when the ClickHouse login's Secret changes. No schema change; no value removed or renamed.
   # Any componentValues override of opentelemetry-collector.config.processors.transform.log_statements, .transform.trace_statements or .transform/definitions.log_statements REPLACES the whole list and would drop the masking: this installer sets none (checked).
   # PROBES oci://ghcr.io/krateo-platformops/charts/otel-collector-daemonset: 0.1.57 resolves; 0.1.56 (outgoing, positive control) resolves; 9.9.9 not found. Digests are in the PR body.
-  version: 0.1.57
+  # 0.1.57 -> 0.1.60 (0.1.58 and 0.1.59 are contained): values schema and templates compared; no value renamed or removed, no new rights, no new object kind. Visitors' public addresses are stored as a network (IPv4 /24, IPv6 /48) and the audit records of ordinary actions lose the client address (default on: config.addressMinimisation); the exact address is kept for refusals, for the chart's own list of actions and for config.addressMinimisation.audit.exactAddress.resources, which the chart ships empty and this repository's chart/values.yaml fills (40 entries; the keys are declared in componentValues without defaults). The collector's own loss statistics (config.selfTelemetry, default on). A volume percent per claim, the groups of a caller read as a list, the tenant shipper reads the object-name and object-namespace annotations of a child cluster. Every node agent restarts once, one after the other. PROBES: see the PR body.
+  version: 0.1.60
   deps:
   - otel-collector-deployment
   tier: observability
@@ -14143,10 +14146,14 @@ components:
 # fullnameOverride (Service krateo-otel-gateway), opentelemetry-collector.config, the Secret gateway-writer
 # and the ClickHouse endpoint. Only replicaCount, resources and networkPolicy.enabled are exposed.
 - name: otel-collector-gateway
+  # 0.1.4 -> 0.1.6: adds config.selfTelemetry (the collector's own statistics, on by default, stays inside the pod) and
+  # changes the default networkPolicy.peers: the two vcluster peers now also require the label
+  # vcluster.loft.sh/namespace=krateo-system, so a child platform's collector must run in the child's namespace
+  # krateo-system or its telemetry is refused. Its pods restart once.
   kind: OtelCollectorGateway
   # 0.1.2 -> 0.1.4 (0.1.3 never pinned): pulled 0.1.2 and 0.1.4 and diffed every file. ONLY the image address moves from otel/opentelemetry-collector-contrib to ghcr.io/open-telemetry/opentelemetry-collector-releases/opentelemetry-collector-contrib (same 0.158.0 collector; values.yaml image.repository and Chart.yaml annotation). Nothing else.
   # PROBES oci://ghcr.io/krateo-platformops/charts/otel-collector-gateway: 0.1.4 resolves; 0.1.2 (outgoing, positive control) resolves; 9.9.99 not found. Digests are in the PR body.
-  version: 0.1.4
+  version: 0.1.6
   deps:
   - krateo-observability
   tier: observability
