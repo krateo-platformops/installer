@@ -1,0 +1,107 @@
+# krateo-observability 0.1.114: the storage keys that were not declared are declared in the Installer's closed schema (no defaults),
+# and global.storageClassName is gone. The chart refuses global.storageClassName on purpose (the subchart stopped reading it), so
+# a value there could never take effect.
+suite: krateo-observability storage keys
+templates:
+  - templates/definitions.yaml
+set:
+  bootstrap.coreProvider.enabled: false
+tests:
+  - it: "clickstack.clickstack.config.USAGE_STATS_ENABLED is accepted, both values"
+    set:
+      componentValues.krateo-observability.clickstack.clickstack.config.USAGE_STATS_ENABLED: "false"
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: "FALSIFIER: USAGE_STATS_ENABLED is a string: a boolean is refused"
+    set:
+      componentValues.krateo-observability.clickstack.clickstack.config.USAGE_STATS_ENABLED: false
+    asserts:
+      - failedTemplate:
+          errorPattern: "USAGE_STATS_ENABLED"
+
+  - it: "FALSIFIER: USAGE_STATS_ENABLED outside true and false is refused"
+    set:
+      componentValues.krateo-observability.clickstack.clickstack.config.USAGE_STATS_ENABLED: "no"
+    asserts:
+      - failedTemplate:
+          errorPattern: "USAGE_STATS_ENABLED"
+
+  - it: "FALSIFIER: config is closed, another key is refused"
+    set:
+      componentValues.krateo-observability.clickstack.clickstack.config.HYPERDX_LOG_LEVEL: debug
+    asserts:
+      - failedTemplate:
+          errorPattern: "additional properties 'HYPERDX_LOG_LEVEL' not allowed"
+
+  - it: "keeper dataVolumeClaimSpec.storageClassName is accepted"
+    set:
+      componentValues.krateo-observability.clickstack.clickhouse.keeper.spec.dataVolumeClaimSpec:
+        storageClassName: example-class
+        accessModes: [ReadWriteOnce]
+        resources: {requests: {storage: 5Gi}}
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: "FALSIFIER: keeper storageClassName is a string: a number is refused"
+    set:
+      componentValues.krateo-observability.clickstack.clickhouse.keeper.spec.dataVolumeClaimSpec.storageClassName: 1
+    asserts:
+      - failedTemplate:
+          errorPattern: "storageClassName"
+
+  - it: "FALSIFIER: keeper spec is closed, another key is refused"
+    set:
+      componentValues.krateo-observability.clickstack.clickhouse.keeper.spec.replicas: 3
+    asserts:
+      - failedTemplate:
+          errorPattern: "additional properties 'replicas' not allowed"
+
+  - it: "mongodb volumeClaimTemplates is accepted with both volumes and every key"
+    set:
+      componentValues.krateo-observability.clickstack.mongodb.spec.statefulSet.spec.volumeClaimTemplates:
+        - metadata: {name: data-volume}
+          spec:
+            accessModes: [ReadWriteOnce]
+            storageClassName: example-class
+            resources: {requests: {storage: 10Gi}}
+        - metadata: {name: logs-volume}
+          spec:
+            accessModes: [ReadWriteOnce]
+            storageClassName: example-class
+            resources: {requests: {storage: 2Gi}}
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: "FALSIFIER: a volume claim template named other than data-volume or logs-volume is refused"
+    set:
+      componentValues.krateo-observability.clickstack.mongodb.spec.statefulSet.spec.volumeClaimTemplates:
+        - metadata: {name: other-volume}
+    asserts:
+      - failedTemplate:
+          errorPattern: "name"
+
+  - it: "FALSIFIER: a volume claim template with an invented key is refused"
+    set:
+      componentValues.krateo-observability.clickstack.mongodb.spec.statefulSet.spec.volumeClaimTemplates:
+        - metadata: {name: data-volume}
+          spec: {storageClass: example-class}
+    asserts:
+      - failedTemplate:
+          errorPattern: "additional properties 'storageClass' not allowed"
+
+  - it: "FALSIFIER: an access mode outside the four Kubernetes values is refused"
+    set:
+      componentValues.krateo-observability.clickstack.mongodb.spec.statefulSet.spec.volumeClaimTemplates:
+        - metadata: {name: data-volume}
+          spec: {accessModes: [ReadEverywhere]}
+    asserts:
+      - failedTemplate:
+          errorPattern: "accessModes"
+
+  - it: "FALSIFIER: global.storageClassName is gone, the chart refuses it, so the schema does too"
+    set:
+      componentValues.krateo-observability.global.storageClassName: example-class
+    asserts:
+      - failedTemplate:
+          errorPattern: "additional properties 'storageClassName' not allowed"
