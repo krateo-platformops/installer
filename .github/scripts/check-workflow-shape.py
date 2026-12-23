@@ -43,7 +43,7 @@ import sys
 
 import yaml
 
-MIN_WORKFLOWS = 40
+MIN_WORKFLOWS = 20   # 27 files since the short gates moved into checks.yaml (was 91 files, floor 40)
 
 
 class StrictLoader(yaml.SafeLoader):
