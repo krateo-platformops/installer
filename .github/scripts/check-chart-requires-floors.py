@@ -297,6 +297,14 @@ FLOOR_CORRECTIONS = {
         "provider < 1.5.0 does not declare; strict admission refuses 2 of 32 and a non-strict "
         "install silently drops the CEL rule and caseFold. The chart's own annotation understates "
         "the floor (corrected by this gate, range 0.17.0-0.21.0 only)"),
+    # alert-provider closes recovered incidents (config.recoveredAfter, 0.2.107 and later) and the incident
+    # history is written by incident-provider, which needs 0.22.0 or later for it. The chart carries no
+    # annotation for it; remove this entry once it carries krateo.io/requires-incident-provider ">= 0.22.0".
+    ("alert-provider", "incident-provider"): (
+        "0.2.107", "0.2.999", ">= 0.22.0",
+        "alert-provider 0.2.107 and later closes recovered incidents and reads the closing back; "
+        "incident-provider below 0.22.0 has no closedReason.writers, so the history of an incident "
+        "alert-provider closes is wrong; alert-provider then switches closing off for every alert"),
 }
 
 
@@ -755,6 +763,17 @@ def self_test_corrections():
         ok = bool(fails) == want_fail and bool(dfails) == want_fail
         if want_fail and annots is KOG_WRONG:
             ok = ok and ">= 1.5.0" in "\n".join(fails)
+        print("  %s %-72s %s" % ("ok  " if ok else "FAIL", label[:72], "refused" if fails else "accepted"))
+        failures += 0 if ok else 1
+    # alert-provider and incident-provider: the same table, a pair with no annotation on the chart.
+    for label, av, iv, want_fail in [
+            ("alert-provider 0.2.109 on incident-provider 0.21.0 (no annotation, corrected) -> REFUSED", "0.2.109", "0.21.0", True),
+            ("alert-provider 0.2.109 on incident-provider 0.22.0 (exactly the floor) -> accepted", "0.2.109", "0.22.0", False),
+            ("alert-provider 0.2.105 on incident-provider 0.21.0 (below range) -> accepted", "0.2.105", "0.21.0", False)]:
+        pins = PH(alert_provider=av, incident_provider=iv)
+        fetch = lambda pin: ({}, None)
+        _l, fails = evaluate(pins, {"alert-provider"}, fetch=fetch)
+        ok = bool(fails) == want_fail
         print("  %s %-72s %s" % ("ok  " if ok else "FAIL", label[:72], "refused" if fails else "accepted"))
         failures += 0 if ok else 1
     return failures
