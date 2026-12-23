@@ -67,7 +67,7 @@ jobs:
       # ==== check-audit5-admission-cases  (was .github/workflows/check-audit5-admission-cases.yaml)
       # AUDIT-5 (installer#411): the AdmissionReview shapes a record builder must survive.
       #
-      # Diego decided AUDIT-5 ships with `failurePolicy: Ignore` plus an alert on the apiserver's
+      # the maintainer decided AUDIT-5 ships with `failurePolicy: Ignore` plus an alert on the apiserver's
       # webhook-failure metrics. `Ignore` means a broken webhook does not block writes -- it silently
       # records nothing. So the trail's correctness cannot be enforced at admission time and has to be
       # enforced here instead: a webhook that passes a happy-path create/update test and fails these cases
@@ -205,7 +205,7 @@ jobs:
       # compositions.yaml forcePaths leaves onto component CRs when a feature is on. The CRs are applied
       # through a 3-way JSON merge patch, where a key the render merely OMITS is deleted only if the
       # previous manifest carried it -- so "Off => never written" leaves the value in place indefinitely.
-      # Measured on krateo-057: IncidentAgent still carried repoSearch.graph.enabled=true with
+      # Measured on a live cluster: IncidentAgent still carried repoSearch.graph.enabled=true with
       # features.repoGraph false. The fix is inst.forceOrClear (OFF writes an explicit null); this gate
       # refuses any feature-guarded inst.forcePath that lacks that arm, so a future feature cannot ship
       # one-way by accident.
@@ -248,7 +248,7 @@ jobs:
       # declaring that group in `requiresApiGroups`.
       #
       # WHY THE GATE EXISTS: installer 0.3.474 pinned builder-gate `feature: portal` with
-      # `deps: [portal, kagent]`. On krateo-demo -- portal ON, coreAgents OFF -- it was emitted anyway and
+      # `deps: [portal, kagent]`. On the demo cluster -- portal ON, coreAgents OFF -- it was emitted anyway and
       # chart-inspector 500'd every reconcile with `no matches for kind "RemoteMCPServer" in version
       # "kagent.dev/v1alpha2"`. `deps` cannot prevent that: inst.depsReady SKIPS a dep whose own feature is
       # disabled, which makes `deps` an ORDERING constraint and nothing more. Measuring the pin file for
@@ -258,7 +258,7 @@ jobs:
       # only a mixed set of real components exposed, and acting on either would have been WORSE than the
       # defect, because a wrong requirement SUPPRESSES a working composition:
       #   draft 1  matched `^\s*apiVersion:` at any indent -> flagged portal-agents, reviews-page and
-      #            github-provider-kog. krateo-demo refutes it: portal ON + coreAgents OFF and all three
+      #            github-provider-kog. the demo cluster refutes it: portal ON + coreAgents OFF and all three
       #            are Ready=Available. An INDENTED apiVersion is a field VALUE in a portal widget naming
       #            a resource it QUERIES; objects a chart creates are written at column 0.
       #   draft 2  keyed the requirement on the PROVIDING COMPONENT's readiness -> would have demanded
@@ -338,7 +338,7 @@ jobs:
       #   * umbrella    -- the umbrella manages component CRs, not their children, so its count holds
       #   * readiness   -- green, BECAUSE the evidence is gone
       #
-      # Confirmed on krateo-057 at installer-0.3.466: 7 of 83 are already in that state.
+      # Confirmed on a live cluster at installer-0.3.466: 7 of 83 are already in that state.
       #
       # The test subprocesses the real script, and asserts an exit code AND a distinguishing substring
       # per case, because several very different findings share an exit code (a withheld verdict and a
@@ -432,7 +432,7 @@ jobs:
         run: python3 -m pip install --quiet pyyaml
 
       # ==== check-pin-version-shape  (was .github/workflows/check-pin-version-shape.yaml)
-      # Every pinned component version must be a plain `N.N.N`. Diego's standing rule is "no -rc, stable
+      # Every pinned component version must be a plain `N.N.N`. the maintainer's standing rule is "no -rc, stable
       # only", and until 2026-11-22 it was enforced only by whoever held the work remembering it.
       #
       # MEASURED, by planting `authn 0.53.0-rc1` in the pins file and running every pin gate: three
@@ -459,7 +459,7 @@ jobs:
 
       # ==== check-pins-min-in-sync  (was .github/workflows/check-pins-min-in-sync.yaml)
       # The chart reads a GENERATED data-only copy of the pins file, because helm embeds the whole chart
-      # in its release record and a release Secret's data may not exceed 1 MiB DECODED. krateo-057 hit
+      # in its release record and a release Secret's data may not exceed 1 MiB DECODED. a live cluster hit
       # that wall on 2026-11-14: revision 546 sat at 1,047,684 bytes, 892 from the ceiling, and 547 was
       # refused with `Secret "sh.helm.release.v1.installer.v547" is invalid: data: Too long`.
       #
@@ -546,7 +546,7 @@ jobs:
       # UNREACHABLE for every component whose repo does not match an entry. There is no fallback, and
       # adding one scoped entry reads as a purely additive values change.
       #
-      # MEASURED on krateo-057 2026-11-22: enabled=true with a global credential and registries EMPTY,
+      # MEASURED on a live cluster 2026-11-22: enabled=true with a global credential and registries EMPTY,
       # while the pins span six repos including 17 krateo-agentiko components (private by design). One
       # entry added there to scope krateo-saas -- which is what demo needs -- would cut the credential
       # for all 17, with the symptom being charts failing to pull and no values line that looks wrong.
@@ -718,7 +718,7 @@ jobs:
       # `type` union. plumbing/crdgen's primaryType keeps the FIRST non-null member and drops the rest
       # with no diagnostic (plumbing#77), and this schema is crdgen-compiled into the Installer CRD — so
       # a union here produces a CRD NARROWER than the schema and the apiserver rejects values the chart
-      # itself accepts. Measured on krateo-057 at 0.3.506: OASGEN_PROVIDER_MAX_RECONCILE_RATE declared
+      # itself accepts. Measured on a live cluster at 0.3.506: OASGEN_PROVIDER_MAX_RECONCILE_RATE declared
       # ["integer","string"] and landed as type: integer, so a string value was refused. `["T","null"]`
       # is handled correctly by crdgen and is NOT flagged — the gate self-checks both directions.
       - name: 'type-unions: Assert no multi-member type union reaches crdgen'
@@ -949,8 +949,8 @@ jobs:
       #                            the schema key declared until every cluster has drained it.
       #
       # The rule was a comment in retired-components.yaml and nothing in CI read that file. It was broken
-      # twice: incident-controller (2026-11-04, wedged krateo-demo's umbrella render) and krateo-autopilot
-      # (2026-11-12, #849, which would have refused krateo-demo's catch-up roll on both surfaces).
+      # twice: incident-controller (2026-11-04, wedged the demo cluster's umbrella render) and krateo-autopilot
+      # (2026-11-12, #849, which would have refused the demo cluster's catch-up roll on both surfaces).
       - name: 'retired-components: Fetch the base branch'
         if: ${{ !cancelled() && github.event_name != 'push' }}
         run: git fetch --no-tags origin "${{ github.base_ref }}:refs/remotes/origin/${{ github.base_ref }}"
@@ -974,7 +974,7 @@ jobs:
       #
       # It exists because `controller-render-service` IS oasgen-render -- the oasgen-provider image with
       # the /bin/oasgen-render entrypoint -- and was pinned independently, drifting 13 versions on 057 and
-      # 11 on krateo-demo. Below oasgen 0.53.0 that renderer cannot report generation warnings at all, so
+      # 11 on the demo cluster. Below oasgen 0.53.0 that renderer cannot report generation warnings at all, so
       # the Controller Builder showed a CLEAN PREVIEW for documents the controller warns about. The chart's
       # own comment claimed the drift was impossible; a description is not a constraint.
       - name: 'same-version-line: Fetch main for the self-test''s historical case'
@@ -1137,7 +1137,7 @@ jobs:
       # {apiRef, chart, controller, deploy, statusDataTemplate, upgradePolicy} — there is no
       # spec.resources — so the apiserver PRUNED every value while kubectl reported success.
       #
-      # Measured on krateo-057, 2026-11-15: 0 of 73 live CDs carried spec.resources, and portal's
+      # Measured on a live cluster, 2026-11-15: 0 of 73 live CDs carried spec.resources, and portal's
       # controller ran resources BYTE-IDENTICAL to a component with no pin at all — having carried a
       # 512Mi pin since #65, whose title was "give the portal CDC controller 512Mi so it stops OOMKilling
       # on cold reconcile". The OOMKills stopped because the chart's DEFAULT limit was already 512Mi. So
@@ -1289,7 +1289,7 @@ jobs:
       # that file LISTs every CRD with `lookup` at its head, which `helm template` disables, so it
       # renders ZERO composition objects and nothing inline in it is reachable by any render.
       #
-      # It exists to PROVE the property Diego approved the /auth -> /authn move on: that /auth EXACT,
+      # It exists to PROVE the property the maintainer approved the /auth -> /authn move on: that /auth EXACT,
       # WITH A QUERY, is matched by no authn route afterwards. frontend asked for that negative
       # assertion; "/authn exists" would pass while leaving the bug.
       - name: 'platform-routes: Prove the path-mode routing property'
@@ -1361,7 +1361,7 @@ jobs:
       # This gate refuses a schema whose compiled version would leave no headroom under the apiserver's
       # 1.5 MiB object limit.
       #
-      # WHAT PROMPTED IT, AND WHAT IT DOES NOT CATCH. On 2026-11-13 the installer release on krateo-057
+      # WHAT PROMPTED IT, AND WHAT IT DOES NOT CATCH. On 2026-11-13 the installer release on a live cluster
       # went `failed`: "error applying CRD update: etcdserver: request is too large". The proximate cause
       # was NOT schema size — core-provider's served-version prune had stopped, so the CRD carried two
       # served versions (596,630 + 601,964 bytes) and adding a third exceeded the limit. This gate would
@@ -1371,7 +1371,7 @@ jobs:
       # NOT A REQUIRED CHECK on main, unlike no-unknowns. It is new, its budget is a judgement, and a gate
       # should earn required status by being right for a while first.
       #
-      # THREE WALLS as of 2026-11-14, because krateo-057 hit all three in one day and only one was ours:
+      # THREE WALLS as of 2026-11-14, because a live cluster hit all three in one day and only one was ours:
       #   WALL 1  the per-version schema ConfigMap, 1 MiB. Its binding quantity depends on the PINNED
       #           core-provider: >= 2.13.95 stores it COMPACT (#485), so the minified size binds; below
       #           that it is stored pretty-printed and the ON-DISK size binds. The gate reads the pin and
@@ -1560,7 +1560,7 @@ jobs:
         run: python3 .github/scripts/check-mcp-feature-has-agp-entry.py
 
       # ==== check-open-verified-against-chart  (was .github/workflows/check-open-verified-against-chart.yaml)
-      # Diego's decision, 2026-11-22: `additionalProperties: true` may be permitted at a node ONLY when
+      # the maintainer's decision, 2026-11-22: `additionalProperties: true` may be permitted at a node ONLY when
       # the pinned chart's own schema is open at that exact node, VERIFIED AGAINST THE PUBLISHED CHART
       # RATHER THAN ASSERTED.
       #
