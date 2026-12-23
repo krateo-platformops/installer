@@ -63,6 +63,9 @@ _spec.loader.exec_module(_price_sets)
 
 RENDER_VALUES = {
     "internal-ca-bundle": {"target": {"namespaces": ["krateo-system"]}},
+    # trial-reaper 0.2.169. Fails closed: the template refuses a render with no trial.defaultPlan / trial.durationHours, which have no default on
+    # purpose (a wrong silent value either ends tenants that should keep running or never ends any). Placeholders in the chart's documented form.
+    "trial-reaper": {"trial": {"defaultPlan": "standard", "durationHours": 168}},
     # break-glass 0.2.153. Fails closed: the template aborts ("pamHop.serviceAccount.name is required ...") while that name is empty, and the chart
     # deliberately has no default for it, so the bare render exits 1. In the installer the name is derived (inst.breakGlass) and never set by hand;
     # the placeholder below is only a non-empty name in the chart's documented form so the render can be judged.

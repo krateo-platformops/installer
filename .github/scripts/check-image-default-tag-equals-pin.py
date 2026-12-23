@@ -193,17 +193,17 @@ ALLOW = [
     },
     {
         "component": "keycloak",
-        "tag": "26.8.3-0.1.3",
+        "tag": "26.8.3-0.2.0",
         "reason": (
             "The Keycloak SERVER image is versioned independently of the chart: the chart is on its own 0.x line while the image it renders "
             "(ghcr.io/krateo-blueprints/krateo-keycloak) is a Keycloak server build tagged "
             "<keycloak version>-<build revision>, and appVersion is not the chart version. The image "
             "and its digest are byte-identical in chart 0.5.3, 0.5.4, 0.6.0 and 0.7.0, so this predates the "
             "0.7.0 pin; the gate only sees it now because it inspects only pins CHANGED against the "
-            "base ref and the tag is a server build, not a release of the chart. Chart 0.10.0 moves the "
-            "image to 26.8.3-0.1.3 (Keycloak 26.8.3, a security release; digest sha256:1a8faeb9...) while "
+            "base ref and the tag is a server build, not a release of the chart. Chart 0.14.0 moves the "
+            "image to 26.8.3-0.2.0 (the same Keycloak 26.8.3 with new sign-in and second-factor pages) while "
             "the chart stays on its own 0.x line, so the entry is re-reviewed and re-pinned to the new "
-            "exact tag (the 26.6.3-0.1.2 entry went unused and the gate demanded its removal). The tag "
+            "exact tag (the 26.8.3-0.1.3 entry went unused and the gate demanded its removal). The tag "
             "is exact on purpose: when the image moves, the entry stops matching and must be re-reviewed."
         ),
     },
@@ -415,6 +415,14 @@ SYNTHETIC = [
                "not one of the chart's own sets, so the placeholder marker cannot be used. The value is the sentinel of "
                "chart_price_sets.py, resolved against the PULLED chart (its first set, by file name) at render time: no set name is "
                "kept in this repository. Feeds a PriceList, never an image."},
+    {"component": "trial-reaper", "path": "trial.defaultPlan", "value": "standard",
+     "reason": "trial-reaper 0.2.169 refuses a render with no trial.defaultPlan, on purpose: a wrong silent value either ends tenants that "
+               "should keep running or never ends any, so the chart has no default. The chart's schema allows trial or standard, so the "
+               "text marker cannot be used. Feeds the tenant-onboarding ConfigMap, never an image."},
+    {"component": "trial-reaper", "path": "trial.durationHours", "value": 168,
+     "reason": "trial-reaper 0.2.169 refuses a render with no trial.durationHours, on purpose (no default, as trial.defaultPlan); the "
+               "chart's schema demands a number. Feeds the tenant-onboarding ConfigMap, never an image. NOT covered by the "
+               "contamination guard (a number cannot be told from a tag)."},
     {"component": "krateo-secret-stores", "path": "stores",
      "value": [{"name": "gate-synthetic-placeholder", "provider": {"gate-synthetic-placeholder": {"server": "https://gate-synthetic-placeholder.invalid"}},
                 "conditions": [{"namespaces": ["gate-synthetic-placeholder"]}]}],

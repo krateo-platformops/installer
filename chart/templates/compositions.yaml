@@ -944,6 +944,11 @@
 {{- if $top.Values.vertexAI.secretName -}}
 {{- $_ := include "inst.fillPath" (dict "target" $spec "path" (list "llm" "vertexai" "auth" "gcp" "secretRef" "name") "value" $top.Values.vertexAI.secretName) -}}
 {{- $_ := include "inst.fillPath" (dict "target" $spec "path" (list "llm" "vertexai" "auth" "gcp" "secretRef" "key") "value" $top.Values.vertexAI.secretKey) -}}
+{{- else if eq (toString $top.Values.vertexAI.ambient) "true" -}}
+{{- /* vertexAI.ambient is the operator's explicit choice of the identity the cluster gives the pods. agentgateway-policies 0.8.29
+     refuses a Google backend that names no credential, so state the choice there too. Only when ambient is really chosen and no
+     secretName is set, never as a fallback; a componentValues value still wins (fillPath). */ -}}
+{{- $_ := include "inst.fillPath" (dict "target" $spec "path" (list "llm" "vertexai" "auth" "gcp" "ambient") "value" true) -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
@@ -985,6 +990,20 @@
 {{- $_ := include "inst.forcePath" (dict "target" $spec "path" (list "cors" "allowOrigins") "value" (list (printf "https://%s" $gwPortalHost))) -}}
 {{- end -}}
 {{- end -}}
+{{- /* agentgateway-policies 0.8.30 and later renders NO model when no provider is chosen: `llm.provider: auto` no longer falls back to Gemini.
+     On an existing release the chart itself refuses the upgrade ("would REMOVE the model backend", shown only as ChartRenderable=False);
+     on a fresh install it renders without a model and says so only in NOTES. The installer cannot know the provider and assumes none,
+     so it refuses here, in plain words, exactly in the state the chart calls unset: llm on, provider auto or empty, no vertexai project
+     (vertexAI.enabled fills it above), no gemini value, no tier, no extra route. Not on a localModel install. Version-gated: the older
+     chart still falls back to Gemini, and refusing there would refuse a working installation. */ -}}
+{{- if and (eq $c.name "agentgateway-policies") (semverCompare ">=0.8.30" (toString $c.version)) (not $top.Values.localModel.enabled) -}}
+{{- $llm := dig "llm" dict $spec -}}
+{{- $gem := dig "gemini" dict $llm -}}
+{{- $gsr := dig "auth" "secretRef" dict $gem -}}
+{{- if and (dig "enabled" true $llm) (or (not (dig "provider" "" $llm)) (eq (toString (dig "provider" "" $llm)) "auto")) (not (dig "vertexai" "projectId" "" $llm)) (not (or (dig "model" "" $gem) (dig "name" "" $gsr) (dig "key" "" $gsr))) (not (dig "tiers" list $llm)) (not (dig "extraRoutes" list $llm)) -}}
+{{- fail "installer: agentgateway-policies 0.8.30 or later no longer falls back to Gemini, and none of vertexAI.enabled, componentValues.agentgateway-policies.llm.provider, llm.tiers or llm.extraRoutes names a model provider, so the gateway would render without a model. Set componentValues.agentgateway-policies.llm.provider (gemini, vertexai, openai, anthropic, bedrock or custom) with its block, or enable vertexAI, or set componentValues.agentgateway-policies.llm.enabled: false to run without a model." -}}
+{{- end -}}
+{{- end -}}
 {{- /* exposure.voice (#118 dictation, #52 speak-back): derive the frontend transcribe + tts URLs from
      the TLS host (no hardcoded host) and enable the two gateway routes they point at (/stt/v1, /tts/v1).
      forcePath — voice is an authoritative exposure decision. Off => none are set (byte-identical). */ -}}
@@ -995,6 +1014,12 @@
 {{- if and (eq $c.name "agentgateway-policies") $voice -}}
 {{- $_ := include "inst.forcePath" (dict "target" $spec "path" (list "stt" "enabled") "value" true) -}}
 {{- $_ := include "inst.forcePath" (dict "target" $spec "path" (list "tts" "enabled") "value" true) -}}
+{{- /* The speak-back route needs the host of the speech provider, and agentgateway-policies 0.8.29 has no default for it. The
+     host is the provider's, not something of our exposure, so it is neither derived nor defaulted: refuse here, where the
+     component that needs it is rendered, so a render without agentgateway-policies is not affected. */ -}}
+{{- if not (dig "tts" "host" "" $spec) -}}
+{{- fail "installer: exposure.voice is on and agentgateway-policies serves the speak-back route (tts), which needs the host of your speech provider and has no default: set componentValues.agentgateway-policies.tts.host to it, for example <provider's speech host>." -}}
+{{- end -}}
 {{- end -}}
 {{- /* external-dns (#115, features.externalDns). (a) Pass the top-level externalDns block straight
      through to the external-dns component's curated `external-dns` values (helm deep-merges it over the

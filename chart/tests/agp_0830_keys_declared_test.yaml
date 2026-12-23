@@ -1,0 +1,73 @@
+# The values keys that agentgateway-policies 0.8.30 adds on top of 0.8.29 are declared in the Installer's closed schema:
+# llm.custom.tls and llm.extraRoutes[].custom.tls, costCatalog.freeModels and jwt.teamLabelExcludePrefixes. The Installer CRD
+# is compiled from the schema, so an undeclared key would be pruned silently. Schema only: no pin moves here. All values are placeholders.
+suite: agentgateway-policies 0.8.30 keys are declared
+templates:
+  - templates/definitions.yaml
+set:
+  bootstrap.coreProvider.enabled: false
+tests:
+  - it: "llm.custom.tls is accepted with every key"
+    set:
+      componentValues.agentgateway-policies.llm.custom.tls:
+        enabled: true
+        sni: example.invalid
+        caCertificateRef: {kind: Secret, name: example-ca, key: ca.crt}
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: "llm.extraRoutes[].custom.tls is accepted with every key"
+    set:
+      componentValues.agentgateway-policies.llm.extraRoutes:
+        - name: example
+          routePrefix: /example
+          provider: custom
+          timeout: 30s
+          custom:
+            tls:
+              enabled: false
+              sni: example.invalid
+              caCertificateRef: {kind: ConfigMap, name: example-ca}
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: "costCatalog.freeModels and jwt.teamLabelExcludePrefixes are accepted"
+    set:
+      componentValues.agentgateway-policies:
+        costCatalog: {freeModels: [example-model]}
+        jwt: {teamLabelExcludePrefixes: ["example:"]}
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: "FALSIFIER: a misspelt tls key is refused"
+    set:
+      componentValues.agentgateway-policies.llm.custom.tls.snii: example.invalid
+    asserts:
+      - failedTemplate:
+          errorPattern: "snii"
+
+  - it: "FALSIFIER: a caCertificateRef kind outside Secret and ConfigMap is refused"
+    set:
+      componentValues.agentgateway-policies.llm.custom.tls.caCertificateRef.kind: Example
+    asserts:
+      - failedTemplate:
+          errorPattern: "kind"
+
+  - it: "FALSIFIER: an empty freeModels entry is refused"
+    set:
+      componentValues.agentgateway-policies.costCatalog.freeModels: [""]
+    asserts:
+      - failedTemplate:
+          errorPattern: "freeModels"
+
+  - it: "FALSIFIER: a misspelt key under llm.extraRoutes[].custom.tls is refused"
+    set:
+      componentValues.agentgateway-policies.llm.extraRoutes:
+        - name: example
+          routePrefix: /example
+          provider: custom
+          timeout: 30s
+          custom: {tls: {caCertificateRef: {nam: example}}}
+    asserts:
+      - failedTemplate:
+          errorPattern: "additional properties 'nam' not allowed"

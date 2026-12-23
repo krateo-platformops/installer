@@ -1,0 +1,100 @@
+# THE THREE TELEMETRY ENDPOINTS A CHILD CLUSTER SETS must stay settable and must arrive:
+#   componentValues.snowplow.env.OTEL_EXPORTER_OTLP_ENDPOINT
+#   componentValues.authn.otel.endpoint
+#   componentValues.krateo-sse-proxy.otel.endpoint
+# Each is accepted by the schema (the Installer CRD is compiled from it, so an undeclared key would be pruned
+# silently) and reaches both the fresh-install Installer CR (installer.yaml) and the merge patch that carries
+# the settings to an existing CR (components-patch.json) of the bootstrap render. The three values differ, so
+# one value cannot satisfy two assertions. The hosts are placeholders.
+suite: child telemetry endpoints are accepted and reach the bootstrap render
+templates:
+  - templates/self-bootstrap.yaml
+tests:
+  - it: "the three endpoints reach installer.yaml"
+    set:
+      bootstrap.coreProvider.enabled: true
+      componentValues:
+        snowplow:
+          env:
+            OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-snowplow.example.invalid:4318
+        authn:
+          otel:
+            endpoint: http://otel-authn.example.invalid:4318
+        krateo-sse-proxy:
+          otel:
+            endpoint: http://otel-sse.example.invalid:4318
+    asserts:
+      - matchRegex:
+          path: data["installer.yaml"]
+          pattern: "OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-snowplow.example.invalid:4318"
+        documentSelector: {path: metadata.name, value: installer-self-cr}
+      - matchRegex:
+          path: data["installer.yaml"]
+          pattern: "authn:\n(?:.*\n)*?      otel:\n        endpoint: http://otel-authn.example.invalid:4318"
+        documentSelector: {path: metadata.name, value: installer-self-cr}
+      - matchRegex:
+          path: data["installer.yaml"]
+          pattern: "krateo-sse-proxy:\n(?:.*\n)*?      otel:\n        endpoint: http://otel-sse.example.invalid:4318"
+        documentSelector: {path: metadata.name, value: installer-self-cr}
+
+  - it: "the three endpoints reach components-patch.json"
+    set:
+      bootstrap.coreProvider.enabled: true
+      componentValues:
+        snowplow:
+          env:
+            OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-snowplow.example.invalid:4318
+        authn:
+          otel:
+            endpoint: http://otel-authn.example.invalid:4318
+        krateo-sse-proxy:
+          otel:
+            endpoint: http://otel-sse.example.invalid:4318
+    asserts:
+      - matchRegex:
+          path: data["components-patch.json"]
+          pattern: '"OTEL_EXPORTER_OTLP_ENDPOINT":"http://otel-snowplow.example.invalid:4318"'
+        documentSelector: {path: metadata.name, value: installer-self-cr}
+      - matchRegex:
+          path: data["components-patch.json"]
+          pattern: '"authn":\{(?:[^{}]|\{[^{}]*\})*"otel":\{"endpoint":"http://otel-authn.example.invalid:4318"'
+        documentSelector: {path: metadata.name, value: installer-self-cr}
+      - matchRegex:
+          path: data["components-patch.json"]
+          pattern: '"krateo-sse-proxy":\{(?:[^{}]|\{[^{}]*\})*"otel":\{"endpoint":"http://otel-sse.example.invalid:4318"'
+        documentSelector: {path: metadata.name, value: installer-self-cr}
+
+  - it: "CONTROL: with none of the three set, none of the example endpoints appears"
+    set:
+      bootstrap.coreProvider.enabled: true
+    asserts:
+      - notMatchRegex:
+          path: data["components-patch.json"]
+          pattern: "example.invalid"
+        documentSelector: {path: metadata.name, value: installer-self-cr}
+      - notMatchRegex:
+          path: data["installer.yaml"]
+          pattern: "example.invalid"
+        documentSelector: {path: metadata.name, value: installer-self-cr}
+
+  - it: "FALSIFIER: a non-string snowplow endpoint is refused"
+    set:
+      bootstrap.coreProvider.enabled: true
+      componentValues:
+        snowplow:
+          env:
+            OTEL_EXPORTER_OTLP_ENDPOINT: 4318
+    asserts:
+      - failedTemplate:
+          errorPattern: "OTEL_EXPORTER_OTLP_ENDPOINT"
+
+  - it: "FALSIFIER: an empty authn endpoint is refused (the chart wants a URL)"
+    set:
+      bootstrap.coreProvider.enabled: true
+      componentValues:
+        authn:
+          otel:
+            endpoint: ""
+    asserts:
+      - failedTemplate:
+          errorPattern: "otel/endpoint"

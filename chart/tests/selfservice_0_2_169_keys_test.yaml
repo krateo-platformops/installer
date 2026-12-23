@@ -1,0 +1,106 @@
+# Keys that selfservice 0.2.169 adds and that must stay settable. The Installer CRD is compiled from the schema,
+# so an undeclared key would be pruned silently. Each key must be accepted and reach installer.yaml of the
+# bootstrap render; values are distinct placeholders, so one cannot satisfy two assertions. The node closure
+# is tested by a refusal per node.
+suite: selfservice 0.2.169 keys are accepted and arrive
+templates:
+  - templates/self-bootstrap.yaml
+tests:
+  - it: "the new keys reach installer.yaml"
+    set:
+      bootstrap.coreProvider.enabled: true
+      componentValues:
+        break-glass:
+          scopes:
+            - name: example-read
+              clusterRole: example-read-role
+              readsSecrets: true
+        blueprint-rollout:
+          valuesGuard:
+            enabled: true
+        blueprint-sandbox:
+          valuesGuard:
+            enabled: true
+            rolloutRules: assumed
+            stepUpGroup: example-stepup
+          runner:
+            typedValues: false
+        child-platform-profile:
+          childKrateo:
+            otlpEndpoint: http://otel-child.example.invalid:4318
+    asserts:
+      - matchRegex:
+          path: data["installer.yaml"]
+          pattern: "readsSecrets: true"
+        documentSelector: {path: metadata.name, value: installer-self-cr}
+      - matchRegex:
+          path: data["installer.yaml"]
+          pattern: "blueprint-rollout:\n(?:.*\n)*?      valuesGuard:\n        enabled: true"
+        documentSelector: {path: metadata.name, value: installer-self-cr}
+      - matchRegex:
+          path: data["installer.yaml"]
+          pattern: "valuesGuard:\n(?:.*\n)*?        rolloutRules: assumed\n        stepUpGroup: example-stepup"
+        documentSelector: {path: metadata.name, value: installer-self-cr}
+      - matchRegex:
+          path: data["installer.yaml"]
+          pattern: "typedValues: false"
+        documentSelector: {path: metadata.name, value: installer-self-cr}
+      - matchRegex:
+          path: data["installer.yaml"]
+          pattern: "otlpEndpoint: http://otel-child.example.invalid:4318"
+        documentSelector: {path: metadata.name, value: installer-self-cr}
+
+  - it: "control: nothing example.invalid and no readsSecrets when unset"
+    set:
+      bootstrap.coreProvider.enabled: true
+    asserts:
+      - notMatchRegex:
+          path: data["installer.yaml"]
+          pattern: "readsSecrets|typedValues|otlpEndpoint|example-stepup"
+        documentSelector: {path: metadata.name, value: installer-self-cr}
+
+  - it: "FALSIFIER: an unknown rolloutRules value is refused"
+    set:
+      bootstrap.coreProvider.enabled: true
+      componentValues:
+        blueprint-sandbox:
+          valuesGuard:
+            rolloutRules: example
+    asserts:
+      - failedTemplate:
+          errorPattern: "rolloutRules"
+
+  - it: "FALSIFIER: an unknown key under blueprint-rollout valuesGuard is refused"
+    set:
+      bootstrap.coreProvider.enabled: true
+      componentValues:
+        blueprint-rollout:
+          valuesGuard:
+            bogus: true
+    asserts:
+      - failedTemplate:
+          errorPattern: "additional properties 'bogus' not allowed"
+
+  - it: "FALSIFIER: a non-boolean readsSecrets is refused"
+    set:
+      bootstrap.coreProvider.enabled: true
+      componentValues:
+        break-glass:
+          scopes:
+            - name: example-read
+              clusterRole: example-read-role
+              readsSecrets: "yes"
+    asserts:
+      - failedTemplate:
+          errorPattern: "readsSecrets"
+
+  - it: "FALSIFIER: an otlpEndpoint that is not http(s) is refused"
+    set:
+      bootstrap.coreProvider.enabled: true
+      componentValues:
+        child-platform-profile:
+          childKrateo:
+            otlpEndpoint: "ftp://example.invalid"
+    asserts:
+      - failedTemplate:
+          errorPattern: "otlpEndpoint"

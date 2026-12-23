@@ -1,0 +1,61 @@
+# restore-check 0.2.171: sets.<audit|billing>.sealChain, scratchStore and networkPolicy are declared in the Installer's closed schema
+# (no defaults: the chart sets its own). Fake names throughout.
+suite: restore-check 0.2.171 keys (sealChain, scratchStore, networkPolicy)
+templates:
+  - templates/definitions.yaml
+set:
+  bootstrap.coreProvider.enabled: false
+  features.restoreCheck: true
+tests:
+  - it: "sealChain on both sets, scratchStore and networkPolicy are accepted"
+    set:
+      componentValues:
+        restore-check:
+          sets:
+            audit:
+              sealChain:
+                enabled: true
+                sealTable: example_db.example_seal
+                wormTable: example_db.example_worm
+                scripts: {namespace: example-system, configMap: example-scripts}
+            billing:
+              sealChain: {enabled: false}
+          scratchStore: {enabled: true, name: example-store, remoteNamespace: example-system}
+          networkPolicy: {enabled: true, storePorts: [443, 9000], allowPrivate: false}
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: "sealChain refuses a table that is not database.table"
+    set:
+      componentValues.restore-check.sets.audit.sealChain.sealTable: not-a-table
+    asserts:
+      - failedTemplate:
+          errorPattern: "sealTable"
+
+  - it: "sealChain is closed: a misspelt key is refused"
+    set:
+      componentValues.restore-check.sets.billing.sealChain.sealTabl: example_db.example_seal
+    asserts:
+      - failedTemplate:
+          errorPattern: "sealTabl"
+
+  - it: "scratchStore refuses a name that is not a DNS label"
+    set:
+      componentValues.restore-check.scratchStore.name: Not_A_Label
+    asserts:
+      - failedTemplate:
+          errorPattern: "name"
+
+  - it: "networkPolicy.storePorts takes ports from 1 to 65535 and at least one"
+    set:
+      componentValues.restore-check.networkPolicy.storePorts: [0]
+    asserts:
+      - failedTemplate:
+          errorPattern: "storePorts"
+
+  - it: "networkPolicy is closed: a misspelt key is refused"
+    set:
+      componentValues.restore-check.networkPolicy.allowPrivat: true
+    asserts:
+      - failedTemplate:
+          errorPattern: "allowPrivat"

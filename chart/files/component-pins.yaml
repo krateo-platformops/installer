@@ -34,6 +34,8 @@ components:
   # but a split pair means the NEXT authn release that does touch CRDs ships stale ones silently.
   # Found by sweeping all 52 pins against their registries, not by a report.
   kind: AuthnCrds
+  # cdc pool MEMBERSHIP (not sizing): runs in the "crds" cdc pool with the other CRD-only charts.
+  pool: crds
   chart: authn-crds
   # Lockstep with authn 0.32.0. authn reports no CRD content change; not independently diffed.
   # Lockstep with authn 0.33.0, and NOT a no-op this time: the LDAPConfig schema gains optional
@@ -74,7 +76,13 @@ components:
   # CONTROLS: 0.76.0 (outgoing, positive control) found.
   # 0.78.0 -> 0.79.0: only version labels differ; moves with authn. Old and new charts pulled and compared; 9.9.99 refused as the control.
   # 0.81.0: LDAPConfig gains the optional spec.groupPrefix (pattern and length limited); no new required field, no CEL rule. Nothing else differs.
-  version: 0.81.0
+  # 0.81.0 -> 0.83.0 (0.82.0 skipped), LOCKSTEP with authn. DIFFED by pulling both published charts: two CRDs differ. OIDCConfig gains the optional
+  # spec.onlyAllowedGroups (boolean, default false) and spec.secondFactor ({claim, methods}); ServiceAccount gains the optional usernameReserve ({allowed}).
+  # TWO CEL rules, both new: (1) on the existing OIDCConfig spec: onlyAllowedGroups needs at least one allowedGroups entry; it refuses an object only when
+  # onlyAllowedGroups is true, a field that did not exist before, so no stored object can carry it (hack/crd-tightening-diff.py reports it as the one
+  # REACHES-EXISTING item, read and judged safe: absent or false passes). (2) inside the new secondFactor: methods must hold otp, security_key or
+  # external_second_factor; evaluated only when secondFactor is set. No existing OIDCConfig or ServiceAccount mapping is refused by either rule.
+  version: 0.83.0
   tier: platform
   feature: portal
 - name: oasgen-provider-crd
@@ -112,6 +120,8 @@ components:
   # render.enabled DEFAULTS FALSE — no render Deployment until portal T6 wants one. Left off.
   # Charts now declare kubeVersion ">=1.33.0-0" and helm REFUSES below it; 057 is v1.36.2-gke.2064000.
   kind: OasgenProviderCrds
+  # cdc pool MEMBERSHIP (not sizing): runs in the "crds" cdc pool with the other CRD-only charts.
+  pool: crds
   chart: oasgen-provider-crds
   # 0.23.0 (bumped in lockstep with oasgen-provider): additive RestDefinition schema only — the
   # compareScope `updatable` enum (CEL-guarded to an update verb) + a corrected oasPath/JQ ref
@@ -215,6 +225,8 @@ components:
   # frontend and frontend-crd move TOGETHER because the CRD chart changed — a new CRD served by a
   # stale -crds pin would leave the app's contract unbacked.
   kind: FrontendCrds
+  # cdc pool MEMBERSHIP (not sizing): runs in the "crds" cdc pool with the other CRD-only charts.
+  pool: crds
   chart: frontend-crds
   # 1.6.0: MINOR — adds the new widget kind PageHeader (pageheaders.widgets.templates.krateo.io) + additive
   # allowedResources enum entries (pageheaders/dividers on Flex/Row/Col/Tabs, a `page` context value on every
@@ -484,7 +496,11 @@ components:
   # the unpacked diff is that single added property, so no CRD version, field or enum value is removed.
   # PROBES chart frontend-crds, default registry: 1.8.231 resolves; 1.8.229 (outgoing, positive control) resolves; 9.9.99 not found.
   # 1.8.233: additive only: optional fields in the CRDs of 10 widgets (Alert, Button, Card, Collapse, Form, Listy, Markdown, Segmented, Select, Table); nothing removed or changed.
-  version: 1.8.233
+  # 1.8.235 (one release line with frontend and builder-gate): CRDs of Button, Card, Collapse, Flex, Form, Listy, Menu, Row and Table change, additively. Charts compared in full against 1.8.233:
+  #   new optional fields queryMessageValues (6 places), hidden (3), skeleton (2), exportOnly, notExported, patternMessage, patternMessageKey, patternMessageParams and supersededBy; the only removed lines are rewritten descriptions.
+  #   hack/crd-tightening-diff.py: 6444 -> 6461 schema paths, 1018 constrained in both, no tightening reaches a pre-existing shape. No CRD version removed.
+  # PROBES chart frontend-crds, default registry: 1.8.235 resolves; 1.8.233 (outgoing, positive control) resolves; 9.9.9 not found.
+  version: 1.8.235
   tier: platform
   feature: portal
   # 1.12.15: BYTE-IDENTICAL, verified by diffing the packaged snowplow-crds templates against 1.12.13
@@ -814,6 +830,8 @@ components:
   # ROLL IN ISOLATION: a snowplow pin flip prunes and recreates the leaf, and snowplow is the content API the
   # whole portal reads. Confirm 057 is quiet first — do not stack it on another component's convergence window.
   kind: SnowplowCrds
+  # cdc pool MEMBERSHIP (not sizing): runs in the "crds" cdc pool with the other CRD-only charts.
+  pool: crds
   chart: snowplow-crds
   # 1.12.10: byte-identical for the NINTH consecutive time — verified by pulling both charts, not
   # assumed: the only delta is Chart.yaml's own version line, and the CRD templates hash the same
@@ -894,7 +912,8 @@ components:
   #   .github/pin-version-lines.yaml rather than a convention. Minimum for 1.12.71: CRD content
   #   >= 1.12.65; pin 1.12.71/1.12.71 together.
   # 1.12.95 -> 1.12.96: only version labels differ; moves with snowplow. Old and new charts pulled and compared; 9.9.99 refused as the control.
-  version: 1.12.96
+  # 1.12.96 -> 1.12.97: contains a security fix; upgrading is recommended for every installation. Moves with snowplow. Old and new charts pulled and compared; 9.9.9 refused as the control. Only version labels differ.
+  version: 1.12.97
   tier: platform
   feature: portal
 # 0.35.4 (2026-11-05, authn main 75aedb1): owner re-diffed both charts against 0.34.0 and
@@ -1149,6 +1168,8 @@ components:
   # If Diego directs an earlier bump that is his call -- but FLAG the two tenants when it happens;
   # he has agreed to clean them up at the cutover with the other spurious service tenants.
   kind: Authn
+  # cdc pool MEMBERSHIP (not sizing): runs in the "platform" cdc pool with the other platform components.
+  pool: platform
   chart: authn
   # 0.27.3 (#29): AUTHN_KUBECONFIG_SERVER_URL default kube-apiserver:6443 -> kubernetes.default.svc.
   # The old kubeadm-style placeholder was written verbatim into every <user>-clientconfig server-url
@@ -1318,7 +1339,13 @@ components:
   # CONTROLS: chart authn 0.76.0 (outgoing, positive control) found; image 0.76.0 resolves.
   # 0.78.0 -> 0.79.0: only version labels differ in the chart; the release changes the kubectl plugin, not the server. Old and new charts pulled and compared; 9.9.99 refused as the control.
   # 0.81.0: a second Service <release>-edge on port 8092 (container port named edge), inactive in effect until edge.clientAddress.enabled; its NetworkPolicy is open like the public port while that is off. New keys groups.reserved and groups.requireFullPath (empty and false) render two ConfigMap entries, and edge.* is declared. Both charts compared against 0.79.0 in full.
-  version: 0.81.0
+  # 0.81.0 -> 0.83.0 (0.82.0 skipped; 0.83.0 carries what 0.82.0 added). DIFFED by pulling both published charts: new value secondFactor.requiredGroups
+  # (list of group names, default empty: nothing changes until a group is listed; rendered as AUTHN_SECOND_FACTOR_REQUIRED_GROUPS only when not empty, so
+  # the ConfigMap does not change on upgrade; authn's pod restarts once, because the image moves to 0.83.0; sign-ins stay valid). Declared in componentValues.authn without a default. env.AUTHN_SECOND_FACTOR_REQUIRED_GROUPS is refused by the chart.
+  # BEHAVIOUR THAT CHANGES WITHOUT A SETTING: refused sign-ins now write audit records. Also from 0.82.0: delegated tokens carry one more group,
+  # krateo:principal:delegated, which is now reserved (an identity or a policy prefix may not carry or overlap it) and shows in reports that list groups,
+  # cost reports among them. Needs agentgateway-policies 0.8.30 in the same version. The chart's other templates and values are otherwise unchanged.
+  version: 0.83.0
   # 0.27.3 -> 0.31.0, SKIPPING SIX RELEASES, all published in the two days before this pin.
   # I first wrote this pin as 0.30.0 -> 0.31.0 and the assertion in my own edit script caught it:
   # 0.30.0 was a0-openstack's per-cluster .Values.components[] override, NOT the fleet pin. The
@@ -1746,6 +1773,8 @@ components:
   # can certify nothing. HOLD the flip until 057 runs 1.12.32, then do it in a low-traffic window with
   # the probe counters baselined first.
   kind: Snowplow
+  # cdc pool MEMBERSHIP (not sizing): runs in the "platform" cdc pool with the other platform components.
+  pool: platform
   chart: snowplow
   # 1.12.9: SKIPS 1.12.8, and that is safe — verified linear history with 1.12.8 an ancestor, so the
   # :1.12.9 image CONTAINS both 1.12.8 commits, and neither touches a CRD, a schema or any persisted
@@ -2327,7 +2356,8 @@ components:
   # 1.8.44, so that half is already satisfied -- asserted here so the next reader does not have to
   # re-derive it.
   # 1.12.95 -> 1.12.96: only version labels differ in the chart; a stored login without a credential counts as missing (snowplow#1802). Old and new charts pulled and compared; 9.9.99 refused as the control.
-  version: 1.12.96
+  # 1.12.96 -> 1.12.97: contains a security fix; upgrading is recommended for every installation. Old and new charts pulled and compared; 9.9.9 refused as the control. One new CEL validation rule on restactions spec.api[]: a stage with access must not set verb ('!has(self.access) || !has(self.verb)'), and two descriptions changed; no other field differs.
+  version: 1.12.97
   deps:
   - snowplow-crd
   - authn
@@ -2766,6 +2796,8 @@ components:
   # rides the image (appVersion 1.6.85), amd64 + arm64.
   # #431 is singular/plural count copy.
   kind: Frontend
+  # cdc pool MEMBERSHIP (not sizing): runs in the "platform" cdc pool with the other platform components.
+  pool: platform
   chart: frontend
   # 1.5.27 adds the Autopilot voice/dictation control to the composer, gated ENTIRELY on the config
   # key AUTOPILOT_VOICE_TRANSCRIBE_URL: empty (chart default) => no microphone renders and the composer
@@ -3527,7 +3559,10 @@ components:
   # requires-otel-collector-daemonset >= 0.1.53. The text and version-label changes are in the image.
   # PROBES chart frontend, default registry: 1.8.231 resolves; 1.8.229 (outgoing, positive control) resolves; 9.9.99 not found.
   # 1.8.233: one release line with frontend-crd and builder-gate. Adds frameAncestors (origins that may frame the portal; empty: none may, frame-ancestors 'none' and X-Frame-Options DENY), the config key SERVICE_ACTIONS (from 1.8.232, never pinned), and fixes a page that looped endlessly. Compared with 1.8.231 in full: nothing removed or changed.
-  version: 1.8.233
+  # 1.8.235: same release line. Chart diff against 1.8.233: Chart.yaml version/appVersion/source link, and one wording change (the login screen's request link reads "Request an account" instead of "Request access") in values.yaml's comment and in values.schema.json's description of the request-account URL.
+  #   No key added or removed, no default changed, no new refusal; the requires-* floors are unchanged (portal >= 1.8.250, snowplow >= 1.12.95, otel-collector-daemonset >= 0.1.53).
+  # PROBES chart frontend, default registry: 1.8.235 resolves; 1.8.233 (outgoing, positive control) resolves; 9.9.9 not found.
+  version: 1.8.235
   deps:
   - frontend-crd
   - authn
@@ -3548,6 +3583,8 @@ components:
   gatewayAuth: public
 - name: krateo-marketplace-catalog
   kind: KrateoMarketplaceCatalog
+  # cdc pool MEMBERSHIP (not sizing): runs in the "platform" cdc pool with the other platform components.
+  pool: platform
   version: 0.1.2
   # resources: per-Kind override, 2026-11-15. observability's 7-day container
   #   working-set max for this cdc was 111.8 MiB on 60s samples, so treat it as a FLOOR
@@ -3595,6 +3632,8 @@ components:
   # the leaf is pruned and recreated at v0-15-6.
 - name: git-provider-crd
   kind: GitProviderCrds
+  # cdc pool MEMBERSHIP (not sizing): runs in the "crds" cdc pool with the other CRD-only charts.
+  pool: crds
   chart: git-provider-crds
   # 0.15.0 adds status.templatingErrors to LocalResource+Repo — must move in lockstep with the
   # provider (was skewed 0.14.2 vs provider 0.14.1 for 10 days). 0.15.1 = security-only (no CRD
@@ -3674,6 +3713,8 @@ components:
   # bump changes a CRD schema in a way needing special ordering. That gate diffs CRD constraints; it
   # would not see a change to annotations, RBAC or templates. This rests on their render.
   kind: GitProvider
+  # cdc pool MEMBERSHIP (not sizing): runs in the "platform" cdc pool with the other platform components.
+  pool: platform
   chart: git-provider
   # 0.15.0: #6 bearer auth no longer requires usernameRef (the real fix for the wedged publish
   # LocalResources); #8 BREAKING default templating delims {{ }}->{% %} (fixes {{ toYaml }} in
@@ -3823,6 +3864,8 @@ components:
   # Repository `status.default_branch` 24/24, LocalResources Synced 187/187, and PullRequest
   # `.status.merged` present on 0/24 — the last is the one that must RISE.
   kind: GithubProviderKog
+  # cdc pool MEMBERSHIP (not sizing): runs in the "platform" cdc pool with the other platform components.
+  pool: platform
   # 0.3.0: restores github.krateo.io/PullRequest (served v2022-11-28) + PullRequestConfiguration (v1alpha1)
   # natively -> 29 kinds (was 28) and adds a rest-dynamic-controller Deployment for PullRequest (first
   # runtime component here). REQUIRED-BEFORE portal 1.8.21: builder-publish 1.8.21 defaults
@@ -4187,10 +4230,10 @@ components:
 #   templates are BYTE-IDENTICAL to 1.8.27 -- only Chart.yaml's version annotations differ -- so
 #   1.8.27 is skipped entirely rather than pinned and immediately superseded. 1.8.27's stored-object
 #   census was CLEAN (057: 683 objects, 326 declared values, 0 refused, 0 setting the removed field;
-#   alpitour: 719 / 5 / 0 / 0) and applies to 1.8.28 for that reason.
+#   an older cluster: 719 / 5 / 0 / 0) and applies to 1.8.28 for that reason.
 #   STILL OWED and recorded as a limit: demo was measured against the PROPOSED enums, not the
 #   published chart. That re-run is pending and demo is frozen, so this pin ships with 057 and
-#   alpitour covered and demo NOT.
+#   an older cluster covered and demo NOT.
 # Registry-verified before pinning, with portal 9.9.9 and frontend 9.9.9 not-found at the same org
 # as discriminating negative controls. Three versions were announced to this session ahead of the
 # registry in the preceding day -- one retracted by its author, one in a different org than stated,
@@ -4669,6 +4712,8 @@ components:
   # Also #274: the my-drafts RestAction serves every builder from one list, plus a controller drafts
   # card widget that NO page mounts yet. Page and blueprint drafts byte-identical.
   kind: Portal
+  # cdc pool MEMBERSHIP (not sizing): runs in the "platform" cdc pool with the other platform components.
+  pool: platform
   # 1.8.2 (#135): fixes the alert detail page — the alert-detail/alert-editdef RESTActions built the
   # apiserver path with a brace placeholder `{name}` but snowplow only substitutes `${ }` jq exprs, so
   # `/alerts/{namespace}/{name}` was sent literally (empty MANIFEST, "Pending" pill vs real status.state).
@@ -5092,7 +5137,11 @@ components:
   # templates now refuse a claim without files; no other chart changes a values or schema key. Templates: announcements pages render a portal-owned RESTAction
   # `announcements-slot` while the slot is on (off by default); the filter chips of compositions, reviews, agents and dashboard are worded by catalog key.
   # Floors: krateo.io/requires-frontend rises to >= 1.8.222 on portal, portal-agents and reviews-page; frontend is pinned 1.8.229.
-  version: 1.8.312
+  # 1.8.313: the portal page line moves together; chart compared against 1.8.312 in full.
+  # 1.8.314: the portal page line moves together; the chart was compared in full against 1.8.313 (values, schema, floors).
+  #   new keys, declared in componentValues in this change without defaults: tenancy.label, tenancy.platformNamespaces, tenancy.tenantsBy, tenancy.word; floors now: frontend >= 1.8.222 -> >= 1.8.235, snowplow >= 1.12.87 -> >= 1.12.92, snowplow-crd >= 1.9.0 -> >= 1.12.92.
+  # PROBES chart portal, default registry: 1.8.314 resolves; 1.8.313 (outgoing, positive control) resolves; 9.9.9 not found.
+  version: 1.8.314
   deps:
   - frontend
   - git-provider
@@ -5176,6 +5225,8 @@ components:
   # 1.8.62: co-versioned with portal, as always — one tag, every chart under helm/. Carries none of
   # #283; it moves only to keep the pair equal.
   kind: PortalAgents
+  # cdc pool MEMBERSHIP (not sizing): runs in the "platform" cdc pool with the other platform components.
+  pool: platform
   # MUST equal the portal tag that ships the split: release-oci versions every chart under helm/
   # from the same tag, so portal and portal-agents always carry the SAME version. 1.8.19 is the
   # next tag; if the split lands on a different one, this and the portal pin move together.
@@ -5213,7 +5264,11 @@ components:
   # (gateway span, HTTP client span, kagent LLM span) and counts one row per call (TraceId, SpanId), the same
   # rule billing and the budget alerts use. Rows whose chain does not resolve go to "Other calls". Pure
   # template change: floors and values keys unchanged.
-  version: 1.8.312
+  # 1.8.313: the portal page line moves together; chart compared against 1.8.312 in full.
+  # 1.8.314: the portal page line moves together; the chart was compared in full against 1.8.313 (values, schema, floors).
+  #   floors now: frontend >= 1.8.222 -> >= 1.8.235, snowplow none -> >= 1.12.92, snowplow-crd >= 1.9.0 -> >= 1.12.92.
+  # PROBES chart portal-agents, default registry: 1.8.314 resolves; 1.8.313 (outgoing, positive control) resolves; 9.9.9 not found.
+  version: 1.8.314
   deps: ['portal']
   tier: platform
   feature: portal
@@ -5257,7 +5312,11 @@ components:
   #   publishes every first-class chart on every tag, so this chart's version carries no
   #   content signal; moved only to keep the page line uniform.
   # 1.8.288: METADATA-ONLY republish (every file byte-identical to 1.8.284 except Chart.yaml); moved to keep the portal line uniform.
-  version: 1.8.312
+  # 1.8.313: the portal page line moves together; chart compared against 1.8.312 in full.
+  # 1.8.314: the portal page line moves together; the chart was compared in full against 1.8.313 (values, schema, floors).
+  #   new keys, declared in componentValues in this change without defaults: marketplace.registries.enabled, marketplace.registries.indexConfigMapName, marketplace.registries.listedAnnotation; floors now: frontend >= 1.8.226 -> >= 1.8.235, snowplow none -> >= 1.12.92, snowplow-crd >= 1.9.0 -> >= 1.12.92.
+  # PROBES chart marketplace-page, default registry: 1.8.314 resolves; 1.8.313 (outgoing, positive control) resolves; 9.9.9 not found.
+  version: 1.8.314
   deps:
   - portal
   tier: platform
@@ -5360,7 +5419,9 @@ components:
   # 0.2.165 (from 0.2.164). No keys added.
   # 0.2.166 (from 0.2.165). No keys added.
   # 0.2.168 (from 0.2.166). No keys added.
-  version: 0.2.168
+  # 0.2.169 (from 0.2.168). No keys added.
+  # 0.2.170 (from 0.2.169). No keys added.
+  version: 0.2.170
   repo: oci://ghcr.io/krateo-blueprints/charts
   deps:
     - snowplow
@@ -5411,7 +5472,9 @@ components:
   # 0.2.165 (from 0.2.164). No keys added.
   # 0.2.166 (from 0.2.165). No keys added.
   # 0.2.168 (from 0.2.166). No keys added.
-  version: 0.2.168
+  # 0.2.169 (from 0.2.168). No keys added.
+  # 0.2.170 (from 0.2.169). No keys added.
+  version: 0.2.170
   tier: platform
   feature: selfservice
 - name: child-platform-profile
@@ -5470,7 +5533,9 @@ components:
   # 0.2.165 (from 0.2.164). No keys added.
   # 0.2.166 (from 0.2.165). No keys added.
   # 0.2.168 (from 0.2.166). No keys added.
-  version: 0.2.168
+  # 0.2.169 (from 0.2.168). Keys added: childKrateo.otlpEndpoint.
+  # 0.2.170 (from 0.2.169). Keys added to the installer schema node: childKrateo.auditRecords.
+  version: 0.2.170
   deps:
     - child-platform-profile-crd
   tier: platform
@@ -5485,7 +5550,11 @@ components:
   #   publishes every first-class chart on every tag, so this chart's version carries no
   #   content signal; moved only to keep the page line uniform.
   # 1.8.288: METADATA-ONLY republish (every file byte-identical to 1.8.284 except Chart.yaml); moved to keep the portal line uniform.
-  version: 1.8.312
+  # 1.8.313: the portal page line moves together; chart compared against 1.8.312 in full.
+  # 1.8.314: the portal page line moves together; the chart was compared in full against 1.8.313 (values, schema, floors).
+  #   no new key, no changed default, no changed floor.
+  # PROBES chart service-desk-page, default registry: 1.8.314 resolves; 1.8.313 (outgoing, positive control) resolves; 9.9.9 not found.
+  version: 1.8.314
   deps:
   - portal
   # requiresApiGroups: widgets.templates.krateo.io, templates.krateo.io -- the chart RENDERS kinds of these groups (verified by `helm template` at the
@@ -5506,7 +5575,11 @@ components:
   #   publishes every first-class chart on every tag, so this chart's version carries no
   #   content signal; moved only to keep the page line uniform.
   # 1.8.288: METADATA-ONLY republish (every file byte-identical to 1.8.284 except Chart.yaml); moved to keep the portal line uniform.
-  version: 1.8.312
+  # 1.8.313: the portal page line moves together; chart compared against 1.8.312 in full.
+  # 1.8.314: the portal page line moves together; the chart was compared in full against 1.8.313 (values, schema, floors).
+  #   new keys, declared in componentValues in this change without defaults: tenancy.label, tenancy.platformNamespaces, tenancy.tenantsBy; changed default: readerGroups default ["admins", "tenants"] -> ["admins"]; floors now: frontend >= 1.8.233 -> >= 1.8.235.
+  # PROBES chart incidents-page, default registry: 1.8.314 resolves; 1.8.313 (outgoing, positive control) resolves; 9.9.9 not found.
+  version: 1.8.314
   deps:
   - portal
   tier: platform
@@ -5641,7 +5714,11 @@ components:
   # indefinitely while its composition was healthy (core-provider #581).
   pool: pages
   # 1.8.288: METADATA-ONLY republish (every file byte-identical to 1.8.284 except Chart.yaml); moved to keep the portal line uniform.
-  version: 1.8.312
+  # 1.8.313: the portal page line moves together; chart compared against 1.8.312 in full.
+  # 1.8.314: the portal page line moves together; the chart was compared in full against 1.8.313 (values, schema, floors).
+  #   new keys, declared in componentValues in this change without defaults: tenancy.label, tenancy.platformNamespaces, tenancy.tenantsBy; changed default: readerGroups default ["admins", "tenants"] -> ["admins"]; floors now: frontend >= 1.8.233 -> >= 1.8.235.
+  # PROBES chart alerts-page, default registry: 1.8.314 resolves; 1.8.313 (outgoing, positive control) resolves; 9.9.9 not found.
+  version: 1.8.314
   deps:
   - portal
   tier: platform
@@ -5693,7 +5770,11 @@ components:
   # NEW FLOOR: krateo.io/requires-frontend moves >= 1.8.181 -> >= 1.8.190 (the dashboard's static text comes
   # from catalog entries shipped by frontend #964; before it the English literals show). Met: frontend is
   # pinned at 1.8.190 on this branch.
-  version: 1.8.312
+  # 1.8.313: the portal page line moves together; chart compared against 1.8.312 in full.
+  # 1.8.314: the portal page line moves together; the chart was compared in full against 1.8.313 (values, schema, floors).
+  #   new keys, declared in componentValues in this change without defaults: serviceDeskNamespace, tenancy.label, tenancy.platformNamespaces, tenancy.tenantsBy, tenancy.word; floors now: frontend >= 1.8.224 -> >= 1.8.235, frontend-crd >= 1.8.222 -> >= 1.8.235.
+  # PROBES chart dashboard-page, default registry: 1.8.314 resolves; 1.8.313 (outgoing, positive control) resolves; 9.9.9 not found.
+  version: 1.8.314
   deps:
   - portal
   tier: platform
@@ -5835,7 +5916,11 @@ components:
   # 1.8.117: CONTENT CHANGE -- 5 template file(s) differ from 1.8.116 (verified by
   #   sha256 per file, not by diff -rq).
   # 1.8.288: the Ready=Unknown reason classes (readyUnknownHealthy/Converging/Failed) are now generated from core-provider's table, and CreateOutcomeUnknown is read as converging (Pending) instead of failed. A cluster whose core-provider is below 2.13.162 never emits that reason, so this is inert there.
-  version: 1.8.312
+  # 1.8.313: the portal page line moves together; chart compared against 1.8.312 in full.
+  # 1.8.314: the portal page line moves together; the chart was compared in full against 1.8.313 (values, schema, floors).
+  #   new keys, declared in componentValues in this change without defaults: creatorStamp.enabled; floors now: core-provider >= 2.13.176 -> >= 2.13.180, frontend >= 1.8.226 -> >= 1.8.235, frontend-crd >= 1.8.226 -> >= 1.8.229.
+  # PROBES chart compositions-page, default registry: 1.8.314 resolves; 1.8.313 (outgoing, positive control) resolves; 9.9.9 not found.
+  version: 1.8.314
   deps:
   - portal
   tier: platform
@@ -5851,7 +5936,11 @@ components:
   #   publishes every first-class chart on every tag, so this chart's version carries no
   #   content signal; moved only to keep the page line uniform.
   # 1.8.288: the Ready=Unknown reason classes (readyUnknownHealthy/Converging/Failed) are now generated from core-provider's table, and CreateOutcomeUnknown is read as converging (Pending) instead of failed. A cluster whose core-provider is below 2.13.162 never emits that reason, so this is inert there.
-  version: 1.8.312
+  # 1.8.313: the portal page line moves together; chart compared against 1.8.312 in full.
+  # 1.8.314: the portal page line moves together; the chart was compared in full against 1.8.313 (values, schema, floors).
+  #   new keys, declared in componentValues in this change without defaults: tenancy.word; floors now: frontend >= 1.8.227 -> >= 1.8.235.
+  # PROBES chart blueprints-page, default registry: 1.8.314 resolves; 1.8.313 (outgoing, positive control) resolves; 9.9.9 not found.
+  version: 1.8.314
   deps:
   - portal
   tier: platform
@@ -5873,7 +5962,11 @@ components:
   # only in Chart.yaml (version, appVersion and OCI annotations); floors are identical.
   kind: BlueprintOnboardingPage
   pool: pages
-  version: 1.8.312
+  # 1.8.313: the portal page line moves together; chart compared against 1.8.312 in full.
+  # 1.8.314: the portal page line moves together; the chart was compared in full against 1.8.313 (values, schema, floors).
+  #   new keys, declared in componentValues in this change without defaults: catalogConfigMapName, tenancy.label, tenancy.word; floors now: frontend >= 1.8.225 -> >= 1.8.235, snowplow none -> >= 1.12.92, snowplow-crd >= 1.9.0 -> >= 1.12.92.
+  # PROBES chart blueprint-onboarding-page, default registry: 1.8.314 resolves; 1.8.313 (outgoing, positive control) resolves; 9.9.9 not found.
+  version: 1.8.314
   deps:
   - portal
   tier: platform
@@ -5889,7 +5982,11 @@ components:
   #   publishes every first-class chart on every tag, so this chart's version carries no
   #   content signal; moved only to keep the page line uniform.
   # 1.8.288: METADATA-ONLY republish (every file byte-identical to 1.8.284 except Chart.yaml); moved to keep the portal line uniform.
-  version: 1.8.312
+  # 1.8.313: the portal page line moves together; chart compared against 1.8.312 in full.
+  # 1.8.314: the portal page line moves together; the chart was compared in full against 1.8.313 (values, schema, floors).
+  #   floors now: frontend >= 1.8.218 -> >= 1.8.235.
+  # PROBES chart resources-page, default registry: 1.8.314 resolves; 1.8.313 (outgoing, positive control) resolves; 9.9.9 not found.
+  version: 1.8.314
   deps:
   - portal
   tier: platform
@@ -5905,7 +6002,11 @@ components:
   #   publishes every first-class chart on every tag, so this chart's version carries no
   #   content signal; moved only to keep the page line uniform.
   # 1.8.288: METADATA-ONLY republish (every file byte-identical to 1.8.284 except Chart.yaml); moved to keep the portal line uniform.
-  version: 1.8.312
+  # 1.8.313: the portal page line moves together; chart compared against 1.8.312 in full.
+  # 1.8.314: the portal page line moves together; the chart was compared in full against 1.8.313 (values, schema, floors).
+  #   no new key, no changed default, no changed floor.
+  # PROBES chart search-page, default registry: 1.8.314 resolves; 1.8.313 (outgoing, positive control) resolves; 9.9.9 not found.
+  version: 1.8.314
   deps:
   - portal
   tier: platform
@@ -5921,7 +6022,11 @@ components:
   #   publishes every first-class chart on every tag, so this chart's version carries no
   #   content signal; moved only to keep the page line uniform.
   # 1.8.288: METADATA-ONLY republish (every file byte-identical to 1.8.284 except Chart.yaml); moved to keep the portal line uniform.
-  version: 1.8.312
+  # 1.8.313: the portal page line moves together; chart compared against 1.8.312 in full.
+  # 1.8.314: the portal page line moves together; the chart was compared in full against 1.8.313 (values, schema, floors).
+  #   new keys, declared in componentValues in this change without defaults: tenancy.word; floors now: frontend >= 1.8.220 -> >= 1.8.234.
+  # PROBES chart builders-page, default registry: 1.8.314 resolves; 1.8.313 (outgoing, positive control) resolves; 9.9.9 not found.
+  version: 1.8.314
   deps:
   - portal
   tier: platform
@@ -5937,7 +6042,11 @@ components:
   #   publishes every first-class chart on every tag, so this chart's version carries no
   #   content signal; moved only to keep the page line uniform.
   # 1.8.288: the Ready=Unknown reason classes (readyUnknownHealthy/Converging/Failed) are now generated from core-provider's table, and CreateOutcomeUnknown is read as converging (Pending) instead of failed. A cluster whose core-provider is below 2.13.162 never emits that reason, so this is inert there.
-  version: 1.8.312
+  # 1.8.313: the portal page line moves together; chart compared against 1.8.312 in full.
+  # 1.8.314: the portal page line moves together; the chart was compared in full against 1.8.313 (values, schema, floors).
+  #   floors now: core-provider >= 2.13.176 -> >= 2.13.183, frontend >= 1.8.222 -> >= 1.8.235.
+  # PROBES chart clusters-page, default registry: 1.8.314 resolves; 1.8.313 (outgoing, positive control) resolves; 9.9.9 not found.
+  version: 1.8.314
   deps:
   - portal
   tier: platform
@@ -5955,7 +6064,11 @@ components:
   # indefinitely while its composition was healthy (core-provider #581).
   pool: pages
   # 1.8.288: METADATA-ONLY republish (every file byte-identical to 1.8.284 except Chart.yaml); moved to keep the portal line uniform.
-  version: 1.8.312
+  # 1.8.313: the portal page line moves together; chart compared against 1.8.312 in full.
+  # 1.8.314: the portal page line moves together; the chart was compared in full against 1.8.313 (values, schema, floors).
+  #   floors now: frontend >= 1.8.222 -> >= 1.8.235.
+  # PROBES chart reviews-page, default registry: 1.8.314 resolves; 1.8.313 (outgoing, positive control) resolves; 9.9.9 not found.
+  version: 1.8.314
   deps:
   - portal
   tier: platform
@@ -5969,7 +6082,11 @@ components:
   # 1.8.117: CONTENT CHANGE -- 6 template file(s) differ from 1.8.116 (verified by
   #   sha256 per file, not by diff -rq).
   # 1.8.288: METADATA-ONLY republish (every file byte-identical to 1.8.284 except Chart.yaml); moved to keep the portal line uniform.
-  version: 1.8.312
+  # 1.8.313: the portal page line moves together; chart compared against 1.8.312 in full.
+  # 1.8.314: the portal page line moves together; the chart was compared in full against 1.8.313 (values, schema, floors).
+  #   new keys, declared in componentValues in this change without defaults: users.accounts, users.allowedGroupsConfigMap, users.invitationNamespace; floors now: frontend >= 1.8.227 -> >= 1.8.235.
+  # PROBES chart settings-page, default registry: 1.8.314 resolves; 1.8.313 (outgoing, positive control) resolves; 9.9.9 not found.
+  version: 1.8.314
   deps:
   - portal
   tier: platform
@@ -5985,7 +6102,11 @@ components:
   # 1.8.288: the Ready=Unknown reason classes (readyUnknownHealthy/Converging/Failed) are now generated from core-provider's table, and CreateOutcomeUnknown is read as converging (Pending) instead of failed. A cluster whose core-provider is below 2.13.162 never emits that reason, so this is inert there.
   # Adds an "Open in HyperDX" button on the SLOs tab, rendered ONLY when componentValues sets
   # observabilityConsoleUrl; unset, no object is created. No new values key.
-  version: 1.8.312
+  # 1.8.313: the portal page line moves together; chart compared against 1.8.312 in full.
+  # 1.8.314: the portal page line moves together; the chart was compared in full against 1.8.313 (values, schema, floors).
+  #   new keys, declared in componentValues in this change without defaults: tenancy.label, tenancy.platformNamespaces, tenancy.tenantsBy; floors now: frontend >= 1.8.222 -> >= 1.8.233, frontend-crd >= 1.8.215 -> >= 1.8.233, krateo-observability >= 0.1.57 -> >= 0.1.110, krateo-slo-rollup none -> >= 0.1.9.
+  # PROBES chart observability-page, default registry: 1.8.314 resolves; 1.8.313 (outgoing, positive control) resolves; 9.9.9 not found.
+  version: 1.8.314
   deps:
   - portal
   tier: platform
@@ -6010,7 +6131,11 @@ components:
   # indefinitely while its composition was healthy (core-provider #581).
   pool: pages
   # 1.8.288: METADATA-ONLY republish (every file byte-identical to 1.8.284 except Chart.yaml); moved to keep the portal line uniform.
-  version: 1.8.312
+  # 1.8.313: the portal page line moves together; chart compared against 1.8.312 in full.
+  # 1.8.314: the portal page line moves together; the chart was compared in full against 1.8.313 (values, schema, floors).
+  #   floors now: frontend >= 1.8.223 -> >= 1.8.235.
+  # PROBES chart audit-page, default registry: 1.8.314 resolves; 1.8.313 (outgoing, positive control) resolves; 9.9.9 not found.
+  version: 1.8.314
   deps:
   - portal
   tier: platform
@@ -6048,7 +6173,11 @@ components:
   # Requires core-provider >= 2.13.113 (core-provider #581).
   pool: pages
   # 1.8.288: METADATA-ONLY republish (every file byte-identical to 1.8.284 except Chart.yaml); moved to keep the portal line uniform.
-  version: 1.8.312
+  # 1.8.313: the portal page line moves together; chart compared against 1.8.312 in full.
+  # 1.8.314: the portal page line moves together; the chart was compared in full against 1.8.313 (values, schema, floors).
+  #   new keys, declared in componentValues in this change without defaults: tenancy.word; floors now: frontend >= 1.8.223 -> >= 1.8.234.
+  # PROBES chart access-requests-page, default registry: 1.8.314 resolves; 1.8.313 (outgoing, positive control) resolves; 9.9.9 not found.
+  version: 1.8.314
   deps:
   - portal
   tier: platform
@@ -6113,7 +6242,11 @@ components:
   pool: pages
   # 1.8.288: METADATA-ONLY republish (every file byte-identical to 1.8.284 except Chart.yaml); moved to keep the portal line uniform.
   # 1.8.302 adds requestAccess.operator and requestAccess.service (plain strings); declared in values.schema.json componentValues['public-pages'].requestAccess so the CR path does not prune them.
-  version: 1.8.312
+  # 1.8.313: the portal page line moves together; chart compared against 1.8.312 in full.
+  # 1.8.314: the portal page line moves together; the chart was compared in full against 1.8.313 (values, schema, floors).
+  #   no new key, no changed default, no changed floor.
+  # PROBES chart public-pages, default registry: 1.8.314 resolves; 1.8.313 (outgoing, positive control) resolves; 9.9.9 not found.
+  version: 1.8.314
   deps:
   - portal
   # requiresApiGroups: widgets.templates.krateo.io -- the chart RENDERS kinds of these groups (verified by `helm template` at the
@@ -6132,6 +6265,8 @@ components:
   # controller is gone and the finalizer can never be released, leaving a Terminating CR that needs
   # hand-edited finalizer surgery. Two runs, CR-then-pin, avoided that.
   kind: BlueprintRenderService
+  # cdc pool MEMBERSHIP (not sizing): runs in the "platform" cdc pool with the other platform components.
+  pool: platform
   version: 0.9.0
   tier: platform
   feature: portal
@@ -6183,6 +6318,8 @@ components:
   # matches blueprint-render-service. No deps: it ships no CRDs and reads nothing from the cluster (the
   # OAS documents arrive in the request), so it has nothing to wait for.
   kind: ControllerRenderService
+  # cdc pool MEMBERSHIP (not sizing): runs in the "platform" cdc pool with the other platform components.
+  pool: platform
   # 0.27.0: co-versioned with oasgen-provider (the triple moves together). Verified byte-identical to
   # 0.26.1 outside Chart.yaml - the render split landed in 0.26.x and nothing in it changed here.
   # 0.28.0: co-versioned with oasgen-provider (the triple moves together). Declares NO kubeVersion
@@ -6316,6 +6453,8 @@ components:
   # `helm upgrade -f` on 0.3.359, which also deleted the old render objects — which is what makes the
   # handover below collision-free.
   kind: OasgenProvider
+  # cdc pool MEMBERSHIP (not sizing): runs in the "platform" cdc pool with the other platform components.
+  pool: platform
   chart: oasgen-provider
   # 0.23.0 (0.21.1 -> 0.23.0, lockstep with oasgen-provider-crds): resolves the delete-finalizer
   # saga, fixes read-only/findBy resources, and the #113 GitHub-contents double-escape (%252F) 404.
@@ -6545,6 +6684,8 @@ components:
       peer: authn
 - name: clickhouse-operator
   kind: ClickhouseOperator
+  # cdc pool MEMBERSHIP (not sizing): runs in the "platform" cdc pool with the other platform components.
+  pool: platform
   version: 0.1.2
   # resources: per-Kind override, 2026-11-15. observability's 7-day container
   #   working-set max for this cdc was 123.0 MiB on 60s samples, so treat it as a FLOOR
@@ -6573,6 +6714,8 @@ components:
   feature: portal
 - name: mongodb-operator
   kind: MongodbOperator
+  # cdc pool MEMBERSHIP (not sizing): runs in the "platform" cdc pool with the other platform components.
+  pool: platform
   version: 0.2.0
   # requiresApiGroups — HARD render-time requirements, found by hack/hard-dep-requires-gate.py.
   # This chart renders objects of the groups below but does not ship them, so without their CRDs
@@ -6740,6 +6883,8 @@ components:
   # NO new values keys: componentValues.krateo-observability is closed at 5 keys and needs none.
   # CONTROLS: 0.1.35 and 0.1.34 resolve; 9.9.9 does not.
   kind: KrateoObservability
+  # cdc pool MEMBERSHIP (not sizing): runs in the "platform" cdc pool with the other platform components.
+  pool: platform
   # 0.1.19 (observability#62): the log-scoped default alerts also exclude ServiceName
   # 'krateo-alert-provider', so they never count the alert-provider's own logs.
   # 0.1.21 (observability#64): HyperDX liveness failureThreshold 3 -> 10 and requests-only CPU/memory.
@@ -7181,6 +7326,8 @@ components:
   # schema completeness rather than fixed blind.
   # CONTROLS: 0.3.15 and 0.3.14 both resolve; 9.9.9 does not.
   kind: OtelCollectorDeployment
+  # cdc pool MEMBERSHIP (not sizing): runs in the "platform" cdc pool with the other platform components.
+  pool: platform
   # 0.3.8 (otel-collector#22/#24, image 1.0.4): compositionresolver invalidates the RESTMapper on a
   # NO-MATCH, so a composition group/version minted AFTER the collector pod started can be learned.
   # Every chart bump mints a new composition.krateo.io/vX-Y-Z, and the upstream
@@ -7424,6 +7571,8 @@ components:
   #
   # CONTROLS: 0.1.1 resolves; 0.1.0 resolves; 9.9.9 does not.
   kind: OtelCollectorTailsampling
+  # cdc pool MEMBERSHIP (not sizing): runs in the "platform" cdc pool with the other platform components.
+  pool: platform
   # 0.1.20 -> 0.1.24. Four patch versions, intended. No schema change.
   # PROBES oci://ghcr.io/krateo-platformops/charts: 0.1.24 resolves; 0.1.20 (positive control) resolves; 9.9.9 not found.
   # 0.1.24 -> 0.1.25: pulled both and diffed every file. ONLY the image address moves from otel/opentelemetry-collector-contrib to ghcr.io/open-telemetry/opentelemetry-collector-releases/opentelemetry-collector-contrib (same 0.158.0 collector; values.yaml image.repository and Chart.yaml annotation). Nothing else: schema, templates unchanged.
@@ -7593,6 +7742,8 @@ components:
   # CHART_VERSION placeholder. Tagging `0.1.11` would have matched the trigger and broken the
   # sequence; the release tag for this is 3.1.19.
   kind: OtelCollectorDaemonset
+  # cdc pool MEMBERSHIP (not sizing): runs in the "platform" cdc pool with the other platform components.
+  pool: platform
   # 0.1.9 (#122): traces pipeline redacts caller JWTs before ClickHouse — drops the
   # http.header.Authorization span attr + strips eyJ… tokens from exception/error/status
   # messages (backstop for the upstream kagent-tools JWT-in-span leak, amplified by per-user RBAC).
@@ -7842,6 +7993,8 @@ components:
 # zero that looks exactly like 'the version was never published'.
 - name: krateo-sse-proxy
   kind: KrateoSseProxy
+  # cdc pool MEMBERSHIP (not sizing): runs in the "platform" cdc pool with the other platform components.
+  pool: platform
   # 0.1.13 (sse-proxy#20/#21): prunes the GET /events?composition_id=… scan with a tokenbf
   # prefilter on Body. The predicate was JSONExtractString over a non-indexed column, so it
   # could not prune and cost ~2s REGARDLESS of result size — the 0-row case slowest of all,
@@ -8804,7 +8957,9 @@ components:
   # 1.8.230 follows snowplow 1.12.95 (owner's statement; nothing in the chart names it), and 1.12.95 is this repo's current snowplow pin.
   # PROBES chart builder-gate, default registry: 1.8.231 resolves; 1.8.229 (outgoing, positive control) resolves; 9.9.99 not found.
   # 1.8.233: same release line; Chart.yaml provenance only.
-  version: 1.8.233
+  # 1.8.235: same release line; Chart.yaml provenance only (compared in full against 1.8.233).
+  # PROBES chart builder-gate, default registry: 1.8.235 resolves; 1.8.233 (outgoing, positive control) resolves; 9.9.9 not found.
+  version: 1.8.235
   deps:
     - portal
     - kagent
@@ -9714,6 +9869,8 @@ components:
   # NOT block this cutover -- it means that until it lands, incident-provider's own reconcile errors
   # can open Incidents ABOUT incident-provider. A known cost, not a surprise.
   kind: IncidentProvider
+  # cdc pool MEMBERSHIP (not sizing): runs in the "platform" cdc pool with the other platform components.
+  pool: platform
   # 0.14.0 (2026-11-16). TAKEN TOGETHER WITH A FIX, because the two cannot be separated:
   #   the installer was sending componentValues.incident-provider.retention at the TOP of
   #   that node, and the chart reads `.Values.controller.retention`. Its own
@@ -9772,7 +9929,7 @@ components:
   # release namespace run under an identity limited to that namespace; stored incidents with old-style scripts there are marked
   # ScriptsRefused instead of run. Needs Kubernetes 1.30. Nine new optional keys, declared in componentValues without defaults;
   # the CRDs only gain optional fields (spec.confinedHowToFix on Incident, outputRef on IncidentApply).
-  version: 0.21.0
+  version: 0.22.0
   deps:
   - incident-provider-crd
   tier: observability
@@ -9805,6 +9962,8 @@ components:
   # -- three readings, none caught it, and the gate caught it in nine seconds.
   # The OCI repo does not change: both charts resolve at ghcr.io/krateo-platformops/charts.
   kind: IncidentProviderCrds
+  # cdc pool MEMBERSHIP (not sizing): runs in the "crds" cdc pool with the other CRD-only charts.
+  pool: crds
   chart: incident-provider-crds
   # 0.14.0 (2026-11-16). TAKEN TOGETHER WITH A FIX, because the two cannot be separated:
   #   the installer was sending componentValues.incident-provider.retention at the TOP of
@@ -9840,7 +9999,7 @@ components:
   # release namespace run under an identity limited to that namespace; stored incidents with old-style scripts there are marked
   # ScriptsRefused instead of run. Needs Kubernetes 1.30. Nine new optional keys, declared in componentValues without defaults;
   # the CRDs only gain optional fields (spec.confinedHowToFix on Incident, outputRef on IncidentApply).
-  version: 0.21.0
+  version: 0.22.0
   tier: observability
   feature: portal
 - name: alert-provider-crd
@@ -9892,6 +10051,8 @@ components:
   # no Alert is recreated.
   # CONTROLS: both charts resolve at 0.2.64 and at 0.2.63; neither resolves at 9.9.9.
   kind: AlertProviderCrds
+  # cdc pool MEMBERSHIP (not sizing): runs in the "crds" cdc pool with the other CRD-only charts.
+  pool: crds
   chart: alert-provider-crds
   # 0.2.42: PURE LOCKSTEP, verified byte-identical to 0.2.41. Note this breaks the recent run of LOAD-BEARING
   # -crd bumps on this component (0.2.39 added the SpecDrift phase enum, 0.2.41 added Invalid — holding either
@@ -10107,6 +10268,8 @@ components:
   # and has asked for a follow-up on `spec.incidents: Auto | Never` to let a user decide whether
   # an alert opens an incident at all. Both are alert-provider decisions, not installer ones.
   kind: AlertProvider
+  # cdc pool MEMBERSHIP (not sizing): runs in the "platform" cdc pool with the other platform components.
+  pool: platform
   # 0.2.42 (#43): fixes a NameError that made the dashboard CREATE path unrunnable — ensure_dashboard_tile
   # built its tile from an inline literal referencing an undefined `source_id`, while the sibling _tile_for
   # helper that update_dashboard_tile already used had it right as source["id"]. Reached only when a tile must
@@ -10929,7 +11092,9 @@ components:
   #   ONE-WAY: the bundled gateway-api-crds subchart moves 0.18.1 -> 0.19.0 (Gateway API bundle v1.3.0 -> v1.7.1); the safe-upgrades ValidatingAdmissionPolicy
   #   (helm.sh/resource-policy: keep) refuses an older bundle, so roll forward only.
   # 0.8.27 (from 0.8.26). Stricter identity checks on the agent routes. No values change. Upgrading is recommended for every installation.
-  version: 0.8.27
+  # 0.8.30 (from 0.8.27), lockstep with agentgateway-policies 0.8.30. Stricter identity checks on the agent routes. Upgrading is recommended for every
+  #   installation. agentgateway-controller: its values schema is byte-identical to 0.8.27; no new keys and no changed defaults.
+  version: 0.8.30
   # resources: per-Kind override, 2026-11-15. observability's 7-day container
   #   working-set max for this cdc was 185.3 MiB on 60s samples, so treat it as a FLOOR
   #   rather than a peak. 224Mi is that x1.15 rounded up to 16Mi (core-provider's method).
@@ -11367,7 +11532,31 @@ components:
   # PROBES oci://ghcr.io/krateo-agentiko/charts/agentgateway-policies: 0.8.21 resolves; 0.8.19 (outgoing, positive control) resolves; 0.8.9999 not found.
   # 0.8.26 (from 0.8.21), lockstep with agentgateway-controller 0.8.26.
   # 0.8.27 (from 0.8.26). Stricter identity checks on the agent routes. No values change. Upgrading is recommended for every installation.
-  version: 0.8.27
+  # 0.8.30 (from 0.8.27; 0.8.28 and 0.8.29 were not pinned), lockstep with agentgateway-controller 0.8.30. Stricter identity checks on the agent routes.
+  #   Upgrading is recommended for every installation. The whole published schema was compared with 0.8.27 (reading $ref): no key is removed, and every key it adds is declared in componentValues.agentgateway-policies.
+  #   Changed defaults: llm.vertexai.region, llm.bedrock.region, guardrails.bedrockGuardrails.region, guardrails.googleModelArmor.location, tts.host,
+  #   llm.gemini.auth.secretRef.name and .key were a fixed value and are now empty; pamHop.networkPolicy.apiserverPorts was [443, 6443] and is now [];
+  #   guardrails.regex.pii.builtins was [CreditCard, Ssn, Email, CaSin] and is now [Email], with the other patterns written out in
+  #   guardrails.regex.pii.matches (nine digits without separators are no longer hidden); llm.provider auto no longer means Gemini;
+  #   tracing.attributes.team is computed by the chart without the groups that mark a kind of credential.
+  #   New refusals (67; the ones that reach an installation): no model provider (see below); a region, host or location left empty where its backend or
+  #   layer is rendered (tts.host with exposure.voice); a Google or AWS authenticated backend that names no credential (auth.gcp.secretRef or ambient,
+  #   auth.aws.secretRef.name, assumeRole or ambient); a custom provider outside the cluster with a credential and no TLS, or a model with no price and
+  #   not in costCatalog.freeModels; gateway.parameters.service or .deployment with a spec key; observability.accessLog.attributes.path and .groups;
+  #   pamHop.networkPolicy.apiserverEgress outside address, port, external; an access-log or trace attribute that reads the query string, the Referer
+  #   header or the whole request; a regex pattern with a counted repetition above 1000; the rules of the new edge and audio keys.
+  #   New optional keys, none of them set by default: edge.{hstsMaxAgeSeconds,minTlsVersion,extraTargetGateways,clientAddress},
+  #   audio.{routePrefix,subjects,transcription,speech,networkPolicy}, observability.extraTargetGateways, gateway.projectedToken,
+  #   pamHop.{audit.trustForwardedFor,networkPolicy.apiserverEgress}, tts.auth.gcp.secretRef, an ambient flag in each cloud auth block,
+  #   llm.custom.tls, llm.extraRoutes[].custom.tls, costCatalog.freeModels, jwt.teamLabelExcludePrefixes, and Audit as a third value of
+  #   guardrails.regex.*.request.action and .response.action.
+  #   WHAT AN INSTALLATION HAS TO DO: one that used Gemini implicitly (no vertexAI.enabled, no llm.provider) sets componentValues.agentgateway-policies.llm.provider
+  #   to gemini, or llm.enabled to false to run without a model; the installer refuses the render without either and names both. With exposure.voice, set
+  #   tts.host. To keep the earlier personal-data filter, set guardrails.regex.pii.builtins to [CreditCard, Ssn, Email, CaSin]. The installer passes
+  #   llm.vertexai.auth.gcp.ambient: true when vertexAI.ambient is chosen and no secretName is given.
+  #   Order: authn 0.82.0 or later together with this version or after it, never before.
+  #   A release already installed at an older version is refused at the upgrade (ChartRenderable=False) when it would lose its model; nothing changes then.
+  version: 0.8.30
   repo: oci://ghcr.io/krateo-agentiko/charts
   deps:
   - agentgateway-controller
@@ -11495,7 +11684,8 @@ components:
   # (version) and nothing else; the accessreviewcampaigns and accessreviewdecisions CRDs are unchanged.
   # PROBES (helm pull, fresh empty dirs): 0.2.6 pulled and its digest equals the publisher's; 0.2.3
   # pulled as the positive control; 9.9.99 "not found" as the negative control.
-  version: 0.2.6
+  # 0.2.8: the CRDs carry maxLength 256 on a review comment (AccessReviewCampaign and AccessReviewDecision; existing longer comments stay readable, an update of such an object is refused) and the new status field blockedReason. Compared against 0.2.6 in full.
+  version: 0.2.8
   tier: platform
   feature: accessReview
 - name: access-review
@@ -11551,7 +11741,8 @@ components:
   # PROBES (helm pull, fresh empty dirs, oci://ghcr.io/krateo-platformops/charts): 0.2.6 pulled and its
   # digest equals the publisher's; 0.2.5 pulled as the positive control; 9.9.99 "not found" as the
   # negative control.
-  version: 0.2.6
+  # 0.2.8: a closed campaign shows its result on its page with a Download of the report and its checksum; the page's role also reads alerts, markdowns and collapses of the widgets group; a Markdown widget takes plain text only when the cluster's CRD declares it (a lookup, falls back to the fenced form); the image tag default moves to 0.2.8. Values keys: none new, none changed, none removed. Compared against 0.2.6 in full.
+  version: 0.2.8
   deps:
   - access-review-crd
   tier: platform
@@ -11767,7 +11958,9 @@ components:
   # 0.2.165 (from 0.2.164). Keys added to the installer schema node: networkPolicy.apiServerEgress.
   # 0.2.166 (from 0.2.165). Keys added to the installer schema node: jobs[].destination.egress.exceptExtra, jobs[].destination.egress.publicInternet, jobs[].source.egress.exceptExtra, jobs[].source.egress.publicInternet.
   # 0.2.168 (from 0.2.166). No keys added.
-  version: 0.2.168
+  # 0.2.169 (from 0.2.168). No keys added.
+  # 0.2.170 (from 0.2.169). No keys added.
+  version: 0.2.170
   tier: platform
   feature: backupCopy
   deps:
@@ -11814,7 +12007,9 @@ components:
   repo: oci://ghcr.io/krateo-blueprints/charts
   # 0.2.166 (from 0.2.164). Keys added to the installer schema node: sets.audit, sets.billing.
   # 0.2.168 (from 0.2.166). Keys added to the installer schema node: probe.enabled and probe.schedule (closed object); no defaults.
-  version: 0.2.168
+  # 0.2.169 (from 0.2.168). No keys added.
+  # 0.2.170 (from 0.2.169). No keys added.
+  version: 0.2.170
   tier: platform
   feature: restoreCheck
   deps:
@@ -11945,7 +12140,10 @@ components:
   #   Blueprint tag 0.10.0 at 8d73808. No new values keys in either chart (values diff: image tag only).
   # 2026-12-21: 0.11.0 -> 0.12.0, moved with keycloak (check-same-version-line). Chart.yaml ALONE differs: no values or schema change.
   #   PROBES oci://ghcr.io/krateo-blueprints/charts: 0.12.0 resolves; 0.11.0 (outgoing, positive control) resolves; 9.9.99 not found.
-  version: 0.12.0
+  # 2026-12-22: 0.12.0 -> 0.14.0, moved with keycloak (check-same-version-line). Chart.yaml ALONE differs from 0.12.0 (and from 0.13.0): the
+  #   templates (the Deployment and the CRDs), the values and the operator version (appVersion 26.8.3) are the same files, so it carries no CRD and no restart.
+  #   PROBES oci://ghcr.io/krateo-blueprints/charts: 0.14.0 resolves; 0.12.0 (outgoing, positive control) resolves; 9.9.99 not found.
+  version: 0.14.0
   upstream: true
   tier: platform
   feature: keycloak
@@ -12057,7 +12255,13 @@ components:
   #   in type. Also gone: the cloud-metadata-server credential path (the two objectstore templates no longer render it).
   #   PROBES oci://ghcr.io/krateo-blueprints/charts: keycloak and keycloak-operator 0.12.0 resolve; 0.11.0 (outgoing, positive
   #   control) resolves; 9.9.99 not found.
-  version: 0.12.0
+  # 2026-12-22: 0.12.0 -> 0.14.0 (keycloak and keycloak-operator together, one change; check-same-version-line). Blueprint tag 0.14.0 at c4847b7.
+  #   0.13.0 lies between and adds keycloak.networkPolicy (Keycloak CR spec.networkPolicy: lists http, https and management of Kubernetes
+  #   NetworkPolicyPeer; default {} renders nothing, and the key is declared here as published, with no default). 0.14.0 changes the default
+  #   server image to krateo-keycloak:26.8.3-0.2.0 (new sign-in and second-factor pages) and nothing else: the only values.yaml difference from
+  #   0.13.0 is that image line. PROBES oci://ghcr.io/krateo-blueprints/charts: keycloak and keycloak-operator 0.14.0 resolve; 0.12.0 (outgoing,
+  #   positive control) resolves; 9.9.99 not found.
+  version: 0.14.0
   upstream: true
   requiresApiGroups:
   - k8s.keycloak.org
@@ -12217,8 +12421,16 @@ components:
   #   Additive edits: values.yaml/values.schema.json gain restDefinitions.clientdefaultclientscope.{enabled,kind} (defaults true / KeycloakClientDefaultClientScope);
   #   templates/delegation-identity.yaml and externalsecret.yaml gain the new kind. requires-oasgen-provider and -crd unchanged ('>= 1.11.0, < 2.0.0').
   #   Everything else is version labels. Declared in componentValues.keycloak-config-kog.restDefinitions in this same change.
-  # PROBES chart keycloak-config-kog, oci://ghcr.io/krateo-blueprints/charts: 0.26.0 found; 0.25.0 (outgoing, positive control) found; 9.9.9 not found (FetchReference ... not found).
-  version: 0.27.0
+  # 0.27.0 -> 0.28.0 (tag 99b1895). Both charts pulled and diffed in full:
+  #   ONE new kind, KeycloakRealmFlowBinding (one authentication flow, by alias, bound to one realm as its browser, directGrant or resetCredentials flow). New files:
+  #   assets/realmflowbinding.yaml, templates/rd-realmflowbinding.yaml, templates/restactions-realmflowbinding.yaml. values.yaml/values.schema.json gain
+  #   restDefinitions.realmflowbinding.{enabled,kind} (chart defaults true / KeycloakRealmFlowBinding), declared in componentValues in this same change WITHOUT defaults.
+  #   templates/delegation-identity.yaml and externalsecret.yaml gain the new kind. Additive CRD fields from the assets: KeycloakClientFlowBinding gains `waitFor`
+  #   ({executions, configured}, optional; restactions-clientflowbinding.yaml reads the flow's steps before first binding), KeycloakIdentityProvider gains
+  #   `postBrokerLoginFlowAlias` (rd-identityprovider.yaml adds requirePresentFields for it), KeycloakRealm gains `accountTheme`. All optional, none removed.
+  #   requires-oasgen-provider and -crd are unchanged ('>= 1.11.0, < 2.0.0'). Everything else is version labels.
+  # PROBES chart keycloak-config-kog, oci://ghcr.io/krateo-blueprints/charts: 0.28.0 found; 0.27.0 (outgoing, positive control) found; 9.9.9 not found (FetchReference ... not found).
+  version: 0.28.0
   requiresApiGroups:
   - ogen.krateo.io
   - external-secrets.io
@@ -12420,7 +12632,14 @@ components:
   #   nor identity-lifecycle 0.19.0 (kog >= 0.23.0) asks for a minimum of the other.
   #   PROBES oci://ghcr.io/krateo-blueprints/charts: 0.22.0 resolves; 0.21.0 (outgoing, positive control) resolves; 9.9.99 not found.
   # 0.24.0: adds groupsClient (off by default; its client for identity-lifecycle's groups service, built by the same template as identityLifecycle's) and resetCredentials (already declared here, equal to the published form); identityLifecycle renders exactly as 0.22.0 at the same values (compared by rendering both); the realm's default event list gains REMOVE_CREDENTIAL and REMOVE_CREDENTIAL_ERROR. Compared against 0.22.0 in full.
-  version: 0.24.0
+  # 0.24.0 -> 0.25.0 (tag bd7ba98, chart digest compared with the registry's). Both charts pulled and diffed in full:
+  #   stepUpLadder gains realmFlow (boolean), realmFlowAlias (string, maxLength 63, pattern ^[a-z0-9][a-z0-9-]*$) and realmFlowSecurityKeys (boolean), chart defaults
+  #   false / krateo-realm-levels / false; the sign-in flow records levels, off by default. New templates/realmflow.yaml; stepupladder.yaml, configurations.yaml and
+  #   _helpers.tpl change only on the realmFlow path. Without realmFlow the chart renders what 0.24.0 renders. The three keys were declared in componentValues
+  #   ahead of the chart (#1977) without defaults; this change replaces their descriptions with the published ones, bounds unchanged, still without defaults.
+  #   Chart.yaml requires-* are unchanged (keycloak-config-kog '>= 0.26.0', oasgen-provider '>= 0.67.0'). 0.26.0 was not pulled.
+  # PROBES chart krateo-keycloak-realm, oci://ghcr.io/krateo-blueprints/charts: 0.25.0 found; 0.24.0 (outgoing, positive control) found; 9.9.9 not found (FetchReference ... not found).
+  version: 0.25.0
   # THE RENDER-TIME GATE THAT MATTERS. Every object this chart emits is a KOG-generated kind in
   # keycloak.ogen.krateo.io, and those CRDs do not exist until keycloak-config-kog's oasgen
   # RestDefinitions have been reconciled. requiresApiGroups is hard-ANDed outside the $exists
@@ -13268,7 +13487,9 @@ components:
   # 0.2.165 (from 0.2.164). No keys added.
   # 0.2.166 (from 0.2.165). No keys added.
   # 0.2.168 (from 0.2.166). No keys added.
-  version: 0.2.168
+  # 0.2.169 (from 0.2.168). Keys added: valuesGuard.enabled.
+  # 0.2.170 (from 0.2.169). Keys added to the installer schema node: gatedActions.
+  version: 0.2.170
   requiresApiGroups:
   - policies.kyverno.io
   tier: platform
@@ -13309,7 +13530,9 @@ components:
   # 0.2.165 (from 0.2.164). No keys added.
   # 0.2.166 (from 0.2.165). No keys added.
   # 0.2.168 (from 0.2.166). No keys added.
-  version: 0.2.168
+  # 0.2.169 (from 0.2.168). No keys added.
+  # 0.2.170 (from 0.2.169). No keys added.
+  version: 0.2.170
   deps:
   - blueprint-rollout
   requiresApiGroups:
@@ -13554,7 +13777,9 @@ components:
   # 0.2.165 (from 0.2.164). No keys added.
   # 0.2.166 (from 0.2.165). No keys added.
   # 0.2.168 (from 0.2.166). No keys added.
-  version: 0.2.168
+  # 0.2.169 (from 0.2.168). No keys added.
+  # 0.2.170 (from 0.2.169). Keys added to the installer schema node: tenancy.
+  version: 0.2.170
   requiresApiGroups:
   - policies.kyverno.io
   tier: platform
@@ -13607,7 +13832,9 @@ components:
   # 0.2.165 (from 0.2.164). No keys added.
   # 0.2.166 (from 0.2.165). No keys added.
   # 0.2.168 (from 0.2.166). No keys added.
-  version: 0.2.168
+  # 0.2.169 (from 0.2.168). Keys added: trial {defaultPlan, durationHours, acceptEndingAtHours}.
+  # 0.2.170 (from 0.2.169). Keys added to the installer schema node: deletePolicy, tenancy.
+  version: 0.2.170
   tier: platform
   feature: trialReaper
 # user-layouts 0.2.102: per-person dashboard layouts. A NEW COMPONENT, behind features.userLayouts (off
@@ -13646,7 +13873,9 @@ components:
   # 0.2.165 (from 0.2.164). No keys added.
   # 0.2.166 (from 0.2.165). No keys added.
   # 0.2.168 (from 0.2.166). No keys added.
-  version: 0.2.168
+  # 0.2.169 (from 0.2.168). No keys added.
+  # 0.2.170 (from 0.2.169). No keys added.
+  version: 0.2.170
   tier: platform
   feature: userLayouts
 - name: tenant-access
@@ -13693,7 +13922,9 @@ components:
   # 0.2.165 (from 0.2.164). No keys added.
   # 0.2.166 (from 0.2.165). No keys added.
   # 0.2.168 (from 0.2.166). No keys added.
-  version: 0.2.168
+  # 0.2.169 (from 0.2.168). No keys added.
+  # 0.2.170 (from 0.2.169). No keys added.
+  version: 0.2.170
   chart: tenant-access
   repo: oci://ghcr.io/krateo-blueprints/charts
   tier: platform
@@ -13722,7 +13953,9 @@ components:
   # 0.2.165 (from 0.2.164). No keys added.
   # 0.2.166 (from 0.2.165). No keys added.
   # 0.2.168 (from 0.2.166). No keys added.
-  version: 0.2.168
+  # 0.2.169 (from 0.2.168). No keys added.
+  # 0.2.170 (from 0.2.169). No keys added.
+  version: 0.2.170
   tier: platform
   feature: tenantCapacity
 - name: blueprint-sandbox
@@ -13783,7 +14016,9 @@ components:
   # 0.2.165 (from 0.2.164). No keys added.
   # 0.2.166 (from 0.2.165). No keys added.
   # 0.2.168 (from 0.2.166). No keys added.
-  version: 0.2.168
+  # 0.2.169 (from 0.2.168). Keys added: valuesGuard {enabled, rolloutRules, stepUpGroup}, runner.typedValues.
+  # 0.2.170 (from 0.2.169). No keys added.
+  version: 0.2.170
   deps:
   - blueprint-rollout
   requiresApiGroups:
@@ -13821,7 +14056,9 @@ components:
   # 0.2.165 (from 0.2.164). No keys added.
   # 0.2.166 (from 0.2.165). No keys added.
   # 0.2.168 (from 0.2.166). No keys added.
-  version: 0.2.168
+  # 0.2.169 (from 0.2.168). No keys added.
+  # 0.2.170 (from 0.2.169). Keys added to the installer schema node: tenancy.
+  version: 0.2.170
   tier: platform
   feature: tenantPlacement
 # that is not gated. Needs ValidatingAdmissionPolicy (GA in Kubernetes 1.30; acmp measured demo at v1.36.4). The chart renders
@@ -13840,7 +14077,9 @@ components:
   # 0.2.165 (from 0.2.164). No keys added.
   # 0.2.166 (from 0.2.165). No keys added.
   # 0.2.168 (from 0.2.166). Keys added to the installer schema node: platformConfig.{namespace,name,edgeKey} (closed object) and syncerServiceAccountPrefix; no defaults (the chart's own defaults are not copied). New template services.yaml: tenants' LoadBalancer Services and externalIPs are refused where tenant edges are used.
-  version: 0.2.168
+  # 0.2.169 (from 0.2.168). No keys added.
+  # 0.2.170 (from 0.2.169). Keys added to the installer schema node: tenancy.
+  version: 0.2.170
   tier: platform
   feature: tenantAdmission
 # otel-collector-gateway 0.1.2 (observability): the host-side OTLP gateway that sandbox and tenant child
@@ -13901,7 +14140,9 @@ components:
   # 0.2.165 (from 0.2.164). No keys added.
   # 0.2.166 (from 0.2.165). No keys added.
   # 0.2.168 (from 0.2.166). No keys added.
-  version: 0.2.168
+  # 0.2.169 (from 0.2.168). No keys added.
+  # 0.2.170 (from 0.2.169). No keys added.
+  version: 0.2.170
   requiresApiGroups:
   - external-secrets.io
   - generators.external-secrets.io
@@ -13954,7 +14195,9 @@ components:
   # 0.2.165 (from 0.2.164). No keys added.
   # 0.2.166 (from 0.2.165). No keys added.
   # 0.2.168 (from 0.2.166). No keys added.
-  version: 0.2.168
+  # 0.2.169 (from 0.2.168). Keys added: scopes[].readsSecrets. The view scope must name clusterRole krateo-break-glass-view.
+  # 0.2.170 (from 0.2.169). No keys added.
+  version: 0.2.170
   requiresApiGroups:
   - widgets.templates.krateo.io
   - templates.krateo.io
@@ -13977,7 +14220,9 @@ components:
   # 0.2.165 (from 0.2.164). No keys added.
   # 0.2.166 (from 0.2.165). No keys added.
   # 0.2.168 (from 0.2.166). No keys added.
-  version: 0.2.168
+  # 0.2.169 (from 0.2.168). No keys added. The chart now needs frontend 1.8.218 or newer.
+  # 0.2.170 (from 0.2.169). Keys added to the installer schema node: tenancy.
+  version: 0.2.170
   ciRepo: krateo-blueprints/krateo-selfservice-blueprint
   requiresApiGroups:
   - widgets.templates.krateo.io
