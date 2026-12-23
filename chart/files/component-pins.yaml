@@ -6680,10 +6680,11 @@ components:
     - path: rdc.env.URL_AUTHN
       peer: authn
 - name: clickhouse-operator
+  # 0.1.2 -> 0.1.6: the chart now sets the manager arguments (operator.manager.args, which replaces the upstream default list). Only the operator's pod restarts, not ClickHouse.
   kind: ClickhouseOperator
   # cdc pool MEMBERSHIP (not sizing): runs in the "platform" cdc pool with the other platform components.
   pool: platform
-  version: 0.1.2
+  version: 0.1.6
   # resources: per-Kind override, 2026-11-15. observability's 7-day container
   #   working-set max for this cdc was 123.0 MiB on 60s samples, so treat it as a FLOOR
   #   rather than a peak. 144Mi is that x1.15 rounded up to 16Mi (core-provider's method).
@@ -6808,6 +6809,7 @@ components:
 #
 # CONTROLS: 0.1.34 resolves; the outgoing 0.1.33 resolves; 9.9.9 does not.
 - name: krateo-observability
+  # 0.1.114 -> 0.1.115: default alerts for volume filling, a refused Alert, audit export, a widget request loop and collector losses, and the metric k8s.volume.used_percent that otel-collector-daemonset 0.1.60 or later makes. Roll it with the daemonset or after it, never before. Nothing restarts.
   # 0.1.96 -> 0.1.99 (three charts move together with krateo-audit-worm and krateo-slo-rollup).
   # THIS UPGRADE RESTARTS CLICKHOUSE ONCE on a cluster running it: the ClickHouseCluster spec changes
   # (extraConfig.startup_scripts removed, one env var added for the new chart_ddl user's hash), so the
@@ -7215,7 +7217,7 @@ components:
   # PROBES chart krateo-observability, default registry (no repo key): 0.1.112 found; 0.1.111 (outgoing, positive control) found;
   # 9.9.99 not found (negative control). Digests are in the PR body.
   # 0.1.114: two default alerts for a gateway configuration that did not take effect (log alerts and counter alerts), the counter alert for rejects is OFF behind defaultAlerts.gates.gatewayRejectsMetric. Also carries 0.1.113 (never pinned): two read-only ClickHouse users for the evidence export, grants on its tables, and the backup profile's max_concurrent_queries_for_user 2 -> 8, which changes the ClickHouseCluster spec. Compared with 0.1.112 in full.
-  version: 0.1.114
+  version: 0.1.115
   deps:
   - clickhouse-operator
   - mongodb-operator
@@ -7274,6 +7276,7 @@ components:
 #   having tested nothing. That fork produces the very stream this redaction targets.
 # EXPECT AFTER THE ROLL: the deployment collector restarts on the new image.
 - name: otel-collector-deployment
+  # 0.3.33 -> 0.3.34: adds config.selfTelemetry (declared in componentValues here; the chart refuses to switch it on with this image). Nothing restarts.
   # 0.3.16 (observability#131) drops k8s.container.ready for incident-provider's run-to-
   # completion CHECK pods (pod label app.kubernetes.io/component=incident-check). Those bare
   # pods kept sre-container-not-ready in PENDING on a healthy 057.
@@ -7359,7 +7362,7 @@ components:
   # PROBES oci://ghcr.io/krateo-platformops/charts: 0.3.32 resolves; 0.3.31 (positive control) resolves; 9.9.9 not found.
   # 0.3.32 -> 0.3.33: pulled both and diffed every file. Chart.yaml source annotations; values.yaml gains the same URL-credential masking statements as the daemonset 0.1.57 on both log pipelines and the pod annotation checksum/clickhouse-credentials (templates/_credential-fingerprint.tpl is new). No schema change; no value removed or renamed.
   # PROBES oci://ghcr.io/krateo-platformops/charts/otel-collector-deployment: 0.3.33 resolves; 0.3.32 (outgoing, positive control) resolves; 9.9.9 not found. Digests are in the PR body.
-  version: 0.3.33
+  version: 0.3.34
   deps:
   - krateo-observability
   tier: observability
@@ -7483,6 +7486,7 @@ components:
 # No -crd pin and no componentValues change. The certificate-alert fix is NOT in this chart; it
 # comes with the later krateo-observability chart.
 - name: otel-collector-tailsampling
+  # 0.1.26 -> 0.1.27: adds config.selfTelemetry (declared in componentValues here). Its pods restart once.
   # AMENDED TO 0.1.6 BEFORE MERGE. My control in this PR's first commit recorded 0.1.6 as ABSENT,
   # which was true at ~15:00Z; it published at 15:5xZ and its owner asked for it instead. I had
   # promised exactly this: re-check the next version immediately before cutting and take the newer
@@ -7576,7 +7580,7 @@ components:
   # PROBES oci://ghcr.io/krateo-platformops/charts/otel-collector-tailsampling: 0.1.25 resolves; 0.1.24 (outgoing, positive control) resolves. Digests are in the PR body.
   # 0.1.25 -> 0.1.26: pulled both and diffed every file. Chart.yaml source annotations, the pod annotation checksum/clickhouse-credentials (templates/_credential-fingerprint.tpl is new). No schema change; values otherwise identical.
   # PROBES oci://ghcr.io/krateo-platformops/charts/otel-collector-tailsampling: 0.1.26 resolves; 0.1.25 (outgoing, positive control) resolves. Digests are in the PR body.
-  version: 0.1.26
+  version: 0.1.27
   deps:
     - otel-collector-deployment
   tier: observability
@@ -14101,10 +14105,14 @@ components:
 # fullnameOverride (Service krateo-otel-gateway), opentelemetry-collector.config, the Secret gateway-writer
 # and the ClickHouse endpoint. Only replicaCount, resources and networkPolicy.enabled are exposed.
 - name: otel-collector-gateway
+  # 0.1.4 -> 0.1.6: adds config.selfTelemetry (the collector's own statistics, on by default, stays inside the pod) and
+  # changes the default networkPolicy.peers: the two vcluster peers now also require the label
+  # vcluster.loft.sh/namespace=krateo-system, so a child platform's collector must run in the child's namespace
+  # krateo-system or its telemetry is refused. Its pods restart once.
   kind: OtelCollectorGateway
   # 0.1.2 -> 0.1.4 (0.1.3 never pinned): pulled 0.1.2 and 0.1.4 and diffed every file. ONLY the image address moves from otel/opentelemetry-collector-contrib to ghcr.io/open-telemetry/opentelemetry-collector-releases/opentelemetry-collector-contrib (same 0.158.0 collector; values.yaml image.repository and Chart.yaml annotation). Nothing else.
   # PROBES oci://ghcr.io/krateo-platformops/charts/otel-collector-gateway: 0.1.4 resolves; 0.1.2 (outgoing, positive control) resolves; 9.9.99 not found. Digests are in the PR body.
-  version: 0.1.4
+  version: 0.1.6
   deps:
   - krateo-observability
   tier: observability
