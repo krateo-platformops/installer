@@ -211,6 +211,11 @@ RENDER_VALUES = {
 # already satisfy that, so none is supplied here.
 OPT_IN_RENDER_VALUES = {
     "krateo-llm-usage-writer": {"enabled": True},
+    # krateo-certificate-probe 0.1.0: `enabled` defaults to false and nothing is rendered until it is true (its values.yaml). With it on the
+    # chart also refuses an empty networkPolicy.apiServerCidrs while its network policy is on, so that is supplied too, in documentation
+    # space (203.0.113.0/24: nobody's address), the shape of the chart's own ci/default-values.yaml. The installer fills enabled=true and
+    # refuses the empty list first (features.certificateProbe, templates/feature-dependencies.yaml).
+    "krateo-certificate-probe": {"enabled": True, "networkPolicy": {"apiServerCidrs": ["203.0.113.10/32"]}},
     # backup-copy 0.2.157: `jobs` defaults to [] and the chart "renders nothing" until one job is declared
     # (its values.yaml: "no job is configured by default, so the default render is empty"). MEASURED on the
     # published 0.2.157 chart: `helm template` bare exits 0 with 0 objects; ONE job (below) exits 0 with a
