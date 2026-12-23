@@ -12909,106 +12909,6 @@
               },
               "description": "Context keys the composition-dynamic-controller injects when this chart installs as a component (plumbing InjectGlobalValues), plus the helm-standard imageRegistry override."
             },
-            "imageIndex": {
-              "type": "object",
-              "description": "The per-blueprint image index ConfigMaps (<prefix><name> in recordNamespace) and who may write them.",
-              "additionalProperties": false,
-              "properties": {
-                "prefix": {
-                  "type": "string",
-                  "pattern": "^[a-z0-9]([-.a-z0-9]*)?$",
-                  "maxLength": 100
-                },
-                "tenantPrefix": {
-                  "type": "string",
-                  "description": "Prefix of the per-tenant image index ConfigMap (<tenantPrefix><tenant>, in recordNamespace). Neither prefix may start with the other. Deliberately NO default here: a default declared in the installer schema is copied into the composition CRD and would invent a value with no source; the chart carries its own default.",
-                  "pattern": "^[a-z0-9]([-.a-z0-9]*)?$",
-                  "maxLength": 100
-                },
-                "writers": {
-                  "type": "array",
-                  "description": "Full usernames that alone may create or update an image index.",
-                  "minItems": 1,
-                  "uniqueItems": true,
-                  "items": {
-                    "type": "string",
-                    "maxLength": 253,
-                    "pattern": "^[-_.:@/a-zA-Z0-9]+$"
-                  }
-                },
-                "platformName": {
-                  "type": "string",
-                  "description": "The index <prefix><platformName> is the platform entry: no blueprint record, its chart digest key is checked against platformAnchor.",
-                  "pattern": "^[a-z0-9]([-.a-z0-9]*[a-z0-9])?$",
-                  "maxLength": 100
-                },
-                "platformAnchor": {
-                  "type": "object",
-                  "description": "Identifies the platform object the image index reads. group, version and resource are the GVR form, used from the blueprint-rollout release that requires them; version is the served CRD version form (for example v0-3-814), not the apiVersion form containing a slash, because the chart builds group/version itself. apiVersion and kind are the older form, still accepted by the currently pinned chart and removed when the pin moves. Only the four older keys carry a pattern; the GVR keys carry a size bound only, because what counts as a valid group or resource is owned by the chart.",
-                  "additionalProperties": false,
-                  "properties": {
-                    "apiVersion": {
-                      "type": "string",
-                      "pattern": "^([a-z0-9.-]+/)?v[0-9]+[a-z0-9]*$",
-                      "maxLength": 100
-                    },
-                    "kind": {
-                      "type": "string",
-                      "pattern": "^[A-Za-z]+$",
-                      "maxLength": 63
-                    },
-                    "namespace": {
-                      "type": "string",
-                      "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
-                      "maxLength": 63
-                    },
-                    "name": {
-                      "type": "string",
-                      "pattern": "^[a-z0-9]([-.a-z0-9]*[a-z0-9])?$",
-                      "maxLength": 253
-                    },
-                    "group": {
-                      "type": "string",
-                      "maxLength": 253
-                    },
-                    "version": {
-                      "type": "string",
-                      "maxLength": 63
-                    },
-                    "resource": {
-                      "type": "string",
-                      "maxLength": 63
-                    }
-                  }
-                },
-                "platformAnchorRbac": {
-                  "type": "object",
-                  "description": "Role and RoleBinding (no ClusterRole) in the anchor's namespace: get and list on the anchor's kind for Kyverno's admission controller.",
-                  "additionalProperties": false,
-                  "properties": {
-                    "enabled": {
-                      "type": "boolean"
-                    },
-                    "kyvernoServiceAccount": {
-                      "type": "object",
-                      "additionalProperties": false,
-                      "properties": {
-                        "namespace": {
-                          "type": "string",
-                          "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
-                          "maxLength": 63
-                        },
-                        "name": {
-                          "type": "string",
-                          "pattern": "^[a-z0-9]([-.a-z0-9]*[a-z0-9])?$",
-                          "maxLength": 253
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            },
             "recordNamespace": {
               "type": "string",
               "description": "The namespace holding the per-blueprint record ConfigMaps, separate from the guarded ConfigMap's namespace.",
@@ -13079,6 +12979,54 @@
                   }
                 }
               }
+            },
+            "decisionStepUp": {
+              "type": "object",
+              "additionalProperties": false,
+              "title": "Step-up for a decision",
+              "description": "The level group a writer must carry to approve or reject a blueprint version, and the acr name the refusal asks the portal for.",
+              "properties": {
+                "group": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 253,
+                  "pattern": "^[-_.:@/a-zA-Z0-9]+$"
+                },
+                "acr": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 63,
+                  "pattern": "^[a-z0-9]+$"
+                }
+              }
+            },
+            "delegatedGroup": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 253,
+              "pattern": "^[-_.:@/a-zA-Z0-9]+$",
+              "title": "Delegated group",
+              "description": "The group authn puts on a credential issued to act for a person. A caller carrying it is never an approver, whatever else it carries."
+            },
+            "extraReservedGroups": {
+              "type": "array",
+              "uniqueItems": true,
+              "maxItems": 100,
+              "title": "Extra reserved groups",
+              "description": "API groups added to the built-in reserved list that no blueprint may claim to ship.",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 253,
+                "pattern": "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$"
+              }
+            },
+            "maxChangedBlueprints": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 5000,
+              "title": "Most blueprints changed by one write",
+              "description": "A write that changes more blueprints than this is refused with a message that names the number."
             }
           },
           "description": "The blueprint-rollout chart (0.2.126), from oci://ghcr.io/krateo-blueprints/charts. Declared so these keys are settable from an Installer CR instead of pruned silently by the closed componentValues parent. Every key is an OVERRIDE of the chart's own values.yaml and carries NO `default:` -- crdgen would materialise a schema default into every Installer CR on every cluster, where it would beat the chart's values.yaml. Leave a key UNSET to take the chart's value. Mirrors the chart's values.schema.json type, pattern, enum and bounds; the chart's `required` lists are not mirrored (the chart validates them itself, and a required key here wedges the installer render)."
@@ -13585,6 +13533,14 @@
                   }
                 }
               }
+            },
+            "delegatedGroup": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 253,
+              "pattern": "^[-_.:@/a-zA-Z0-9]+$",
+              "title": "Delegated group",
+              "description": "The group authn puts on a credential issued to act for a person. A caller carrying it is never an approver, whatever else it carries."
             }
           },
           "description": "The blueprint-sandbox chart (0.2.106), from oci://ghcr.io/krateo-blueprints/charts. Declared so these keys are settable from an Installer CR instead of pruned silently by the closed componentValues parent. Every key is an OVERRIDE of the chart's own values.yaml and carries NO `default:` -- crdgen would materialise a schema default into every Installer CR on every cluster, where it would beat the chart's values.yaml. Leave a key UNSET to take the chart's value. Mirrors the chart's values.schema.json type, pattern, enum and bounds; the chart's `required` lists are not mirrored. The chart's open string maps (quota.hard, verdict.clickhouse.*.matchLabels, networkPolicy.dnsPodLabels) are typed string maps here."
@@ -14324,31 +14280,6 @@
                 "resources": {
                   "description": "Resource requests and limits of the controller container (the Kubernetes ResourceRequirements shape). Applied as a whole.",
                   "properties": {
-                    "claims": {
-                      "description": "Claims lists the names of resources, defined in spec.resourceClaims,\nthat are used by this container.\n\nThis field depends on the\nDynamicResourceAllocation feature gate.\n\nThis field is immutable. It can only be set for containers.",
-                      "items": {
-                        "description": "ResourceClaim references one entry in PodSpec.ResourceClaims.",
-                        "properties": {
-                          "name": {
-                            "description": "Name must match the name of one entry in pod.spec.resourceClaims of\nthe Pod where this field is used. It makes that resource available\ninside a container.",
-                            "type": "string"
-                          },
-                          "request": {
-                            "description": "Request is the name chosen for a request in the referenced claim.\nIf empty, everything from the claim is made available, otherwise\nonly the result of this request.",
-                            "type": "string"
-                          }
-                        },
-                        "required": [
-                          "name"
-                        ],
-                        "type": "object"
-                      },
-                      "type": "array",
-                      "x-kubernetes-list-map-keys": [
-                        "name"
-                      ],
-                      "x-kubernetes-list-type": "map"
-                    },
                     "limits": {
                       "additionalProperties": {
                         "anyOf": [
@@ -14449,6 +14380,14 @@
                   }
                 }
               }
+            },
+            "delegatedGroup": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 253,
+              "pattern": "^[-_.:@/a-zA-Z0-9]+$",
+              "title": "Delegated group",
+              "description": "The group authn puts on a credential issued to act for a person. A caller carrying it is never an approver, whatever else it carries."
             }
           },
           "type": "object"
@@ -15536,6 +15475,10 @@
                               "description": "The data key holding the PEM certificate(s), e.g. ca.crt. Required when the reference is set."
                             }
                           }
+                        },
+                        "auditNotifications": {
+                          "type": "boolean",
+                          "description": "Off by default. True makes Keystone write its audit records (sign-in with outcome, role grants) to its log: passed to child-sso-federation's openstack.auditNotifications.enabled in both identity provider modes, only when true, and refused below child-sso-federation 0.4.0. The records carry the browser's address, which is personal data. The Openstack object is created once and never re-patched: true applies to children created from now on; an existing child's object is not changed."
                         }
                       }
                     }
@@ -35051,6 +34994,11 @@
                           "minimum": 0
                         }
                       }
+                    },
+                    "integrityTimeoutSeconds": {
+                      "type": "integer",
+                      "minimum": 60,
+                      "maximum": 14400
                     }
                   }
                 },
@@ -37953,12 +37901,12 @@
             "noAccess": {
               "type": "object",
               "title": "What a person with no access entry gets",
-              "description": "Only ledger.adminGroups is declared here; the node is open so that other keys the chart has are not dropped.",
+              "description": "ledger.adminGroups, ledger.configMap and ledger.namespace are declared here; the node is open so that other keys the chart has are not dropped.",
               "properties": {
                 "ledger": {
                   "type": "object",
                   "title": "The trial ledger",
-                  "description": "Only adminGroups is declared here; the node is open so that other keys the chart has are not dropped.",
+                  "description": "adminGroups, configMap and namespace are declared here; the node is open so that other keys the chart has are not dropped.",
                   "properties": {
                     "adminGroups": {
                       "type": "array",
@@ -37968,6 +37916,16 @@
                         "type": "string",
                         "minLength": 1
                       }
+                    },
+                    "configMap": {
+                      "type": "string",
+                      "minLength": 1,
+                      "description": "Name of the trial ledger ConfigMap. Read by name only."
+                    },
+                    "namespace": {
+                      "type": "string",
+                      "minLength": 1,
+                      "description": "Namespace of the trial ledger ConfigMap."
                     }
                   }
                 }
@@ -38968,12 +38926,12 @@
             "noAccess": {
               "type": "object",
               "title": "What a person with no access entry gets",
-              "description": "Only ledger.adminGroups is declared here; the node is open so that other keys the chart has are not dropped.",
+              "description": "ledger.adminGroups, ledger.configMap and ledger.namespace are declared here; the node is open so that other keys the chart has are not dropped.",
               "properties": {
                 "ledger": {
                   "type": "object",
                   "title": "The trial ledger",
-                  "description": "Only adminGroups is declared here; the node is open so that other keys the chart has are not dropped.",
+                  "description": "adminGroups, configMap and namespace are declared here; the node is open so that other keys the chart has are not dropped.",
                   "properties": {
                     "adminGroups": {
                       "type": "array",
@@ -38983,6 +38941,16 @@
                         "type": "string",
                         "minLength": 1
                       }
+                    },
+                    "configMap": {
+                      "type": "string",
+                      "minLength": 1,
+                      "description": "Name of the trial ledger ConfigMap. Read by name only."
+                    },
+                    "namespace": {
+                      "type": "string",
+                      "minLength": 1,
+                      "description": "Namespace of the trial ledger ConfigMap."
                     }
                   }
                 }
