@@ -7978,6 +7978,43 @@ components:
   feature: auditWorm
   requiresApiGroups:
   - observability.krateo.io
+- name: krateo-certificate-probe
+  # NEW COMPONENT, wired 2026-12-23, OFF BY DEFAULT (features.certificateProbe default false). Published from
+  # krateo-platformops/observability tag 3.1.195. A CronJob (every 6 hours) that reads the certificate each public HTTPS address
+  # behind the platform's Gateways really serves and logs one JSON line per certificate (address, days left, name match, chain
+  # valid, issuer) plus one run line, krateo.certificate.probe.run. The certificate-expiry alerts of krateo-observability stay
+  # silent without it, and those alerts ship only with krateo-observability 0.1.117 (this repo pins 0.1.114 when this was written).
+  #
+  # VERIFIED AT PIN TIME, not taken from the release note:
+  #   pullable      0.1.0 found at oci://ghcr.io/krateo-platformops/charts (the default registry, no repo key)
+  #   schema        root additionalProperties:false, ZERO defaults, NO root-level `required`, `global` the only open object
+  #   componentValues  mirrors the chart's schema leaf by leaf (compared both ways); `global` is the installer's canonical block;
+  #                 no default is carried into the node
+  #   ships no CRDs, no hooks, no lookup
+  #
+  # THE CHART'S OWN `enabled` IS FALSE BY DEFAULT and the chart then renders NOTHING. So that features.certificateProbe on can never
+  # leave the check silently blind, compositions.yaml fills enabled=true when the component is emitted (fill-if-absent: an explicit
+  # componentValues false still wins, an operator's choice).
+  #
+  # networkPolicy.apiServerCidrs IS REQUIRED (the probe has to reach the Kubernetes API server, which is not a pod): the endpoint of
+  # the Service `kubernetes` (kubectl get endpoints kubernetes), NOT its cluster address; networkPolicy.apiServerPort is the port it
+  # really listens on. templates/feature-dependencies.yaml refuses the render, naming the leaf, when the feature is on, the network
+  # policy is not switched off and apiServerCidrs is empty. Nothing is derived: no lookup in this chart knows that endpoint.
+  # connectVia: dns (default), or gateway-status when the cluster cannot reach its own public address; with a private gateway address
+  # also remove that range from networkPolicy.except.
+  #
+  # TWO IMAGES FROM DOCKER HUB (alpine/k8s, nicolaka/netshoot, both pinned by digest in the chart) ARE NOT AFFECTED BY
+  # global.imageRegistry: this chart does not apply it. A cluster that mirrors every registry must set image.discover.repository and
+  # image.probe.repository itself.
+  #
+  # NO DEPS, like otel-collector-export: the probe reads the Gateway API through kubectl and runs alone; with no Gateway API in the
+  # cluster it writes one run line, success, checked 0. Its lines reach ClickHouse only if the collector is installed. Switching it on
+  # restarts nothing; the first run is at the next slot (every 6 hours). First proof on a real API server: one line
+  # krateo.certificate.probe.run with result success and checked > 0.
+  kind: KrateoCertificateProbe
+  version: 0.1.0
+  tier: observability
+  feature: certificateProbe
 # 0.1.21 (2026-11-05, tag 3.1.40, appVersion 1.4.0). A FOUR-CHART JUMP from 0.1.17, so the
 # image moves 1.2.0 -> 1.4.0, not a dependency bump:
 #   0.1.18 metadata only · 0.1.19 image 1.3.0 + auditScoping · 0.1.20 image 1.3.1 (Go 1.26 +
