@@ -23847,6 +23847,145 @@
           "additionalProperties": false,
           "description": "Tamper-evident WORM mirror of the krateo_audit table, with a hash-chained seal and a verifier (component krateo-audit-worm, gated on features.auditWorm). Renders one ConfigMap and two CronJobs: no helm hooks and no lookup, so a helm-template render-diff sees every object the chart will create. The seal CronJob owns the ClickHouse schema and applies it idempotently on every run, failing loudly until the krateo_audit table exists. Table and image names are deliberately NOT exposed here: they are internal to the chart, and the verifier's correctness depends on the seal and the mirror agreeing about them.",
           "properties": {
+            "checkpoint": {
+              "additionalProperties": false,
+              "properties": {
+                "enabled": {
+                  "description": "Sign every seal. false (the default) is reported on the status line (checkpoints=off): the chain is unsigned and no key service is referenced.",
+                  "type": "boolean"
+                },
+                "graceSeconds": {
+                  "description": "Seals newer than the signed head are pending until their window ended this long (plus seal.lagSeconds) ago; after that the head is stale_head.",
+                  "minimum": 60,
+                  "type": "integer"
+                },
+                "publicKeys": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "keyId": {
+                        "description": "<keyName>.v<N>, as the checkpoint names it.",
+                        "pattern": "^[a-z0-9._-]{1,64}\\.v[0-9]+$",
+                        "type": "string"
+                      },
+                      "pem": {
+                        "description": "The PEM public key of that key version.",
+                        "pattern": "^-----BEGIN PUBLIC KEY-----",
+                        "type": "string"
+                      },
+                      "validUntil": {
+                        "description": "A checkpoint signed with this key after this time is invalid.",
+                        "format": "date-time",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "keyId",
+                      "pem"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "signer": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "source": {
+                      "description": "The one signer: a Transit-compatible signing API.",
+                      "enum": [
+                        "transit"
+                      ],
+                      "type": "string"
+                    },
+                    "timeoutSeconds": {
+                      "maximum": 120,
+                      "minimum": 1,
+                      "type": "integer"
+                    },
+                    "transit": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "address": {
+                          "description": "https://host[:port] of the key service. Required when checkpoint.enabled (the render fails without it).",
+                          "pattern": "^(https?://[^\\s]+)?$",
+                          "type": "string"
+                        },
+                        "auth": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "audience": {
+                              "pattern": "^[A-Za-z0-9._:/-]*$",
+                              "type": "string"
+                            },
+                            "mountPath": {
+                              "pattern": "^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$",
+                              "type": "string"
+                            },
+                            "sealRole": {
+                              "pattern": "^[A-Za-z0-9._-]*$",
+                              "type": "string"
+                            },
+                            "verifyRole": {
+                              "pattern": "^[A-Za-z0-9._-]*$",
+                              "type": "string"
+                            }
+                          },
+                          "type": "object"
+                        },
+                        "head": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "mountPath": {
+                              "description": "The key-value (version 2) engine that holds the signed head.",
+                              "pattern": "^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$",
+                              "type": "string"
+                            },
+                            "path": {
+                              "description": "The signed head's path in that engine; its own per install.",
+                              "pattern": "^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$",
+                              "type": "string"
+                            }
+                          },
+                          "type": "object"
+                        },
+                        "keyName": {
+                          "description": "The ECDSA P-256 key in the Transit engine.",
+                          "pattern": "^([a-z0-9._-]{1,64})?$",
+                          "type": "string"
+                        },
+                        "mountPath": {
+                          "pattern": "^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$",
+                          "type": "string"
+                        },
+                        "namespace": {
+                          "pattern": "^[A-Za-z0-9._/-]*$",
+                          "type": "string"
+                        },
+                        "tls": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "caConfigMapName": {
+                              "type": "string"
+                            },
+                            "caKey": {
+                              "minLength": 1,
+                              "type": "string"
+                            },
+                            "serverName": {
+                              "type": "string"
+                            }
+                          },
+                          "type": "object"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  },
+                  "type": "object"
+                }
+              },
+              "type": "object"
+            },
             "clickhouse": {
               "additionalProperties": false,
               "description": "Where the audit table lives. Defaults come from the chart, which points at the krateo-observability ClickHouse instance.",
@@ -23939,12 +24078,44 @@
               },
               "type": "object"
             },
+            "status": {
+              "additionalProperties": false,
+              "properties": {
+                "labels": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "database": {
+                      "description": "A declared label, shown as given.",
+                      "maxLength": 64,
+                      "pattern": "^[A-Za-z0-9 ._:/-]*$",
+                      "type": "string"
+                    },
+                    "keyService": {
+                      "description": "A declared label, shown as given.",
+                      "maxLength": 64,
+                      "pattern": "^[A-Za-z0-9 ._:/-]*$",
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                }
+              },
+              "type": "object"
+            },
+            "timeZone": {
+              "minLength": 1,
+              "type": "string"
+            },
             "verify": {
               "additionalProperties": false,
               "description": "The CronJob that re-walks the hash chain and reports integrity. Goes RED on a broken chain, a dropped materialized view, or a dropped/truncated seal table.",
               "properties": {
                 "schedule": {
                   "type": "string"
+                },
+                "silentAfterSeconds": {
+                  "minimum": 900,
+                  "type": "integer"
                 },
                 "staleAfterSeconds": {
                   "description": "Age past which an unextended chain is reported as stale. A verifier that only fails on a BROKEN chain cannot tell a healthy quiet period from a seal CronJob that stopped running.",
