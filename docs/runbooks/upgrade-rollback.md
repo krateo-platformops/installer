@@ -237,6 +237,14 @@ blocked (e.g. the previous chart is unpublished).
 
 ## Rollback caveats
 
+- **Going back across a release that added a component.** A component a release adds is an APPENDED entry for every
+  older chart (its name is in no pins file there), so `helm upgrade` down to the release before it is refused by
+  `templates/appended-entry-guard.yaml` ("REFUSING to drop the APPENDED component entry"). The remedy lives in the
+  release BEFORE: its `files/allowed-component-removals.yaml` lists the names that later releases add (name, reason, and
+  the URL of the pull request). So every release that adds a component puts that name into the release before it, and
+  takes the name out of the list again in the release that pins it (the check reports it as stale there). Such an entry
+  does nothing in a release that pins the name. It does lift the guard in the release that carries it, for a platform
+  that added a component of that name by hand and then omits it from its values.
 - **A pruned served version must be re-servable.** Down-upgrading re-registers the older
   CompositionDefinition, so core-provider regenerates and re-serves `v<old>` — but if the
   older *chart* was deleted from the registry, that path is gone; use the surgical CR edit.
