@@ -1,0 +1,1661 @@
+name: checks
+
+# The short, independent gates of this repository, in a few jobs instead of one workflow (and one job)
+# each. One push to a pull request used to start 81 to 84 workflow runs; the organisation has 60 runner
+# places, so the gates queued behind each other. Every old workflow file's steps are here UNCHANGED
+# (same command, same environment); only the checkout, the Python/Helm setup and the package installs
+# are done once per job instead of once per gate.
+#
+# EVERY STEP RUNS even when an earlier one failed (`if: ${{ !cancelled() && ... }}`), so one push shows
+# every red gate at once, not only the first. A failed step turns its job red; the step name starts with
+# the old workflow's name, so the log still says which gate it was.
+#
+# Jobs:
+#   checks-python-1, checks-python-2   pure Python/shell gates
+#   checks-history                     gates that need the full git history (fetch-depth: 0)
+#   checks-pinned                      gates that pin pyyaml to an exact version
+#   checks-helm                        gates that render the chart (Helm v3.22.2)
+#   checks-registry                    the ONLY job that sees PACKAGES_TOKEN (private chart pulls)
+#
+# NOT here, on purpose: the gates that are REQUIRED status checks on main by their job name (lint,
+# feature-keys, fill-defaults, no-unknowns, pin-kinds, security), the long gates (chart unit tests,
+# componentvalues coverage, feature render, retracted versions, private image wiring), and everything
+# with a schedule, a tag trigger or its own credentials flow.
+#
+# NO `branches:` filter, deliberately: a `branches: [main]` filter means the gates do not run on a
+# STACKED pull request. NO `paths:` filter either: a path-filtered gate that does not start produces no
+# check at all, which reads as "all checks passed". A step that used to run only on some events keeps
+# exactly those events in its own `if:`.
+#
+# concurrency: a newer push to the same pull request cancels the older run. Never on main, never on tags.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+
+  checks-python-1:
+    name: checks-python-1
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      # ---- setup, once for the whole job
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      - name: Set up Python 3.12
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - name: 'Install: pip install --quiet jsonschema'
+        run: pip install --quiet jsonschema
+      - name: 'Install: pip install --quiet pyyaml'
+        run: pip install --quiet pyyaml
+      - name: 'Install: python3 -m pip install --quiet pyyaml'
+        run: python3 -m pip install --quiet pyyaml
+
+      # ==== check-audit5-admission-cases  (was .github/workflows/check-audit5-admission-cases.yaml)
+      # AUDIT-5 (installer#411): the AdmissionReview shapes a record builder must survive.
+      #
+      # Diego decided AUDIT-5 ships with `failurePolicy: Ignore` plus an alert on the apiserver's
+      # webhook-failure metrics. `Ignore` means a broken webhook does not block writes -- it silently
+      # records nothing. So the trail's correctness cannot be enforced at admission time and has to be
+      # enforced here instead: a webhook that passes a happy-path create/update test and fails these cases
+      # produces a trail that is CONFIDENTLY WRONG, which is worse than no trail, because a query
+      # returning no records becomes indistinguishable from nothing having happened.
+      #
+      # NO `paths:` FILTER, DELIBERATELY. The harness is pure stdlib Python and runs in about a second
+      # with no network and no cluster, so gating it behind paths buys nothing and costs correctness: the
+      # webhook implementation does not exist yet, and a paths list written today would not name the files
+      # it will live in. Running on every PR means the harness already guards that implementation on the
+      # day it lands, instead of waiting for someone to remember to extend a trigger.
+      - name: 'audit5-admission-cases: AdmissionReview shapes, and the harness''s own mutation check'
+        if: ${{ !cancelled() && github.event_name != 'push' }}
+        run: python3 .github/scripts/check-audit5-admission-cases.py
+
+      # ==== check-authn-sa-conditional  (was .github/workflows/check-authn-sa-conditional.yaml)
+      # componentValues.authn.serviceAccount's `if create is false then name is required` conditional,
+      # mirrored from authn's own values.schema.json (#170), and the CEL-rule count it implies.
+      #
+      # WHY A GATE. crdgen COMPILES that if/then into an x-kubernetes-validations CEL rule -- measured by
+      # authn at plumbing v1.100.0 (what core-provider 2.13.117 carries) and at v1.104.0, identical
+      # output and 0 warnings. A CEL rule binds at ADMISSION: an existing object that violates a new one
+      # is not flagged, it becomes silently UNUPDATABLE, and the failure appears on whatever next writes
+      # it. alert-provider 0.2.64 -> 0.2.65 is the measured case -- key sets 36 -> 36, description bytes
+      # 931 -> 931, CEL rules 15 -> 17, and two instruments called it cosmetic.
+      #
+      # So the gate asserts the conditional BEHAVES on the six values authn measured against the emitted
+      # rule, and that the schema carries exactly ONE if/then pair -- so a second admission constraint
+      # cannot arrive without the count changing and someone deciding to change it.
+      - name: 'authn-sa-conditional: This gate detects a removed, weakened or duplicated conditional'
+        if: ${{ !cancelled() }}
+        run: python3 .github/scripts/check-authn-sa-conditional.py --self-test
+      - name: 'authn-sa-conditional: The conditional is declared, behaves, and is the only one'
+        if: ${{ !cancelled() }}
+        run: python3 .github/scripts/check-authn-sa-conditional.py
+
+      # ==== check-cel-cost-shape  (was .github/workflows/check-cel-cost-shape.yaml)
+      # Installer-specific guard: chart/values.schema.json must not place a keyword that crdgen compiles
+      # into CEL under an unbounded array or string. The apiserver's cost estimator multiplies by every
+      # unbounded collection above the rule and refuses the WHOLE generated CRD, so one such node breaks
+      # every fresh install.
+      #
+      # MEASURED, not imagined. 0.3.507 and 0.3.508 cannot install on a fresh cluster. snowplow measured
+      # 0.3.508 on 2 of 2 fresh GKE 1.36 clusters, 2026-11-05 11:41Z: `helm install` ends with `job
+      # installer-self-await-crd failed: DeadlineExceeded` because the Installer CRD is refused --
+      # "estimated rule cost exceeds budget by factor of 1.468006x" at
+      # componentValues.identity-lifecycle.identityResources.items.resources.items. The schema had ZERO
+      # hand-written CEL; it had a JSON Schema `not: {enum: ["*","secrets"]}` under two arrays with no
+      # maxItems. Two clusters were spent discovering a property of the schema that is checkable here.
+      #
+      # `not` is an ERROR because it is proven to compile to a cost-estimated rule, by two independent
+      # reproductions of factor 1.468006x. anyOf/uniqueItems/patternProperties and friends are WARNINGS,
+      # not errors: when 0.3.508 failed the apiserver reported ONE structural error while four of them
+      # were also present and unbounded, which is evidence they are not currently costly. A gate that
+      # fires on code that demonstrably installs is a gate someone switches off.
+      - name: 'cel-cost-shape: Assert no CEL-compiled keyword sits under an unbounded collection'
+        if: ${{ !cancelled() }}
+        run: python3 .github/scripts/check-cel-cost-shape.py
+
+      # ==== check-collector-configmap-size  (was .github/workflows/check-collector-configmap-size.yaml)
+      # Installer-specific guard: the node agent's ConfigMap (the whole collector configuration, one object) stays under 950,000
+      # bytes of data, in the node form and the child form, with the installer's own defaults for otel-collector-daemonset. Kubernetes
+      # refuses 1,048,576. Pulls the pinned chart (public) and renders it; unfetched is a failure.
+      # NO `paths:` filter and NO `branches:` filter on pull_request, as for the other cheap gates.
+      - name: 'collector-configmap-size: Self-test'
+        if: ${{ !cancelled() }}
+        run: python3 -I .github/scripts/check-collector-configmap-size.py --selftest
+      - name: 'collector-configmap-size: Assert the node agent''s ConfigMap is under the limit'
+        if: ${{ !cancelled() }}
+        run: python3 -I .github/scripts/check-collector-configmap-size.py
+
+      # ==== check-componentvalues-couplings  (was .github/workflows/check-componentvalues-couplings.yaml)
+      # Refuses a values file where two componentValues leaves that must hold the same string disagree,
+      # or where one is set and the other is not.
+      #
+      # portal.layout.namespace and dashboard-page.layout.namespace each build the same per-user layout
+      # ConfigMap path from their own value, and both charts collapse 403 and 404 into one "disabled"
+      # state. A mismatch is therefore indistinguishable from "nothing provisions layouts yet", and a
+      # layout save fails with no signal. The couplings are declared in
+      # .github/componentvalues-couplings.yaml.
+      - name: 'componentvalues-couplings: Self-test the gate against a mismatch'
+        if: ${{ !cancelled() && github.event_name != 'push' }}
+        run: python3 .github/scripts/check-componentvalues-couplings.py --self-test
+      - name: 'componentvalues-couplings: Refuse componentValues couplings that disagree'
+        if: ${{ !cancelled() && github.event_name != 'push' }}
+        run: python3 .github/scripts/check-componentvalues-couplings.py
+
+      # ==== check-controller-profile-resolved  (was .github/workflows/check-controller-profile-resolved.yaml)
+      # hack/check-controller-profile-resolved.py judges the ControllerProfileResolved condition of
+      # CompositionDefinitions from a FILE (core-provider#902). It is an operator tool, so without this
+      # workflow its falsifiers would never run in CI and a suite that does not fire reads as a pass.
+      #
+      # NO `branches:` and NO `paths:` filter, on purpose (see empty-release-selftest): a filtered workflow
+      # produces no check at all on a pull request that misses it. It needs no cluster, helm or kubectl.
+      - name: 'controller-profile-resolved: Every arm fires with the exit code it promises (absent=0, Resolved=0, False=1, drift=2)'
+        if: ${{ !cancelled() }}
+        run: python3 -I hack/check-controller-profile-resolved.py --self-test
+
+      # ==== check-coreagents-agp-floor  (was .github/workflows/check-coreagents-agp-floor.yaml)
+      # Refuses a chart where features.agentGateway AND features.coreAgents are on, a gatedActions entry is
+      # in force, and agentgateway-policies is pinned below the floor (see the script for the value and why).
+      # Below it a user who completed a step-up is still refused through the agentiko hop.
+      - name: 'coreagents-agp-floor: Self-test the floor check'
+        if: ${{ !cancelled() && github.event_name != 'push' }}
+        run: python3 .github/scripts/check-coreagents-agp-floor-selftest.py
+      - name: 'coreagents-agp-floor: Refuse an agentgateway-policies pin below the floor'
+        if: ${{ !cancelled() && github.event_name != 'push' }}
+        run: python3 .github/scripts/check-coreagents-agp-floor.py
+
+      # ==== check-crd-tightening-diff  (was .github/workflows/check-crd-tightening-diff.yaml)
+      # Runs hack/crd-tightening-diff.py's OFFLINE fixture suite, so the instrument that decides whether
+      # a -crd bump can break stored objects cannot rot between pins. Its first draft inverted exactly
+      # that verdict and three fixtures caught it; see the script's docstring.
+      - name: 'crd-tightening-diff: Exercise the CRD-tightening decision against offline fixtures'
+        if: ${{ !cancelled() }}
+        run: python3 .github/scripts/check-crd-tightening-diff.py
+
+      # ==== check-do-not-pin  (was .github/workflows/check-do-not-pin.yaml)
+      # Refuses a pin (or Chart.yaml dependency) that matches an entry in .github/do-not-pin.yaml.
+      # That list is this repo's OWN refusal and makes no authority claim about anyone's release; it is
+      # a separate gate from check-retracted-versions, which reads each publisher's own retractions.
+      # It also refuses an EXPIRING DEFAULT that outlived its reason: chart/values.yaml setting a key that a newer pin of the
+      # component replaces with its own default (table EXPIRING in the script).
+      # Offline: reads only the checkout, needs no token.
+      - name: 'do-not-pin: Self-test the gate'
+        if: ${{ !cancelled() }}
+        run: python3 .github/scripts/check-do-not-pin.py --self-test
+      - name: 'do-not-pin: Assert no pin matches the do-not-pin list'
+        if: ${{ !cancelled() }}
+        run: python3 .github/scripts/check-do-not-pin.py
+
+      # ==== check-feature-symmetry  (was .github/workflows/check-feature-symmetry.yaml)
+      # A feature flag must be SYMMETRIC: turning it OFF has to undo what turning it ON wrote.
+      #
+      # compositions.yaml forcePaths leaves onto component CRs when a feature is on. The CRs are applied
+      # through a 3-way JSON merge patch, where a key the render merely OMITS is deleted only if the
+      # previous manifest carried it -- so "Off => never written" leaves the value in place indefinitely.
+      # Measured on krateo-057: IncidentAgent still carried repoSearch.graph.enabled=true with
+      # features.repoGraph false. The fix is inst.forceOrClear (OFF writes an explicit null); this gate
+      # refuses any feature-guarded inst.forcePath that lacks that arm, so a future feature cannot ship
+      # one-way by accident.
+      #
+      # This workflow runs the detector's OWN self-test first, in the same job. A scan that passes
+      # because the detector stopped detecting is the failure mode this gate would otherwise have.
+      - name: 'feature-symmetry: Prove the detector still detects'
+        if: ${{ !cancelled() }}
+        run: python3 .github/scripts/check-feature-symmetry.py --self-test
+      - name: 'feature-symmetry: Refuse a feature-guarded write that has no explicit-null OFF arm'
+        if: ${{ !cancelled() }}
+        run: python3 .github/scripts/check-feature-symmetry.py
+
+      # ==== check-gate-trigger-paths  (was .github/workflows/check-gate-trigger-paths.yaml)
+      # Refuses a gate whose workflow `paths:` filter omits a file the gate reads. A path-filtered workflow
+      # that does not trigger produces NO check at all, so the gate silently vanishes: PR #1179 changed only
+      # chart/Chart.yaml and same-version-line, which reads that file, was absent from its ~50 checks.
+      #
+      # Triggers on `.github/**` so this gate re-runs whenever any gate or workflow changes, including itself.
+      # It runs its own self-test first so a detector that stopped detecting cannot pass.
+      - name: 'gate-trigger-paths: Prove the detector still detects'
+        if: ${{ !cancelled() }}
+        run: python3 .github/scripts/check-gate-trigger-paths.py --self-test
+      - name: 'gate-trigger-paths: Refuse a gate its own trigger paths can skip'
+        if: ${{ !cancelled() }}
+        run: python3 .github/scripts/check-gate-trigger-paths.py
+
+      # ==== check-gates-refuse-unknown-argv  (was .github/workflows/check-gates-refuse-unknown-argv.yaml)
+      # #1814: a gate that accepts and discards an unknown argument can report green while checking
+      # something other than what the caller asked for. This runs every gate converted so far with a bogus
+      # flag (must exit non-zero) and with --help (must print usage, exit 0, and NOT run the gate).
+      # The list lives in the script and grows as later phases of #1814 convert more gates.
+      - name: 'gates-refuse-unknown-argv: Every converted gate refuses an unknown argument and prints usage on --help'
+        if: ${{ !cancelled() }}
+        run: python3 -I .github/scripts/selftest-gates-refuse-unknown-argv.py
+
+      # ==== check-hard-dep-requires-gate  (was .github/workflows/check-hard-dep-requires-gate.yaml)
+      # Operator-side guard: exercise hack/hard-dep-requires-gate.py, the pre-roll gate that refuses a pin
+      # whose chart RENDERS an API group another component SHIPS, across a feature boundary, without
+      # declaring that group in `requiresApiGroups`.
+      #
+      # WHY THE GATE EXISTS: installer 0.3.474 pinned builder-gate `feature: portal` with
+      # `deps: [portal, kagent]`. On krateo-demo -- portal ON, coreAgents OFF -- it was emitted anyway and
+      # chart-inspector 500'd every reconcile with `no matches for kind "RemoteMCPServer" in version
+      # "kagent.dev/v1alpha2"`. `deps` cannot prevent that: inst.depsReady SKIPS a dep whose own feature is
+      # disabled, which makes `deps` an ORDERING constraint and nothing more. Measuring the pin file for
+      # the same shape found NINE more, latent only because no live cluster had the exposing combination.
+      #
+      # WHY THIS SUITE IS MOSTLY ABOUT FALSE POSITIVES, like its sibling's. Two drafts were wrong in ways
+      # only a mixed set of real components exposed, and acting on either would have been WORSE than the
+      # defect, because a wrong requirement SUPPRESSES a working composition:
+      #   draft 1  matched `^\s*apiVersion:` at any indent -> flagged portal-agents, reviews-page and
+      #            github-provider-kog. krateo-demo refutes it: portal ON + coreAgents OFF and all three
+      #            are Ready=Available. An INDENTED apiVersion is a field VALUE in a portal widget naming
+      #            a resource it QUERIES; objects a chart creates are written at column 0.
+      #   draft 2  keyed the requirement on the PROVIDING COMPONENT's readiness -> would have demanded
+      #            cert-manager on clickhouse-operator and mongodb-operator. demo runs ingress:false, so
+      #            that component is ABSENT, yet six cert-manager.io CRDs are served from a hand-install
+      #            and both compositions are Ready. The requirement was real; the UNIT was wrong. Hence
+      #            API GROUPS, which any provider can satisfy.
+      #
+      # WHY THE REGISTRY SWEEP IS NOT A CI JOB, stated so its absence is not mistaken for an oversight.
+      # The sweep must pull all 67 pinned charts, and 17 of them are packages in another org
+      # (krateo-agentiko, krateo-blueprints). The repo-scoped GITHUB_TOKEN cannot read those, and
+      # PIN_CI_READ_TOKEN carries contents:read + checks:read -- not the packages:read a `helm pull`
+      # needs. Run that way the gate WITHHOLDS on 17 charts, which is the honest verdict and a useless
+      # check. So the sweep is operator-side and pre-roll, exactly like hack/chart-root-schema-gate.py,
+      # and CI asserts the RULES against fixtures with no registry at all. If PIN_CI_READ_TOKEN ever gains
+      # packages:read, add a job running `python3 -I hack/hard-dep-requires-gate.py --self-test`.
+      - name: 'hard-dep-requires-gate: Exercise the hard-dep requires gate'
+        if: ${{ !cancelled() }}
+        run: python3 .github/scripts/check-hard-dep-requires-gate.py
+
+      # ==== check-identity-drift  (was .github/workflows/check-identity-drift.yaml)
+      # Operator-side guard: exercise hack/identity-drift.py, the arm of verify-roll.sh that decides
+      # which compositions were legitimately recreated, added or removed by a roll.
+      #
+      # WHY THIS ARM NEEDS A TEST MORE THAN THE OTHERS: it has already been structurally blind once. The
+      # first version compared with join(1); BSD/macOS join has no -j flag, so it printed a usage error,
+      # emitted ZERO rows, and reported "no unexpected changes" having compared nothing. A green line over
+      # an empty comparison is the failure mode this suite exists to make impossible, which is why one
+      # case asserts that a no-shared-names comparison WITHHOLDS rather than passes.
+      #
+      # --expect-new is tested because enabling a feature ADDS compositions: before it existed, turning on
+      # features.auditWorm (which adds krateo-audit-worm) made this arm exit 3 on a roll that did exactly
+      # what it was told, and the only alternative to declaring the addition was to read past a failing
+      # gate by hand.
+      #
+      # Each case asserts an exit code AND a distinguishing substring: exit 3 covers five different
+      # findings and the code alone cannot tell them apart.
+      - name: 'identity-drift: Exercise the composition-identity comparison'
+        if: ${{ !cancelled() }}
+        run: python3 .github/scripts/check-identity-drift.py
+
+      # ==== check-imagepull-gate-parity  (was .github/workflows/check-imagepull-gate-parity.yaml)
+      # The image-pull Secret's render gate and the imagePullSecrets injection gate must be the SAME
+      # predicate. compositions.yaml injects `imagePullSecrets: [<name>]` into every component in
+      # inst.privateImageComponents under `inst.imagePullOn`; imagepull-secret.yaml renders the Secret that
+      # name points at. If the gates differ, the injection fires while the Secret is never rendered -- the
+      # dangling reference both files' comments warn about.
+      #
+      # They DID differ: the Secret hardcoded `coreAgents OR specialistAgents` while the injection has no
+      # feature gate at all. Found by the snowplow session on bench cluster run19b2 -- agentGateway on,
+      # both agent features off, registryAuth set, and agentgateway-policies-{ui-token-hop,cert-replay-hop}
+      # in ImagePullBackOff for 43 minutes against a NotFound krateo-registry-image-pull.
+      #
+      # Never only agentGateway: four of seven inst.privateImageComponents entries had features outside the
+      # old gate (structure-graph-mcp-server/structureGraph, agentgateway-policies/agentGateway x2,
+      # alert-provider/portal). Both live clusters escaped for DIFFERENT reasons -- 057 has coreAgents on,
+      # demo has registryAuth disabled so nothing is injected -- which is why a bench cluster found it.
+      #
+      # Structural, not render-based, and deliberately: `helm template` disables `lookup`, so this Secret
+      # cannot render locally at all (no token -> no dockerconfigjson -> no object) and a render test would
+      # pass vacuously.
+      - name: 'imagepull-gate-parity: Assert the Secret and the injection read one predicate'
+        if: ${{ !cancelled() }}
+        run: python3 -I .github/scripts/check-imagepull-gate-parity.py
+
+      # ==== check-managed-drift  (was .github/workflows/check-managed-drift.yaml)
+      # Operator-side guard: exercise hack/managed-drift.py, the comparison that is the ONLY thing in
+      # this repo able to catch a composition losing its own managed set.
+      #
+      # WHY IT IS NOT REDUNDANT WITH check-ready-classify. That one guards the decision about a Ready
+      # CONDITION. This one guards a case where the condition is actively wrong: core-provider#248 --
+      # `setStatus` writes `managed` only when resources are present, and the rollup's `!found || len==0`
+      # branch returns Available, so a composition with no managed set reports Ready=True/Available over
+      # everything it renders and never evaluates. Every other arm of verify-roll.sh is blind to it:
+      #   * identity    -- same uid
+      #   * row count   -- 83 before, 83 after
+      #   * umbrella    -- the umbrella manages component CRs, not their children, so its count holds
+      #   * readiness   -- green, BECAUSE the evidence is gone
+      #
+      # Confirmed on krateo-057 at installer-0.3.466: 7 of 83 are already in that state.
+      #
+      # The test subprocesses the real script, and asserts an exit code AND a distinguishing substring
+      # per case, because several very different findings share an exit code (a withheld verdict and a
+      # no-shared-names verdict are both 2; "ok" and "asserted nothing" are both 0).
+      - name: 'managed-drift: Exercise the per-composition managed-set comparison'
+        if: ${{ !cancelled() }}
+        run: python3 .github/scripts/check-managed-drift.py
+
+      # ==== check-never-pin-components  (was .github/workflows/check-never-pin-components.yaml)
+      # Refuses a pin, .min pin or Chart.yaml dependency whose component NAME is listed in
+      # .github/never-pin-components.yaml (any version). Pinning such a name silently turns its
+      # consumer-supplied entry into a filtered override. Offline: reads only the checkout, needs no token.
+      - name: 'never-pin-components: Self-test the gate'
+        if: ${{ !cancelled() }}
+        run: python3 .github/scripts/check-never-pin-components.py --self-test
+      - name: 'never-pin-components: Assert no pin uses a never-pin component name'
+        if: ${{ !cancelled() }}
+        run: python3 .github/scripts/check-never-pin-components.py
+
+      # ==== check-no-internal-cluster-names-in-docs  (was .github/workflows/check-no-internal-cluster-names-in-docs.yaml)
+      # docs/ and README.md are public. The check prints file and line only, never the matched name.
+      - name: 'no-internal-cluster-names-in-docs: The check detects each predicate and accepts ordinary prose'
+        if: ${{ !cancelled() }}
+        run: python3 .github/scripts/check-no-internal-cluster-names-in-docs.py --self-test
+      - name: 'no-internal-cluster-names-in-docs: docs/ and README.md name no internal cluster'
+        if: ${{ !cancelled() }}
+        run: python3 .github/scripts/check-no-internal-cluster-names-in-docs.py
+
+      # ==== check-no-pinned-installer-version-in-docs  (was .github/workflows/check-no-pinned-installer-version-in-docs.yaml)
+      # No doc or example may pin a concrete installer chart version (`--version 0.3.20`).
+      #
+      # WHY. A literal version in prose is a copy nothing updates. Nine of them said 0.3.11 / 0.3.12 / 0.3.20
+      # while the released chart was 0.3.806, and a reader pasting one gets a WORKING install of an ancient
+      # chart with no error. The rule is the ABSENCE of a literal (use `<CHART_VERSION>`), not "docs equal
+      # the current version", so it never needs an edit per release.
+      - name: 'no-pinned-installer-version-in-docs: This gate detects a pinned installer version, and passes a placeholder'
+        if: ${{ !cancelled() }}
+        run: python3 .github/scripts/check-no-pinned-installer-version-in-docs.py --self-test
+      - name: 'no-pinned-installer-version-in-docs: No doc or example pins a concrete installer chart version'
+        if: ${{ !cancelled() }}
+        run: python3 .github/scripts/check-no-pinned-installer-version-in-docs.py
+
+      # ==== check-override-removal  (was .github/workflows/check-override-removal.yaml)
+      # Operator-side guard for hack/check-override-removal.py, the before/after verifier for removing a
+      # spec.components `version` override. It is a READ-ONLY tool run by hand against a live cluster, so
+      # CI never runs it against one; this workflow keeps the INSTRUMENT honest.
+      #
+      # TWO LAYERS, because a green self-test alone proves little:
+      #   --self-test       every arm and refusal guard against fixtures, each failing case asserting the
+      #                     NAMED arm line (exit codes alone cannot say which arm spoke).
+      #   mutation sweep    hack/mutate-check-override-removal.py forces each arm() to PASS and skips each
+      #                     `raise Refusal` in a copy of the tool and requires --self-test to go red every
+      #                     time. A survivor is an arm or guard no case reaches, or one a second arm masks.
+      #   --self-check      the sweep run against a neutered self-test must report ALL mutants survived, so
+      #                     the sweep itself cannot silently go blind.
+      #
+      # paths: filter is EXPLICIT (a bare `pull_request:` would fire on every PR) and has no `branches:`
+      # filter, deliberately -- see check-chart-root-schema-gate.yaml: a branches filter skips STACKED PRs
+      # and the green tick is then read as verified. Both scripts are stdlib-only, so `python3 -I` is safe.
+      - name: 'override-removal: Self-test (every arm and guard against fixtures)'
+        if: ${{ !cancelled() }}
+        run: python3 -I hack/check-override-removal.py --self-test
+        timeout-minutes: 15
+      - name: 'override-removal: Mutation sweep (every arm and guard must be killed by the self-test)'
+        if: ${{ !cancelled() }}
+        run: python3 -I hack/mutate-check-override-removal.py
+        timeout-minutes: 15
+      - name: 'override-removal: The sweep can see a survivor'
+        if: ${{ !cancelled() }}
+        run: python3 -I hack/mutate-check-override-removal.py --self-check
+        timeout-minutes: 15
+
+  checks-python-2:
+    name: checks-python-2
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      # ---- setup, once for the whole job
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        name: Checkout
+      - name: Set up Python 3.12
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - name: 'Install: pip install --quiet pyyaml'
+        run: pip install --quiet pyyaml
+      - name: 'Install: pip install --quiet jsonschema'
+        run: pip install --quiet jsonschema
+      - name: 'Install: python3 -m pip install --quiet pyyaml'
+        run: python3 -m pip install --quiet pyyaml
+
+      # ==== check-pin-version-shape  (was .github/workflows/check-pin-version-shape.yaml)
+      # Every pinned component version must be a plain `N.N.N`. Diego's standing rule is "no -rc, stable
+      # only", and until 2026-11-22 it was enforced only by whoever held the work remembering it.
+      #
+      # MEASURED, by planting `authn 0.53.0-rc1` in the pins file and running every pin gate: three
+      # refused it (check-pin-ci, check-pin-crd-lockstep, check-same-version-line) and seven did not --
+      # and all three fired for OTHER reasons, namely that the sibling had not moved and that the version
+      # does not exist in the registry. A *published* pre-release, pinned on both members of a declared
+      # line, would pass every gate in this repo.
+      #
+      # WHY NOW. core-provider #610 (2.13.123) routes chart versions through versionname.ForChart, which
+      # makes a non-plain version resolve to a SERVED apiVersion. Today `1.0.0-RC1` yields the unserved
+      # `v1-0-0-RC1` and everything derived from it 404s, which is loud and self-limiting. After .123 it
+      # resolves and quietly works. The incidental protection stops being load-bearing exactly when .123
+      # lands, and nothing announces that.
+      #
+      # The blast radius is the whole pins file, not a subset: all 93 pins declare a `kind`, so the
+      # installer renders a CompositionDefinition for each and every pin's version passes through
+      # ForChart. core-provider confirmed that; it is why this is one predicate with no exemptions.
+      - name: 'pin-version-shape: This gate detects each refused shape, and accepts plain versions'
+        if: ${{ !cancelled() }}
+        run: python3 .github/scripts/check-pin-version-shape.py --self-test
+      - name: 'pin-version-shape: Every pinned version is a plain N.N.N'
+        if: ${{ !cancelled() }}
+        run: python3 .github/scripts/check-pin-version-shape.py
+
+      # ==== check-pins-min-in-sync  (was .github/workflows/check-pins-min-in-sync.yaml)
+      # The chart reads a GENERATED data-only copy of the pins file, because helm embeds the whole chart
+      # in its release record and a release Secret's data may not exceed 1 MiB DECODED. krateo-057 hit
+      # that wall on 2026-11-14: revision 546 sat at 1,047,684 bytes, 892 from the ceiling, and 547 was
+      # refused with `Secret "sh.helm.release.v1.installer.v547" is invalid: data: Too long`.
+      #
+      # THIS GATE EXISTS FOR THE TRAP THAT CREATES, which is worse than the problem if unguarded: edit a
+      # pin in the annotated file, forget to regenerate the min file, and the chart renders the OLD pin
+      # while the repo and every other pin gate show the NEW one. Nothing else would be red.
+      #
+      # It also asserts its own premise -- that _helpers.tpl reads the min file and .helmignore excludes
+      # the annotated one -- because the saving silently disappears if either is reverted.
+      - name: 'pins-min-in-sync: The stripper''s own rules hold'
+        if: ${{ !cancelled() }}
+        run: python3 hack/strip-pin-comments.py --self-test
+      - name: 'pins-min-in-sync: This gate detects a stale or hand-edited generated file'
+        if: ${{ !cancelled() }}
+        run: python3 .github/scripts/check-pins-min-in-sync.py --self-test
+      - name: 'pins-min-in-sync: The generated pins file is in sync and the chart reads it'
+        if: ${{ !cancelled() }}
+        run: python3 .github/scripts/check-pins-min-in-sync.py
+
+      # ==== check-public-pages-consent-i18n  (was .github/workflows/check-public-pages-consent-i18n.yaml)
+      # componentValues.public-pages.requestAccess accepts a locale map (`<key>I18n`, locale code -> string)
+      # beside each consent-text string, and still refuses an unknown or misspelled key. Validates values
+      # documents against chart/values.schema.json with jsonschema directly (not helm: `helm template` on
+      # this chart exits 1 unconditionally), and self-controls against a schema that lacks the keys.
+      - name: 'public-pages-consent-i18n: Assert the consent locale maps are accepted and typos refused'
+        if: ${{ !cancelled() }}
+        run: python3 .github/scripts/check-public-pages-consent-i18n.py
+
+      # ==== check-rd-immutable-gate  (was .github/workflows/check-rd-immutable-gate.yaml)
+      # Operator-side guard: exercise hack/rd-immutable-gate.py, the pre-roll gate that refuses a
+      # component bump which would change a RestDefinition field oasgen-provider treats as immutable
+      # once the CRD has been generated.
+      #
+      # WHY THE GATE EXISTS: github-provider-kog's pullrequest RestDefinition has refused an in-place
+      # upgrade THREE times on THREE different immutable fields -- additionalStatusFields (0.3.2),
+      # the kind collision (0.6.0 on a fresh cluster), identifiers (0.6.0 in place) -- and each time
+      # the pre-roll check had been written for the field that bit LAST time. The gate therefore
+      # derives the whole field set from the live CRD's x-kubernetes-validations rather than naming
+      # fields, so it tracks oasgen's releases instead of this repo's scar tissue
+      # (oasgen-provider#290).
+      #
+      # WHY THIS NEEDS A TEST MORE THAN MOST: the thing most likely to go wrong with a gate built to
+      # stop under-guarding is that it silently guards less than it claims. Two blindness modes are
+      # asserted directly. Zero paired names must WITHHOLD rather than pass -- the real comparator
+      # was vacuous on its first run, because the chart was rendered under release name `kog-probe`
+      # while the cluster carried `github-provider-kog-*`, so nothing paired and it reported "0
+      # immutable-field changes" with complete confidence. And a change in the CRD's rule COUNT must
+      # WITHHOLD, so that an eighth immutable field added by a future oasgen release fails the gate
+      # loudly instead of going unguarded.
+      #
+      # Each case asserts an exit code AND a distinguishing substring: exit 2 covers four different
+      # withholdings and the code alone cannot tell them apart.
+      - name: 'rd-immutable-gate: Exercise the RestDefinition immutable-field gate'
+        if: ${{ !cancelled() }}
+        run: python3 .github/scripts/check-rd-immutable-gate.py
+
+      # ==== check-ready-classify  (was .github/workflows/check-ready-classify.yaml)
+      # Operator-side guard: exercise hack/ready-classify.sh, the ONE place verify-roll.sh decides what a
+      # composition's Ready condition means.
+      #
+      # WHY IT NEEDS A TEST AT ALL. verify-roll.sh talks to a live cluster, so while this decision lived
+      # inside it the decision could not be exercised by CI. That is exactly how the CHART-side gate
+      # shipped a version that only accepted "True" and went unexamined until core-provider#165 asked
+      # what it does with `Unknown`. Same move, operator side.
+      #
+      # BOTH FAILURE DIRECTIONS ARE LIVE, which is why both arms are asserted:
+      #   calling `Creating` a FAULT     -> every roll sampled before it settles reports UNHEALTHY
+      #                                     COMPOSITION. Observed live on the 0.3.466 roll.
+      #   calling a FAULT `converging`   -> a real failure is downgraded and the verdict is withheld
+      #                                     forever instead of failing loudly.
+      #
+      # It shells into the REAL bash function rather than reimplementing the rule in Python: a test that
+      # restates the logic would agree with itself.
+      - name: 'ready-classify: Exercise the Ready-condition classification'
+        if: ${{ !cancelled() }}
+        run: python3 .github/scripts/check-ready-classify.py
+
+      # ==== check-registry-auth-coverage  (was .github/workflows/check-registry-auth-coverage.yaml)
+      # A non-empty `registryAuth.registries[]` must cover every repo that needs a credential.
+      #
+      # THE FOOT-GUN, from inst.chartExtras (chart/templates/_helpers.tpl):
+      #   {{- if $registries -}} ... match repo verbatim ... {{- else if $ra.enabled -}} ... global ...
+      # It is `if` / ELSE IF, so the moment registries[] is non-empty the GLOBAL credential becomes
+      # UNREACHABLE for every component whose repo does not match an entry. There is no fallback, and
+      # adding one scoped entry reads as a purely additive values change.
+      #
+      # MEASURED on krateo-057 2026-11-22: enabled=true with a global credential and registries EMPTY,
+      # while the pins span six repos including 17 krateo-agentiko components (private by design). One
+      # entry added there to scope krateo-saas -- which is what demo needs -- would cut the credential
+      # for all 17, with the symptom being charts failing to pull and no values line that looks wrong.
+      - name: 'registry-auth-coverage: This gate detects an uncovered authenticated repo'
+        if: ${{ !cancelled() }}
+        run: python3 .github/scripts/check-registry-auth-coverage.py --self-test
+      - name: 'registry-auth-coverage: Every authenticated repo in use has a registries[] entry'
+        if: ${{ !cancelled() }}
+        run: python3 .github/scripts/check-registry-auth-coverage.py
+
+      # ==== check-roll-order  (was .github/workflows/check-roll-order.yaml)
+      # Refuses .github/roll-order.yaml when an entry claims `mechanised` without a check that exists and
+      # is wired into a workflow, or when the file is malformed (installer#1095 durability criterion).
+      - name: 'roll-order: Self-test the gate (every refusal path, offline)'
+        if: ${{ !cancelled() }}
+        run: python3 .github/scripts/check-roll-order.py --self-test
+      - name: 'roll-order: Assert every mechanised roll-order claim has a check that exists and is run'
+        if: ${{ !cancelled() }}
+        run: python3 .github/scripts/check-roll-order.py
+
+      # ==== check-roll-snapshot  (was .github/workflows/check-roll-snapshot.yaml)
+      # hack/roll-snapshot.py's OWN RULES MUST HOLD, and until now nothing checked that they did.
+      #
+      # WHY THIS EXISTS, and it is a gap I created rather than inherited. On 2026-11-17 I added four
+      # self-test cases to roll-snapshot.py -- one detector and three falsifiers for a composition stuck
+      # converging -- ran them locally, got 21 passing, and went to merge. Then I looked for the CI job
+      # that would run them and there was none. `hack/tag-delta.py --self-test` has run in CI since
+      # check-tag-delta landed, so the precedent was one file away; roll-snapshot was simply never wired
+      # up. Its falsifiers had been decorative for as long as they had existed.
+      #
+      # THAT IS THE WORST SHAPE FOR THIS PARTICULAR TOOL. roll-snapshot is what produces the before/after
+      # evidence for every roll I do, so its own correctness is the thing every roll verification rests
+      # on, and "I ran it locally" is not the same claim as "it holds" -- a local run proves the file on
+      # my disk passes, not the file that merged.
+      #
+      # The self-test is PURE: no cluster, no credentials, no network, no kubeconfig. It builds snapshot
+      # fixtures in memory and runs the real compare() and stuck_converging() against them. So there is
+      # no reason for it not to run on every pull request, and the only reason it did not is that nobody
+      # asked the question.
+      - name: 'roll-snapshot: The snapshot tool''s own rules hold, including its falsifiers'
+        if: ${{ !cancelled() }}
+        run: |
+          set -o pipefail
+          python3 hack/roll-snapshot.py --self-test | tee /tmp/st.txt
+          grep -qE 'self-test: [0-9]+ case\(s\), 0 failure\(s\)' /tmp/st.txt
+          N=$(sed -nE 's/^self-test: ([0-9]+) case\(s\).*/\1/p' /tmp/st.txt)
+          echo "cases run: ${N}"
+          # A floor, not an equality: new cases are welcome, a harness that quietly stops building
+          # them is not. 21 is the count at the time this job landed.
+          if [ -z "${N}" ] || [ "${N}" -lt 29 ]; then
+            echo "::error::roll-snapshot self-test ran ${N:-0} case(s), fewer than the floor of 29"
+            exit 1
+          fi
+      - name: 'roll-snapshot: roll-snapshot''s FAILED_REASONS equals ready-reasons.yaml''s failed list'
+        if: ${{ !cancelled() }}
+        run: |
+          python3 - <<'PY'
+          import re, sys, yaml
+          src = open("hack/roll-snapshot.py", encoding="utf-8").read()
+          m = re.search(r"^FAILED_REASONS = \((.*?)\)$", src, re.M | re.S)
+          assert m, "FAILED_REASONS not found in hack/roll-snapshot.py"
+          tool = sorted(re.findall(r'"([^"]+)"', m.group(1)))
+          vendored = sorted(yaml.safe_load(open("hack/ready-reasons.yaml", encoding="utf-8"))["composition"]["failed"])
+          # The CD namespace is cross-checked TOO, against its OWN lists. Added 2026-11-17 with
+          # CD_FAILED_REASONS and CD_CONVERGING_REASONS: the CD check classifies by reason now, so
+          # a reason moving between `failed` and `converging` upstream silently changes whether a
+          # roll is reported as broken or as settling. Mixing the two namespaces is the mistake
+          # core-provider and I both nearly made on ValuesSchemaMissing.
+          cdy = yaml.safe_load(open("hack/ready-reasons.yaml", encoding="utf-8"))["compositionDefinition"]
+          for const, key in (("CD_FAILED_REASONS", "failed"), ("CD_CONVERGING_REASONS", "converging")):
+              m2 = re.search(r"^%s = \((.*?)\)$" % const, src, re.M | re.S)
+              assert m2, "%s not found in hack/roll-snapshot.py" % const
+              got = sorted(re.findall(r'"([^"]+)"', m2.group(1)))
+              # A THIRD WRITER's reasons live in foreignWriters, not in the core-provider mirror:
+              # check-ready-reasons-current asserts the mirror EQUALS core-provider's docs, and a
+              # rest-dynamic-controller reason is not in them. The TOOL must still classify them,
+              # so the comparison is against mirror + foreignWriters -- otherwise this gate and
+              # that one pull in opposite directions and whichever runs second looks broken.
+              # Both constants in this loop are compositionDefinition, so no namespace test is
+              # needed here; an earlier draft referenced an `ns` that does not exist in this scope.
+              foreign = []
+              for w in (yaml.safe_load(open("hack/ready-reasons.yaml", encoding="utf-8")).get("foreignWriters") or {}).values():
+                  foreign += ((w.get("compositionDefinition") or {}).get(key) or [])
+              want = sorted(list(cdy[key]) + foreign)
+              assert got == want, (
+                  "%s is %s but ready-reasons.yaml compositionDefinition.%s is %s"
+                  % (const, got, key, want))
+          print("cross-check: CD_FAILED_REASONS and CD_CONVERGING_REASONS match the CD namespace")
+
+          # THE COMPOSITION namespace's other three buckets, added 2026-11-24 alongside the
+          # unclassified bucket in roll-snapshot's compositions classifier. That bucket reports any
+          # reason in NONE of the four, so a reason silently dropped from one of these tuples would
+          # start being reported as unclassified on a HEALTHY cluster -- AvailablePartialCoverage
+          # alone is 15 of 86 compositions on krateo-057. Ungated, these three would drift exactly
+          # the way FAILED_REASONS could before its own gate existed.
+          cy = yaml.safe_load(open("hack/ready-reasons.yaml", encoding="utf-8"))["composition"]
+          for const, key in (("COMP_CONVERGED_REASONS", "converged"),
+                             ("COMP_CONVERGING_REASONS", "converging"),
+                             ("COMP_UNEVALUATED_REASONS", "unevaluated")):
+              m3 = re.search(r"^%s = \((.*?)\)$" % const, src, re.M | re.S)
+              assert m3, "%s not found in hack/roll-snapshot.py" % const
+              got3 = sorted(re.findall(r'"([^"]+)"', m3.group(1)))
+              assert got3, "%s parsed as EMPTY -- the regex matched nothing useful" % const
+              foreign3 = []
+              for w in (yaml.safe_load(open("hack/ready-reasons.yaml", encoding="utf-8")).get("foreignWriters") or {}).values():
+                  foreign3 += ((w.get("composition") or {}).get(key) or [])
+              want3 = sorted(list(cy[key]) + foreign3)
+              assert got3 == want3, (
+                  "%s is %s but ready-reasons.yaml composition.%s is %s" % (const, got3, key, want3))
+          print("cross-check: COMP_CONVERGED/CONVERGING/UNEVALUATED match the composition namespace")
+          print("roll-snapshot.py FAILED_REASONS : %s" % tool)
+          print("ready-reasons.yaml failed       : %s" % vendored)
+          assert tool, "FAILED_REASONS parsed as EMPTY -- the regex matched nothing useful, which "\
+                       "would make this check pass vacuously"
+          if tool != vendored:
+              print("::error::classification drift: roll-snapshot.py has %s, "
+                    "hack/ready-reasons.yaml has %s" % (tool, vendored))
+              sys.exit(1)
+          # No FAILED_REASONS member may carry a non-failed verdict in the YAML. Equality above
+          # already implies it for the failed list; this names the invariant so a future edit that
+          # files a reason under two classes fails HERE with the offending reason, not as a bare
+          # list diff. (GrantNotSettled was once filed failed against upstream's unevaluated.)
+          nonfailed = set(cy["converged"]) | set(cy["converging"]) | set(cy["unevaluated"])
+          both = sorted(set(tool) & nonfailed)
+          assert not both, "FAILED_REASONS member(s) %s also carry a non-failed verdict in ready-reasons.yaml" % both
+          print("aligned: %d reason(s)" % len(tool))
+          PY
+
+      # ==== check-self-cr-carries-keys  (was .github/workflows/check-self-cr-carries-keys.yaml)
+      # Installer-specific guard (installer#1187): every top-level property of chart/values.schema.json is either
+      # carried onto the fresh-install Installer CR (the `pick .Values` in self-bootstrap.yaml) or listed with a
+      # reason in the exclusion table of the script. A key that is neither is accepted by `helm install -f
+      # values.yaml` and silently dropped, because in composition mode the umbrella's .Values IS the CR's spec.
+      # NO `paths:` filter: a cheap python script, and a path-filtered gate never reports on a PR that misses it.
+      - name: 'self-cr-carries-keys: Self-test, then assert every top-level schema key is carried or excluded with a reason'
+        if: ${{ !cancelled() }}
+        run: python3 -I .github/scripts/check-self-cr-carries-keys.py
+
+      # ==== check-selfservice-deprecated-keys  (was .github/workflows/check-selfservice-deprecated-keys.yaml)
+      # Refuse a DEPRECATED selfservice-platform key (llm-gateway-service-names) declared in the schema or
+      # set in the values. The schema's `additionalProperties: false` does not reach the generated CRD,
+      # which preserves unknown keys, so this repo must not offer the key at all: set together with
+      # `llm-cost-sources` it fails the selfservice chart's render. See the script's docstring.
+      - name: 'selfservice-deprecated-keys: Self-test the rules'
+        if: ${{ !cancelled() }}
+        run: python3 .github/scripts/check-selfservice-deprecated-keys.py --self-test
+      - name: 'selfservice-deprecated-keys: Check the deprecated keys'
+        if: ${{ !cancelled() }}
+        run: python3 .github/scripts/check-selfservice-deprecated-keys.py
+
+      # ==== check-test-fixture-served-tags  (was .github/workflows/check-test-fixture-served-tags.yaml)
+      # Refuses a chart/tests fixture that serves a composition CRD tag at a version its component is no
+      # longer pinned to. inst.crdExists renders a composition only when a SERVED tag matches the pinned
+      # version, so every snowplow pin bump (1.12.70, .74, .76, .77, .78) turned snowplow_seedauthn_test
+      # red unless someone remembered a two-line hand edit. This makes it automatic.
+      #
+      # Trigger paths are EVERY FILE THE GATE READS: the fixtures, the pins, the default ociRepo
+      # (chart/values.yaml), the deliberate-stale list,
+      # the script itself and this workflow. A gate that does not run on its own input is the gap.
+      - name: 'test-fixture-served-tags: Self-test the gate'
+        if: ${{ !cancelled() && github.event_name != 'push' }}
+        run: python3 .github/scripts/check-test-fixture-served-tags.py --self-test
+      - name: 'test-fixture-served-tags: Refuse fixtures that serve a stale component tag'
+        if: ${{ !cancelled() && github.event_name != 'push' }}
+        run: python3 .github/scripts/check-test-fixture-served-tags.py
+
+      # ==== check-type-unions  (was .github/workflows/check-type-unions.yaml)
+      # Installer-specific guard: chart/values.schema.json must not declare a multi-member JSON Schema
+      # `type` union. plumbing/crdgen's primaryType keeps the FIRST non-null member and drops the rest
+      # with no diagnostic (plumbing#77), and this schema is crdgen-compiled into the Installer CRD — so
+      # a union here produces a CRD NARROWER than the schema and the apiserver rejects values the chart
+      # itself accepts. Measured on krateo-057 at 0.3.506: OASGEN_PROVIDER_MAX_RECONCILE_RATE declared
+      # ["integer","string"] and landed as type: integer, so a string value was refused. `["T","null"]`
+      # is handled correctly by crdgen and is NOT flagged — the gate self-checks both directions.
+      - name: 'type-unions: Assert no multi-member type union reaches crdgen'
+        if: ${{ !cancelled() }}
+        run: python3 .github/scripts/check-type-unions.py
+
+      # ==== check-values-owned-features  (was .github/workflows/check-values-owned-features.yaml)
+      # valuesOwnedFeatures depends on three lists agreeing exactly: features.properties, the
+      # valuesOwnedFeatures enum, and files/feature-defaults.yaml (the chart defaults the self-bootstrap
+      # divergence check compares against). A hand-copied list drifts silently; this gate fails on drift in
+      # either direction and carries a self-test proving it detects each kind.
+      - name: 'values-owned-features: Assert the feature lists agree'
+        if: ${{ !cancelled() }}
+        run: python3 -I .github/scripts/check-values-owned-features.py
+      - name: 'values-owned-features: Self-test -- prove the gate detects drift'
+        if: ${{ !cancelled() }}
+        run: python3 -I .github/scripts/check-values-owned-features.py --selftest
+
+      # ==== check-workflow-shape  (was .github/workflows/check-workflow-shape.yaml)
+      # Refuses a workflow file GitHub Actions would reject before running a job. Such a file fails at
+      # STARTUP: conclusion `failure`, zero jobs, no logs, no annotations, no check-run -- so its gates go
+      # dark while its tick is merely red. #1060 did exactly that to check-platform-routes for three days
+      # by adding a second `run:` key to one step, and PyYAML's safe_load silently keeps the last
+      # duplicate, so every other script in .github/scripts agreed with the broken file.
+      #
+      # This workflow runs the detector's OWN self-test first, in the same job. A scan that passes because
+      # the detector stopped detecting is the failure mode this gate would otherwise have.
+      - name: 'workflow-shape: Prove the detector still detects'
+        if: ${{ !cancelled() }}
+        run: python3 .github/scripts/check-workflow-shape.py --self-test
+      - name: 'workflow-shape: Refuse any workflow GitHub would not start'
+        if: ${{ !cancelled() }}
+        run: python3 .github/scripts/check-workflow-shape.py
+
+      # ==== empty-release-selftest  (was .github/workflows/empty-release-selftest.yaml)
+      # hack/empty-release.py retires a Helm release WITHOUT deleting the cluster-scoped objects it
+      # created. It is pointed at live releases whose stored manifests list CustomResourceDefinitions that
+      # back every Gateway and HTTPRoute on a cluster, so a broken guard in it destroys a cluster's routing
+      # rather than returning a wrong number.
+      #
+      # WHY THIS WORKFLOW EXISTS. The tool ships a 68-case self-test, 50 of them falsifiers, and when the
+      # tool was first opened as a pull request NOTHING IN CI RAN IT. That PR showed 62 completed checks,
+      # all green, none of which executed a single one of those cases: the chart gates do not read hack/,
+      # and `lint` does not run a self-test. A suite that does not fire reads as a pass.
+      #
+      # The 33 other gates in this repo each run their own script's --self-test inside the workflow that
+      # uses that script. This tool has no corresponding gate -- it is operational, not a gate -- so it
+      # needs its own workflow or its falsifiers are decoration.
+      #
+      # NO `branches:` filter: a `branches: [main]` here means the gate does not run on a STACKED pull
+      # request, which then shows "all checks passed" with every gate skipped.
+      # NO `paths:` filter: a path-filtered workflow never STARTS on a pull request that misses its paths,
+      # so it produces no check at all -- not a red tick, not a skipped tick -- and a required context
+      # would wait forever on "Expected". This runs on every pull request on purpose; it needs no cluster,
+      # no helm and no kubectl, so it costs seconds.
+      - name: 'empty-release-selftest: The tool''s own rules hold, including that each guard CAN fire'
+        if: ${{ !cancelled() }}
+        run: python3 -u hack/empty-release.py --self-test
+      - name: 'empty-release-selftest: The tool cannot reach helm uninstall'
+        if: ${{ !cancelled() }}
+        run: |
+          SITES=$(grep -cE 'subprocess\.(run|Popen|call|check_output)' hack/empty-release.py)
+          echo "process-spawning call sites: ${SITES}"
+          if [ "${SITES}" -ne 1 ]; then
+            echo "::error::hack/empty-release.py must have exactly ONE process-spawning call site so every exec passes the run() allow-list; found ${SITES}"
+            exit 1
+          fi
+
+      # ==== check-required-open  (was .github/workflows/check-required-open.yaml)
+      # Asserts that schema paths which MUST stay open are still open.
+      #
+      # The companion gate check-no-unknowns is a CEILING: it fails when a node is open without
+      # permission. It cannot catch the opposite regression, because CLOSING a node always passes a
+      # check that only looks for holes. This workflow runs the FLOOR.
+      #
+      # The regression it guards is silent in the worst way: `core-provider.*` on the HOST installer is a
+      # Chart.yaml dependency key that never passes the Installer CRD, so it keeps working after the
+      # schema node is closed. Only a CHILD cluster's Installer CR is validated by the CRD, and there an
+      # undeclared key is pruned without any error. So the host keeps working while every child silently
+      # inherits the component chart's default.
+      #
+      # TRIGGER SHAPE, deliberate and load-bearing:
+      #   * no `branches:` filter on pull_request -- a `branches: [main]` filter SKIPS a stacked PR, and a
+      #     skipped job reads as a pass.
+      #   * no `paths:` filter -- a path-filtered workflow never STARTS when the paths do not match, so it
+      #     produces no check at all and a required context waits on "Expected" forever.
+      # Both were measured on this repo; see .github/scripts/check-workflow-shape.py.
+      - name: 'required-open: self-test the gate'
+        if: ${{ !cancelled() }}
+        run: python3 -u .github/scripts/check-required-open.py --self-test
+      - name: 'required-open: assert required-open paths are open'
+        if: ${{ !cancelled() }}
+        run: python3 -u .github/scripts/check-required-open.py
+      - name: 'required-open: prove the gate detects a closed node'
+        if: ${{ !cancelled() }}
+        run: |
+          set -u
+          python3 - <<'PY'
+          import json, pathlib, shutil
+          p = pathlib.Path("chart/values.schema.json")
+          shutil.copy(p, "/tmp/schema-orig.json")
+          s = json.loads(p.read_text())
+          n = s["properties"]["core-provider"]["properties"]["resources"]
+          n["additionalProperties"] = False          # close it
+          n["properties"] = {"requests": {"type": "object"}}
+          p.write_text(json.dumps(s, indent=2))
+          PY
+          set +e
+          python3 -u .github/scripts/check-required-open.py
+          rc=$?
+          set -e
+          cp /tmp/schema-orig.json chart/values.schema.json
+          if [ "${rc}" -ne 1 ]; then
+            echo "::error::the gate returned ${rc} for a CLOSED required path; it must return 1. The gate cannot detect the regression it exists for."
+            exit 1
+          fi
+          echo "proved: a closed required path makes the gate exit 1, and the schema was restored"
+      - name: 'required-open: prove the gate detects an absent node'
+        if: ${{ !cancelled() }}
+        run: |
+          set -u
+          python3 - <<'PY'
+          import json, pathlib, shutil
+          p = pathlib.Path("chart/values.schema.json")
+          shutil.copy(p, "/tmp/schema-orig2.json")
+          s = json.loads(p.read_text())
+          del s["properties"]["core-provider"]["properties"]["chartInspector"]["properties"]["resources"]
+          p.write_text(json.dumps(s, indent=2))
+          PY
+          set +e
+          python3 -u .github/scripts/check-required-open.py
+          rc=$?
+          set -e
+          cp /tmp/schema-orig2.json chart/values.schema.json
+          if [ "${rc}" -ne 1 ]; then
+            echo "::error::the gate returned ${rc} for an ABSENT required path; it must return 1."
+            exit 1
+          fi
+          echo "proved: an absent required path makes the gate exit 1, and the schema was restored"
+      - name: 'required-open: assert the schema is unchanged after the proofs'
+        if: ${{ !cancelled() }}
+        run: |
+          if ! git diff --quiet -- chart/values.schema.json; then
+            echo "::error::chart/values.schema.json was left modified by the proof steps"
+            git diff --stat -- chart/values.schema.json
+            exit 1
+          fi
+          echo "schema is byte-identical to the checkout"
+
+  checks-history:
+    name: checks-history
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      # ---- setup, once for the whole job
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          fetch-depth: 0
+        name: Checkout
+      - name: Set up Python 3.12
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - name: 'Install: pip install --quiet pyyaml'
+        run: pip install --quiet pyyaml
+      - name: 'Install: pip install pyyaml'
+        run: pip install pyyaml
+
+      # ==== check-no-silent-downgrade  (was .github/workflows/check-no-silent-downgrade.yaml)
+      # Refuses a PR that LOWERS any pin it does not mention.
+      #
+      # component-pins.yaml and Chart.yaml are each ONE file listing EVERY pin, so a branch cut before
+      # some other pin moves carries the OLD value for it and reverts it on merge. This happened three
+      # times in one day (2026-11-08) with all 30 other checks passing: #723 would have downgraded
+      # portal, authn and krateo-observability; then, after that was fixed, core-provider 2.13.75->2.13.74;
+      # and #727 would have downgraded the three frontend charts.
+      #
+      # It compares against the MERGE TARGET, not a diff: `git diff origin/main...HEAD` shows only what
+      # the branch ADDED since the merge base and says nothing about what the base moved on to.
+      #
+      # It does not forbid a rollback — only an UNDECLARED one. Name the component in the PR title/body
+      # or a commit message and the gate accepts it.
+      #
+      # NO `paths:` FILTER, deliberately. A path-filtered workflow that does not trigger reports NO check,
+      # so it cannot be a required status check (the PR would wait forever on "Expected"). The script is
+      # already a comparison of the pins against the merge target: on a PR that moves no pin it compares
+      # every pin, finds none lowered, and exits 0 -- the same self-skipping shape as
+      # check-chart-requires-floors. Do not add a path filter or a skip job back.
+      - name: 'no-silent-downgrade: Fetch the base branch'
+        if: ${{ !cancelled() && github.event_name != 'push' }}
+        run: git fetch --no-tags origin "${{ github.base_ref }}:refs/remotes/origin/${{ github.base_ref }}"
+      - name: 'no-silent-downgrade: Refuse undeclared pin downgrades'
+        if: ${{ !cancelled() && github.event_name != 'push' }}
+        env:
+          BASE_REF: origin/${{ github.base_ref }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: python3 .github/scripts/check-no-silent-downgrade.py
+
+      # ==== check-pin-moves-are-declared  (was .github/workflows/check-pin-moves-are-declared.yaml)
+      # NO `paths:` FILTER, deliberately. A path-filtered workflow that does not trigger reports NO check,
+      # so it cannot be a required status check. The script diffs the pin entries against the merge
+      # target itself and, on a PR that moves none, prints "OK -- this branch moves no pin entry" and
+      # exits 0 -- the same self-skipping shape as check-chart-requires-floors. Do not add a path filter
+      # or a skip job back.
+      - name: 'pin-moves-are-declared: fetch the merge target'
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        run: git fetch --no-tags origin "${{ github.base_ref }}:refs/remotes/origin/${{ github.base_ref }}"
+      - name: 'pin-moves-are-declared: self-test first'
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        run: python3 .github/scripts/check-pin-moves-are-declared.py --self-test
+      - name: 'pin-moves-are-declared: check this PR'
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        env:
+          GITHUB_BASE_REF: ${{ github.base_ref }}
+        run: python3 .github/scripts/check-pin-moves-are-declared.py
+
+      # ==== check-retired-components  (was .github/workflows/check-retired-components.yaml)
+      # Refuses a PR that UNPINS a component without finishing the retirement.
+      #
+      # Deleting a pin is half a retirement. A live Installer CR keeps the retired name on TWO surfaces
+      # and each fails closed:
+      #   spec.components       -> inst.componentsYaml's typo-guard `fail`s and the ENTIRE umbrella
+      #                            render aborts (ChartRenderable=False). Repair: list the name in
+      #                            chart/files/retired-components.yaml.
+      #   componentValues.<name> -> additionalProperties:false refuses the values outright. Repair: keep
+      #                            the schema key declared until every cluster has drained it.
+      #
+      # The rule was a comment in retired-components.yaml and nothing in CI read that file. It was broken
+      # twice: incident-controller (2026-11-04, wedged krateo-demo's umbrella render) and krateo-autopilot
+      # (2026-11-12, #849, which would have refused krateo-demo's catch-up roll on both surfaces).
+      - name: 'retired-components: Fetch the base branch'
+        if: ${{ !cancelled() && github.event_name != 'push' }}
+        run: git fetch --no-tags origin "${{ github.base_ref }}:refs/remotes/origin/${{ github.base_ref }}"
+      - name: 'retired-components: Self-test the gate against both real incidents'
+        if: ${{ !cancelled() && github.event_name != 'push' }}
+        run: python3 .github/scripts/check-retired-components.py --self-test
+      - name: 'retired-components: Refuse unfinished retirements'
+        if: ${{ !cancelled() && github.event_name != 'push' }}
+        env:
+          BASE_REF: origin/${{ github.base_ref }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: python3 .github/scripts/check-retired-components.py
+
+      # ==== check-same-version-line  (was .github/workflows/check-same-version-line.yaml)
+      # Refuses a pin set where members of one RELEASE LINE carry different versions.
+      #
+      # Not the `<x>`/`<x>-crd` rule (that is check-pin-crd-lockstep.yaml, which tolerates independent
+      # version lines). This is for groups that are the SAME ARTIFACT released together, where differing
+      # versions have no valid reading.
+      #
+      # It exists because `controller-render-service` IS oasgen-render -- the oasgen-provider image with
+      # the /bin/oasgen-render entrypoint -- and was pinned independently, drifting 13 versions on 057 and
+      # 11 on krateo-demo. Below oasgen 0.53.0 that renderer cannot report generation warnings at all, so
+      # the Controller Builder showed a CLEAN PREVIEW for documents the controller warns about. The chart's
+      # own comment claimed the drift was impossible; a description is not a constraint.
+      - name: 'same-version-line: Fetch main for the self-test''s historical case'
+        if: ${{ !cancelled() && github.event_name != 'push' }}
+        run: git fetch --no-tags origin main:refs/remotes/origin/main
+      - name: 'same-version-line: Self-test the gate against the real skew'
+        if: ${{ !cancelled() && github.event_name != 'push' }}
+        run: python3 .github/scripts/check-same-version-line.py --self-test
+      - name: 'same-version-line: Refuse release lines that are out of step'
+        if: ${{ !cancelled() && github.event_name != 'push' }}
+        run: python3 .github/scripts/check-same-version-line.py
+
+      # ==== check-schema-no-silent-revert  (was .github/workflows/check-schema-no-silent-revert.yaml)
+      # Refuses a PR whose chart/values.schema.json LACKS a path the merge target has.
+      #
+      # A branch cut from a stale main carries the old schema and reverts every addition made since.
+      # Measured 2026-12-02: 401 lines removed, 0 added, and every other gate green. It compares against
+      # the MERGE TARGET, not a three-dot diff: `git diff origin/main...HEAD` shows only what the branch
+      # added and says nothing about what main moved on to.
+      #
+      # Trigger is deliberate: ANY pull request, because the defect arrives on branches that never meant
+      # to touch the schema (a pin branch), so a paths: filter on the schema would never fire on it.
+      # The check is a single `git show` and a JSON walk, so running it everywhere is cheap.
+      - name: 'schema-no-silent-revert: Exercise the gate, falsifiers included'
+        if: ${{ !cancelled() && github.event_name != 'push' }}
+        run: python3 -I .github/scripts/check-schema-no-silent-revert.py --self-test
+      - name: 'schema-no-silent-revert: Fetch the base branch'
+        if: ${{ !cancelled() && github.event_name != 'push' && (github.event_name == 'pull_request') }}
+        run: git fetch --no-tags origin "${{ github.base_ref }}:refs/remotes/origin/${{ github.base_ref }}"
+      - name: 'schema-no-silent-revert: Refuse undeclared schema removals'
+        if: ${{ !cancelled() && github.event_name != 'push' && (github.event_name == 'pull_request') }}
+        env:
+          BASE_REF: origin/${{ github.base_ref }}
+        run: |
+          rc=0
+          python3 -I .github/scripts/check-schema-no-silent-revert.py || rc=$?
+          if [ "$rc" -eq 2 ]; then
+            echo "::error::REFUSED (exit 2): the gate could not read its input, so it did NOT judge this PR. This is not a finding about the schema; fix the checkout/fetch and re-run."
+          elif [ "$rc" -eq 1 ]; then
+            echo "::error::FAILED (exit 1): the gate judged this PR and found undeclared schema removals or a malformed .github/schema-removals.yaml. See the paths above."
+          fi
+          exit "$rc"
+
+  checks-pinned:
+    name: checks-pinned
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      # ---- setup, once for the whole job
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        name: Checkout
+      - name: Set up Python 3.12
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - name: 'Install: python3 -m pip install --quiet ''pyyaml==6.0.5'''
+        run: python3 -m pip install --quiet 'pyyaml==6.0.5'
+
+      # ==== check-image-lock-selftest  (was .github/workflows/check-image-lock-selftest.yaml)
+      # Offline self-test of .github/scripts/build-image-lock.py (render-path image sweep): no network, no
+      # secrets, no helm. The sweep itself pulls every pinned chart (several are private), so it is run by
+      # hand or by a job that holds the registry credential, not here.
+      # NO `branches:` and NO `paths:` filter, deliberately -- a stacked pull request must not skip it.
+      - name: 'image-lock-selftest: Self-test'
+        if: ${{ !cancelled() && github.event_name != 'push' }}
+        run: python3 .github/scripts/build-image-lock.py --self-test
+
+      # ==== check-runtime-image-lock  (was .github/workflows/check-runtime-image-lock.yaml)
+      # Offline gate for .github/scripts/runtime-image-lock.py (the runtime half of the image lock): no network, no
+      # cluster, no secrets, no helm. Two steps, each its own step so a failure names itself:
+      #   1. --self-test: the named falsifiers and the planted controls, in both directions, for both modes.
+      #   2. check: validates the DECLARED runtime entries and exclusions in the repo against the pins file
+      #      (structure, enums, pin names, exclusion rules, floors). A moved pin warns here and fails under --strict.
+      # What this does NOT do, deliberately: derive the control-plane images (needs one `helm pull`) and compare with a
+      # running cluster (`cluster` mode: run by hand, read-only). See the script's header.
+      # NO `branches:` and NO `paths:` filter, deliberately -- a stacked pull request must not skip it.
+      - name: 'runtime-image-lock: Self-test'
+        if: ${{ !cancelled() && github.event_name != 'push' }}
+        run: python3 .github/scripts/runtime-image-lock.py --self-test
+      - name: 'runtime-image-lock: Offline check of the declared runtime lock'
+        if: ${{ !cancelled() && github.event_name != 'push' }}
+        run: python3 .github/scripts/runtime-image-lock.py check
+
+  checks-helm:
+    name: checks-helm
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      # ---- setup, once for the whole job
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      - name: Set up Python 3.12
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - name: Set up Helm
+        uses: azure/setup-helm@dda3372f752e03dde6b3237bc9431cdc2f7a02a2
+        with:
+          version: v3.22.2
+      - name: Install helm-unittest
+        uses: ./.github/actions/install-helm-unittest
+      - name: 'Install: pip install --quiet pyyaml'
+        run: pip install --quiet pyyaml
+      - name: 'Install: pip install --quiet pyyaml jsonschema'
+        run: pip install --quiet pyyaml jsonschema
+      - name: 'Install: python3 -m pip install --quiet pyyaml'
+        run: python3 -m pip install --quiet pyyaml
+
+      # ==== check-allowed-component-removals  (was .github/workflows/check-allowed-component-removals.yaml)
+      # The appended-entry guard (chart/templates/appended-entry-guard.yaml) refuses a render that would drop
+      # an APPENDED component entry live on the cluster, which prunes its CompositionDefinition and destroys
+      # its instances. chart/files/allowed-component-removals.yaml is its deliberate opt-out. This gate
+      # validates that file, reports stale entries, and runs the cases that need a different chart file
+      # (the allow-list case and every malformed-file case) through helm-unittest, because `helm template`
+      # DISABLES lookup and cannot exercise the guard at all.
+      - name: 'allowed-component-removals: Validate the allow file and run the guard cases'
+        if: ${{ !cancelled() }}
+        run: python3 .github/scripts/check-allowed-component-removals.py
+
+      # ==== check-bump-instant  (was .github/workflows/check-bump-instant.yaml)
+      # Installer-specific guard: pin what the emission decision does AT A VERSION TRANSITION — the one
+      # cluster state none of this repo's other gates exercises.
+      #
+      # THIS IS A CHARACTERIZATION OF AN OPEN DEFECT (installer#477), not a guarantee. It asserts the
+      # behaviour that exists today. When #477 is fixed this job MUST fail, and its message says so.
+      # The mechanism is currently recorded only in an issue, and CI does not read issues.
+      #
+      # WHY IT WAS MISSING, measured: of 18 gate scripts here, exactly one mentions a version transition
+      # and none drives the emission decision with a mid-bump cluster state. Every other gate reasons
+      # about a single version — a steady state. The defect lives in the instant between a
+      # CompositionDefinition advancing and crdgen creating the CRD version it implies.
+      #
+      # THE MECHANISM. compositions.yaml ANDs `$crd` OUTSIDE the ($deps or $exists) escape, and
+      # inst.crdExists demands a CRD serving the component's NEW version. At the bump instant no such
+      # version is served, so the `and` short-circuits and `$exists` — the clause added on 2026-07-08
+      # precisely to stop a live composition being pruned when a gate goes transiently false — is never
+      # consulted.
+      #
+      # THE SAME CONSTRUCTION DESTROYED 34 LIVE COMPOSITION CRs IN A SIBLING CHART on 2026-11-04: the
+      # openstack umbrella's 0.3.32 -> 0.3.33 bump pruned every component CR on its first render, leaving
+      # 27 helm releases with nothing driving them. Their escape is MORE permissive than ours and it made
+      # no difference, because the outer conjunct fails first.
+      #
+      # WHAT A GREEN TICK DOES NOT MEAN: it never calls `lookup`, so it says nothing about the CRD list
+      # the chart receives at runtime, nothing about ordering between the CD write and crdgen, and
+      # nothing about whether a real roll reaches this path — many pin bumps on demo and 057 produced
+      # zero prunes and this gate cannot say why.
+      - name: 'bump-instant: Pin the emission decision at a version transition'
+        if: ${{ !cancelled() }}
+        run: python3 .github/scripts/check-bump-instant.py
+
+      # ==== check-cdc-resources-contract  (was .github/workflows/check-cdc-resources-contract.yaml)
+      # A per-Kind cdc `resources` pin must reach a field core-provider actually reads, and carry the
+      # whole contract.
+      #
+      # WHY, with a date and a cost. The installer rendered this block at the CompositionDefinition's
+      # spec.resources for as long as the feature existed. The CD CRD declares spec as
+      # {apiRef, chart, controller, deploy, statusDataTemplate, upgradePolicy} — there is no
+      # spec.resources — so the apiserver PRUNED every value while kubectl reported success.
+      #
+      # Measured on krateo-057, 2026-11-15: 0 of 73 live CDs carried spec.resources, and portal's
+      # controller ran resources BYTE-IDENTICAL to a component with no pin at all — having carried a
+      # 512Mi pin since #65, whose title was "give the portal CDC controller 512Mi so it stops OOMKilling
+      # on cold reconcile". The OOMKills stopped because the chart's DEFAULT limit was already 512Mi. So
+      # the intervention looked like it had worked, and a pruned field is indistinguishable from a
+      # redundant one by outcome alone. That is why this is a gate and not a review note.
+      #
+      # NOTHING WE OWNED WOULD HAVE CAUGHT IT:
+      #   check-pin-fields          validates the pin's SHAPE, not where the chart renders it
+      #   check-rendered-names      validates metadata.name on rendered CHILDREN, not CD spec fields
+      #   the values-path diff      compares the component chart's values, not the CD we write
+      #   every roll verification   read the cdc's resources and saw the DEFAULT, which looked fine
+      #
+      # Three rules: every emitted CD spec field is one the CRD declares (the general form, covering
+      # fields nobody has invented yet); the path is spec.controller.resources by name; and the contract
+      # is whole, because spec.controller.resources REPLACES core-provider's cdc.resources rather than
+      # merging, so an omitted field is a dropped default. No cpu limit is part of the contract —
+      # core-provider measured a 500m limit throttling ~99.8% of CFS periods during cold start.
+      #
+      # Two falsifiers run on every invocation: a template mutated back to spec.resources must be
+      # refused, and a planted limits.cpu must be caught. Without them a pass cannot be told from a gate
+      # that checks nothing.
+      - name: 'cdc-resources-contract: Every resources pin reaches spec.controller.resources and carries the whole contract'
+        if: ${{ !cancelled() }}
+        run: python3 .github/scripts/check-cdc-resources-contract.py
+
+      # ==== check-clickhouse-users-schema  (was .github/workflows/check-clickhouse-users-schema.yaml)
+      # Asserts the PINNED krateo-observability's own ClickHouse users and profiles can be expressed
+      # through componentValues -- by TYPE, not just by key path.
+      #
+      # WHY THIS EXISTS SEPARATELY FROM check-componentvalues-coverage. That gate compares the key PATHS a
+      # pinned chart offers against the paths this schema declares, which is the right question for a key
+      # that appears or disappears. It cannot see a key whose TYPE changed under a path that stayed the
+      # same -- and that is precisely what krateo-observability 0.1.59 did: `password_sha256_hex` became
+      # `{'@from_env': '<ENV NAME>'}` for 12 of its 13 users while this schema declared a 64-hex STRING.
+      # The coverage gate stayed green on all twelve.
+      #
+      # WHY A TYPE MISMATCH IS THE WORSE FAILURE. The Installer CRD carries these nodes with
+      # `additionalProperties` unset, so the apiserver PRUNES a value it cannot place and reports SUCCESS.
+      # The value vanishes on the way into the CR, the chart's own default wins, and nothing is red and
+      # nothing is logged. A refusal at `helm upgrade` is the loud outcome and the one worth building for.
+      #
+      # IT PULLS THE PINNED VERSION ITSELF rather than taking a path or a version argument, so the NEXT
+      # type change is caught by the pin PR that introduces it with no edit to the gate. A pull failure is
+      # a FAILURE, never a skip: an unreachable registry and an unexpressible chart are indistinguishable
+      # from a silent pass, and the silent pass is the one that lets a regression through.
+      - name: 'clickhouse-users-schema: Assert the pinned chart''s users and profiles are expressible'
+        if: ${{ !cancelled() && github.event_name != 'push' }}
+        run: python3 .github/scripts/check-clickhouse-users-schema.py
+
+      # ==== check-componentvalues-unset  (was .github/workflows/check-componentvalues-unset.yaml)
+      # Asserts that componentValuesUnset puts an EXPLICIT NULL into the CR merge patch.
+      #
+      # components-patch.json is an RFC-7386 merge patch: an OMITTED key is PRESERVED and only an explicit
+      # null deletes. That protects operator-set values from a chart upgrade -- and it meant a
+      # componentValues key could be SET and CHANGED but never REMOVED. Removing it from the values file
+      # was silently inert, so a temporary override became permanent and the live CR stopped being
+      # reconstructible from this repo.
+      #
+      # The gate carries its own CONTROL: it first asserts the baseline patch CONTAINS the key under test,
+      # because "it is null now" proves nothing if it was never there.
+      - name: 'componentvalues-unset: Assert componentValuesUnset emits explicit nulls'
+        if: ${{ !cancelled() && github.event_name != 'push' }}
+        run: python3 .github/scripts/check-componentvalues-unset.py
+
+      # ==== check-emit-tag  (was .github/workflows/check-emit-tag.yaml)
+      # Installer-specific guard: exercise inst.emitTagFrom, the single resolution of which apiVersion a
+      # component is emitted at, and the fix for installer#477.
+      #
+      # THE DEFECT. The emission gate used to AND `inst.crdExists $c.version` OUTSIDE the `$exists`
+      # escape. At the instant a component's pin bumps the generated CRD does not yet serve the new
+      # version — the bumped CompositionDefinition is what causes crdgen to create it — so the conjunct
+      # failed, `$exists` was never consulted, the composition vanished from the manifest and helm PRUNED
+      # the live CR. The escape added on 2026-07-08 to prevent exactly that could not help, because it sat
+      # inside the conjunct that failed.
+      #
+      # The identical construction pruned 34 live composition CRs in krateo-blueprints' openstack umbrella
+      # on 2026-11-04, leaving 27 helm releases with nothing driving them. Their escape was MORE
+      # permissive than ours and it made no difference, because the outer conjunct fails first.
+      #
+      # WHY IT TESTS A PURE FUNCTION. The resolution's interesting arm needs a `lookup`, and `helm
+      # template` DISABLES lookup — so while the decision lived beside its own lookup, the only arm a test
+      # could reach was the one that does not matter. The decision is split into inst.emitTagFrom, which
+      # takes the lookup's RESULT as an argument, so every arm is reachable with no cluster. Same split as
+      # inst.jwtSigningKeyPEM.
+      #
+      # THE SELF-CHECK IS THE POINT: the script deletes the preservation arm from the real helper and
+      # fails unless the bump-instant case stops preserving the live version.
+      #
+      # WHAT A GREEN TICK DOES NOT MEAN: it does not exercise inst.emitTag's own lookup — that it finds
+      # the instance at all, or looks in the right namespace. That is asserted structurally and
+      # behaviourally not at all.
+      - name: 'emit-tag: Exercise the emission-version resolution'
+        if: ${{ !cancelled() }}
+        run: python3 .github/scripts/check-emit-tag.py
+
+      # ==== check-jsonschema-cm-grant  (was .github/workflows/check-jsonschema-cm-grant.yaml)
+      # Exercises inst.jsonSchemaConfigmaps, extracted from definitions.yaml so it could be tested at all.
+      #
+      # The construction needs a live CRD LIST -- `lookup` -- to know a kind's plural and its served
+      # versions, and `helm template` disables lookup. So a render-based check could only ever observe the
+      # empty case, which is exactly the case that must NOT be mistaken for a working grant. The helper
+      # takes the CRD list as an argument, so this probe can feed it synthetic CRDs.
+      #
+      # NO REGISTRY LOGIN IS NEEDED: the probe chart is built from _helpers.tpl alone and pulls nothing.
+      - name: 'jsonschema-cm-grant: The jsonschema ConfigMap names follow the CRD, not a pluralisation rule'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: python3 .github/scripts/check-jsonschema-cm-grant.py
+
+      # ==== check-kog-urls  (was .github/workflows/check-kog-urls.yaml)
+      # Exercises inst.kogUrls, extracted from compositions.yaml so it could be tested at all.
+      #
+      # compositions.yaml emits a component only when all its `deps` are Ready (Pass B, inst.depsReady),
+      # and keycloak-config-kog has SIX. A render-based assertion would need a fixture carrying six Ready
+      # dep compositions -- a lot of scaffolding to reach three printf calls, and brittle against any
+      # change to that dep list. So the derivation lives in a helper and this probe calls it directly,
+      # exactly as check-platform-routes does for inst.platformRoutes.
+      #
+      # NO REGISTRY LOGIN IS NEEDED: the probe chart is built from _helpers.tpl alone and pulls nothing.
+      - name: 'kog-urls: The KOG URLs follow relativePath and the krateo namespace'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: python3 .github/scripts/check-kog-urls.py
+
+      # ==== check-patch-validates  (was .github/workflows/check-patch-validates.yaml)
+      # Validates the CR patch the post-upgrade hook will SEND against values.schema.json -- the schema
+      # core-provider's crdgen turns into the Installer CRD's structural schema.
+      #
+      # IT EXISTS BECAUSE 0.3.686 SHIPPED WITH A PIN VALUE ITS OWN SCHEMA REJECTED. installer#1060 added
+      # an `accessRequestIntake` arm to the gatewayPathsFrom derivation and set it on the
+      # identity-lifecycle pin while the schema still declared enum: ["keycloakRealm"]. All 47 gates
+      # passed, the chart rendered and linted, the chart tests passed, and the tag went out. A colleague
+      # caught it in review (#1063), eleven minutes after the tag.
+      #
+      # check-pin-fields.py could not catch it: it asks whether every pin KEY is declared, never whether
+      # a value is legal. An enum violation is a REJECTION rather than pruning, so the apiserver refuses
+      # the WHOLE patch, `set -e` fails the hook, and `helm upgrade` blocks on it until timeout.
+      #
+      # The approach -- render, take installer-self-cr's own components-patch.json, put THAT through the
+      # schema -- is the keycloak-provider-kog session's precheck2pass.sh, which caught 0.3.686 offline.
+      # This version needs no cluster, so it gates every PR rather than every roll.
+      - name: 'patch-validates: The null exemption is NARROW -- only a null at the error''s own path'
+        if: ${{ !cancelled() }}
+        run: python3 .github/scripts/check-patch-validates.py --self-test
+      - name: 'patch-validates: The rendered CR patch must satisfy values.schema.json'
+        if: ${{ !cancelled() }}
+        run: python3 .github/scripts/check-patch-validates.py
+
+      # ==== check-platform-routes  (was .github/workflows/check-platform-routes.yaml)
+      # Exercises inst.platformRoutes, extracted from compositions.yaml so it could be tested at all --
+      # that file LISTs every CRD with `lookup` at its head, which `helm template` disables, so it
+      # renders ZERO composition objects and nothing inline in it is reachable by any render.
+      #
+      # It exists to PROVE the property Diego approved the /auth -> /authn move on: that /auth EXACT,
+      # WITH A QUERY, is matched by no authn route afterwards. frontend asked for that negative
+      # assertion; "/authn exists" would pass while leaving the bug.
+      - name: 'platform-routes: Prove the path-mode routing property'
+        if: ${{ !cancelled() }}
+        run: python3 .github/scripts/check-platform-routes.py
+      - name: 'platform-routes: Prove Keycloak''s path-mode exposure, and that the admin console is NOT routed'
+        if: ${{ !cancelled() }}
+        run: python3 .github/scripts/check-keycloak-routes.py
+      - name: 'platform-routes: Prove identity-lifecycle''s access-request intake is routed in path mode'
+        if: ${{ !cancelled() }}
+        run: python3 .github/scripts/check-intake-route.py
+
+      # ==== check-readergroups-subset  (was .github/workflows/check-readergroups-subset.yaml)
+      # A page chart's readerGroups must be a subset of componentValues.portal.readerGroups. The portal
+      # shell grant is the FLOOR beneath every page grant (a group needs the shell AND the page), so a
+      # group on a page but not in the floor gets a page Role and still sees nothing: a silent no-op,
+      # not a hole. See the script's docstring for the mechanism, the demo/057 measurements, the named
+      # exclusion (agentiko-mcp-server events.readerGroups) and, importantly, what it CANNOT see: it
+      # reads values files, not live clusters, so a CR edited directly (how demo got here) is invisible
+      # to this CI run.
+      #
+      # A RATCHET on the installer's own defaults: six page charts default to [admins, devs] while the
+      # default shell floor is [admins], so a default install ships six dead `devs` grants. They are
+      # enumerated in .github/readergroups-subset-baseline.json; a NEW violation fails, and so does a
+      # baselined entry that is no longer violated (remove it). Same pattern as check-componentvalues-coverage.
+      #
+      # NOT A REQUIRED CHECK on main until it has been right for a while.
+      - name: 'readergroups-subset: Self-test the gate before trusting its verdict'
+        if: ${{ !cancelled() }}
+        run: python3 .github/scripts/check-readergroups-subset.py --self-test
+      - name: 'readergroups-subset: Assert every page readerGroups is inside the shell floor'
+        if: ${{ !cancelled() }}
+        run: python3 .github/scripts/check-readergroups-subset.py
+
+      # ==== check-ready-gate  (was .github/workflows/check-ready-gate.yaml)
+      # Installer-specific guard: exercise inst.readyFromConditions, the ONE place this chart
+      # decides whether a dependency counts as ready.
+      #
+      # WHY IT NEEDS A TEST AT ALL. inst.ready has to `lookup` the live object and `helm template`
+      # DISABLES lookup, so while the decision lived inside inst.ready it could not be exercised
+      # without a cluster. It was one line reading `status == "True"` and nothing ever checked it —
+      # which is how it went unexamined until core-provider#165 asked what it does with `Unknown`.
+      # The decision is now split out, so it is testable.
+      #
+      # BOTH FAILURE DIRECTIONS ARE LIVE, which is why both arms are asserted:
+      #   accepting bare Unknown  -> every mid-creation dep reads "ready", and dependants render
+      #                              against children that do not exist yet
+      #   rejecting ZeroEvidence  -> the 8 components that dep on model-configs are gated
+      #                              PERMANENTLY, since zero-evidence is a steady state
+      #
+      # It renders the REAL _helpers.tpl in a throwaway chart rather than reimplementing the rule:
+      # a test that restates the rule in Python would agree with itself.
+      - name: 'ready-gate: Exercise the dependency-ready decision'
+        if: ${{ !cancelled() }}
+        run: python3 .github/scripts/check-ready-gate.py
+
+      # ==== check-requires-kinds  (was .github/workflows/check-requires-kinds.yaml)
+      # Exercises `requiresKinds`, the per-CRD emission gate: the real inst.emitDecision and
+      # inst.withheldReason against synthetic components and CRD lists, plus a mutant self-check.
+      # helm-unittest cannot do this because the gates come from the pins file and no pin declares
+      # requiresKinds. The schema refusals are in chart/tests/requires_kinds_schema_test.yaml.
+      - name: 'requires-kinds: Exercise the requiresKinds gate'
+        if: ${{ !cancelled() }}
+        run: python3 .github/scripts/check-requires-kinds.py
+
+      # ==== check-schema-size-budget  (was .github/workflows/check-schema-size-budget.yaml)
+      # Installer-specific guard: chart/values.schema.json is compiled by core-provider's crdgen into the
+      # Installer CRD's structural schema, and a CRD carries a FULL COPY OF THAT SCHEMA PER SERVED VERSION.
+      # This gate refuses a schema whose compiled version would leave no headroom under the apiserver's
+      # 1.5 MiB object limit.
+      #
+      # WHAT PROMPTED IT, AND WHAT IT DOES NOT CATCH. On 2026-11-13 the installer release on krateo-057
+      # went `failed`: "error applying CRD update: etcdserver: request is too large". The proximate cause
+      # was NOT schema size — core-provider's served-version prune had stopped, so the CRD carried two
+      # served versions (596,630 + 601,964 bytes) and adding a third exceeded the limit. This gate would
+      # not have prevented that. It guards the half we control: schema growth. The script prints the
+      # multi-version arithmetic on every run so the distance to the cliff is visible rather than inferred.
+      #
+      # NOT A REQUIRED CHECK on main, unlike no-unknowns. It is new, its budget is a judgement, and a gate
+      # should earn required status by being right for a while first.
+      #
+      # THREE WALLS as of 2026-11-14, because krateo-057 hit all three in one day and only one was ours:
+      #   WALL 1  the per-version schema ConfigMap, 1 MiB. Its binding quantity depends on the PINNED
+      #           core-provider: >= 2.13.95 stores it COMPACT (#485), so the minified size binds; below
+      #           that it is stored pretty-printed and the ON-DISK size binds. The gate reads the pin and
+      #           says which mode it is in, so a downgrade re-raises the wall by itself instead of
+      #           silently invalidating ~170 KB of budget. The RATCHET that used to tolerate the overage
+      #           is RETIRED: it existed because no remedy existed, and the remedy has shipped.
+      #   WALL 2  the CRD object / etcd request, 1.5 MiB, on the minified size. Unchanged and durable.
+      #   WALL 3  HELM'S OWN RELEASE SECRET, 1 MiB DECODED, which nothing guarded until today. Revision
+      #           546 on 057 sat 884 bytes from that ceiling and 547 was REFUSED outright. Measured via
+      #           the dependency-free packaged archive, which is why this job now needs helm.
+      - name: 'schema-size-budget: Fetch the merge target, so the ratchet can be evaluated'
+        if: ${{ !cancelled() }}
+        run: git fetch --depth=1 origin main
+      - name: 'schema-size-budget: Self-test the gate before trusting its verdict'
+        if: ${{ !cancelled() }}
+        run: python3 .github/scripts/check-schema-size-budget.py --self-test
+      - name: 'schema-size-budget: Assert the compiled CRD version stays within budget'
+        if: ${{ !cancelled() }}
+        run: python3 .github/scripts/check-schema-size-budget.py --check-upstream
+
+      # ==== check-signing-key  (was .github/workflows/check-signing-key.yaml)
+      # Installer-specific guard: exercise inst.jwtSigningKeyPEM, the decision that either REUSES the
+      # existing authn RS256 JWT signing key or generates a new one.
+      #
+      # WHY THIS ONE MATTERS MORE THAN ITS SIZE SUGGESTS. That key signs every JWT authn issues. If the
+      # reuse arm stops firing, the else-arm generates a fresh key, helm applies it without complaint,
+      # authn restarts with it, and every outstanding token is invalidated at once. Nothing errors. The
+      # render succeeds, the Secret applies cleanly, and the only symptom is that every signed-in user
+      # is logged out with no log line saying why. Silent rotation is indistinguishable from correct
+      # operation in every signal this chart produces, so the only place to catch it is before it ships.
+      #
+      # WHY IT WAS UNTESTABLE UNTIL NOW. The decision used to sit inline in secret.yaml beside its own
+      # `lookup` call, and `helm template` DISABLES lookup -- so a render could only ever exercise the
+      # GENERATE arm, and the arm that runs on a live cluster was the one no test could reach. The
+      # decision now takes the looked-up Secret as a parameter, which makes both arms reachable with no
+      # cluster and no fake-cluster plugin.
+      #
+      # THE SELF-CHECK IS THE POINT. A gate asserting "a key came back" passes just as happily when the
+      # WRONG key comes back, which is the actual failure mode. So the script mutates the real helper to
+      # delete the reuse branch, re-renders, and refuses to pass unless that mutant is caught.
+      #
+      # WHAT A GREEN TICK HERE DOES NOT MEAN: it never executes `lookup` -- nothing cluster-free can. It
+      # proves that IF the lookup finds the Secret, the key is reused. The lookup itself, its name and
+      # its namespace are asserted textually against secret.yaml, which catches a rename or a deleted
+      # call but not a lookup that returns empty for a reason only a cluster exhibits.
+      - name: 'signing-key: Exercise the signing-key reuse decision'
+        if: ${{ !cancelled() }}
+        run: python3 .github/scripts/check-signing-key.py
+
+      # ==== check-subagents  (was .github/workflows/check-subagents.yaml)
+      - name: 'subagents: Exercise the subAgents derivation'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: python3 .github/scripts/check-subagents.py
+
+      # ==== check-tls-feature-wiring  (was .github/workflows/check-tls-feature-wiring.yaml)
+      # features.internalTls (authn#145) decouples the CA issuer from the ingress edge, so that an
+      # agentGateway cluster can obtain a CA ClusterIssuer at all -- 057 had 0 ClusterIssuer objects
+      # because cert-manager-issuers sat behind cert-manager, behind agentgateway, behind gateway-api-crds,
+      # which is mutually exclusive with agentGateway (#557) for reasons unrelated to TLS.
+      #
+      # The gate renders the chart in COMPOSITION mode for four feature combinations and asserts which
+      # CompositionDefinitions appear AND which do not. Half the assertions are absence, which is why this
+      # is a script and not a helm-unittest suite: documentSelector can only select a document that
+      # exists, so a selector matching nothing fails the test rather than satisfying it.
+      #
+      # It runs on EVERY push to these paths rather than only on pin changes, because the regression this
+      # guards is a values/helper change silently removing cert-manager-issuers from existing
+      # features.ingress installs -- which would touch _helpers.tpl or values.yaml, not the pins.
+      - name: 'tls-feature-wiring: Falsifiers first'
+        if: ${{ !cancelled() }}
+        run: python3 .github/scripts/check-tls-feature-wiring.py --self-test
+      - name: 'tls-feature-wiring: Check the TLS feature wiring'
+        if: ${{ !cancelled() }}
+        run: python3 .github/scripts/check-tls-feature-wiring.py
+
+      # ==== check-withheld-reason  (was .github/workflows/check-withheld-reason.yaml)
+      # Installer-specific guard: exercise inst.withheldReason, the explanation a WITHHELD component
+      # gives for its own absence (#614).
+      #
+      # WHY IT EXISTS. compositions.yaml withholds a component silently: every CompositionDefinition
+      # reports True/True, the composition CR is simply never created, and there is no event, no failed
+      # resource and no degraded condition anywhere. An operator who enables the observability tier
+      # without `features.ingress` gets an install that looks entirely healthy and emits nothing. The
+      # only instrument that ever caught it was an EXTERNAL benchmark harness comparing declared CRs
+      # against created ones -- nothing in this chart published that comparison.
+      #
+      # AND THE EXPLANATION SITS TWO LEVELS FROM WHAT THE OPERATOR ENABLED. krateo-observability
+      # declares no unsatisfied API group of its own; it is withheld because clickhouse-operator is, and
+      # that component's declaration is the only place the condition is recorded. A prerequisite
+      # discoverable only by walking the dependency graph by hand is, in practice, not declared at all.
+      #
+      # A REGRESSION, measured: 0.3.477 has no requiresApiGroups and installed the whole tier on a fresh
+      # cluster with no cert-manager; 0.3.478 introduced them (#594) and a fresh install stops at 33 of
+      # 40 declared CRs. Bracketed from outside by the snowplow bench -- 0.3.468 at 40/40, 0.3.506 at
+      # 33/40.
+      #
+      # THE SELF-CHECK IS THE POINT, as with check-signing-key: the script mutates the real helper to
+      # delete the transitive arm, re-renders, and fails unless that mutant is caught. A reporter that
+      # merely returns SOME string passes a test whose subject is "a reason was given".
+      #
+      # WHAT A GREEN TICK DOES NOT MEAN: it exercises the REPORTER, not the emission gate. A reporter
+      # that agreed with a wrong gate would pass. It also never calls `lookup`, so it cannot show that
+      # the CRD list threaded in at runtime is the one the chart would see.
+      - name: 'withheld-reason: Exercise the withheld-component explanation'
+        if: ${{ !cancelled() }}
+        run: python3 .github/scripts/check-withheld-reason.py
+
+  checks-registry:
+    name: checks-registry
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      # ---- setup, once for the whole job
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      - name: Set up Python 3.12
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - name: Set up Helm
+        uses: azure/setup-helm@dda3372f752e03dde6b3237bc9431cdc2f7a02a2
+        with:
+          version: v3.22.2
+      - name: 'Install: pip install --quiet pyyaml'
+        run: pip install --quiet pyyaml
+
+      # ==== check-gateway-mode-invariants  (was .github/workflows/check-gateway-mode-invariants.yaml)
+      # With componentValues.core-provider-agent.schemaCatalog.gateway.enabled: true, three values must
+      # agree across core-provider-agent and agentgateway-policies: the catalog name (mcpServer == the
+      # external entry's name), the EFFECTIVE namespace (explicit key || release namespace, on both sides)
+      # and the port (an ExternalName Service has no port mapping). A mismatch is a SILENT misdelivery to
+      # the wrong route, not an error. Tracked as #1431; see the script's docstring for how a release
+      # namespace is resolved.
+      #
+      # No key is set in chart/values.yaml today, so on the real tree the gate asserts nothing. The
+      # self-test runs FIRST and is what proves each arm fails when violated (and the gate-off case does
+      # not): a gate that only passed today would pass with its logic removed.
+      - name: 'gateway-mode-invariants: Self-test the gate (each arm violated must fail; gate off must pass)'
+        if: ${{ !cancelled() && github.event_name != 'push' }}
+        run: python3 .github/scripts/check-gateway-mode-invariants.py --self-test
+      - name: 'gateway-mode-invariants: Refuse gateway-mode invariants that disagree'
+        if: ${{ !cancelled() && github.event_name != 'push' }}
+        run: python3 .github/scripts/check-gateway-mode-invariants.py
+      - name: 'gateway-mode-invariants: Log in to ghcr.io'
+        if: ${{ !cancelled() && github.event_name != 'push' }}
+        run: |
+          if [ -z "${{ secrets.PACKAGES_TOKEN }}" ]; then
+            echo "::error::PACKAGES_TOKEN is not set or not visible to this repository. The guard on"
+            echo "::error::CHART_DEFAULTS pulls private charts; without it the defaults go unverified."
+            exit 1
+          fi
+          echo "${{ secrets.PACKAGES_TOKEN }}" | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
+      - name: 'gateway-mode-invariants: A chart in the private org is actually readable'
+        if: ${{ !cancelled() && github.event_name != 'push' }}
+        run: |
+          set -e
+          helm show chart oci://ghcr.io/krateo-agentiko/charts/kagent --version 0.1.24 >/dev/null
+          echo "positive control OK: a krateo-agentiko chart is readable"
+      - name: 'gateway-mode-invariants: Recorded chart defaults still match the pinned charts'
+        if: ${{ !cancelled() && github.event_name != 'push' }}
+        run: python3 .github/scripts/check-gateway-mode-invariants.py --chart-defaults
+
+      # ==== check-mcp-feature-has-agp-entry  (was .github/workflows/check-mcp-feature-has-agp-entry.yaml)
+      # Every MCP-serving component whose feature is ON must be in agentgateway-policies' EFFECTIVE MCP
+      # server list (the pinned chart's default mcpServers + the installer's extraMcpServers). With
+      # mcpServerDefaults.front enabled, a component with no entry gets no -front route: silently
+      # unreachable. The effective list lives in the PRIVATE agp chart, so this pulls it. A failed pull is
+      # reported ENVIRONMENT (exit 2), a missing entry REFUSED (exit 1). See the script's docstring for how
+      # "MCP-serving" is derived and what that derivation can miss.
+      - name: 'mcp-feature-has-agp-entry: Self-test the gate (the failing cases must fail)'
+        if: ${{ !cancelled() && github.event_name != 'push' }}
+        run: python3 .github/scripts/check-mcp-feature-has-agp-entry.py --self-test
+      - name: 'mcp-feature-has-agp-entry: Log in to ghcr.io'
+        if: ${{ !cancelled() && github.event_name != 'push' }}
+        run: |
+          if [ -z "${{ secrets.PACKAGES_TOKEN }}" ]; then
+            echo "::error::ENVIRONMENT: PACKAGES_TOKEN is not set or not visible to this repository."
+            echo "::error::The agentgateway-policies chart is private; the effective MCP list cannot be read."
+            exit 1
+          fi
+          echo "${{ secrets.PACKAGES_TOKEN }}" | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
+      - name: 'mcp-feature-has-agp-entry: Every enabled MCP server has an agentgateway-policies entry'
+        if: ${{ !cancelled() && github.event_name != 'push' }}
+        run: python3 .github/scripts/check-mcp-feature-has-agp-entry.py
+
+      # ==== check-open-verified-against-chart  (was .github/workflows/check-open-verified-against-chart.yaml)
+      # Diego's decision, 2026-11-22: `additionalProperties: true` may be permitted at a node ONLY when
+      # the pinned chart's own schema is open at that exact node, VERIFIED AGAINST THE PUBLISHED CHART
+      # RATHER THAN ASSERTED.
+      #
+      # WHY A SECOND GATE instead of extending check-no-unknowns. That gate is a fast structural walk with
+      # no network, and its K8S_NATIVE_OPEN / DECLARED_OPEN lists are the right answer for Kubernetes-native
+      # structures -- mirroring upstream's PodSpec would be enormous and would drift every k8s release.
+      # A name list is the WRONG answer for a component's own values surface: it records what someone
+      # believed when they added the entry and keeps passing after the chart closes the node, at which
+      # point the installer accepts keys the chart refuses and the failure lands at `helm upgrade` inside
+      # a cdc, far from the values file that caused it. This gate pulls the charts; that one must stay fast.
+      #
+      # FALSIFIED IN FOUR DIRECTIONS before merge, with real charts over the network:
+      #   open in mine, open in the chart      -> PASSES  (certReplayHop.resources, agp 0.2.39)
+      #   open in mine, CLOSED in the chart    -> exit 1  (authn 0.56.0 bounds serviceAccount)
+      #   CLOSED in mine                       -> exit 1  (the row checks nothing; remove it)
+      #   path absent from the schema          -> exit 1  (a stale row stops covering what it claims)
+      - name: 'open-verified-against-chart: Log in to GHCR'
+        if: ${{ !cancelled() }}
+        run: |
+          if [ -z "${{ secrets.PACKAGES_TOKEN }}" ]; then
+            echo "::error::PACKAGES_TOKEN is not set or not visible to this repository. This gate pulls each"
+            echo "::error::pinned chart's own schema, and private packages answer 401 to an unauthenticated runner."
+            exit 1
+          fi
+          echo "${{ secrets.PACKAGES_TOKEN }}" | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
+      - name: 'open-verified-against-chart: This gate tells an open chart node from a closed one'
+        if: ${{ !cancelled() }}
+        run: python3 .github/scripts/check-open-verified-against-chart.py --self-test
+      - name: 'open-verified-against-chart: Every chart-verified open node is still open in its pinned chart'
+        if: ${{ !cancelled() }}
+        run: python3 .github/scripts/check-open-verified-against-chart.py
+
+      # ==== check-rendered-names  (was .github/workflows/check-rendered-names.yaml)
+      # Every metadata.name a CHANGED pinned chart renders must be a valid Kubernetes name.
+      #
+      # WHY, with a date and a cost. Tag 0.3.642 moved the 17-member portal-pages line to 1.8.119 on
+      # 2026-11-14. Sixteen converged. alerts-page could not, and never would: it renders a widget named
+      # `alerts-hasIncidents` — a capital I — and the apiserver REFUSES an object whose metadata.name is
+      # not an RFC 1123 subdomain. The composition sat at Ready=Unknown/ObserveFailed with
+      # status.helmChartVersion stuck on the PREVIOUS chart while the cdc retried observe -> helm -> fail
+      # about every three seconds, indefinitely.
+      #
+      # NOTHING WE OWNED WOULD HAVE CAUGHT IT, and that is the point of this gate:
+      #   check-pin-ci               confirmed the source repo was green
+      #   check-same-version-line    confirmed the 17 pins AGREE — and it reads the REPO, so it could not
+      #                              see the live cluster then holding 16 at the new version and one stuck
+      #   the registry probe         confirmed the chart EXISTS
+      #   the values-path diff       confirmed no new key and no rename
+      # All four passed. None renders the chart and looks at what it would create.
+      #
+      # This needs no cluster: `helm template` plus a regex. On the real case it finds exactly one bad
+      # name among 46 rendered documents, and its predecessor 1.8.118 renders 36 that are all valid —
+      # both directions are asserted as fixtures, so the gate is shown to discriminate.
+      #
+      # frontend added the mirror of this at the PRODUCER end (scripts/lint-k8s-names.py in portal #437),
+      # which is the right shape: a name is checked where it is written and again where it is pinned.
+      - name: 'rendered-names: Fetch the merge target, so "which pins changed" can be computed'
+        if: ${{ !cancelled() }}
+        run: git fetch --depth=1 origin main
+      - name: 'rendered-names: Registry login'
+        if: ${{ !cancelled() }}
+        run: |
+          if [ -z "${{ secrets.PACKAGES_TOKEN }}" ]; then
+            echo "::error::PAT is not set or not visible to this repository. This gate PULLS each changed"
+            echo "::error::chart to render it, and private packages answer 401 to an unauthenticated"
+            echo "::error::runner -- which this gate reports as ZERO rendered names. Failing, not skipping."
+            exit 1
+          fi
+          echo "${{ secrets.PACKAGES_TOKEN }}" | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
+      - name: 'rendered-names: Prove the credential can read each private org'
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          fail=0
+          probe() {
+            if helm show chart "$1" --version "$2" >/dev/null 2>&1; then
+              echo "  ok   $1 $2"
+            else
+              echo "::error::CANNOT READ $1 $2 -- it is PINNED on main, so it must be readable."
+              echo "::error::PAT lacks read:packages on that org. A changed pin there would render ZERO"
+              echo "::error::names and look like a chart defect rather than a credential one."
+              fail=1
+            fi
+          }
+          probe oci://ghcr.io/krateo-agentiko/charts/repo-mcp-server 0.1.6
+          probe oci://ghcr.io/krateo-blueprints/charts/internal-ca-bundle 0.16.0
+          probe oci://ghcr.io/krateo-platformops/krateo-saas/krateo-capability-roles 0.7.4
+          [ "$fail" = "0" ] || exit 1
+          echo "positive control OK: a currently-pinned chart in EACH private org is readable"
+      - name: 'rendered-names: The name rules hold, and the gate discriminates on the real case'
+        if: ${{ !cancelled() }}
+        run: python3 .github/scripts/check-rendered-names.py --self-test
+      - name: 'rendered-names: The shared price-set helper picks from the pulled chart and refuses a chart with none'
+        if: ${{ !cancelled() }}
+        run: python3 .github/scripts/chart_price_sets.py --self-test
+      - name: 'rendered-names: Every name a changed chart renders is a valid Kubernetes name'
+        if: ${{ !cancelled() }}
+        run: python3 .github/scripts/check-rendered-names.py
