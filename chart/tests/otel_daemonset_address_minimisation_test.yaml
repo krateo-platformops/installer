@@ -1,0 +1,213 @@
+# otel-collector-daemonset 0.1.60: config.addressMinimisation and config.selfTelemetry are declared in the closed componentValues
+# schema (no defaults there), and this repository's chart/values.yaml gives every installation the chart's missing list: the
+# exactAddress.resources entries and the textKeys. The chart ships the resources list EMPTY; without the entries an administrator's
+# change to a role, a secret or a policy loses its address too. exactAddress.actions is NOT set (a list replaces the chart's own).
+suite: otel-collector-daemonset address minimisation reaches the Composition
+templates:
+  - templates/compositions.yaml
+set:
+  bootstrap.coreProvider.enabled: false
+  installDefinitions: true
+kubernetesProvider:
+  scheme:
+    "apiextensions.k8s.io/v1/CustomResourceDefinition":
+      gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+    "composition.krateo.io/v0-1-60/OtelCollectorDaemonset":
+      gvr: {version: v0-1-60, group: composition.krateo.io, resource: otelcollectordaemonsets}
+      namespaced: true
+  objects:
+    - apiVersion: apiextensions.k8s.io/v1
+      kind: CustomResourceDefinition
+      metadata: {name: otelcollectordaemonsets.composition.krateo.io}
+      spec: {group: composition.krateo.io, names: {kind: OtelCollectorDaemonset}, versions: [{name: v0-1-60, served: true}]}
+    - apiVersion: composition.krateo.io/v0-1-60
+      kind: OtelCollectorDaemonset
+      metadata: {name: otel-collector-daemonset, namespace: krateo-system}
+tests:
+  - it: "the default list of 40 exactAddress.resources reaches the Composition spec"
+    asserts:
+      - lengthEqual:
+          path: spec["opentelemetry-collector"].config.addressMinimisation.audit.exactAddress.resources
+          count: 40
+        documentSelector:
+          path: metadata.name
+          value: otel-collector-daemonset
+
+  - it: "an administrator's role change is in the default list, with its verbs"
+    asserts:
+      - contains:
+          path: spec["opentelemetry-collector"].config.addressMinimisation.audit.exactAddress.resources
+          content:
+            group: rbac.authorization.k8s.io
+            resource: roles
+            verbs: [create, update, patch, delete, deletecollection]
+        documentSelector:
+          path: metadata.name
+          value: otel-collector-daemonset
+
+  - it: "a ConfigMap entry names its namespace"
+    asserts:
+      - contains:
+          path: spec["opentelemetry-collector"].config.addressMinimisation.audit.exactAddress.resources
+          content:
+            group: ""
+            resource: configmaps
+            namespace: krateo-system
+            verbs: [create, update, patch]
+        documentSelector:
+          path: metadata.name
+          value: otel-collector-daemonset
+
+  - it: "a sub-resource entry keeps its subresource"
+    asserts:
+      - contains:
+          path: spec["opentelemetry-collector"].config.addressMinimisation.audit.exactAddress.resources
+          content:
+            group: ""
+            resource: pods
+            subresource: exec
+            verbs: [create, connect]
+        documentSelector:
+          path: metadata.name
+          value: otel-collector-daemonset
+
+  - it: "textKeys repeats the chart's two keys and adds ipAddress"
+    asserts:
+      - equal:
+          path: spec["opentelemetry-collector"].config.addressMinimisation.textKeys
+          value: [src.addr, client.address, ipAddress]
+        documentSelector:
+          path: metadata.name
+          value: otel-collector-daemonset
+
+  - it: "exactAddress.actions is not set here: the chart's own list applies"
+    asserts:
+      - notExists:
+          path: spec["opentelemetry-collector"].config.addressMinimisation.audit.exactAddress.actions
+        documentSelector:
+          path: metadata.name
+          value: otel-collector-daemonset
+
+  - it: "an operator can switch the minimisation off and the rest of the node's keys stay"
+    set:
+      componentValues:
+        otel-collector-daemonset:
+          opentelemetry-collector:
+            config:
+              addressMinimisation:
+                enabled: false
+                traces: {enabled: false}
+                audit: {enabled: false}
+    asserts:
+      - equal:
+          path: spec["opentelemetry-collector"].config.addressMinimisation.enabled
+          value: false
+        documentSelector:
+          path: metadata.name
+          value: otel-collector-daemonset
+      - lengthEqual:
+          path: spec["opentelemetry-collector"].config.addressMinimisation.audit.exactAddress.resources
+          count: 40
+        documentSelector:
+          path: metadata.name
+          value: otel-collector-daemonset
+
+  - it: "every addressMinimisation key and every selfTelemetry key is accepted"
+    set:
+      componentValues:
+        otel-collector-daemonset:
+          opentelemetry-collector:
+            config:
+              addressMinimisation:
+                enabled: true
+                ipv4Prefix: 16
+                ipv6Prefix: 32
+                internalRanges: [10.0.0.0/8, "fc00::/7"]
+                traces: {enabled: true, keys: [client.address, source.address]}
+                audit:
+                  enabled: true
+                  exactAddress:
+                    actions: [authn.login.basic]
+              selfTelemetry:
+                enabled: true
+                intervalSeconds: 60
+                sink: clickhouse/metrics
+                auditExporters: [clickhouse/audit]
+                auditReceivers: [otlp/audit]
+                toExportCollector: false
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: "ipv4Prefix refuses a value the chart refuses"
+    set:
+      componentValues.otel-collector-daemonset:
+        opentelemetry-collector:
+          config:
+            addressMinimisation: {ipv4Prefix: 12}
+    asserts:
+      - failedTemplate:
+          errorPattern: "ipv4Prefix"
+
+  - it: "a textKeys entry with a character the chart refuses is refused"
+    set:
+      componentValues.otel-collector-daemonset:
+        opentelemetry-collector:
+          config:
+            addressMinimisation: {textKeys: ["a b"]}
+    asserts:
+      - failedTemplate:
+          errorPattern: "textKeys"
+
+  - it: "a resource entry without verbs is refused"
+    set:
+      componentValues.otel-collector-daemonset:
+        opentelemetry-collector:
+          config:
+            addressMinimisation:
+              audit:
+                exactAddress:
+                  resources:
+                    - {group: "", resource: secrets}
+    asserts:
+      - failedTemplate:
+          errorPattern: "verbs"
+
+  - it: "a misspelt addressMinimisation key is refused (the node stays closed)"
+    set:
+      componentValues.otel-collector-daemonset:
+        opentelemetry-collector:
+          config:
+            addressMinimization: {enabled: false}
+    asserts:
+      - failedTemplate:
+          errorPattern: "addressMinimization"
+
+  - it: "a misspelt key inside addressMinimisation is refused"
+    set:
+      componentValues.otel-collector-daemonset:
+        opentelemetry-collector:
+          config:
+            addressMinimisation: {textKey: [src.addr]}
+    asserts:
+      - failedTemplate:
+          errorPattern: "textKey"
+
+  - it: "selfTelemetry.intervalSeconds below the chart's minimum is refused"
+    set:
+      componentValues.otel-collector-daemonset:
+        opentelemetry-collector:
+          config:
+            selfTelemetry: {intervalSeconds: 5}
+    asserts:
+      - failedTemplate:
+          errorPattern: "intervalSeconds"
+
+  - it: "selfTelemetry refuses a key the chart does not have"
+    set:
+      componentValues.otel-collector-daemonset:
+        opentelemetry-collector:
+          config:
+            selfTelemetry: {interval: 60}
+    asserts:
+      - failedTemplate:
+          errorPattern: "interval"

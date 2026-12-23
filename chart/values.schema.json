@@ -30955,6 +30955,128 @@
                 "config": {
                   "additionalProperties": false,
                   "properties": {
+                    "addressMinimisation": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "description": "Shortening of visitors' public addresses in the gateway's ordinary logs: IPv4 to a /24 network, IPv6 to a /48 network; internal ranges stay whole. Default on.",
+                      "properties": {
+                        "enabled": {
+                          "type": "boolean"
+                        },
+                        "ipv4Prefix": {
+                          "type": "integer",
+                          "enum": [
+                            8,
+                            16,
+                            24
+                          ]
+                        },
+                        "ipv6Prefix": {
+                          "type": "integer",
+                          "enum": [
+                            16,
+                            32,
+                            48,
+                            64
+                          ]
+                        },
+                        "textKeys": {
+                          "type": "array",
+                          "description": "The keys that name an address in free text (key=address, key=\"address\", \"key\":\"address\"): letters, digits, dot, underscore and hyphen. Matched as lower-case text at a boundary.",
+                          "items": {
+                            "type": "string",
+                            "pattern": "^[A-Za-z0-9._-]+$"
+                          }
+                        },
+                        "internalRanges": {
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "pattern": "^[0-9a-fA-F:.]+/[0-9]{1,3}$"
+                          }
+                        },
+                        "traces": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "description": "The traces pipeline: the listed span, resource and span event attribute keys are shortened like the ordinary logs, with no exact exception. On a span only for kind SERVER or CONSUMER or a gateway span.",
+                          "properties": {
+                            "enabled": {
+                              "type": "boolean"
+                            },
+                            "keys": {
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "pattern": "^[A-Za-z0-9._:-]+$"
+                              }
+                            }
+                          }
+                        },
+                        "audit": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "description": "The audit records of every writer: the exact client address is kept only for outcome denied, an action of exactAddress.actions, or a resource entry; other records lose krateo.request.client_address and have public source_ips entries written as a network.",
+                          "properties": {
+                            "enabled": {
+                              "type": "boolean"
+                            },
+                            "exactAddress": {
+                              "type": "object",
+                              "additionalProperties": false,
+                              "properties": {
+                                "actions": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "string",
+                                    "pattern": "^[A-Za-z0-9._:-]+$"
+                                  },
+                                  "description": "Exact krateo.action names (no prefix matching) whose records keep the exact address."
+                                },
+                                "resources": {
+                                  "type": "array",
+                                  "description": "Entries compared with krateo.audit.object_ref.api_group, .resource, .subresource and krateo.audit.verb. Group empty is the core group (a missing attribute matches). An entry without a subresource matches only records without one. An entry with a namespace matches only records of that namespace. No verbs or a wildcard fails the render. A dry run never counts.",
+                                  "items": {
+                                    "type": "object",
+                                    "additionalProperties": false,
+                                    "required": [
+                                      "resource",
+                                      "verbs"
+                                    ],
+                                    "properties": {
+                                      "group": {
+                                        "type": "string",
+                                        "pattern": "^[A-Za-z0-9._-]*$"
+                                      },
+                                      "resource": {
+                                        "type": "string",
+                                        "pattern": "^[A-Za-z0-9._-]+$"
+                                      },
+                                      "subresource": {
+                                        "type": "string",
+                                        "pattern": "^[A-Za-z0-9._-]*$"
+                                      },
+                                      "namespace": {
+                                        "type": "string",
+                                        "pattern": "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$",
+                                        "description": "Optional. The object's namespace, an exact name compared with k8s.namespace.name (no wildcard). Missing: any namespace. A record without a namespace never matches an entry that names one."
+                                      },
+                                      "verbs": {
+                                        "type": "array",
+                                        "minItems": 1,
+                                        "items": {
+                                          "type": "string",
+                                          "pattern": "^[A-Za-z0-9._-]+$"
+                                        }
+                                      }
+                                    }
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    },
                     "krateoGateway": {
                       "additionalProperties": false,
                       "description": "Optional metrics forwarding to the host's otel-collector-gateway; this chart's own key, read by templates/_collector-config.tpl. Empty endpoint is off. All four leaves of the chart's values.schema.json (otel-collector-daemonset 0.1.48) are declared.",
@@ -31345,6 +31467,48 @@
                         }
                       },
                       "type": "object"
+                    },
+                    "selfTelemetry": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "description": "The collector's own statistics (otelcol_exporter_send_failed_*, enqueue_failed_*, receiver_refused_*, exporter queue size), written to the metrics exporter so that a collector that loses records can be noticed. Not rendered with krateoGateway.forwardOnly.",
+                      "properties": {
+                        "enabled": {
+                          "type": "boolean",
+                          "description": "Off removes the receiver otlp/self, the three metrics/self-* pipelines and the SDK reader: the config is the one before selfTelemetry existed."
+                        },
+                        "intervalSeconds": {
+                          "type": "integer",
+                          "minimum": 10,
+                          "maximum": 600,
+                          "description": "Seconds between the SDK's exports. A shorter interval costs proportionally more rows."
+                        },
+                        "sink": {
+                          "type": "string",
+                          "pattern": "^$|^[A-Za-z0-9_]+(/[A-Za-z0-9_-]+)?$",
+                          "description": "The metrics exporter the three pipelines end in. Empty = clickhouse/metrics, else clickhouse."
+                        },
+                        "auditExporters": {
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "pattern": "^[A-Za-z0-9_]+(/[A-Za-z0-9_-]+)?$"
+                          },
+                          "description": "Exporter ids whose lost log records are lost AUDIT records (krateo_collector_audit_records_lost). Unset = [clickhouse/audit]."
+                        },
+                        "auditReceivers": {
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "pattern": "^[A-Za-z0-9_]+(/[A-Za-z0-9_-]+)?$"
+                          },
+                          "description": "Receiver ids that carry audit records only; their refusals count as audit records lost. The shared otlp receiver is not one of them."
+                        },
+                        "toExportCollector": {
+                          "type": "boolean",
+                          "description": "Also send the three pipelines to the export collector (exporter otlp_grpc/export, when exportCollector.endpoint is set), for a backend outside ClickHouse. Off by default."
+                        }
+                      }
                     },
                     "service": {
                       "additionalProperties": false,
