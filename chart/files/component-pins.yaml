@@ -82,7 +82,15 @@ components:
   # onlyAllowedGroups is true, a field that did not exist before, so no stored object can carry it (hack/crd-tightening-diff.py reports it as the one
   # REACHES-EXISTING item, read and judged safe: absent or false passes). (2) inside the new secondFactor: methods must hold otp, security_key or
   # external_second_factor; evaluated only when secondFactor is set. No existing OIDCConfig or ServiceAccount mapping is refused by either rule.
-  version: 0.83.0
+  # 0.83.0 -> 0.87.0 (0.84.0, 0.85.0 and 0.86.0 skipped), LOCKSTEP with authn. DIFFED by pulling the published charts of 0.83.0, 0.86.0 and 0.87.0: ONE new CRD (0.86.0), people.person.authn.krateo.io (kind Person,
+  # v1alpha1, namespaced): what authn knows about one name (Reserved, Active or Blocked); spec.username is immutable (the one CEL rule, on the new kind, so it reaches no
+  # stored object). 0.87.0 adds one optional field to the ServiceAccount CRD, spec.sessionEnd {allowed} (boolean, required inside the new object only; omitted or false: the service can't end
+  # or block anybody's sign-in). Nothing sets it, and it is not to be set yet. No existing CRD shape is tightened (hack/crd-tightening-diff.py, both steps). Installed first (pool crds); without it every write of authn fails and is logged.
+  # 0.87.0 -> 0.88.0 (one step on top of the above; the pin as a whole moves 0.83.0 -> 0.88.0). DIFFED against the published 0.87.0: ONE optional field on the OIDCConfig CRD, spec.secondFactor.stepUp (enum Require or Record, default Require, inside the
+  # secondFactor object that is itself optional): Require is what 0.87.0 already did, so no stored object changes meaning; nothing in this repository sets it, and Record is not to be set in this step. No existing CRD shape is tightened.
+  # 0.88.0 -> 0.89.0 (authn tagged 0.89.0 with two fixes in the program; the chart folder carries the same version). authn-crds 0.89.0 is IDENTICAL to 0.88.0 except Chart.yaml (version and source labels); both published trees were compared in full.
+  # PROBES chart authn-crds, oci://ghcr.io/krateo-platformops/charts: 0.89.0 found; 0.88.0 (outgoing, positive control) found; 9.9.9 not found.
+  version: 0.89.0
   tier: platform
   feature: portal
 - name: oasgen-provider-crd
@@ -1345,7 +1353,24 @@ components:
   # BEHAVIOUR THAT CHANGES WITHOUT A SETTING: refused sign-ins now write audit records. Also from 0.82.0: delegated tokens carry one more group,
   # krateo:principal:delegated, which is now reserved (an identity or a policy prefix may not carry or overlap it) and shows in reports that list groups,
   # cost reports among them. Needs agentgateway-policies 0.8.30 in the same version. The chart's other templates and values are otherwise unchanged.
-  version: 0.83.0
+  # 0.83.0 -> 0.87.0 (0.84.0, 0.85.0 and 0.86.0 skipped). DIFFED by pulling the published charts of 0.83.0, 0.86.0 and 0.87.0: NEW values (0.86.0) people.namespace (DNS-1123 label, empty = off) and people.includeGroups
+  # (boolean, off), both declared in componentValues.authn without a default. With people.namespace empty (the default) nothing is rendered and the ConfigMap is unchanged;
+  # authn's pod restarts once, because the image moves to 0.87.0; sign-ins stay valid. Set, authn writes one Person object per name into that namespace at every sign-in and the
+  # chart renders the namespace (kept on uninstall), a Role and RoleBinding for authn limited to the people objects, a Role for readers bound to nobody and a ValidatingAdmissionPolicy
+  # with its binding (Kubernetes 1.30 or later; the render refuses an older one): so setting it is a rights change and its own step. env.AUTHN_PEOPLE_NAMESPACE and
+  # env.AUTHN_PEOPLE_INCLUDE_GROUPS are refused by the chart. Nothing removed, no default changed, no requires-* annotation. 0.87.0 vs 0.86.0: values, schema and every
+  # template are identical except the admission policy that people.namespace renders, which gains a second rule: a Blocked person object is deleted by nobody (the namespace
+  # controller excepted); it matters only once people.namespace is set.
+  # TWO STRICTER RULES in the schema authn's composition CRD is generated from (CEL, evaluated at every update of an Authn): (1) serviceAccount.create false needs
+  # serviceAccount.name; (2) edge.clientAddress.enabled needs a peer in edge.networkPolicy.from or edge.networkPolicy.managedExternally true. Nothing in this repository
+  # defaults edge or serviceAccount.create (the installer forces serviceAccount.name and namespace only with break-glass, and sets no create); the installer schema mirrors (1) and the
+  # part of (2) where managedExternally is explicitly false, so enabled true with no networkPolicy at all is accepted at the Installer CR and refused only at the Authn update.
+  # Release note (from the publisher, not visible in the chart): LDAP sign-ins no longer produce a picture address at an outside service.
+  # 0.87.0 -> 0.88.0: the chart authn is identical to 0.87.0 except Chart.yaml (version, appVersion and source labels): values, schema and every template are the same; the image moves, so authn's pod restarts once, sign-ins stay valid.
+  # 0.88.0 -> 0.89.0: two fixes in the program, none in the chart. The published chart authn 0.89.0 is identical to 0.88.0 except Chart.yaml (version, appVersion and source labels): values, schema, every template are the same, and so is authn-crds. The image moves, so authn's pod restarts once.
+  #   A delegated token now ends with the token it came from, and a credential removed after its end still says whose it was.
+  # PROBES chart authn, oci://ghcr.io/krateo-platformops/charts: 0.89.0 found; 0.88.0 (outgoing, positive control) found; 9.9.9 not found.
+  version: 0.89.0
   # 0.27.3 -> 0.31.0, SKIPPING SIX RELEASES, all published in the two days before this pin.
   # I first wrote this pin as 0.30.0 -> 0.31.0 and the assertion in my own edit script caught it:
   # 0.30.0 was a0-openstack's per-cluster .Values.components[] override, NOT the fleet pin. The
