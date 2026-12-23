@@ -641,3 +641,28 @@ families:
         - "<root>/images"
         - "<root>/workVolume"
         - "<root>/checkpointTable"
+
+  - id: otel-daemonset-volume-percent-pipeline-processors
+    verdict: INTENTIONAL
+    reason: >-
+      otel-collector-daemonset 0.1.60 computes the percent of a volume claim in use on the node with three processors
+      under `opentelemetry-collector.config.processors`: `metricsgeneration/volume-used` (capacity minus available),
+      `metricsgeneration/volume-used-percent` (that over capacity, as a percent) and `filter/volume-used-intermediate`
+      (drops the intermediate series again). They are one chain: each reads what the one before wrote, and the chart's
+      own pipeline lists them in that order. Nobody should set one of them through the Installer CR: changing a single
+      rule breaks the metric `k8s.volume.used_percent` that krateo-observability's volume alerts read, or leaves the
+      intermediate series `k8s.volume.used` stored, and the installer sets none of them. The chart's own values schema does not
+      declare them either (it declares only transform, batch and memory_limiter under processors); a change to the
+      calculation is a chart release.
+    evidence: >-
+      helm pull oci://ghcr.io/krateo-platformops/charts/otel-collector-daemonset --version 0.1.60. values.yaml defines the
+      three processors under `opentelemetry-collector.config.processors` with the comment "PERCENT OF A CLAIM IN USE
+      (0.1.60)" and lists them in the metrics pipeline in the order filter/pvc-volumes, metricsgeneration/volume-used,
+      metricsgeneration/volume-used-percent, filter/volume-used-intermediate. values.schema.json declares only
+      transform, batch and memory_limiter below `config.processors`. Nothing in this repository's chart/values.yaml or
+      chart/tests sets any of the three.
+    keys:
+      otel-collector-daemonset:
+        - "opentelemetry-collector/config/processors/filter/volume-used-intermediate"
+        - "opentelemetry-collector/config/processors/metricsgeneration/volume-used"
+        - "opentelemetry-collector/config/processors/metricsgeneration/volume-used-percent"
