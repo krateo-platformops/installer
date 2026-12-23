@@ -1,0 +1,105 @@
+# features.certManager: cert-manager and cert-manager-issuers WITHOUT the ingress edge.
+#
+# WHY. features.ingress also brings gateway-api-crds, which agentgateway-controller owns too, so
+# ingress and features.agentGateway cannot both stand (the controller steps aside, #557). An
+# agentGateway install therefore had no way to get cert-manager from the installer. Both pins now
+# name certManager in alsoFeatures (the cloudnativePg pattern): either flag turns them on.
+#
+# WHAT IS ASSERTED
+#   1. Default (certManager false): neither component renders (OFF is the baseline).
+#   2. certManager + agentGateway: BOTH components render, and nothing else is added -- counted
+#      against agentGateway alone, so no ingress component (gateway-api-crds, agentgateway) came
+#      along, and no trust-manager / internal-ca-bundle either.
+#   3. certManager alone adds exactly those two and no more.
+#   4. ingress + certManager: each component once (alsoFeatures is ANY-of, never a second copy), and
+#      the count equals ingress alone.
+#   5. internalTls is not touched by this flag: internalTls alone still brings both plus
+#      trust-manager and internal-ca-bundle.
+#
+# The counts are DOCUMENTS of templates/definitions.yaml, not CompositionDefinitions: cert-manager
+# is placed in its own namespace, so turning it on also renders that Namespace. certManager therefore
+# adds 3 documents (cert-manager's CD and Namespace, plus cert-manager-issuers' CD), on top of 44
+# (defaults) or 46 (agentGateway). ingress and internalTls reach the same 49 with their own extras.
+#
+# Absence is asserted by COUNT, not by a documentSelector that matches nothing (helm-unittest fails
+# a selector that selects no document rather than satisfying it).
+suite: features.certManager installs cert-manager without the ingress edge
+templates:
+  - templates/definitions.yaml
+set:
+  bootstrap.coreProvider.enabled: false
+  installDefinitions: true
+tests:
+  - it: "default: certManager false, neither cert-manager nor cert-manager-issuers is registered"
+    asserts:
+      - hasDocuments:
+          count: 44
+
+  - it: "agentGateway alone is the baseline for the comparison below (no cert-manager)"
+    set:
+      features.agentGateway: true
+    asserts:
+      - hasDocuments:
+          count: 46
+
+  - it: "certManager + agentGateway: cert-manager and cert-manager-issuers are both registered, and ONLY those two are added"
+    set:
+      features.agentGateway: true
+      features.certManager: true
+    asserts:
+      - hasDocuments:
+          count: 49
+      - equal:
+          path: metadata.name
+          value: cert-manager
+        documentSelector:
+          path: spec.chart.url
+          value: oci://ghcr.io/krateo-blueprints/charts/cert-manager
+      - equal:
+          path: metadata.namespace
+          value: cert-manager
+        documentSelector:
+          path: spec.chart.url
+          value: oci://ghcr.io/krateo-blueprints/charts/cert-manager
+      - equal:
+          path: metadata.name
+          value: cert-manager-issuers
+        documentSelector:
+          path: spec.chart.url
+          value: oci://ghcr.io/krateo-blueprints/charts/cert-manager-issuers
+      - equal:
+          path: spec.chart.url
+          value: oci://ghcr.io/krateo-agentiko/charts/agentgateway-controller
+        documentSelector:
+          path: metadata.name
+          value: agentgateway-controller
+
+  - it: "certManager alone adds exactly cert-manager and cert-manager-issuers"
+    set:
+      features.certManager: true
+    asserts:
+      - hasDocuments:
+          count: 47
+
+  - it: "ingress alone is the baseline for the next case"
+    set:
+      features.ingress: true
+    asserts:
+      - hasDocuments:
+          count: 49
+
+  - it: "ingress + certManager: the same set as ingress alone, each component once"
+    set:
+      features.ingress: true
+      features.certManager: true
+    asserts:
+      - hasDocuments:
+          count: 49
+
+  - it: "internalTls alone: cert-manager, issuers, trust-manager and internal-ca-bundle (certManager is not implied, and not needed)"
+    set:
+      features.internalTls: true
+      internalTls.certManagerNamespace: cert-manager
+    asserts:
+      - hasDocuments:
+          count: 49

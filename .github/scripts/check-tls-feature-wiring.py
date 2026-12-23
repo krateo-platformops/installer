@@ -202,6 +202,39 @@ def main(argv):
                "impossible before: features.ingress and features.agentGateway are exclusive (#557)")
             ck(GWCRDS not in c, "RULE 3: and still no gateway-api-crds, so #557 cannot fire")
 
+        # ---- RULE 3b: features.certManager (opt-in) installs cert-manager and the issuers WITHOUT
+        # the ingress edge and WITHOUT internal TLS, so an agentGateway install can get certificates
+        # from the installer. Every assertion has an absence half: the flag must add exactly the two
+        # components, never the ingress edge (which would collide with agentgateway-controller, #557)
+        # and never trust-manager (internalTls's, opt-in). Both pins carry the flag in alsoFeatures,
+        # the cloudnativePg pattern, so ingress and internalTls keep enabling them unchanged.
+        d, e = render(dst, {"certManager": True, "agentGateway": True})
+        if d is None:
+            ck(False, "RULE 3b: certManager + agentGateway renders", e[:200])
+        else:
+            ck(CM in d and CMI in d and AGC in d,
+               "RULE 3b: certManager + agentGateway renders cert-manager, the issuers and the agent gateway",
+               "the combination that had no installer-owned cert-manager before")
+            ck(GWCRDS not in d and AGW not in d,
+               "RULE 3b: and brings NO ingress edge (gateway-api-crds, agentgateway)",
+               "so #557 cannot fire against agentgateway-controller")
+            ck(TM not in d and BUNDLE not in d,
+               "RULE 3b: and no trust-manager / internal-ca-bundle (those stay on internalTls)")
+            ck(d.get(CM) == "cert-manager",
+               "RULE 3b: cert-manager is placed in namespace cert-manager", repr(d.get(CM)))
+        f, e = render(dst, {"ingress": True, "certManager": True})
+        if f is None:
+            ck(False, "RULE 3b: ingress + certManager renders", e[:200])
+        else:
+            ck(f == b, "RULE 3b: ingress + certManager renders exactly what ingress alone renders",
+               "alsoFeatures is ANY-of: the second flag adds nothing and changes nothing")
+        cm_pins = [x for x in (yaml.safe_load(open("chart/files/component-pins.min.yaml", encoding="utf-8"))["components"])
+                   if x.get("name") in (CM, CMI)]
+        ck(len(cm_pins) == 2 and all("certManager" in (x.get("alsoFeatures") or []) and "internalTls" in (x.get("alsoFeatures") or [])
+                                     for x in cm_pins),
+           "RULE 3b: cert-manager and cert-manager-issuers carry certManager AND internalTls in alsoFeatures",
+           "dropping either one silently turns a flag into a no-op")
+
         # ---- RULE 4: trust-manager really comes from upstream, not from a krateo registry.
         # If it were silently repointed at a krateo mirror, every rule above would still pass.
         pins = yaml.safe_load(open("chart/files/component-pins.min.yaml", encoding="utf-8"))
