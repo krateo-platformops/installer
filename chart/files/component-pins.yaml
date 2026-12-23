@@ -76,7 +76,13 @@ components:
   # CONTROLS: 0.76.0 (outgoing, positive control) found.
   # 0.78.0 -> 0.79.0: only version labels differ; moves with authn. Old and new charts pulled and compared; 9.9.99 refused as the control.
   # 0.81.0: LDAPConfig gains the optional spec.groupPrefix (pattern and length limited); no new required field, no CEL rule. Nothing else differs.
-  version: 0.81.0
+  # 0.81.0 -> 0.83.0 (0.82.0 skipped), LOCKSTEP with authn. DIFFED by pulling both published charts: two CRDs differ. OIDCConfig gains the optional
+  # spec.onlyAllowedGroups (boolean, default false) and spec.secondFactor ({claim, methods}); ServiceAccount gains the optional usernameReserve ({allowed}).
+  # TWO CEL rules, both new: (1) on the existing OIDCConfig spec: onlyAllowedGroups needs at least one allowedGroups entry; it refuses an object only when
+  # onlyAllowedGroups is true, a field that did not exist before, so no stored object can carry it (hack/crd-tightening-diff.py reports it as the one
+  # REACHES-EXISTING item, read and judged safe: absent or false passes). (2) inside the new secondFactor: methods must hold otp, security_key or
+  # external_second_factor; evaluated only when secondFactor is set. No existing OIDCConfig or ServiceAccount mapping is refused by either rule.
+  version: 0.83.0
   tier: platform
   feature: portal
 - name: oasgen-provider-crd
@@ -1333,7 +1339,13 @@ components:
   # CONTROLS: chart authn 0.76.0 (outgoing, positive control) found; image 0.76.0 resolves.
   # 0.78.0 -> 0.79.0: only version labels differ in the chart; the release changes the kubectl plugin, not the server. Old and new charts pulled and compared; 9.9.99 refused as the control.
   # 0.81.0: a second Service <release>-edge on port 8092 (container port named edge), inactive in effect until edge.clientAddress.enabled; its NetworkPolicy is open like the public port while that is off. New keys groups.reserved and groups.requireFullPath (empty and false) render two ConfigMap entries, and edge.* is declared. Both charts compared against 0.79.0 in full.
-  version: 0.81.0
+  # 0.81.0 -> 0.83.0 (0.82.0 skipped; 0.83.0 carries what 0.82.0 added). DIFFED by pulling both published charts: new value secondFactor.requiredGroups
+  # (list of group names, default empty: nothing changes until a group is listed; rendered as AUTHN_SECOND_FACTOR_REQUIRED_GROUPS only when not empty, so
+  # the ConfigMap does not change on upgrade; authn's pod restarts once, because the image moves to 0.83.0; sign-ins stay valid). Declared in componentValues.authn without a default. env.AUTHN_SECOND_FACTOR_REQUIRED_GROUPS is refused by the chart.
+  # BEHAVIOUR THAT CHANGES WITHOUT A SETTING: refused sign-ins now write audit records. Also from 0.82.0: delegated tokens carry one more group,
+  # krateo:principal:delegated, which is now reserved (an identity or a policy prefix may not carry or overlap it) and shows in reports that list groups,
+  # cost reports among them. Needs agentgateway-policies 0.8.30 in the same version. The chart's other templates and values are otherwise unchanged.
+  version: 0.83.0
   # 0.27.3 -> 0.31.0, SKIPPING SIX RELEASES, all published in the two days before this pin.
   # I first wrote this pin as 0.30.0 -> 0.31.0 and the assertion in my own edit script caught it:
   # 0.30.0 was a0-openstack's per-cluster .Values.components[] override, NOT the fleet pin. The
@@ -11077,7 +11089,9 @@ components:
   #   ONE-WAY: the bundled gateway-api-crds subchart moves 0.18.1 -> 0.19.0 (Gateway API bundle v1.3.0 -> v1.7.1); the safe-upgrades ValidatingAdmissionPolicy
   #   (helm.sh/resource-policy: keep) refuses an older bundle, so roll forward only.
   # 0.8.27 (from 0.8.26). Stricter identity checks on the agent routes. No values change. Upgrading is recommended for every installation.
-  version: 0.8.27
+  # 0.8.30 (from 0.8.27), lockstep with agentgateway-policies 0.8.30. Stricter identity checks on the agent routes. Upgrading is recommended for every
+  #   installation. agentgateway-controller: its values schema is byte-identical to 0.8.27; no new keys and no changed defaults.
+  version: 0.8.30
   # resources: per-Kind override, 2026-11-15. observability's 7-day container
   #   working-set max for this cdc was 185.3 MiB on 60s samples, so treat it as a FLOOR
   #   rather than a peak. 224Mi is that x1.15 rounded up to 16Mi (core-provider's method).
@@ -11515,7 +11529,31 @@ components:
   # PROBES oci://ghcr.io/krateo-agentiko/charts/agentgateway-policies: 0.8.21 resolves; 0.8.19 (outgoing, positive control) resolves; 0.8.9999 not found.
   # 0.8.26 (from 0.8.21), lockstep with agentgateway-controller 0.8.26.
   # 0.8.27 (from 0.8.26). Stricter identity checks on the agent routes. No values change. Upgrading is recommended for every installation.
-  version: 0.8.27
+  # 0.8.30 (from 0.8.27; 0.8.28 and 0.8.29 were not pinned), lockstep with agentgateway-controller 0.8.30. Stricter identity checks on the agent routes.
+  #   Upgrading is recommended for every installation. The whole published schema was compared with 0.8.27 (reading $ref): no key is removed, and every key it adds is declared in componentValues.agentgateway-policies.
+  #   Changed defaults: llm.vertexai.region, llm.bedrock.region, guardrails.bedrockGuardrails.region, guardrails.googleModelArmor.location, tts.host,
+  #   llm.gemini.auth.secretRef.name and .key were a fixed value and are now empty; pamHop.networkPolicy.apiserverPorts was [443, 6443] and is now [];
+  #   guardrails.regex.pii.builtins was [CreditCard, Ssn, Email, CaSin] and is now [Email], with the other patterns written out in
+  #   guardrails.regex.pii.matches (nine digits without separators are no longer hidden); llm.provider auto no longer means Gemini;
+  #   tracing.attributes.team is computed by the chart without the groups that mark a kind of credential.
+  #   New refusals (67; the ones that reach an installation): no model provider (see below); a region, host or location left empty where its backend or
+  #   layer is rendered (tts.host with exposure.voice); a Google or AWS authenticated backend that names no credential (auth.gcp.secretRef or ambient,
+  #   auth.aws.secretRef.name, assumeRole or ambient); a custom provider outside the cluster with a credential and no TLS, or a model with no price and
+  #   not in costCatalog.freeModels; gateway.parameters.service or .deployment with a spec key; observability.accessLog.attributes.path and .groups;
+  #   pamHop.networkPolicy.apiserverEgress outside address, port, external; an access-log or trace attribute that reads the query string, the Referer
+  #   header or the whole request; a regex pattern with a counted repetition above 1000; the rules of the new edge and audio keys.
+  #   New optional keys, none of them set by default: edge.{hstsMaxAgeSeconds,minTlsVersion,extraTargetGateways,clientAddress},
+  #   audio.{routePrefix,subjects,transcription,speech,networkPolicy}, observability.extraTargetGateways, gateway.projectedToken,
+  #   pamHop.{audit.trustForwardedFor,networkPolicy.apiserverEgress}, tts.auth.gcp.secretRef, an ambient flag in each cloud auth block,
+  #   llm.custom.tls, llm.extraRoutes[].custom.tls, costCatalog.freeModels, jwt.teamLabelExcludePrefixes, and Audit as a third value of
+  #   guardrails.regex.*.request.action and .response.action.
+  #   WHAT AN INSTALLATION HAS TO DO: one that used Gemini implicitly (no vertexAI.enabled, no llm.provider) sets componentValues.agentgateway-policies.llm.provider
+  #   to gemini, or llm.enabled to false to run without a model; the installer refuses the render without either and names both. With exposure.voice, set
+  #   tts.host. To keep the earlier personal-data filter, set guardrails.regex.pii.builtins to [CreditCard, Ssn, Email, CaSin]. The installer passes
+  #   llm.vertexai.auth.gcp.ambient: true when vertexAI.ambient is chosen and no secretName is given.
+  #   Order: authn 0.82.0 or later together with this version or after it, never before.
+  #   A release already installed at an older version is refused at the upgrade (ChartRenderable=False) when it would lose its model; nothing changes then.
+  version: 0.8.30
   repo: oci://ghcr.io/krateo-agentiko/charts
   deps:
   - agentgateway-controller
