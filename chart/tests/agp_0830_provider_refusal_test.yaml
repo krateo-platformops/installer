@@ -1,0 +1,139 @@
+# agentgateway-policies 0.8.30 no longer falls back to Gemini. The installer assumes no provider, so it refuses at its own render, in the
+# state the chart calls unset (llm on, no provider, no vertexai project, no gemini value, no tier, no extra route), with a sentence that
+# names what to set. Version-gated: before 0.8.30 the chart still falls back to Gemini and nothing is refused. All values are placeholders.
+suite: agentgateway-policies 0.8.30 - no model provider is refused by the installer, in plain words
+templates:
+  - templates/compositions.yaml
+tests:
+  - it: "0.8.30, agentGateway on, nothing names a provider: refused, naming the keys to set"
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.agentGateway: true
+      components: [{"name": "agentgateway-policies", "version": "0.8.30"}]
+    kubernetesProvider: &kp
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v0-8-30/AgentgatewayPolicies":
+          gvr: {group: composition.krateo.io, version: v0-8-30, resource: agentgatewaypolicieses}
+          namespaced: true
+        "composition.krateo.io/v0-8-30/AgentgatewayController":
+          gvr: {group: composition.krateo.io, version: v0-8-30, resource: agentgatewaycontrollers}
+          namespaced: true
+        "v1/Service":
+          gvr: {version: v1, resource: services}
+          namespaced: true
+      objects:
+        - {apiVersion: v1, kind: Service, metadata: {name: example-unrelated, namespace: krateo-system}, spec: {clusterIP: 192.0.2.1}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: agentgatewaypolicieses.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: AgentgatewayPolicies}, versions: [{name: v0-8-30, served: true}]}}
+        - {apiVersion: composition.krateo.io/v0-8-30, kind: AgentgatewayPolicies, metadata: {name: agentgateway-policies, namespace: krateo-system}, status: {conditions: [{type: Ready, status: "True"}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: agentgatewaycontrollers.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: AgentgatewayController}, versions: [{name: v0-8-30, served: true}]}}
+        - {apiVersion: composition.krateo.io/v0-8-30, kind: AgentgatewayController, metadata: {name: agentgateway-controller, namespace: krateo-system}, status: {conditions: [{type: Ready, status: "True"}, {type: Synced, status: "True"}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: agentgatewaybackends.agentgateway.dev}, spec: {group: agentgateway.dev, names: {kind: AgentgatewayBackend}, versions: [{name: v1alpha1, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: serviceaccounts.serviceaccount.authn.krateo.io}, spec: {group: serviceaccount.authn.krateo.io, names: {kind: ServiceAccount}, versions: [{name: v1alpha1, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: alerts.observability.krateo.io}, spec: {group: observability.krateo.io, names: {kind: Alert}, versions: [{name: v1alpha1, served: true}]}}
+    asserts:
+      - failedTemplate:
+          errorPattern: "llm.provider"
+
+  - it: "0.8.30, provider auto written out: refused"
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.agentGateway: true
+      components: [{"name": "agentgateway-policies", "version": "0.8.30"}]
+      componentValues.agentgateway-policies.llm.provider: auto
+    kubernetesProvider: *kp
+    asserts:
+      - failedTemplate:
+          errorPattern: "llm.provider"
+
+  - it: "0.8.30, llm.provider gemini: renders"
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.agentGateway: true
+      components: [{"name": "agentgateway-policies", "version": "0.8.30"}]
+      componentValues.agentgateway-policies.llm.provider: gemini
+    kubernetesProvider: *kp
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: "0.8.30, a gemini model value alone selects gemini: renders"
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.agentGateway: true
+      components: [{"name": "agentgateway-policies", "version": "0.8.30"}]
+      componentValues.agentgateway-policies.llm.gemini.model: example-model
+    kubernetesProvider: *kp
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: "0.8.30, vertexAI enabled (project filled by the installer): renders"
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.agentGateway: true
+      components: [{"name": "agentgateway-policies", "version": "0.8.30"}]
+      vertexAI.enabled: true
+      vertexAI.projectID: example-project
+      vertexAI.ambient: true
+    kubernetesProvider: *kp
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: "0.8.30, llm.enabled false (the operator removes the model on purpose): renders"
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.agentGateway: true
+      components: [{"name": "agentgateway-policies", "version": "0.8.30"}]
+      componentValues.agentgateway-policies.llm.enabled: false
+    kubernetesProvider: *kp
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: "0.8.30, a tier names the provider: renders"
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.agentGateway: true
+      components: [{"name": "agentgateway-policies", "version": "0.8.30"}]
+      componentValues.agentgateway-policies.llm.tiers: [{provider: openai, model: example-model}]
+    kubernetesProvider: *kp
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: "0.8.30, an extra route has its own provider: renders"
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.agentGateway: true
+      components: [{"name": "agentgateway-policies", "version": "0.8.30"}]
+      componentValues.agentgateway-policies.llm.extraRoutes: [{name: example, routePrefix: /example, provider: custom, timeout: 30s, custom: {host: example.invalid}}]
+    kubernetesProvider: *kp
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: "0.8.30, localModel on: not refused"
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.agentGateway: true
+      components: [{"name": "agentgateway-policies", "version": "0.8.30"}]
+      localModel.enabled: true
+      localModel.host: http://ollama.example.test:11434
+    kubernetesProvider: *kp
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: "0.8.29 (an older release), nothing names a provider: not refused, the chart still falls back to Gemini"
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.agentGateway: true
+      components: [{"name": "agentgateway-policies", "version": "0.8.29"}]
+    kubernetesProvider: *kp
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: "agentGateway off: not refused"
+    set:
+      bootstrap.coreProvider.enabled: false
+      components: [{"name": "agentgateway-policies", "version": "0.8.30"}]
+    kubernetesProvider: *kp
+    asserts:
+      - notFailedTemplate: {}
+

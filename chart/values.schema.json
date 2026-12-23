@@ -2065,6 +2065,816 @@
           "additionalProperties": false,
           "description": "JWT authentication and three-layer RBAC for the Krateo kagent fleet, rendered as agentgateway Gateway/HTTPRoute/AgentgatewayPolicy/AgentgatewayBackend objects. Values double as the Composition spec (a partial override merged over the chart defaults), so no property is schema-required; array items still require their own keys.",
           "properties": {
+            "audio": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "Provider-neutral audio routes on the OpenAI audio contract (POST <routePrefix>/audio/transcriptions, POST <routePrefix>/audio/speech) on the TLS platform listener. Raw passthrough (route type Detect): no translation, no token usage; only `model` is rewritten. Signed-in callers only (Strict JWT, then `subjects`); the caller's credential is never forwarded. Outside the guardrails by construction. Off by default: nothing renders. See docs/configuration.md.",
+              "properties": {
+                "routePrefix": {
+                  "type": "string",
+                  "description": "Path prefix of both routes on the TLS listener; must start with '/' and not equal or nest with the LLM, bench, A2A, /api/sessions/ or /mcp prefixes."
+                },
+                "subjects": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "description": "Who may call, among callers with a valid JWT. Same matcher shape as every other subjects block (anyAuthenticated is ignored when users or groups is set).",
+                  "properties": {
+                    "anyAuthenticated": {
+                      "type": "boolean",
+                      "description": "Any caller with a valid token."
+                    },
+                    "users": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      },
+                      "description": "Allowed user claim values."
+                    },
+                    "groups": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      },
+                      "description": "Allowed group claim values."
+                    }
+                  }
+                },
+                "transcription": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "description": "Speech-to-text on the OpenAI audio contract at <audio.routePrefix>/audio/transcriptions. Off by default; independent of the other service, with its own upstream, model and credential. Render fails when enabled without upstream.host, upstream.port, upstream.tls and model (none has a default).",
+                  "properties": {
+                    "enabled": {
+                      "type": "boolean",
+                      "description": "Render the Speech-to-text route, its backend and its gate. Requires a TLS platform listener and jwt.enabled."
+                    },
+                    "upstream": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "description": "The server that speaks the OpenAI audio API.",
+                      "properties": {
+                        "host": {
+                          "type": "string",
+                          "description": "REQUIRED when enabled, no default. Hostname or in-cluster Service DNS name; also sent as the upstream Host."
+                        },
+                        "port": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 65535,
+                          "description": "REQUIRED when enabled (1-65535), no default; 0 means unset."
+                        },
+                        "tls": {
+                          "type": [
+                            "boolean",
+                            "null"
+                          ],
+                          "description": "REQUIRED when enabled, no default (null = unset, fails the render): true originates TLS to the upstream with the system CAs, false is plaintext."
+                        },
+                        "pathPrefix": {
+                          "type": "string",
+                          "description": "Upstream base path: the request goes to <pathPrefix>/audio/transcriptions. '/' means the root. Must start with '/'."
+                        }
+                      }
+                    },
+                    "model": {
+                      "type": "string",
+                      "description": "REQUIRED when enabled, no default. Written into the request's `model` field (multipart or JSON) whatever the client sent."
+                    },
+                    "credential": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "description": "Optional bearer key for the upstream.",
+                      "properties": {
+                        "secretRef": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "description": "A REFERENCE to a Secret in the release namespace, name and key both or neither. Unset = no Authorization header is sent to the upstream (an in-cluster server with no key). The key is never in values.",
+                          "properties": {
+                            "name": {
+                              "type": "string",
+                              "description": "Secret name."
+                            },
+                            "key": {
+                              "type": "string",
+                              "description": "Key inside the Secret holding the bearer token."
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "limits": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "description": "Bounds on the route. Audio has no token usage, so these count requests and request bytes. Buckets are per proxy replica.",
+                      "properties": {
+                        "perUser": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "description": "One bucket per signed-in user, keyed on the verified user claim (jwt.userClaim). A request whose key cannot be computed falls into one shared bucket, never into no limit.",
+                          "properties": {
+                            "requestsPerMinute": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "description": "Requests per minute; 0 = off. Kept per proxy replica."
+                            },
+                            "burst": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "description": "Burst allowance on that bucket; 0 = none."
+                            }
+                          }
+                        },
+                        "total": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "description": "One bucket for every caller together: protects the server behind the route. Set it to what that server can take.",
+                          "properties": {
+                            "requestsPerMinute": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "description": "Requests per minute; 0 = off. Kept per proxy replica."
+                            },
+                            "burst": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "description": "Burst allowance on that bucket; 0 = none."
+                            }
+                          }
+                        },
+                        "maxRequestBytes": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "description": "Request body cap, buffered in proxy memory; over => 413 (the proxy's own plain-text body). Keep it near what clients send. 0 = off."
+                        },
+                        "timeout": {
+                          "type": "string",
+                          "description": "Whole-request timeout, e.g. 60s; \"\" = off."
+                        }
+                      }
+                    }
+                  }
+                },
+                "speech": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "description": "Text-to-speech on the OpenAI audio contract at <audio.routePrefix>/audio/speech. Off by default; independent of the other service, with its own upstream, model and credential. Render fails when enabled without upstream.host, upstream.port, upstream.tls and model (none has a default).",
+                  "properties": {
+                    "enabled": {
+                      "type": "boolean",
+                      "description": "Render the Text-to-speech route, its backend and its gate. Requires a TLS platform listener and jwt.enabled."
+                    },
+                    "upstream": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "description": "The server that speaks the OpenAI audio API.",
+                      "properties": {
+                        "host": {
+                          "type": "string",
+                          "description": "REQUIRED when enabled, no default. Hostname or in-cluster Service DNS name; also sent as the upstream Host."
+                        },
+                        "port": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 65535,
+                          "description": "REQUIRED when enabled (1-65535), no default; 0 means unset."
+                        },
+                        "tls": {
+                          "type": [
+                            "boolean",
+                            "null"
+                          ],
+                          "description": "REQUIRED when enabled, no default (null = unset, fails the render): true originates TLS to the upstream with the system CAs, false is plaintext."
+                        },
+                        "pathPrefix": {
+                          "type": "string",
+                          "description": "Upstream base path: the request goes to <pathPrefix>/audio/speech. '/' means the root. Must start with '/'."
+                        }
+                      }
+                    },
+                    "model": {
+                      "type": "string",
+                      "description": "REQUIRED when enabled, no default. Written into the request's `model` field (multipart or JSON) whatever the client sent."
+                    },
+                    "credential": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "description": "Optional bearer key for the upstream.",
+                      "properties": {
+                        "secretRef": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "description": "A REFERENCE to a Secret in the release namespace, name and key both or neither. Unset = no Authorization header is sent to the upstream (an in-cluster server with no key). The key is never in values.",
+                          "properties": {
+                            "name": {
+                              "type": "string",
+                              "description": "Secret name."
+                            },
+                            "key": {
+                              "type": "string",
+                              "description": "Key inside the Secret holding the bearer token."
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "voice": {
+                      "type": "string",
+                      "description": "Default voice, used only when the request has no `voice` or an empty one; a client's voice always wins. Empty = nothing is added."
+                    },
+                    "limits": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "description": "Bounds on the route. Audio has no token usage, so these count requests and request bytes. Buckets are per proxy replica.",
+                      "properties": {
+                        "perUser": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "description": "One bucket per signed-in user, keyed on the verified user claim (jwt.userClaim). A request whose key cannot be computed falls into one shared bucket, never into no limit.",
+                          "properties": {
+                            "requestsPerMinute": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "description": "Requests per minute; 0 = off. Kept per proxy replica."
+                            },
+                            "burst": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "description": "Burst allowance on that bucket; 0 = none."
+                            }
+                          }
+                        },
+                        "total": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "description": "One bucket for every caller together: protects the server behind the route. Set it to what that server can take.",
+                          "properties": {
+                            "requestsPerMinute": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "description": "Requests per minute; 0 = off. Kept per proxy replica."
+                            },
+                            "burst": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "description": "Burst allowance on that bucket; 0 = none."
+                            }
+                          }
+                        },
+                        "maxInputCharacters": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 8192,
+                          "description": "The most CHARACTERS of the JSON `input`, counted as Unicode code points (not bytes, not UTF-16 units: an emoji is 1); over => 413 with a JSON reason. Counted by a CEL regex on the buffered body; the regex's compiled size grows with the number and above a point the proxy cannot compile it (measured on v1.8.1: fine at 8192, broken from 12000), so the schema refuses more than 8192, the highest value proven live (the e2e run tests exactly that, so a proxy that lowers the edge fails it). A byte-size backstop (4 bytes per character) still applies if the regex ever fails. 0 = off."
+                        },
+                        "maxRequestBytes": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "description": "Request body cap (the text to speak); over => 413. 0 = off."
+                        },
+                        "timeout": {
+                          "type": "string",
+                          "description": "Whole-request timeout, e.g. 60s; \"\" = off."
+                        }
+                      }
+                    }
+                  }
+                },
+                "networkPolicy": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "description": "Egress of the proxy pods that carry the audio routes. OFF by default: a NetworkPolicy selecting those pods isolates ALL their egress, so everything else they reach must be listed in extraEgress. Needs the global networkPolicy.enabled too.",
+                  "properties": {
+                    "enabled": {
+                      "type": "boolean",
+                      "description": "Render the egress NetworkPolicy."
+                    },
+                    "transcriptionPeers": {
+                      "type": "array",
+                      "items": {
+                        "additionalProperties": false,
+                        "description": "A Kubernetes NetworkPolicyPeer: podSelector and/or namespaceSelector, or an ipBlock.",
+                        "minProperties": 1,
+                        "properties": {
+                          "ipBlock": {
+                            "additionalProperties": false,
+                            "description": "A CIDR range, e.g. the node CIDR when the CNI does not exempt kubelet probes.",
+                            "properties": {
+                              "cidr": {
+                                "description": "CIDR, e.g. 10.244.0.0/16.",
+                                "type": "string"
+                              },
+                              "except": {
+                                "description": "CIDRs excluded from `cidr`; each must be within it.",
+                                "items": {
+                                  "type": "string"
+                                },
+                                "type": "array"
+                              }
+                            },
+                            "required": [
+                              "cidr"
+                            ],
+                            "type": "object"
+                          },
+                          "namespaceSelector": {
+                            "additionalProperties": false,
+                            "description": "Selects namespaces. kubernetes.io/metadata.name is set on every namespace by the apiserver.",
+                            "properties": {
+                              "matchExpressions": {
+                                "description": "Set-based label requirements; all must match.",
+                                "items": {
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "key": {
+                                      "type": "string"
+                                    },
+                                    "operator": {
+                                      "enum": [
+                                        "In",
+                                        "NotIn",
+                                        "Exists",
+                                        "DoesNotExist"
+                                      ],
+                                      "type": "string"
+                                    },
+                                    "values": {
+                                      "description": "Required for In/NotIn; must be empty for Exists/DoesNotExist.",
+                                      "items": {
+                                        "type": "string"
+                                      },
+                                      "type": "array"
+                                    }
+                                  },
+                                  "required": [
+                                    "key",
+                                    "operator"
+                                  ],
+                                  "type": "object"
+                                },
+                                "type": "array"
+                              },
+                              "matchLabels": {
+                                "additionalProperties": {
+                                  "type": "string"
+                                },
+                                "description": "Label key/value pairs; all must match.",
+                                "type": "object"
+                              }
+                            },
+                            "type": "object"
+                          },
+                          "podSelector": {
+                            "additionalProperties": false,
+                            "description": "Selects pods. Without namespaceSelector it means pods in the policy's OWN namespace.",
+                            "properties": {
+                              "matchExpressions": {
+                                "description": "Set-based label requirements; all must match.",
+                                "items": {
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "key": {
+                                      "type": "string"
+                                    },
+                                    "operator": {
+                                      "enum": [
+                                        "In",
+                                        "NotIn",
+                                        "Exists",
+                                        "DoesNotExist"
+                                      ],
+                                      "type": "string"
+                                    },
+                                    "values": {
+                                      "description": "Required for In/NotIn; must be empty for Exists/DoesNotExist.",
+                                      "items": {
+                                        "type": "string"
+                                      },
+                                      "type": "array"
+                                    }
+                                  },
+                                  "required": [
+                                    "key",
+                                    "operator"
+                                  ],
+                                  "type": "object"
+                                },
+                                "type": "array"
+                              },
+                              "matchLabels": {
+                                "additionalProperties": {
+                                  "type": "string"
+                                },
+                                "description": "Label key/value pairs; all must match.",
+                                "type": "object"
+                              }
+                            },
+                            "type": "object"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "description": "NetworkPolicyPeer items for the transcription upstream; required when the policy renders for it."
+                    },
+                    "speechPeers": {
+                      "type": "array",
+                      "items": {
+                        "additionalProperties": false,
+                        "description": "A Kubernetes NetworkPolicyPeer: podSelector and/or namespaceSelector, or an ipBlock.",
+                        "minProperties": 1,
+                        "properties": {
+                          "ipBlock": {
+                            "additionalProperties": false,
+                            "description": "A CIDR range, e.g. the node CIDR when the CNI does not exempt kubelet probes.",
+                            "properties": {
+                              "cidr": {
+                                "description": "CIDR, e.g. 10.244.0.0/16.",
+                                "type": "string"
+                              },
+                              "except": {
+                                "description": "CIDRs excluded from `cidr`; each must be within it.",
+                                "items": {
+                                  "type": "string"
+                                },
+                                "type": "array"
+                              }
+                            },
+                            "required": [
+                              "cidr"
+                            ],
+                            "type": "object"
+                          },
+                          "namespaceSelector": {
+                            "additionalProperties": false,
+                            "description": "Selects namespaces. kubernetes.io/metadata.name is set on every namespace by the apiserver.",
+                            "properties": {
+                              "matchExpressions": {
+                                "description": "Set-based label requirements; all must match.",
+                                "items": {
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "key": {
+                                      "type": "string"
+                                    },
+                                    "operator": {
+                                      "enum": [
+                                        "In",
+                                        "NotIn",
+                                        "Exists",
+                                        "DoesNotExist"
+                                      ],
+                                      "type": "string"
+                                    },
+                                    "values": {
+                                      "description": "Required for In/NotIn; must be empty for Exists/DoesNotExist.",
+                                      "items": {
+                                        "type": "string"
+                                      },
+                                      "type": "array"
+                                    }
+                                  },
+                                  "required": [
+                                    "key",
+                                    "operator"
+                                  ],
+                                  "type": "object"
+                                },
+                                "type": "array"
+                              },
+                              "matchLabels": {
+                                "additionalProperties": {
+                                  "type": "string"
+                                },
+                                "description": "Label key/value pairs; all must match.",
+                                "type": "object"
+                              }
+                            },
+                            "type": "object"
+                          },
+                          "podSelector": {
+                            "additionalProperties": false,
+                            "description": "Selects pods. Without namespaceSelector it means pods in the policy's OWN namespace.",
+                            "properties": {
+                              "matchExpressions": {
+                                "description": "Set-based label requirements; all must match.",
+                                "items": {
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "key": {
+                                      "type": "string"
+                                    },
+                                    "operator": {
+                                      "enum": [
+                                        "In",
+                                        "NotIn",
+                                        "Exists",
+                                        "DoesNotExist"
+                                      ],
+                                      "type": "string"
+                                    },
+                                    "values": {
+                                      "description": "Required for In/NotIn; must be empty for Exists/DoesNotExist.",
+                                      "items": {
+                                        "type": "string"
+                                      },
+                                      "type": "array"
+                                    }
+                                  },
+                                  "required": [
+                                    "key",
+                                    "operator"
+                                  ],
+                                  "type": "object"
+                                },
+                                "type": "array"
+                              },
+                              "matchLabels": {
+                                "additionalProperties": {
+                                  "type": "string"
+                                },
+                                "description": "Label key/value pairs; all must match.",
+                                "type": "object"
+                              }
+                            },
+                            "type": "object"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "description": "NetworkPolicyPeer items for the speech upstream; required when the policy renders for it."
+                    },
+                    "extraEgress": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "description": "A Kubernetes NetworkPolicyEgressRule: to (peers) and ports.",
+                        "properties": {
+                          "to": {
+                            "type": "array",
+                            "items": {
+                              "additionalProperties": false,
+                              "description": "A Kubernetes NetworkPolicyPeer: podSelector and/or namespaceSelector, or an ipBlock.",
+                              "minProperties": 1,
+                              "properties": {
+                                "ipBlock": {
+                                  "additionalProperties": false,
+                                  "description": "A CIDR range, e.g. the node CIDR when the CNI does not exempt kubelet probes.",
+                                  "properties": {
+                                    "cidr": {
+                                      "description": "CIDR, e.g. 10.244.0.0/16.",
+                                      "type": "string"
+                                    },
+                                    "except": {
+                                      "description": "CIDRs excluded from `cidr`; each must be within it.",
+                                      "items": {
+                                        "type": "string"
+                                      },
+                                      "type": "array"
+                                    }
+                                  },
+                                  "required": [
+                                    "cidr"
+                                  ],
+                                  "type": "object"
+                                },
+                                "namespaceSelector": {
+                                  "additionalProperties": false,
+                                  "description": "Selects namespaces. kubernetes.io/metadata.name is set on every namespace by the apiserver.",
+                                  "properties": {
+                                    "matchExpressions": {
+                                      "description": "Set-based label requirements; all must match.",
+                                      "items": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "key": {
+                                            "type": "string"
+                                          },
+                                          "operator": {
+                                            "enum": [
+                                              "In",
+                                              "NotIn",
+                                              "Exists",
+                                              "DoesNotExist"
+                                            ],
+                                            "type": "string"
+                                          },
+                                          "values": {
+                                            "description": "Required for In/NotIn; must be empty for Exists/DoesNotExist.",
+                                            "items": {
+                                              "type": "string"
+                                            },
+                                            "type": "array"
+                                          }
+                                        },
+                                        "required": [
+                                          "key",
+                                          "operator"
+                                        ],
+                                        "type": "object"
+                                      },
+                                      "type": "array"
+                                    },
+                                    "matchLabels": {
+                                      "additionalProperties": {
+                                        "type": "string"
+                                      },
+                                      "description": "Label key/value pairs; all must match.",
+                                      "type": "object"
+                                    }
+                                  },
+                                  "type": "object"
+                                },
+                                "podSelector": {
+                                  "additionalProperties": false,
+                                  "description": "Selects pods. Without namespaceSelector it means pods in the policy's OWN namespace.",
+                                  "properties": {
+                                    "matchExpressions": {
+                                      "description": "Set-based label requirements; all must match.",
+                                      "items": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "key": {
+                                            "type": "string"
+                                          },
+                                          "operator": {
+                                            "enum": [
+                                              "In",
+                                              "NotIn",
+                                              "Exists",
+                                              "DoesNotExist"
+                                            ],
+                                            "type": "string"
+                                          },
+                                          "values": {
+                                            "description": "Required for In/NotIn; must be empty for Exists/DoesNotExist.",
+                                            "items": {
+                                              "type": "string"
+                                            },
+                                            "type": "array"
+                                          }
+                                        },
+                                        "required": [
+                                          "key",
+                                          "operator"
+                                        ],
+                                        "type": "object"
+                                      },
+                                      "type": "array"
+                                    },
+                                    "matchLabels": {
+                                      "additionalProperties": {
+                                        "type": "string"
+                                      },
+                                      "description": "Label key/value pairs; all must match.",
+                                      "type": "object"
+                                    }
+                                  },
+                                  "type": "object"
+                                }
+                              },
+                              "type": "object"
+                            }
+                          },
+                          "ports": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "additionalProperties": false,
+                              "properties": {
+                                "port": {
+                                  "anyOf": [
+                                    {
+                                      "type": "integer"
+                                    },
+                                    {
+                                      "type": "string"
+                                    }
+                                  ],
+                                  "x-kubernetes-int-or-string": true
+                                },
+                                "endPort": {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 65535
+                                },
+                                "protocol": {
+                                  "type": "string",
+                                  "enum": [
+                                    "TCP",
+                                    "UDP",
+                                    "SCTP"
+                                  ]
+                                }
+                              }
+                            }
+                          }
+                        }
+                      },
+                      "description": "Further NetworkPolicyEgressRule items, appended as given (DNS, JWKS, collectors)."
+                    }
+                  }
+                }
+              }
+            },
+            "edge": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "What every public Gateway says and accepts before routing: HSTS, the minimum TLS version and the client address behind a load balancer that hides it. All off by default; nothing here changes an install that sets none of it.",
+              "properties": {
+                "hstsMaxAgeSeconds": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 63072000,
+                  "description": "Strict-Transport-Security max-age in seconds, sent over HTTPS only (no includeSubDomains, no preload). 0 = off. Start with 86400."
+                },
+                "minTlsVersion": {
+                  "type": "string",
+                  "enum": [
+                    "",
+                    "1.2",
+                    "1.3"
+                  ],
+                  "description": "The lowest TLS version the Gateways accept. Empty = agentgateway's default."
+                },
+                "extraTargetGateways": {
+                  "type": "array",
+                  "description": "Gateways in the release namespace that this release does not own and that get HSTS and the minimum TLS version as well: [{name}]. Their owner must agree.",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "name"
+                    ],
+                    "properties": {
+                      "name": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "The Gateway's name (same namespace as the release)."
+                      }
+                    }
+                  }
+                },
+                "clientAddress": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "gateway": {
+                      "type": "string",
+                      "description": "The ONE Gateway behind the load balancer (release namespace), one this release renders or one someone else owns. Required when proxyProtocol.mode is set."
+                    },
+                    "routes": {
+                      "type": "array",
+                      "description": "HTTPRoutes in the release namespace that carry the client's address in X-Krateo-Client-Address: [{name}].",
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "name"
+                        ],
+                        "properties": {
+                          "name": {
+                            "type": "string",
+                            "minLength": 1,
+                            "description": "The HTTPRoute's name (same namespace as the release)."
+                          }
+                        }
+                      }
+                    },
+                    "proxyProtocol": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "mode": {
+                          "type": "string",
+                          "enum": [
+                            "",
+                            "Transition",
+                            "Required"
+                          ],
+                          "description": "The PROXY protocol on edge.clientAddress.gateway. Empty = off. Transition: the balancer with or without a header, vouches for nothing. Required: a header from the balancer, the address is vouched for. Order: Transition, switch the balancer, check, Required."
+                        },
+                        "trustedPeers": {
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "description": "CIDRs the load balancer's connections come from (the address that really connected). A connection from here must carry a header."
+                        },
+                        "inClusterPeers": {
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "description": "CIDRs of the pods that call the public names from inside the cluster. A connection from here must not carry a header."
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            },
             "authorization": {
               "additionalProperties": false,
               "properties": {
@@ -2332,6 +3142,14 @@
               "additionalProperties": false,
               "description": "Model cost catalog. agentgateway meters tokens on its own but prices nothing without one: llm.cost.* stays unset and agentgateway_gen_ai_client_cost_usd_total stays 0, and the pinned proxy ships no built-in catalog. The pricing data is a vendored artefact in the chart, rendered into a ConfigMap and named from gateway.parameters. THE CATALOG IS KEYED BY GATEWAY PROVIDER ID AND THE ID FOLLOWS THE ENDPOINT, NOT THE MODEL VENDOR: gemini by API key is gcp.gemini, the same model via Vertex is gcp.vertex_ai, and Claude served by Vertex prices under gcp.vertex_ai rather than anthropic.",
               "properties": {
+                "freeModels": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "description": "Model ids on a custom provider outside the cluster that are free on purpose: priced at 0 (cost_status priced) instead of failing the render for want of a price. A model with a rate in overrides.custom needs no entry here."
+                },
                 "enabled": {
                   "description": "false = no ConfigMap and no modelCatalog source. Token metering and budgets are unaffected; only the dollar figures disappear.",
                   "type": "boolean"
@@ -3580,7 +4398,8 @@
                                 "description": "Mask redacts the match and lets the exchange continue; Reject ends it with the message below. `Mask` is NOT applied to a streamed response — matched content already in flight passes through unmodified and nothing is recorded, so use Reject to protect a stream.",
                                 "enum": [
                                   "Mask",
-                                  "Reject"
+                                  "Reject",
+                                  "Audit"
                                 ],
                                 "type": "string"
                               },
@@ -3631,7 +4450,8 @@
                                 "description": "Mask redacts the match and lets the exchange continue; Reject ends it with the message below. `Mask` is NOT applied to a streamed response — matched content already in flight passes through unmodified and nothing is recorded, so use Reject to protect a stream.",
                                 "enum": [
                                   "Mask",
-                                  "Reject"
+                                  "Reject",
+                                  "Audit"
                                 ],
                                 "type": "string"
                               },
@@ -3902,6 +4722,14 @@
             "jwt": {
               "additionalProperties": false,
               "properties": {
+                "teamLabelExcludePrefixes": {
+                  "type": "array",
+                  "description": "Groups starting with one of these are left out of the team of a metric label and of a span. [] = the full list. Never applies to the access-log row.",
+                  "items": {
+                    "type": "string",
+                    "pattern": "^[^\"\\\\\\x00-\\x1f]+$"
+                  }
+                },
                 "audiences": {
                   "description": "Allowed aud values. MUST stay empty for authn, which emits no aud claim.",
                   "items": {
@@ -4286,6 +5114,42 @@
                   "additionalProperties": false,
                   "description": "A self-hosted or non-managed OpenAI-compatible upstream (vLLM, Ollama behind a Service, a corporate LLM proxy). Give it EITHER `backendRef` OR `host`+`port` — agentgateway rejects both together — and at least one format.",
                   "properties": {
+                    "tls": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "description": "TLS to a custom provider's upstream. The certificate is always verified: against the system CAs, or the one CA named by caCertificateRef.",
+                      "properties": {
+                        "enabled": {
+                          "type": "boolean",
+                          "description": "Unset: a host on port 443 is TLS, anything else plain text. true forces TLS, false forces plain text."
+                        },
+                        "sni": {
+                          "type": "string",
+                          "description": "Server name for the handshake and the certificate check. Empty = the provider's host; required with a backendRef."
+                        },
+                        "caCertificateRef": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "description": "The CA bundle (PEM) that signed the upstream's certificate. Empty name = the system CAs.",
+                          "properties": {
+                            "kind": {
+                              "type": "string",
+                              "enum": [
+                                "Secret",
+                                "ConfigMap"
+                              ]
+                            },
+                            "name": {
+                              "type": "string"
+                            },
+                            "key": {
+                              "type": "string",
+                              "description": "Data key holding the PEM. Empty = ca.crt."
+                            }
+                          }
+                        }
+                      }
+                    },
                     "auth": {
                       "additionalProperties": false,
                       "description": "An API-key credential. Set `secretRef` (preferred) or `key`; `secretRef` wins if both are given.",
@@ -4433,6 +5297,42 @@
                       "custom": {
                         "additionalProperties": false,
                         "properties": {
+                          "tls": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "description": "TLS to a custom provider's upstream. The certificate is always verified: against the system CAs, or the one CA named by caCertificateRef.",
+                            "properties": {
+                              "enabled": {
+                                "type": "boolean",
+                                "description": "Unset: a host on port 443 is TLS, anything else plain text. true forces TLS, false forces plain text."
+                              },
+                              "sni": {
+                                "type": "string",
+                                "description": "Server name for the handshake and the certificate check. Empty = the provider's host; required with a backendRef."
+                              },
+                              "caCertificateRef": {
+                                "type": "object",
+                                "additionalProperties": false,
+                                "description": "The CA bundle (PEM) that signed the upstream's certificate. Empty name = the system CAs.",
+                                "properties": {
+                                  "kind": {
+                                    "type": "string",
+                                    "enum": [
+                                      "Secret",
+                                      "ConfigMap"
+                                    ]
+                                  },
+                                  "name": {
+                                    "type": "string"
+                                  },
+                                  "key": {
+                                    "type": "string",
+                                    "description": "Data key holding the PEM. Empty = ca.crt."
+                                  }
+                                }
+                              }
+                            }
+                          },
                           "auth": {
                             "additionalProperties": false,
                             "properties": {
@@ -7484,7 +8384,8 @@
                       "mode": {
                         "enum": [
                           "public",
-                          "optional"
+                          "optional",
+                          "authenticated"
                         ],
                         "type": "string"
                       }
@@ -10015,7 +10916,7 @@
                     "type": "string",
                     "pattern": "^krateo:[a-z0-9]([-a-z0-9]*[a-z0-9])?:$"
                   },
-                  "description": "Group prefixes reserved on every path whether or not a policy uses them, each of the form krateo:<name>: (<name> a lowercase DNS-1123 label). authn itself reserves krateo:pam:, krateo:loa: and krateo:principal:human, which a prefix may not overlap. Every policy's groupPrefix must be listed. Removing a policy never un-reserves its prefix: remove an entry only once every RoleBinding for it is gone. Issued tokens stay valid until exp."
+                  "description": "Group prefixes reserved on every path whether or not a policy uses them, each of the form krateo:<name>: (<name> a lowercase DNS-1123 label). authn itself reserves krateo:pam:, krateo:loa:, krateo:principal:human and krateo:principal:delegated, which a prefix may not overlap. Every policy's groupPrefix must be listed. Removing a policy never un-reserves its prefix: remove an entry only once every RoleBinding for it is gone. Issued tokens stay valid until exp."
                 },
                 "rateLimit": {
                   "type": "object",
@@ -10073,7 +10974,7 @@
                       "groupPrefix": {
                         "type": "string",
                         "pattern": "^krateo:[a-z0-9]([-a-z0-9]*[a-z0-9])?:$",
-                        "description": "What the issued group starts with, such as krateo:incident-analysis:. Must have the form krateo:<name>: (<name> a lowercase DNS-1123 label), so that it can never build the name of an existing group; must also be listed in delegation.reservedPrefixes; must not overlap another policy's prefix, krateo:loa:, krateo:principal:human, krateo:pam: or system:."
+                        "description": "What the issued group starts with, such as krateo:incident-analysis:. Must have the form krateo:<name>: (<name> a lowercase DNS-1123 label), so that it can never build the name of an existing group; must also be listed in delegation.reservedPrefixes; must not overlap another policy's prefix, krateo:loa:, krateo:principal:human, krateo:principal:delegated, krateo:pam: or system:."
                       },
                       "namespaces": {
                         "type": "array",
@@ -10940,6 +11841,33 @@
                 }
               },
               "type": "object"
+            },
+            "secondFactor": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "A person with a group in requiredGroups gets a credential only when their sign-in proved a second factor: the claim of the identity provider's validated token (the OIDCConfig's spec.secondFactor), read as a set, holds a value that maps to otp, security_key or external_second_factor (authn 0.83.0). Rendered as AUTHN_SECOND_FACTOR_REQUIRED_GROUPS, only when the list is not empty; env.AUTHN_SECOND_FACTOR_REQUIRED_GROUPS is refused by the chart. No default.",
+              "properties": {
+                "requiredGroups": {
+                  "type": "array",
+                  "description": "Group names, compared verbatim with the person's groups (no slash trimmed on either side, case-sensitive). An entry covers the groups below it by whole segment: \"/admins\" covers \"/admins\" and \"/admins/x\", not \"/admins2\" and not \"admins\". An entry may not be empty, have whitespace at its start or end, hold a control character, be only \"/\", end in \"/\", or start with system: or krateo: (also after a leading \"/\"); authn refuses to start with one too. Empty by default.",
+                  "items": {
+                    "type": "string",
+                    "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]([^\\x00-\\x1f\\x7f-\\x9f]*[^\\s\\x00-\\x1f\\x7f-\\x9f/])?$",
+                    "not": {
+                      "anyOf": [
+                        {
+                          "enum": [
+                            "/"
+                          ]
+                        },
+                        {
+                          "pattern": "^/?(system|krateo):"
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
             },
             "securityContext": {
               "type": "object"
