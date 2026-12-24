@@ -1,0 +1,416 @@
+# krateo-tag-governance 0.11.0 adds governance.scope, governance.namespaceGuard and governance.remediation.namespaces, and CHANGES
+# governance.remediation.targets[] from {apiVersion, kind, resource} to {group, kind, resource} (+ optional clusterScoped). All are DECLARED in
+# componentValues['krateo-tag-governance'].governance, because the Installer CRD is compiled from this schema and prunes an undeclared key silently, and
+# the closed nodes refuse a target in the old form. Names and groups are made up.
+#
+# CASES 1-3 assert the EMITTED spec; CASE 4 is UNSET = UNCHANGED (none of the new nodes is emitted); CASES 5-7 are the CONTROLS.
+suite: krateo-tag-governance governance.scope, namespaceGuard, remediation.namespaces and targets[].group are declared and reach the Composition
+templates:
+  - templates/compositions.yaml
+tests:
+  - it: "CASE 1 -- targets in the new form (group, clusterScoped) land in the emitted spec"
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.tagGovernance: true
+      features.portal: false
+      componentValues:
+        krateo-tag-governance:
+          governance:
+            remediation:
+              targets:
+                - {group: apps, kind: Deployment, resource: deployments}
+                - {group: "", kind: ConfigMap, resource: configmaps}
+                - {group: example.invalid, kind: Widget, resource: widgets, clusterScoped: true}
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+      objects:
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: krateotaggovernances.composition.krateo.io
+          spec:
+            group: composition.krateo.io
+            names:
+              kind: KrateoTagGovernance
+            versions:
+              - name: v0-11-0
+                served: true
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: alerts.observability.krateo.io
+          spec:
+            group: observability.krateo.io
+            names:
+              kind: Alert
+            versions:
+              - name: v1
+                served: true
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: clusterpolicies.policies.kyverno.io
+          spec:
+            group: policies.kyverno.io
+            names:
+              kind: ClusterPolicy
+            versions:
+              - name: v1
+                served: true
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: buttons.widgets.templates.krateo.io
+          spec:
+            group: widgets.templates.krateo.io
+            names:
+              kind: Button
+            versions:
+              - name: v1
+                served: true
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: restactions.templates.krateo.io
+          spec:
+            group: templates.krateo.io
+            names:
+              kind: RESTAction
+            versions:
+              - name: v1
+                served: true
+    asserts:
+      - notFailedTemplate: {}
+      - equal:
+          path: spec.governance.remediation.targets[1].group
+          value: ""
+        documentSelector:
+          path: metadata.name
+          value: krateo-tag-governance
+      - equal:
+          path: spec.governance.remediation.targets[2].group
+          value: example.invalid
+        documentSelector:
+          path: metadata.name
+          value: krateo-tag-governance
+      - equal:
+          path: spec.governance.remediation.targets[2].clusterScoped
+          value: true
+        documentSelector:
+          path: metadata.name
+          value: krateo-tag-governance
+  - it: "CASE 2 -- scope.tenantLabel lands in the emitted spec"
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.tagGovernance: true
+      features.portal: false
+      componentValues:
+        krateo-tag-governance:
+          governance:
+            scope:
+              tenantLabel: {key: example.invalid/tenant, value: "yes"}
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+      objects:
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: krateotaggovernances.composition.krateo.io
+          spec:
+            group: composition.krateo.io
+            names:
+              kind: KrateoTagGovernance
+            versions:
+              - name: v0-11-0
+                served: true
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: alerts.observability.krateo.io
+          spec:
+            group: observability.krateo.io
+            names:
+              kind: Alert
+            versions:
+              - name: v1
+                served: true
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: clusterpolicies.policies.kyverno.io
+          spec:
+            group: policies.kyverno.io
+            names:
+              kind: ClusterPolicy
+            versions:
+              - name: v1
+                served: true
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: buttons.widgets.templates.krateo.io
+          spec:
+            group: widgets.templates.krateo.io
+            names:
+              kind: Button
+            versions:
+              - name: v1
+                served: true
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: restactions.templates.krateo.io
+          spec:
+            group: templates.krateo.io
+            names:
+              kind: RESTAction
+            versions:
+              - name: v1
+                served: true
+    asserts:
+      - notFailedTemplate: {}
+      - equal:
+          path: spec.governance.scope.tenantLabel.key
+          value: example.invalid/tenant
+        documentSelector:
+          path: metadata.name
+          value: krateo-tag-governance
+      - equal:
+          path: spec.governance.scope.tenantLabel.value
+          value: "yes"
+        documentSelector:
+          path: metadata.name
+          value: krateo-tag-governance
+  - it: "CASE 3 -- namespaceGuard and remediation.namespaces land in the emitted spec"
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.tagGovernance: true
+      features.portal: false
+      componentValues:
+        krateo-tag-governance:
+          governance:
+            remediation:
+              namespaces: {enabled: true}
+            namespaceGuard:
+              enabled: true
+              groups: [example-admins]
+              neverAllowedKeys: [example.invalid/never]
+              allowedAnnotations:
+                - {name: example.invalid/display-name, pattern: "^[a-z]+$", message: example message}
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+      objects:
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: krateotaggovernances.composition.krateo.io
+          spec:
+            group: composition.krateo.io
+            names:
+              kind: KrateoTagGovernance
+            versions:
+              - name: v0-11-0
+                served: true
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: alerts.observability.krateo.io
+          spec:
+            group: observability.krateo.io
+            names:
+              kind: Alert
+            versions:
+              - name: v1
+                served: true
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: clusterpolicies.policies.kyverno.io
+          spec:
+            group: policies.kyverno.io
+            names:
+              kind: ClusterPolicy
+            versions:
+              - name: v1
+                served: true
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: buttons.widgets.templates.krateo.io
+          spec:
+            group: widgets.templates.krateo.io
+            names:
+              kind: Button
+            versions:
+              - name: v1
+                served: true
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: restactions.templates.krateo.io
+          spec:
+            group: templates.krateo.io
+            names:
+              kind: RESTAction
+            versions:
+              - name: v1
+                served: true
+    asserts:
+      - notFailedTemplate: {}
+      - equal:
+          path: spec.governance.remediation.namespaces.enabled
+          value: true
+        documentSelector:
+          path: metadata.name
+          value: krateo-tag-governance
+      - equal:
+          path: spec.governance.namespaceGuard.enabled
+          value: true
+        documentSelector:
+          path: metadata.name
+          value: krateo-tag-governance
+      - equal:
+          path: spec.governance.namespaceGuard.groups[0]
+          value: example-admins
+        documentSelector:
+          path: metadata.name
+          value: krateo-tag-governance
+      - equal:
+          path: spec.governance.namespaceGuard.neverAllowedKeys[0]
+          value: example.invalid/never
+        documentSelector:
+          path: metadata.name
+          value: krateo-tag-governance
+      - equal:
+          path: spec.governance.namespaceGuard.allowedAnnotations[0].name
+          value: example.invalid/display-name
+        documentSelector:
+          path: metadata.name
+          value: krateo-tag-governance
+  - it: "CASE 4 -- UNSET = UNCHANGED: without the keys the emitted spec has none of the new nodes"
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.tagGovernance: true
+      features.portal: false
+      componentValues:
+        krateo-tag-governance:
+          rbac:
+            enabled: true
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+      objects:
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: krateotaggovernances.composition.krateo.io
+          spec:
+            group: composition.krateo.io
+            names:
+              kind: KrateoTagGovernance
+            versions:
+              - name: v0-11-0
+                served: true
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: alerts.observability.krateo.io
+          spec:
+            group: observability.krateo.io
+            names:
+              kind: Alert
+            versions:
+              - name: v1
+                served: true
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: clusterpolicies.policies.kyverno.io
+          spec:
+            group: policies.kyverno.io
+            names:
+              kind: ClusterPolicy
+            versions:
+              - name: v1
+                served: true
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: buttons.widgets.templates.krateo.io
+          spec:
+            group: widgets.templates.krateo.io
+            names:
+              kind: Button
+            versions:
+              - name: v1
+                served: true
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: restactions.templates.krateo.io
+          spec:
+            group: templates.krateo.io
+            names:
+              kind: RESTAction
+            versions:
+              - name: v1
+                served: true
+    asserts:
+      - notFailedTemplate: {}
+      - notExists:
+          path: spec.governance.scope
+        documentSelector:
+          path: metadata.name
+          value: krateo-tag-governance
+      - notExists:
+          path: spec.governance.namespaceGuard
+        documentSelector:
+          path: metadata.name
+          value: krateo-tag-governance
+      - notExists:
+          path: spec.governance.remediation
+        documentSelector:
+          path: metadata.name
+          value: krateo-tag-governance
+  - it: "CASE 5 CONTROL -- a target in the OLD form (apiVersion) is refused"
+    set:
+      bootstrap.coreProvider.enabled: true
+      componentValues:
+        krateo-tag-governance:
+          governance:
+            remediation:
+              targets:
+                - {apiVersion: apps/v1, kind: Deployment, resource: deployments}
+    asserts:
+      - failedTemplate:
+          errorPattern: '(targets|apiVersion|group)'
+  - it: "CASE 6 CONTROL -- an unknown key inside namespaceGuard is refused (closed node)"
+    set:
+      bootstrap.coreProvider.enabled: true
+      componentValues:
+        krateo-tag-governance:
+          governance:
+            namespaceGuard:
+              junk: 1
+    asserts:
+      - failedTemplate:
+          errorPattern: 'namespaceGuard.*(additional|Additional) propert'
+  - it: "CASE 7 CONTROL -- a tenantLabel key that is not a label key is refused (the chart's own pattern)"
+    set:
+      bootstrap.coreProvider.enabled: true
+      componentValues:
+        krateo-tag-governance:
+          governance:
+            scope:
+              tenantLabel:
+                key: "not a key"
+    asserts:
+      - failedTemplate:
+          errorPattern: 'key.*(pattern|match)'
