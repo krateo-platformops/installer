@@ -280,6 +280,11 @@ component renders none of that group's kinds.
 {{- range $f := (default list $c.alsoFeatures) -}}
 {{- if eq (include "inst.featureEnabled" (list $top $f)) "true" -}}{{- $on = "true" -}}{{- end -}}
 {{- end -}}
+{{/* fallbackFor.features: an ANY-of route as well; whether the component is then EMITTED is decided by
+     inst.steppedAside (Pass B only), so the CompositionDefinition stays registered either way. */}}
+{{- range $f := (default list (default dict $c.fallbackFor).features) -}}
+{{- if eq (include "inst.featureEnabled" (list $top $f)) "true" -}}{{- $on = "true" -}}{{- end -}}
+{{- end -}}
 {{- end -}}
 {{- range $f := (default list $c.requiresFeatures) -}}
 {{- if ne (include "inst.featureEnabled" (list $top $f)) "true" -}}{{- $on = "" -}}{{- end -}}
@@ -288,6 +293,40 @@ component renders none of that group's kinds.
 {{- if eq (include "inst.featureEnabled" (list $top $f)) "true" -}}{{- $on = "" -}}{{- end -}}
 {{- end -}}
 {{- $on -}}
+{{- end -}}
+
+{{/* inst.steppedAside -- "true" when a component enabled ONLY through its `fallbackFor` features must NOT be
+     emitted because the cluster already serves its `fallbackFor.apiGroups` and the component is not already
+     under this installer's management; else "". args: (list $top $c $allCRDs). Pass B only (it reads the CRDs
+     the caller looked up). "Ours" = the component's own Composition exists: the installer creates it before
+     its release, so there is no gap, and from the next render on it keeps the component in place (also when
+     the served group then comes from our own release). Every other installation of the group is foreign,
+     including a hand release with the component's own name and namespace: through this route it is neither
+     adopted, nor re-valued, nor downgraded. A component that a primary route (`feature`, `alsoFeatures`)
+     enables is never stepped aside: those always install or adopt (the component's `namespace` adopts a hand
+     release of the same name, installer#1082). On a first installation no CRD is served yet, so the first
+     render emits the Composition; the next render finds it. */}}
+{{- define "inst.steppedAside" -}}
+{{- $top := index . 0 -}}{{- $c := index . 1 -}}{{- $allCRDs := index . 2 -}}
+{{- $fb := default dict $c.fallbackFor -}}
+{{- if and $fb.features $fb.apiGroups -}}
+{{- $primary := include "inst.featureEnabled" (list $top $c.feature) -}}
+{{- range $f := (default list $c.alsoFeatures) -}}{{- if eq (include "inst.featureEnabled" (list $top $f)) "true" -}}{{- $primary = "true" -}}{{- end -}}{{- end -}}
+{{- $fall := "" -}}
+{{- range $f := $fb.features -}}{{- if eq (include "inst.featureEnabled" (list $top $f)) "true" -}}{{- $fall = "true" -}}{{- end -}}{{- end -}}
+{{- if and (ne $primary "true") $fall -}}
+{{- $served := "" -}}
+{{- range $crd := $allCRDs -}}
+{{- if has $crd.spec.group $fb.apiGroups -}}
+{{- $isServed := "" -}}{{- range $crd.spec.versions -}}{{- if .served -}}{{- $isServed = "true" -}}{{- end -}}{{- end -}}
+{{- if $isServed -}}
+{{- $served = "true" -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- if and $served (ne (include "inst.compositionExistsAny" (list $top $c.kind $c.name $allCRDs $c.namespace)) "true") -}}true{{- end -}}
+{{- end -}}
+{{- end -}}
 {{- end -}}
 
 {{/* inst.digSafe -- sprig's dig that treats a null or non-map step as ABSENT. args: (dict "from" <map> "path" (list "a" "b") "default" X). Returns JSON {"v": value}.
@@ -859,7 +898,7 @@ component renders none of that group's kinds.
 {{- range $d := $deps -}}
   {{- $kind := "" -}}{{- $ver := "" -}}{{- $dcomp := dict -}}
   {{- range $c := $comps -}}{{- if eq $c.name $d -}}{{- $kind = $c.kind -}}{{- $ver = $c.version -}}{{- $dcomp = $c -}}{{- end -}}{{- end -}}
-  {{- if eq (include "inst.compEnabled" (list $top $dcomp)) "true" -}}
+  {{- if and (eq (include "inst.compEnabled" (list $top $dcomp)) "true") (ne (include "inst.steppedAside" (list $top $dcomp $allCRDs)) "true") -}}
   {{- if ne (include "inst.ready" (list $top $kind $d $ver $allCRDs $dcomp.namespace)) "true" -}}{{- $all = "" -}}{{- end -}}
   {{- end -}}
 {{- end -}}
@@ -953,7 +992,7 @@ component renders none of that group's kinds.
 {{/* HARD API-group requirements are ANDed OUTSIDE the $exists escape on purpose: that escape rides
      out a momentary depsReady flap without pruning a live workload, but a missing API GROUP is not a
      flap -- chart-inspector cannot render the chart at all, so emitting anyway buys an endless 500. */}}
-{{- if and (eq (include "inst.requiresApiGroups" (list $c.requiresApiGroups $allCRDs)) "true") (eq (include "inst.requiresKinds" (list $c.requiresKinds $allCRDs)) "true") -}}
+{{- if and (eq (include "inst.requiresApiGroups" (list $c.requiresApiGroups $allCRDs)) "true") (eq (include "inst.requiresKinds" (list $c.requiresKinds $allCRDs)) "true") (ne (include "inst.steppedAside" (list $top $c $allCRDs)) "true") -}}
 {{- $deps := include "inst.depsReady" (list $top $c.deps $comps $allCRDs) -}}
 {{- $exists := include "inst.compositionExistsAny" (list $top $c.kind $c.name $allCRDs $c.namespace) -}}
 {{- if or (eq $deps "true") (eq $exists "true") -}}{{- $emit -}}{{- end -}}
@@ -1543,7 +1582,9 @@ overridable; all other pin fields (kind/chart/deps/tier/feature/exposure) remain
 {{- $top := index . 0 -}}{{- $c := index . 1 -}}{{- $components := index . 2 -}}{{- $allCRDs := index . 3 -}}
 {{- $own := include "inst.unmetApiGroups" (list $c.requiresApiGroups $allCRDs) -}}
 {{- $ownK := include "inst.unmetKinds" (list $c.requiresKinds $allCRDs) -}}
-{{- if or $own $ownK -}}
+{{- if eq (include "inst.steppedAside" (list $top $c $allCRDs)) "true" -}}
+{{- printf "withheld: only features.%s asks for this component, and the cluster already serves API group(s) %s from an installation that is not managed by this release; a second one is not installed, and the existing one is left as it is" ((default dict $c.fallbackFor).features | join ", ") ((default dict $c.fallbackFor).apiGroups | join ", ") -}}
+{{- else if or $own $ownK -}}
 {{- $parts := list -}}
 {{- if $own -}}{{- $parts = append $parts (printf "API group(s) %s" $own) -}}{{- end -}}
 {{- if $ownK -}}{{- $parts = append $parts (printf "CRD(s) %s" $ownK) -}}{{- end -}}

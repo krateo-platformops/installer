@@ -24,7 +24,7 @@ THREE STATES (and one non-verdict)
                    Does not fail the run unless --strict.
 
 EMITTED mirrors chart/templates/_helpers.tpl inst.compEnabled:
-  (feature OR any alsoFeatures) AND every requiresFeatures AND NO unlessFeatures,
+  (feature OR any alsoFeatures OR any fallbackFor.features) AND every requiresFeatures AND NO unlessFeatures,
   featureEnabled(f) = CR spec.features.<f> if set, else values.schema.json default (absent/null = off).
 The component's own feature/alsoFeatures/requiresFeatures come from its CR entry when present, else
 the pin. NOT MODELLED (so a LIVE verdict may overstate): requiresApiGroups and requiresKinds withholding and `deps`
@@ -183,6 +183,10 @@ def emitted(entry, features, defaults):
     on = feature_on(entry.get("feature"), features, defaults)
     if not on:
         on = any(feature_on(f, features, defaults) for f in entry.get("alsoFeatures") or [])
+    if not on:
+        # fallbackFor.features enable the component too; whether it is then EMITTED (the cluster may already serve
+        # the group from another installation, inst.steppedAside) depends on live state and is NOT MODELLED here.
+        on = any(feature_on(f, features, defaults) for f in (entry.get("fallbackFor") or {}).get("features") or [])
     return (on
             and all(feature_on(f, features, defaults) for f in entry.get("requiresFeatures") or [])
             and not any(feature_on(f, features, defaults) for f in entry.get("unlessFeatures") or []))
