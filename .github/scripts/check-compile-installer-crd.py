@@ -28,9 +28,9 @@ WHAT IT DOES.
        a rule whose CEL cost is over the budget,
      and requires the generator to REFUSE each, and to ACCEPT the unmodified schema and a harmless rule.
 
-WHAT IT DOES NOT DO. It does not port core-provider's number|string union rewrite (the installer schema
-has only integer|string unions, which crdgen handles itself); it FAILS if a number|string union ever
-appears, rather than judging a schema core-provider would have rewritten first. It does not run
+WHAT IT DOES NOT DO. It does not port core-provider's rewrite of untyped unions (a number|string oneOf/anyOf,
+or a `type` array of two or more kinds besides null that is not exactly {integer, string}); it FAILS, with
+the path, if one ever appears, rather than judging a schema core-provider would have rewritten first. It does not run
 ApplyValuesDefaults (a post-pass that edits defaults and cannot make the generator refuse).
 
 Usage: check-compile-installer-crd.py [--self-test] [--offline-upstream]
@@ -182,21 +182,53 @@ def shipped_copy(tmp):
     return os.path.join(dst, "values.schema.json"), os.path.join(dst, "values.yaml")
 
 
-def number_string_unions(schema):
+UNION_KINDS = {"number", "integer", "string", "boolean", "null", "object", "array"}
+STRUCTURE_KEYS = ("properties", "items", "additionalProperties", "patternProperties")
+
+
+def authored_union(node):
+    """The kinds of an UNTYPED union core-provider rewrites before the generator, or None.
+
+    Mirrors core-provider's authoredUnionTypes (internal/tools/crd/generation/numberorstring.go and
+    generation.go isNumberOrStringUnion at the pinned tag), same words and same exceptions:
+      - a oneOf/anyOf of exactly two members, each exactly {type: X}, whose kinds are {number, string};
+      - a `type` that is a JSON ARRAY of two or more distinct kinds besides null, unless they are exactly
+        {integer, string}, and unless the node has properties, items, additionalProperties or
+        patternProperties, and unless a member is not one of the known kind words.
+    """
+    for key in ("oneOf", "anyOf"):
+        members = node.get(key)
+        if isinstance(members, list) and len(members) == 2 and all(
+                isinstance(m, dict) and len(m) == 1 and isinstance(m.get("type"), str) for m in members):
+            if {m["type"] for m in members} >= {"number", "string"}:
+                return ["number", "string"]
+    arr = node.get("type")
+    if not isinstance(arr, list):
+        return None
+    if any(k in node for k in STRUCTURE_KEYS):
+        return None
+    if not all(isinstance(e, str) and e in UNION_KINDS for e in arr):
+        return None
+    have = set(arr)
+    non_null = have - {"null"}
+    if len(non_null) < 2 or non_null == {"integer", "string"}:
+        return None
+    return sorted(have)
+
+
+def unions(schema):
+    """JSON pointers of every node core-provider would rewrite."""
     found = []
 
     def walk(o, p):
         if isinstance(o, dict):
-            for k in ("oneOf", "anyOf"):
-                members = o.get(k)
-                if isinstance(members, list) and len(members) == 2 and all(isinstance(m, dict) and set(m) == {"type"} for m in members):
-                    if sorted(str(m["type"]) for m in members) == ["number", "string"]:
-                        found.append(p)
+            if authored_union(o) is not None:
+                found.append(p or "/")
             for k, v in o.items():
                 walk(v, p + "/" + k)
         elif isinstance(o, list):
-            for v in o:
-                walk(v, p)
+            for i, v in enumerate(o):
+                walk(v, "%s/%d" % (p, i))
 
     walk(schema, "")
     return found
@@ -257,6 +289,15 @@ def self_test(exe, schema_path, values_path):
     good = module_differences(ours_text, ours_text.replace("%s %s" % (xs, requirements(ours_text)[xs]), "%s v0.0.1" % xs, 1)) == []
     say("  %s a golang.org/x module may differ (CVE floor): %s" % ("ok  " if good else "FAIL", xs))
     ok &= good
+    for label, node, want in (
+            ('type ["number","string"] on a leaf', {"type": ["number", "string"]}, True),
+            ('type ["integer","null"]', {"type": ["integer", "null"]}, False),
+            ('type ["integer","string"] (native int-or-string)', {"type": ["integer", "string"]}, False),
+            ('oneOf number|string', {"oneOf": [{"type": "number"}, {"type": "string"}]}, True),
+            ('type array on a node with properties', {"type": ["object", "string"], "properties": {}}, False)):
+        got = bool(unions({"properties": {"x": node}}))
+        say("  %s %s -> %s" % ("ok  " if got == want else "FAIL", label, "refused by this check" if got else "accepted"))
+        ok &= got == want
     code, out = run(exe, schema_path, values_path)
     verdict = code == 0
     say("  %s the unmodified shipped schema compiles: %s" % ("ok  " if verdict else "FAIL", out.splitlines()[-1][:160] if out else code))
@@ -292,9 +333,11 @@ def main():
     tmp = tempfile.mkdtemp(prefix="compile-installer-crd-")
     try:
         schema, values = shipped_copy(tmp)
-        unions = number_string_unions(json.load(open(schema, encoding="utf-8")))
-        if unions:
-            err("the schema has number|string union(s) at %s: core-provider rewrites them before the generator, this check does not port that" % unions[:3])
+        rewritten = unions(json.load(open(schema, encoding="utf-8")))
+        if rewritten:
+            err("the schema has %d untyped union(s) core-provider rewrites before the generator, which this check does not port "
+                "(a number|string oneOf/anyOf, or a `type` array of two or more kinds besides null that is not {integer, string}), "
+                "at: %s" % (len(rewritten), ", ".join(rewritten[:5])))
             ok = False
         exe = build(tmp)
         if a.self_test:
