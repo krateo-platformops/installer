@@ -193,15 +193,15 @@ ALLOW = [
     },
     {
         "component": "keycloak",
-        "tag": "26.8.3-0.2.2",
+        "tag": "26.8.3-0.3.0",
         "reason": (
             "The Keycloak SERVER image is versioned independently of the chart: the chart is on its own 0.x line while the image it renders "
             "(ghcr.io/krateo-blueprints/krateo-keycloak) is a Keycloak server build tagged "
             "<keycloak version>-<build revision>, and appVersion is not the chart version. The image "
             "and its digest are byte-identical in chart 0.5.3, 0.5.4, 0.6.0 and 0.7.0, so this predates the "
             "0.7.0 pin; the gate only sees it now because it inspects only pins CHANGED against the "
-            "base ref and the tag is a server build, not a release of the chart. Chart 0.16.0 renders the "
-            "image 26.8.3-0.2.2 (the same Keycloak 26.8.3 with new sign-in and second-factor pages; chart 0.14.0 rendered 26.8.3-0.2.0, 0.15.0 26.8.3-0.2.1) while "
+            "base ref and the tag is a server build, not a release of the chart. Chart 0.17.0 renders the "
+            "image 26.8.3-0.3.0 (the same Keycloak 26.8.3; chart 0.16.0 rendered 26.8.3-0.2.2, 0.15.0 26.8.3-0.2.1, 0.14.0 26.8.3-0.2.0) while "
             "the chart stays on its own 0.x line, so the entry is re-reviewed and re-pinned to the new "
             "exact tag (an entry for a tag that is no longer rendered goes unused and the gate demands its removal). The tag "
             "is exact on purpose: when the image moves, the entry stops matching and must be re-reviewed."
