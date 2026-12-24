@@ -443,8 +443,9 @@ W_CHECK = "clickstack-upgrade (d41ee9dd, 2.39.1, --expect-no-restart)"
 W_RUN = "46452169262"
 
 
-def _stub_ci(runs, events):
-    """Stub pc.sh: check-runs [{n,c,s,u}] and actions/runs [{i,e}]. Returns the restore fn."""
+def _stub_ci(runs, events, paths=None, runs_rc=0):
+    """Stub pc.sh: check-runs [{n,c,s,u}] and actions/runs [{i,e,p}]. `paths` is {run id: workflow path};
+    runs_rc != 0 makes the list of runs unreadable. Returns the restore fn."""
     real = pc.sh
 
     def fake(*args, check=False):
@@ -452,7 +453,13 @@ def _stub_ci(runs, events):
         if "/check-runs" in a:
             return json.dumps(runs), 0, ""
         if "/actions/runs" in a:
-            return json.dumps([{"i": i, "e": e} for i, e in events.items()]), 0, ""
+            if runs_rc != 0:
+                return "", runs_rc, "HTTP 502: synthetic refusal"
+            rows = [{"i": i, "e": e} for i, e in events.items()]
+            for r in rows:
+                if paths and r["i"] in paths:
+                    r["p"] = paths[r["i"]]
+            return json.dumps(rows), 0, ""
         return "", 1, "unstubbed"
     pc.sh = fake
     return lambda: setattr(pc, "sh", real)
@@ -591,6 +598,86 @@ def _waiver_fixtures():
     # The committed file must itself be valid.
     waivers, errs = pc.load_waivers()
     check(f"the committed pin-ci-waivers.yaml is valid ({len(waivers)} waiver(s))", not errs, errs)
+    return failures, n
+
+
+# ---------------------------------------------------------------------------------------------
+# GitHub's own "Dependabot Updates" run (event dynamic, path dynamic/dependabot/dependabot-updates) is left out of the
+# verdict when it FAILED, and NOTHING broader. Measured on krateo-platformops/observability run 51550032915.
+# Each case drives the real ci_at() with a stubbed `sh`.
+# ---------------------------------------------------------------------------------------------
+D_RUN = "51550032915"
+D_PATH = "dynamic/dependabot/dependabot-updates"
+
+
+def _dependabot_fixtures():
+    failures, n = [], 0
+
+    def check(label, ok, got=""):
+        nonlocal n
+        n += 1
+        print(f"  {'ok  ' if ok else 'FAIL'} {label}" + ("" if ok else f" -> {got}"))
+        if not ok:
+            failures.append(label)
+
+    def verdict(runs, events, paths=None, runs_rc=0):
+        restore = _stub_ci(runs, events, paths, runs_rc)
+        try:
+            return pc.ci_at("o/r", W_SHA)
+        finally:
+            restore()
+
+    own = _run("test", "success", 1)
+    dep = _run("Dependabot", "failure", D_RUN)
+    v, d = verdict([own, dep], {"1": "push", D_RUN: "dynamic"}, {D_RUN: D_PATH})
+    check("the failed GitHub Dependabot Updates run (dynamic + its path) is left out: green", v == "green", (v, d))
+    check("... and it is NOT silent: the run number and the reason are in the output",
+          D_RUN in d and "LEFT OUT" in d and "Dependabot Updates" in d, d)
+    check("... and the count does not claim it passed (1 passed, not 2)", "all 1 passed" in d, d)
+
+    v, d = verdict([own, dep], {"1": "push", D_RUN: "push"}, {D_RUN: ".github/workflows/dependabot.yml"})
+    check("the same check name from a push run is red", v == "red", (v, d))
+    v, d = verdict([own, dep], {"1": "push", D_RUN: "push"}, {D_RUN: D_PATH})
+    check("its path with event push is red (both fields are needed)", v == "red", (v, d))
+    v, d = verdict([own, dep], {"1": "push", D_RUN: "dynamic"}, {D_RUN: ".github/workflows/dependabot.yml"})
+    check("event dynamic with a path inside .github/workflows stays dispatch-red", v == "dispatch-red", (v, d))
+    for other in ("dynamic/dependabot/update-graph", "dynamic/github-code-scanning/codeql", "dynamic/copilot-pull-request-reviewer/x"):
+        v, d = verdict([own, _run("analyze", "failure", "77")], {"1": "push", "77": "dynamic"}, {"77": other})
+        check(f"event dynamic with another workflow ({other}) stays dispatch-red", v == "dispatch-red", (v, d))
+    v, d = verdict([own, dep], {"1": "push", D_RUN: "dynamic"})
+    check("event dynamic with no path in the answer stays dispatch-red", v == "dispatch-red", (v, d))
+    v, d = verdict([own, dep], {"1": "push", D_RUN: "dynamic"}, {D_RUN: D_PATH + "/x"})
+    check("a path that only STARTS like it is not enough (exact match)", v == "dispatch-red", (v, d))
+
+    push_bad = _run("test", "failure", "2")
+    v, d = verdict([push_bad, dep], {"2": "push", D_RUN: "dynamic"}, {D_RUN: D_PATH})
+    check("this run plus a real failed push run is red", v == "red", (v, d))
+    other_dispatch = _run("exercise", "failure", "88")
+    v, d = verdict([own, dep, other_dispatch], {"1": "push", D_RUN: "dynamic", "88": "workflow_dispatch"}, {D_RUN: D_PATH})
+    check("this run plus a failed workflow_dispatch run is still dispatch-red (only the Dependabot one is left out)",
+          v == "dispatch-red" and "exercise" in d, (v, d))
+
+    v, d = verdict([own, dep], {}, None, runs_rc=1)
+    check("the list of runs unreadable: red as before, nothing left out", v == "red", (v, d))
+    v, d = verdict([own, dep], {"1": "push", D_RUN: "dynamic"}, {D_RUN: D_PATH}, runs_rc=0)
+    pc.LEFT_OUT.clear()
+    v2, d2 = verdict([own, dep], {}, None, runs_rc=1)
+    check("... and the earlier left-out note does not leak into the next call", "LEFT OUT" not in d2, d2)
+
+    v, d = verdict([dep], {D_RUN: "dynamic"}, {D_RUN: D_PATH})
+    check("when the left-out run is the ONLY run: notested, never green", v == "notested", (v, d))
+    check("... and it says which run it left out", D_RUN in d, d)
+    v, d = verdict([_run("lint", "success", "3"), dep], {"3": "push", D_RUN: "dynamic"}, {D_RUN: D_PATH})
+    check("left out plus only a non-test success: notested, not green", v in ("notested", "notests", "tree-tested", "testskipped") and v != "green", (v, d))
+
+    # THE FIXTURES CAN FAIL: with a broader rule (event only) the dispatch-red and red cases above would change.
+    real = pc._is_github_dependabot_updates
+    pc._is_github_dependabot_updates = lambda row: bool(row) and row.get("e") == "dynamic"
+    try:
+        v, _ = verdict([own, _run("analyze", "failure", "77")], {"1": "push", "77": "dynamic"}, {"77": "dynamic/github-code-scanning/codeql"})
+    finally:
+        pc._is_github_dependabot_updates = real
+    check("control: a rule on the event alone WOULD turn another dynamic workflow green (so the cases above can fail)", v == "green", v)
     return failures, n
 
 
@@ -836,11 +923,14 @@ def main():
     print()
     rn_failures, rn_n = _release_notes_fixtures()
     failures.extend(rn_failures)
+    print()
+    db_failures, db_n = _dependabot_fixtures()
+    failures.extend(db_failures)
     if failures:
         print(f"::error::{len(failures)} fixture(s) failed: {', '.join(failures)}")
         return 1
     print(f"check-pin-ci-fixtures: OK — {len(CASES)} Makefile cases + {prov_n} provenance "
-          f"cases + {mc_n} multi-chart-tag cases + {base_n} base-readability cases + {w_n} waiver cases + {td_n} tests-dir recognition cases + {mx_n} matrix-label cases + {rn_n} release-notes-exclusion cases, both directions, "
+          f"cases + {mc_n} multi-chart-tag cases + {base_n} base-readability cases + {w_n} waiver cases + {td_n} tests-dir recognition cases + {mx_n} matrix-label cases + {rn_n} release-notes-exclusion cases, both directions + {db_n} dependabot-updates cases, "
           f"no network")
     return 0
 
