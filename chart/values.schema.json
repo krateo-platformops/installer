@@ -28261,6 +28261,7 @@
                         "enum": [
                           "sessionRelay",
                           "gates.gatewayRejectsMetric",
+                          "gates.postgresBackupCheck",
                           "gates.gatewayWarningsMetric"
                         ],
                         "description": "A values switch the entry waits for: sessionRelay = defaultAlerts.sessionRelay.enabled; gates.<name> = defaultAlerts.gates.<name>. Without the switch the entry is not rendered. Absent: not gated. Declared on the ITEMS of both `alerts` and `extraAlerts` because their item shapes are closed: the chart's own default alert entries carry `gate: sessionRelay`, so copying one into either list to adjust it would otherwise have the field refused or pruned. The enum mirrors the chart's own schema at 0.1.114, which refuses any other value at render; a new gate arrives with a krateo-observability release and widens this enum in the same pin PR. The chart enforces the constraint; only the shape is declared here."
@@ -28352,6 +28353,13 @@
                           "type": "string"
                         },
                         "description": "Extra labels on the Alert resource, e.g. observability.krateo.io/analysis: human."
+                      },
+                      "metadataAnnotations": {
+                        "type": "object",
+                        "additionalProperties": {
+                          "type": "string"
+                        },
+                        "description": "Annotations on the Alert resource. On a shipped alert it replaces the chart's own annotation of the same name."
                       },
                       "metricRef": {
                         "type": "string",
@@ -28532,6 +28540,7 @@
                         "enum": [
                           "sessionRelay",
                           "gates.gatewayRejectsMetric",
+                          "gates.postgresBackupCheck",
                           "gates.gatewayWarningsMetric"
                         ],
                         "description": "A values switch the entry waits for: sessionRelay = defaultAlerts.sessionRelay.enabled; gates.<name> = defaultAlerts.gates.<name>. Without the switch the entry is not rendered. Absent: not gated. Declared on the ITEMS of both `alerts` and `extraAlerts` because their item shapes are closed: the chart's own default alert entries carry `gate: sessionRelay`, so copying one into either list to adjust it would otherwise have the field refused or pruned. The enum mirrors the chart's own schema at 0.1.114, which refuses any other value at render; a new gate arrives with a krateo-observability release and widens this enum in the same pin PR. The chart enforces the constraint; only the shape is declared here."
@@ -28624,6 +28633,13 @@
                         },
                         "description": "Extra labels on the Alert resource, e.g. observability.krateo.io/analysis: human."
                       },
+                      "metadataAnnotations": {
+                        "type": "object",
+                        "additionalProperties": {
+                          "type": "string"
+                        },
+                        "description": "Annotations on the Alert resource. On a shipped alert it replaces the chart's own annotation of the same name."
+                      },
                       "metricRef": {
                         "type": "string",
                         "minLength": 1,
@@ -28700,9 +28716,23 @@
                     "gatewayWarningsMetric": {
                       "description": "Ship sre-gateway-config-skipped-metric, the counter variant of the log alert.",
                       "type": "boolean"
+                    },
+                    "postgresBackupCheck": {
+                      "description": "Ship sre-postgres-backup-bad and sre-postgres-backup-check-silent, the two alerts on the lines of krateo-postgres-backup-check.",
+                      "type": "boolean"
                     }
                   },
                   "type": "object"
+                },
+                "postgresBackupCheck": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "namespace": {
+                      "type": "string",
+                      "description": "Namespace krateo-postgres-backup-check runs in; empty means the release namespace."
+                    }
+                  }
                 },
                 "sessionRelay": {
                   "type": "object",
@@ -28986,6 +29016,221 @@
           "title": "krateo-observability values",
           "type": "object"
         },
+          "krateo-postgres-backup-check": {
+            "additionalProperties": false,
+            "properties": {
+              "activeDeadlineSeconds": {
+                "type": "integer",
+                "minimum": 30
+              },
+              "enabled": {
+                "type": "boolean",
+                "description": "Off by default: nothing is rendered until it is switched on."
+              },
+              "exclude": {
+                "type": "array",
+                "description": "Clusters that are not judged; namespace, cluster and reason are all required, no patterns.",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "namespace",
+                    "cluster",
+                    "reason"
+                  ],
+                  "properties": {
+                    "namespace": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "cluster": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "reason": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  }
+                }
+              },
+              "failedJobsHistoryLimit": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "fullnameOverride": {
+                "type": "string"
+              },
+              "global": {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "description": "Context keys the composition-dynamic-controller injects when this chart installs as a component (plumbing InjectGlobalValues), plus the helm-standard imageRegistry override.",
+                "title": "Global values (injected by the Krateo composition engine)",
+                "type": "object"
+              },
+              "graceHours": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "minimum": 0,
+                "description": "Hours after a Cluster was created during which a missing backup is young, not bad. null uses maxAgeHours."
+              },
+              "image": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "repository": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "tag": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "pullPolicy": {
+                    "type": "string",
+                    "enum": [
+                      "Always",
+                      "IfNotPresent",
+                      "Never"
+                    ]
+                  }
+                }
+              },
+              "maxAgeHours": {
+                "type": "number",
+                "exclusiveMinimum": 0,
+                "description": "The oldest newest-good-backup that is still fine, in hours, for every database."
+              },
+              "nameOverride": {
+                "type": "string"
+              },
+              "networkPolicy": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "enabled": {
+                    "type": "boolean"
+                  },
+                  "apiServerCidrs": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "apiServerPort": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 65535
+                  }
+                }
+              },
+              "overrides": {
+                "type": "array",
+                "description": "A different limit for one Cluster; all four fields are required, no patterns.",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "namespace",
+                    "cluster",
+                    "maxAgeHours",
+                    "reason"
+                  ],
+                  "properties": {
+                    "namespace": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "cluster": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "reason": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "maxAgeHours": {
+                      "type": "number",
+                      "exclusiveMinimum": 0
+                    }
+                  }
+                }
+              },
+              "rbac": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "create": {
+                    "type": "boolean"
+                  }
+                }
+              },
+              "resources": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "limits": {
+                    "type": "object",
+                    "additionalProperties": {
+                      "anyOf": [
+                        {
+                          "type": "integer"
+                        },
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "pattern": "^[+-]?([0-9]+\\.?[0-9]*|\\.[0-9]+)([KMGTPE]i|[numkMGTPE]|[eE][+-]?([0-9]+\\.?[0-9]*|\\.[0-9]+))?$",
+                      "x-kubernetes-int-or-string": true
+                    }
+                  },
+                  "requests": {
+                    "type": "object",
+                    "additionalProperties": {
+                      "anyOf": [
+                        {
+                          "type": "integer"
+                        },
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "pattern": "^[+-]?([0-9]+\\.?[0-9]*|\\.[0-9]+)([KMGTPE]i|[numkMGTPE]|[eE][+-]?([0-9]+\\.?[0-9]*|\\.[0-9]+))?$",
+                      "x-kubernetes-int-or-string": true
+                    }
+                  }
+                }
+              },
+              "schedule": {
+                "type": "string",
+                "minLength": 1
+              },
+              "serviceAccount": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "create": {
+                    "type": "boolean"
+                  },
+                  "name": {
+                    "type": "string"
+                  }
+                }
+              },
+              "successfulJobsHistoryLimit": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "suspend": {
+                "type": "boolean"
+              }
+            },
+            "type": "object"
+          },
         "krateo-portal-rollup": {
           "additionalProperties": false,
           "properties": {
@@ -42895,6 +43140,11 @@
           "description": "Install krateo-portal-rollup: a CronJob that creates per-minute ClickHouse rollup tables (error digest, pod usage, slim log stream, log services, reconcile histogram extremes) fed on insert by materialized views, so the portal's observability page reads a few MB instead of re-parsing days of otel_logs and otel_metrics_*. OFF by default. Runs as the portal_rollup ClickHouse user, whose Secret krateo-observability >= 0.1.78 creates (the chart declares that floor). It adds no ingest path of its own and no CRDs.",
           "type": "boolean"
         },
+        "postgresBackupCheck": {
+          "default": false,
+          "description": "Opt-in. Installs krateo-postgres-backup-check: a CronJob (hourly) that reads every CloudNativePG database and logs one JSON line each with the age of its newest good backup. It changes nothing in the cluster.",
+          "type": "boolean"
+        },
         "publicPages": {
           "default": false,
           "type": "boolean",
@@ -43227,6 +43477,7 @@
           "otelGateway",
           "portal",
           "portalRollup",
+          "postgresBackupCheck",
           "publicPages",
           "repoGraph",
           "restoreCheck",

@@ -216,6 +216,9 @@ OPT_IN_RENDER_VALUES = {
     # space (203.0.113.0/24: nobody's address), the shape of the chart's own ci/default-values.yaml. The installer fills enabled=true and
     # refuses the empty list first (features.certificateProbe, templates/feature-dependencies.yaml).
     "krateo-certificate-probe": {"enabled": True, "networkPolicy": {"apiServerCidrs": ["203.0.113.10/32"]}},
+    # krateo-postgres-backup-check 0.1.0: the same shape (`enabled` false renders nothing; with it on the chart refuses an empty
+    # networkPolicy.apiServerCidrs while its policy is on). The installer fills enabled=true and refuses the empty list first.
+    "krateo-postgres-backup-check": {"enabled": True, "networkPolicy": {"apiServerCidrs": ["203.0.113.10/32"]}},
     # backup-copy 0.2.157: `jobs` defaults to [] and the chart "renders nothing" until one job is declared
     # (its values.yaml: "no job is configured by default, so the default render is empty"). MEASURED on the
     # published 0.2.157 chart: `helm template` bare exits 0 with 0 objects; ONE job (below) exits 0 with a
