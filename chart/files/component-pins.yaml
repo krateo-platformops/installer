@@ -8397,6 +8397,28 @@ components:
   alsoFeatures:
     - internalTls
   namespace: cert-manager
+  # fallbackFor ADDED: features.cnpgBackups ALSO brings cert-manager, but ONLY as a fallback. The barman-cloud
+  # plugin (plugin-barman-cloud, feature cnpgBackups) renders an Issuer and two Certificates and so needs the
+  # API group cert-manager.io; without it the plugin was WITHHELD silently. cnpgBackups alone installs this
+  # component and nothing else of the ingress/internalTls family: no cert-manager-issuers, no trust-manager.
+  #
+  # WHY A FALLBACK AND NOT alsoFeatures. alsoFeatures is a plain ANY-of: with cnpgBackups there, a cluster that
+  # runs cert-manager some other way (another release name or namespace, or applied by hand) and turns on
+  # cnpgBackups would get a SECOND cert-manager beside it: two controllers contending for one leader-election
+  # lease, both webhooks live (measured in the #1082 comment above). So the fallback route enables the
+  # component only while the cluster does not already serve `apiGroups` from an installation that is not
+  # under this installer's management (inst.steppedAside). "Ours" = this component's own Composition exists
+  # (the installer creates it before its release, so there is no gap; on a first installation no CRD is served
+  # yet and the first render emits it). EVERY other cert-manager is foreign, a hand release cert-manager/
+  # cert-manager included: through this route it is not adopted, not re-valued and not downgraded, and this
+  # component is withheld, with the reason in krateo-withheld-report. ingress and internalTls are unchanged:
+  # they are primary routes, always enable the component and adopt a hand release in place by the namespace
+  # above (#1082).
+  fallbackFor:
+    features:
+      - cnpgBackups
+    apiGroups:
+      - cert-manager.io
 - name: trust-manager
   # WRAPPED, not pinned from the vendor (Diego, 2026-11-15). ingress-blueprint's passthrough,
   # beside cert-manager and internal-ca-bundle: OUR version 0.17.0, jetstack's v0.20.0 in
