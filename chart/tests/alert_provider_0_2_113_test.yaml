@@ -1,0 +1,202 @@
+# alert-provider and alert-provider-crds 0.2.113: both components are pinned at 0.2.113, the CRD chart together with the app
+# (the new Alert status fields need the CRD first), and the installer sets neither config.recoveredAfter nor closedReason.writers.
+suite: alert-provider 0.2.113 pins
+templates:
+  - templates/definitions.yaml
+set:
+  features.portal: true
+  bootstrap.coreProvider.enabled: false
+tests:
+  - it: "alert-provider-crds is registered at 0.2.113"
+    asserts:
+      - documentSelector: {path: metadata.name, value: alert-provider-crd}
+        equal: {path: spec.chart.version, value: "0.2.113"}
+      - documentSelector: {path: metadata.name, value: alert-provider-crd}
+        equal: {path: spec.chart.url, value: "oci://ghcr.io/krateo-platformops/charts/alert-provider-crds"}
+  - it: "alert-provider is registered at 0.2.113"
+    asserts:
+      - documentSelector: {path: metadata.name, value: alert-provider}
+        equal: {path: spec.chart.version, value: "0.2.113"}
+
+---
+suite: alert-provider 0.2.113 leaves recoveredAfter unset
+templates:
+  - templates/compositions.yaml
+set:
+  features.portal: true
+  bootstrap.coreProvider.enabled: false
+tests:
+  - it: "the AlertProvider is emitted at 0.2.113 and carries no config.recoveredAfter"
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v0-2-113/AlertProvider":
+          gvr: {group: composition.krateo.io, version: v0-2-113, resource: alertproviders}
+          namespaced: true
+        "composition.krateo.io/v0-2-113/AlertProviderCrds":
+          gvr: {group: composition.krateo.io, version: v0-2-113, resource: alertprovidercrds}
+          namespaced: true
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: alertproviders.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: AlertProvider}, versions: [{name: v0-2-113, served: true}]}}
+        - {apiVersion: composition.krateo.io/v0-2-113, kind: AlertProvider, metadata: {name: alert-provider, namespace: krateo-system}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: alerts.observability.krateo.io}, spec: {group: observability.krateo.io, names: {kind: Alert}, versions: [{name: v1alpha1, served: true}]}}
+    asserts:
+      - equal: {path: apiVersion, value: composition.krateo.io/v0-2-113}
+        documentSelector: {path: kind, value: AlertProvider}
+      - notExists: {path: spec.config.recoveredAfter}
+        documentSelector: {path: kind, value: AlertProvider}
+
+---
+# alert-provider 0.2.113 adds config.notEvaluatingAfter (Go duration) and config.notEvaluatingMinAlerts (integer, at least 1). Both are declared in
+# componentValues['alert-provider'].config, closed, with no default of ours (the chart's defaults are 15m and 3); the Installer CRD prunes an undeclared key silently.
+suite: alert-provider 0.2.113 declares notEvaluatingAfter and notEvaluatingMinAlerts
+templates:
+  - templates/compositions.yaml
+set:
+  features.portal: true
+  bootstrap.coreProvider.enabled: false
+tests:
+  - it: "a set delay and a set count land in the emitted spec"
+    set:
+      componentValues:
+        alert-provider:
+          config:
+            notEvaluatingAfter: 20m
+            notEvaluatingMinAlerts: 5
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v0-2-113/AlertProvider":
+          gvr: {group: composition.krateo.io, version: v0-2-113, resource: alertproviders}
+          namespaced: true
+        "composition.krateo.io/v0-2-113/AlertProviderCrds":
+          gvr: {group: composition.krateo.io, version: v0-2-113, resource: alertprovidercrds}
+          namespaced: true
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: alertproviders.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: AlertProvider}, versions: [{name: v0-2-113, served: true}]}}
+        - {apiVersion: composition.krateo.io/v0-2-113, kind: AlertProvider, metadata: {name: alert-provider, namespace: krateo-system}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: alerts.observability.krateo.io}, spec: {group: observability.krateo.io, names: {kind: Alert}, versions: [{name: v1alpha1, served: true}]}}
+    asserts:
+      - notFailedTemplate: {}
+      - equal: {path: spec.config.notEvaluatingAfter, value: 20m}
+        documentSelector: {path: kind, value: AlertProvider}
+      - equal: {path: spec.config.notEvaluatingMinAlerts, value: 5}
+        documentSelector: {path: kind, value: AlertProvider}
+  - it: "the value 0 (condition only) is accepted"
+    set:
+      componentValues:
+        alert-provider:
+          config:
+            notEvaluatingAfter: "0"
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v0-2-113/AlertProvider":
+          gvr: {group: composition.krateo.io, version: v0-2-113, resource: alertproviders}
+          namespaced: true
+        "composition.krateo.io/v0-2-113/AlertProviderCrds":
+          gvr: {group: composition.krateo.io, version: v0-2-113, resource: alertprovidercrds}
+          namespaced: true
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: alertproviders.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: AlertProvider}, versions: [{name: v0-2-113, served: true}]}}
+        - {apiVersion: composition.krateo.io/v0-2-113, kind: AlertProvider, metadata: {name: alert-provider, namespace: krateo-system}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: alerts.observability.krateo.io}, spec: {group: observability.krateo.io, names: {kind: Alert}, versions: [{name: v1alpha1, served: true}]}}
+    asserts:
+      - notFailedTemplate: {}
+      - equal: {path: spec.config.notEvaluatingAfter, value: "0"}
+        documentSelector: {path: kind, value: AlertProvider}
+  - it: "UNSET = UNCHANGED: without the keys the emitted spec has none"
+    set:
+      componentValues:
+        alert-provider:
+          config:
+            recoveredAfter: "0"
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v0-2-113/AlertProvider":
+          gvr: {group: composition.krateo.io, version: v0-2-113, resource: alertproviders}
+          namespaced: true
+        "composition.krateo.io/v0-2-113/AlertProviderCrds":
+          gvr: {group: composition.krateo.io, version: v0-2-113, resource: alertprovidercrds}
+          namespaced: true
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: alertproviders.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: AlertProvider}, versions: [{name: v0-2-113, served: true}]}}
+        - {apiVersion: composition.krateo.io/v0-2-113, kind: AlertProvider, metadata: {name: alert-provider, namespace: krateo-system}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: alerts.observability.krateo.io}, spec: {group: observability.krateo.io, names: {kind: Alert}, versions: [{name: v1alpha1, served: true}]}}
+    asserts:
+      - notFailedTemplate: {}
+      - notExists: {path: spec.config.notEvaluatingAfter}
+        documentSelector: {path: kind, value: AlertProvider}
+      - notExists: {path: spec.config.notEvaluatingMinAlerts}
+        documentSelector: {path: kind, value: AlertProvider}
+  - it: "control: a delay that is not a duration is refused"
+    set:
+      componentValues:
+        alert-provider:
+          config:
+            notEvaluatingAfter: "soon"
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v0-2-113/AlertProvider":
+          gvr: {group: composition.krateo.io, version: v0-2-113, resource: alertproviders}
+          namespaced: true
+        "composition.krateo.io/v0-2-113/AlertProviderCrds":
+          gvr: {group: composition.krateo.io, version: v0-2-113, resource: alertprovidercrds}
+          namespaced: true
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: alertproviders.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: AlertProvider}, versions: [{name: v0-2-113, served: true}]}}
+        - {apiVersion: composition.krateo.io/v0-2-113, kind: AlertProvider, metadata: {name: alert-provider, namespace: krateo-system}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: alerts.observability.krateo.io}, spec: {group: observability.krateo.io, names: {kind: Alert}, versions: [{name: v1alpha1, served: true}]}}
+    asserts:
+      - failedTemplate: {}
+  - it: "control: a count of 0 is refused"
+    set:
+      componentValues:
+        alert-provider:
+          config:
+            notEvaluatingMinAlerts: 0
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v0-2-113/AlertProvider":
+          gvr: {group: composition.krateo.io, version: v0-2-113, resource: alertproviders}
+          namespaced: true
+        "composition.krateo.io/v0-2-113/AlertProviderCrds":
+          gvr: {group: composition.krateo.io, version: v0-2-113, resource: alertprovidercrds}
+          namespaced: true
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: alertproviders.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: AlertProvider}, versions: [{name: v0-2-113, served: true}]}}
+        - {apiVersion: composition.krateo.io/v0-2-113, kind: AlertProvider, metadata: {name: alert-provider, namespace: krateo-system}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: alerts.observability.krateo.io}, spec: {group: observability.krateo.io, names: {kind: Alert}, versions: [{name: v1alpha1, served: true}]}}
+    asserts:
+      - failedTemplate: {}
+  - it: "control: a count that is a string is refused"
+    set:
+      componentValues:
+        alert-provider:
+          config:
+            notEvaluatingMinAlerts: "three"
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v0-2-113/AlertProvider":
+          gvr: {group: composition.krateo.io, version: v0-2-113, resource: alertproviders}
+          namespaced: true
+        "composition.krateo.io/v0-2-113/AlertProviderCrds":
+          gvr: {group: composition.krateo.io, version: v0-2-113, resource: alertprovidercrds}
+          namespaced: true
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: alertproviders.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: AlertProvider}, versions: [{name: v0-2-113, served: true}]}}
+        - {apiVersion: composition.krateo.io/v0-2-113, kind: AlertProvider, metadata: {name: alert-provider, namespace: krateo-system}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: alerts.observability.krateo.io}, spec: {group: observability.krateo.io, names: {kind: Alert}, versions: [{name: v1alpha1, served: true}]}}
+    asserts:
+      - failedTemplate: {}
