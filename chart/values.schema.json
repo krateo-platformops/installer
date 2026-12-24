@@ -60,6 +60,22 @@
           "additionalProperties": false,
           "description": "Full-coverage override surface for the access-review chart (pinned 0.2.3). Every key of the chart's values.yaml is typed and nothing is left open: componentValues is additionalProperties:false and check-no-unknowns.py fails any PR reintroducing additionalProperties:true or x-kubernetes-preserve-unknown-fields. `resources`, `podSecurityContext` and `securityContext` are type:object with NO additionalProperties in the chart's own schema -- neither false nor true, so permissive -- and acmp confirmed the chart does not mean to accept arbitrary fields, so they are closed here to exactly the keys its values.yaml sets.",
           "properties": {
+            "otel": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "OpenTelemetry export of the controller (access-review 0.2.9). No default here: unset, the chart's own defaults apply (auditLogs true, tracing false, endpoint empty = the agent on the pod's own node).",
+              "properties": {
+                "auditLogs": {
+                  "type": "boolean"
+                },
+                "tracing": {
+                  "type": "boolean"
+                },
+                "endpoint": {
+                  "type": "string"
+                }
+              }
+            },
             "admission": {
               "type": "object",
               "additionalProperties": false,
@@ -10550,6 +10566,11 @@
                   "title": "Reconcile interval (s)",
                   "type": "integer"
                 },
+                "recoveredAfter": {
+                  "description": "alert-provider 0.2.107. Go duration (e.g. 1h, 90m) an Alert must have been back to normal before an incident of it with no analysis closes by itself, marked as recovered. \"0\" switches it off. No default here: the chart's own default applies when unset. Needs incident-provider 0.22.0 or later, with closedReason.writers naming alert-provider's service account.",
+                  "pattern": "^(0|([0-9]+(\\.[0-9]+)?(ns|us|µs|ms|s|m|h))+)$",
+                  "type": "string"
+                },
                 "tenantAnalysisTools": {
                   "type": "string",
                   "description": "Comma-separated names of the only tools the analysis agent may call when it investigates an Incident, for example a ClickHouse query tool and a Kubernetes read tool. Empty leaves the agent's tool set to the chart default. NO schema default, deliberately: the installer applies schema defaults onto the Installer CR, so a default here would override the chart's own on every cluster."
@@ -15978,6 +15999,13 @@
                         }
                       },
                       "type": "object"
+                    },
+                    "args": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      },
+                      "description": "Operator manager arguments. Replaces the upstream default list (--leader-elect), so keep --leader-elect; the chart's own default adds --disable-version-update-checks."
                     }
                   },
                   "type": "object"
@@ -16175,7 +16203,7 @@
               "additionalProperties": false,
               "default": {
                 "repository": "ghcr.io/krateo-platformops/cmp-usage-collector",
-                "tag": "0.11.4"
+                "tag": "0.11.5"
               },
               "description": "The chart makes `image` root-REQUIRED with repository and tag required inside it, so the DEFAULT IS ON THIS OBJECT (a default on the children alone is never applied while `image` itself is absent). The values equal the chart's own values.yaml at the pinned version. COUPLED TO THE PIN BY HAND, and check-image-default-tag-equals-pin now enforces it (it refused the 0.8.1 pin until this tag moved): image.tag follows the chart version, so a pin bump that leaves this default behind keeps the OLD image running under the new chart. Move this tag in the same PR as every cmp-usage-collector pin bump. The tag cannot be dropped from the default instead: crdgen keeps `required` (and the chart's tag minLength 1) in the composition CRD and the CR is built from componentValues, never from the chart's values.yaml, so an `image` without a tag, or with an empty one, is refused.",
               "properties": {
@@ -21497,6 +21525,10 @@
                               "default": "500Mi",
                               "description": "PVC size for the bundled kagent Postgres (chart default 500Mi). MUST match the live PVC size: Kubernetes forbids shrinking a PVC, so declaring less than what exists wedges the kagent composition Synced=False and, via the umbrella's deps-Ready gate, blocks emission of every kagent-dependent component. krateo-057 runs 8Gi after the 2026-09-15 disk-full recovery.",
                               "type": "string"
+                            },
+                            "storageClassName": {
+                              "description": "StorageClass of the bundled kagent Postgres volume. Empty or not set: the cluster's default class is used. No default is declared here on purpose. SET IT BEFORE THE FIRST INSTALLATION: the class of an existing volume cannot be changed, so changing it later does not move the data and the composition can no longer apply the volume.",
+                              "type": "string"
                             }
                           },
                           "type": "object"
@@ -24181,6 +24213,18 @@
                       "description": "Kyverno cleanup controller ServiceAccount name"
                     }
                   }
+                },
+                "portalAdminsRead": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "description": "The one narrow second exception in the ValidatingAdmissionPolicy that narrows the Kyverno controllers.",
+                  "properties": {
+                    "release": {
+                      "type": "string",
+                      "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?)?$",
+                      "description": "Helm release name of the portal chart, the first part of the role names the exception admits (<release>-admins-read-api-...) and the value of its aggregate-to-admins-read label."
+                    }
+                  }
                 }
               }
             },
@@ -24314,6 +24358,221 @@
             }
           },
           "description": "Values for krateo-capability-roles. Deliberately MINIMAL: only the one key a cluster must be able to change is exposed. Every other chart value (capabilities, capabilityRoles.namePrefix, aggregationRoles, composer, and the rest of tenantReader) stays at the chart default, which is what krateo-demo runs today — helm get values returns null there. NOTE: these nodes are additionalProperties:false, so a key that is not declared here is silently PRUNED on its way to the composition; widen the schema in a tag BEFORE anything sets a new key."
+        },
+        "krateo-certificate-probe": {
+          "additionalProperties": false,
+          "properties": {
+            "activeDeadlineSeconds": {
+              "minimum": 60,
+              "type": "integer"
+            },
+            "addresses": {
+              "description": "Extra addresses to probe besides the Gateways'.",
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "name": {
+                    "pattern": "^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$",
+                    "type": "string"
+                  },
+                  "port": {
+                    "maximum": 65535,
+                    "minimum": 1,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "name"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "connectTimeoutSeconds": {
+              "maximum": 60,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "connectVia": {
+              "description": "dns resolves the name as a client would; gateway-status connects to the address in the Gateway's status, with the name as SNI.",
+              "enum": [
+                "dns",
+                "gateway-status"
+              ],
+              "type": "string"
+            },
+            "enabled": {
+              "description": "Off by default: nothing is rendered until it is switched on.",
+              "type": "boolean"
+            },
+            "failedJobsHistoryLimit": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "fullnameOverride": {
+              "type": "string"
+            },
+            "global": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "description": "Context keys the composition-dynamic-controller injects when this chart installs as a component (plumbing InjectGlobalValues), plus the helm-standard imageRegistry override.",
+              "type": "object"
+            },
+            "image": {
+              "additionalProperties": false,
+              "properties": {
+                "discover": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "repository": {
+                      "type": "string"
+                    },
+                    "tag": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                },
+                "probe": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "repository": {
+                      "type": "string"
+                    },
+                    "tag": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                },
+                "pullPolicy": {
+                  "enum": [
+                    "Always",
+                    "IfNotPresent",
+                    "Never"
+                  ],
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            "maxAddresses": {
+              "maximum": 1000,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "nameOverride": {
+              "type": "string"
+            },
+            "networkPolicy": {
+              "additionalProperties": false,
+              "properties": {
+                "apiServerCidrs": {
+                  "items": {
+                    "pattern": "^[0-9a-fA-F:.]+/[0-9]{1,3}$",
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "apiServerPort": {
+                  "maximum": 65535,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "enabled": {
+                  "type": "boolean"
+                },
+                "except": {
+                  "items": {
+                    "pattern": "^[0-9.]+/[0-9]{1,2}$",
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "ports": {
+                  "items": {
+                    "maximum": 65535,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  "minItems": 1,
+                  "type": "array"
+                }
+              },
+              "type": "object"
+            },
+            "rbac": {
+              "additionalProperties": false,
+              "properties": {
+                "create": {
+                  "type": "boolean"
+                }
+              },
+              "type": "object"
+            },
+            "resources": {
+              "additionalProperties": false,
+              "properties": {
+                "limits": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "type": "object"
+                },
+                "requests": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "type": "object"
+                }
+              },
+              "type": "object"
+            },
+            "schedule": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "serviceAccount": {
+              "additionalProperties": false,
+              "properties": {
+                "create": {
+                  "type": "boolean"
+                },
+                "name": {
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            "successfulJobsHistoryLimit": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "suspend": {
+              "type": "boolean"
+            },
+            "trust": {
+              "additionalProperties": false,
+              "properties": {
+                "caConfigMap": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "key": {
+                      "pattern": "^[A-Za-z0-9._-]*$",
+                      "type": "string"
+                    },
+                    "name": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                }
+              },
+              "type": "object"
+            }
+          },
+          "type": "object"
         },
         "krateo-helm-render-service": {
           "additionalProperties": false,
@@ -29283,27 +29542,118 @@
                   "properties": {
                     "targets": {
                       "type": "array",
-                      "description": "Namespaced resource types remediable from the portal; one remediation Form per entry. Every entry must also be in governance.kinds or the render fails. Cluster-scoped kinds cannot be listed.",
+                      "description": "Resource types remediable from the portal, by group, kind and plural resource (never a version); one remediation Form per entry. Every entry must also be in governance.kinds or the render fails.",
                       "items": {
-                        "type": "object",
                         "additionalProperties": false,
+                        "type": "object",
                         "required": [
-                          "apiVersion",
+                          "group",
                           "kind",
                           "resource"
                         ],
                         "properties": {
-                          "apiVersion": {
-                            "type": "string"
+                          "group": {
+                            "type": "string",
+                            "description": "API group of the kind; the empty string is the core group."
                           },
                           "kind": {
                             "type": "string"
                           },
                           "resource": {
-                            "type": "string",
-                            "description": "plural resource name"
+                            "type": "string"
+                          },
+                          "clusterScoped": {
+                            "type": "boolean",
+                            "description": "The kind is cluster-scoped: its patch is sent with no namespace."
                           }
                         }
+                      }
+                    },
+                    "namespaces": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "description": "Patching Namespaces from the portal (Apply tag on a Namespace violation).",
+                      "properties": {
+                        "enabled": {
+                          "type": "boolean",
+                          "description": "Render the patch grant on namespaces and its admission guard"
+                        }
+                      }
+                    }
+                  }
+                },
+                "scope": {
+                  "additionalProperties": false,
+                  "description": "Scope of a tag policy.",
+                  "type": "object",
+                  "properties": {
+                    "tenantLabel": {
+                      "additionalProperties": false,
+                      "description": "The label that marks a tenant namespace.",
+                      "type": "object",
+                      "properties": {
+                        "key": {
+                          "type": "string",
+                          "minLength": 1,
+                          "pattern": "^([A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?/)?[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$",
+                          "description": "Label key"
+                        },
+                        "value": {
+                          "type": "string",
+                          "pattern": "^([A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?)?$",
+                          "description": "Label value"
+                        }
+                      }
+                    }
+                  }
+                },
+                "namespaceGuard": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "description": "The one admission guard on Namespace updates and the one place that grants patch on namespaces.",
+                  "properties": {
+                    "enabled": {
+                      "type": "boolean",
+                      "description": "Render the guard and the patch grant"
+                    },
+                    "groups": {
+                      "type": "array",
+                      "description": "Groups the guard applies to and the grant is bound to.",
+                      "items": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    },
+                    "allowedAnnotations": {
+                      "type": "array",
+                      "description": "Annotations a guarded group may change, by exact name; value checked against pattern (RE2) when changed.",
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "name"
+                        ],
+                        "properties": {
+                          "name": {
+                            "type": "string",
+                            "minLength": 1,
+                            "pattern": "^([A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?/)?[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$"
+                          },
+                          "pattern": {
+                            "type": "string"
+                          },
+                          "message": {
+                            "type": "string"
+                          }
+                        }
+                      }
+                    },
+                    "neverAllowedKeys": {
+                      "type": "array",
+                      "description": "Label keys never allowed through the guard or in a tag policy that matches Namespaces; added to the fixed list, which cannot be reduced.",
+                      "items": {
+                        "type": "string",
+                        "minLength": 1
                       }
                     }
                   }
@@ -39436,6 +39786,35 @@
                   "conditions"
                 ],
                 "properties": {
+                  "providerAccess": {
+                    "type": "object",
+                    "description": "Optional, only for a store whose provider is `kubernetes`.",
+                    "additionalProperties": false,
+                    "properties": {
+                      "secretNames": {
+                        "type": "array",
+                        "minItems": 1,
+                        "description": "Secret names (unique; the chart refuses a duplicate at render) the account may read (verb get, resourceNames), in addition to the `key` of every `externalSecrets` entry that uses this store (those are added automatically).",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 253,
+                          "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$"
+                        }
+                      },
+                      "manageNamespace": {
+                        "type": "boolean",
+                        "description": "Create the namespace too (true when omitted)."
+                      },
+                      "namespaceLabels": {
+                        "type": "object",
+                        "description": "Labels on the namespace, merged over pod-security.kubernetes.io/enforce: restricted.",
+                        "additionalProperties": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  },
                   "name": {
                     "type": "string",
                     "maxLength": 253,
@@ -39527,6 +39906,115 @@
                   }
                 },
                 "additionalProperties": false
+              }
+            },
+            "secretReaders": {
+              "type": "array",
+              "description": "ServiceAccounts of other namespaces that may read a few named Secrets of `remoteNamespace`.",
+              "items": {
+                "type": "object",
+                "required": [
+                  "namespace",
+                  "serviceAccount",
+                  "remoteNamespace",
+                  "entries"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "namespace": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 63,
+                    "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+                    "description": "Namespace of the ServiceAccount that reads."
+                  },
+                  "serviceAccount": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 253,
+                    "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$",
+                    "description": "Name of the ServiceAccount that reads."
+                  },
+                  "remoteNamespace": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 63,
+                    "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+                    "description": "Namespace whose Secrets are read; the Role and RoleBinding are made there."
+                  },
+                  "entries": {
+                    "type": "array",
+                    "minItems": 1,
+                    "description": "Secret names of remoteNamespace the account may read (get, resourceNames).",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 253,
+                      "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$"
+                    }
+                  }
+                }
+              }
+            },
+            "externalSecrets": {
+              "type": "array",
+              "description": "ExternalSecrets to render (external-secrets.io/v1), one per entry, each reading ONE entry of a store declared in `stores`.",
+              "items": {
+                "type": "object",
+                "required": [
+                  "name",
+                  "namespace",
+                  "key",
+                  "fields"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 253,
+                    "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$",
+                    "description": "Name of the ExternalSecret AND of the Secret it keeps up to date."
+                  },
+                  "namespace": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 63,
+                    "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+                    "description": "Namespace of both."
+                  },
+                  "store": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 253,
+                    "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$",
+                    "description": "Name of a store in `stores`."
+                  },
+                  "key": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 1024,
+                    "description": "The remote entry."
+                  },
+                  "fields": {
+                    "type": "array",
+                    "minItems": 1,
+                    "uniqueItems": true,
+                    "description": "Fields of the remote entry to copy.",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 253,
+                      "pattern": "^[-._a-zA-Z0-9]+$"
+                    }
+                  },
+                  "refreshInterval": {
+                    "type": "string",
+                    "maxLength": 16,
+                    "pattern": "^([0-9]+(ns|us|ms|s|m|h))+$",
+                    "description": "How often the store is read again; a rotation reaches the Secret within this time."
+                  }
+                }
               }
             }
           },
@@ -41656,6 +42144,11 @@
           "description": "Install krateo-capability-roles: the capability catalog's aggregating ClusterRoles, its Capabilities & roles settings page (Form/Table/Flex/PageHeader + a RESTAction), and optionally the tenant-reader Kyverno policies. OFF by default. ADOPTION TARGET: this chart is already hand-installed on krateo-demo at 0.6.2, so enabling it there is a takeover of an existing release, not a fresh install. REQUIRES KYVERNO AT THE CHART DEFAULTS. Two independent switches each render policies.kyverno.io/v1 objects: componentValues['krateo-capability-roles'].tenantReader.enabled (values.yaml:132, default true; templates/tenant-reader-policies.yaml:40) and tenantAdmin.enabled (values.yaml:174, default true; templates/tenant-admin-policies.yaml:49). Measured at 0.7.4: defaults render 5 policies.kyverno.io/v1 objects; tenantReader.enabled=false leaves 3 (tenantAdmin alone is enough to need Kyverno); tenantAdmin.enabled=false leaves 2; both false renders 0. The pin DECLARES requiresApiGroups [policies.kyverno.io]: on a cluster serving no policies.kyverno.io CRD the whole component (RBAC and widgets included) is withheld, and the Kyverno-free configuration (both flags false) is not installable. The earlier reasons against it are false: 057 serves 11 policies.kyverno.io CRDs (2026-12-08), and at 0.7.4 tenantAdmin alone renders Kyverno objects.",
           "type": "boolean"
         },
+        "certificateProbe": {
+          "default": false,
+          "description": "Opt-in. Installs krateo-certificate-probe: a CronJob (every 6 hours) that reads the certificate each public HTTPS address behind the platform's Gateways really serves and logs one JSON line per certificate (days left, name match, chain, issuer). The certificate-expiry alerts of krateo-observability stay silent without it. Needs componentValues.krateo-certificate-probe.networkPolicy.apiServerCidrs (the endpoint of the Service `kubernetes`, not its cluster address), or the render is REFUSED naming the leaf. Switching it on restarts nothing.",
+          "type": "boolean"
+        },
         "cloudnativePg": {
           "description": "The CloudNativePG operator for consumers other than Keycloak (kagent's Postgres). cloudnative-pg names `keycloak` as its feature and `cloudnativePg` in alsoFeatures, so either flag turns it on and neither forces the other. Leaving this false while keycloak is true is demo's current state and changes nothing there.",
           "type": "boolean"
@@ -42045,6 +42538,7 @@
           "blueprintSandbox",
           "breakGlass",
           "capabilityRoles",
+          "certificateProbe",
           "cloudnativePg",
           "cnpgBackups",
           "codegenAgents",
