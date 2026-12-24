@@ -1,0 +1,41 @@
+name: check-compile-installer-crd
+
+# Compile the installer schema into its CRD in CI. core-provider hands chart/values.schema.json to
+# plumbing's crdgen, which validates its own output with the apiserver's CRD validation (CEL compilation
+# and cost estimate included); an error there makes the whole Installer definition Synced=False. Every
+# other gate reads the schema as data. This one runs the generator, at the version the PINNED core-provider
+# is built with (read from its go.mod at that tag), on the schema as release-oci ships it.
+#
+# NO `paths:` and NO `branches:` filter, deliberately: same reasons as check-no-unknowns.yaml. A gate that
+# does not start on a stacked or pins-only pull request is read as green.
+
+on:
+  pull_request: {}
+  push:
+    branches: [main]
+  workflow_dispatch: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  compile-installer-crd:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: Go (the version of the checker's go.mod, with the module cache)
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: hack/compile-installer-crd/go.mod
+          cache: true
+          cache-dependency-path: hack/compile-installer-crd/go.sum
+      - name: Compile the installer schema into its CRD (the generator that core-provider runs)
+        run: python3 .github/scripts/check-compile-installer-crd.py
+      - name: Prove the check can fail (a rule on a missing field, a syntax error, an over-budget rule)
+        run: python3 .github/scripts/check-compile-installer-crd.py --self-test
