@@ -1,0 +1,206 @@
+# portal 1.8.319: the keys it adds are declared, closed and typed as the published charts declare them, WITHOUT a default of our own
+# (an unset key leaves the chart's own default in force):
+#   blueprints-page    tenancy.platformNamespaces, tenancy.tenantsBy, tenancy.label
+#   incidents-page     serviceDeskNamespace
+#   compositions-page  serviceDeskNamespace
+#   dashboard-page     tenancy.rename.enabled
+#   blueprints-page    marketplace.builtinRegistryName, marketplacePageNamespace
+#   marketplace-page   marketplace.builtinRegistryName
+#   portal             adminCreateNamespaces (boolean, no default: only acts with adminGroupWriteAccess, adds the right to create namespaces)
+# Every accepted case is red against the schema without them (the nodes are closed, so an undeclared key is refused); every refused case is red if a node is opened or a constraint dropped.
+suite: portal 1.8.319 keys are declared on the charts that have them
+templates:
+  - templates/self-bootstrap.yaml
+set:
+  bootstrap.coreProvider.enabled: true
+tests:
+  - it: "blueprints-page accepts all four tenancy keys"
+    set:
+      componentValues.blueprints-page: {"tenancy": {"word": "organization", "label": "krateo.io/tenant=true", "platformNamespaces": ["kube-system", "krateo-*"], "tenantsBy": "label"}}
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: "blueprints-page refuses a tenantsBy that is not namespace or label"
+    set:
+      componentValues.blueprints-page: {"tenancy": {"tenantsBy": "group"}}
+    asserts:
+      - failedTemplate:
+          errorPattern: "tenantsBy"
+
+  - it: "blueprints-page refuses a malformed tenancy.label"
+    set:
+      componentValues.blueprints-page: {"tenancy": {"label": "not a label"}}
+    asserts:
+      - failedTemplate:
+          errorPattern: "label"
+
+  - it: "blueprints-page refuses a platformNamespaces entry that is not a name or a prefix with a closing star"
+    set:
+      componentValues.blueprints-page: {"tenancy": {"platformNamespaces": ["Not_A_Name"]}}
+    asserts:
+      - failedTemplate:
+          errorPattern: "platformNamespaces"
+
+  - it: "blueprints-page still refuses an invented tenancy key next to them"
+    set:
+      componentValues.blueprints-page: {"tenancy": {"tenantBy": "label"}}
+    asserts:
+      - failedTemplate:
+          errorPattern: "tenantBy"
+
+  - it: "incidents-page accepts serviceDeskNamespace"
+    set:
+      componentValues.incidents-page: {"serviceDeskNamespace": "krateo-service-desk"}
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: "incidents-page refuses a serviceDeskNamespace that is not a namespace name"
+    set:
+      componentValues.incidents-page: {"serviceDeskNamespace": "Not_A_Namespace"}
+    asserts:
+      - failedTemplate:
+          errorPattern: "serviceDeskNamespace"
+
+  - it: "incidents-page still refuses a misspelt serviceDeskNamespace"
+    set:
+      componentValues.incidents-page: {"serviceDeskNamespac": "krateo-service-desk"}
+    asserts:
+      - failedTemplate:
+          errorPattern: "serviceDeskNamespac"
+
+  - it: "compositions-page accepts serviceDeskNamespace"
+    set:
+      componentValues.compositions-page: {"serviceDeskNamespace": "krateo-service-desk"}
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: "compositions-page refuses a serviceDeskNamespace that is not a namespace name"
+    set:
+      componentValues.compositions-page: {"serviceDeskNamespace": "Not_A_Namespace"}
+    asserts:
+      - failedTemplate:
+          errorPattern: "serviceDeskNamespace"
+
+  - it: "compositions-page still refuses a misspelt serviceDeskNamespace"
+    set:
+      componentValues.compositions-page: {"serviceDeskNamespac": "krateo-service-desk"}
+    asserts:
+      - failedTemplate:
+          errorPattern: "serviceDeskNamespac"
+
+  - it: "dashboard-page accepts tenancy.rename.enabled"
+    set:
+      componentValues.dashboard-page: {"tenancy": {"rename": {"enabled": true}}}
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: "dashboard-page refuses a tenancy.rename.enabled that is not a boolean"
+    set:
+      componentValues.dashboard-page: {"tenancy": {"rename": {"enabled": "yes"}}}
+    asserts:
+      - failedTemplate:
+          errorPattern: "enabled"
+
+  - it: "dashboard-page still refuses an invented key under tenancy.rename"
+    set:
+      componentValues.dashboard-page: {"tenancy": {"rename": {"enable": true}}}
+    asserts:
+      - failedTemplate:
+          errorPattern: "enable"
+
+  - it: "portal accepts adminCreateNamespaces true next to adminGroupWriteAccess, and carries it into the Installer object"
+    set:
+      componentValues.portal: {"adminGroupWriteAccess": true, "adminCreateNamespaces": true}
+    asserts:
+      - notFailedTemplate: {}
+      - matchRegex:
+          path: data["installer.yaml"]
+          pattern: "adminCreateNamespaces: true"
+        documentSelector:
+          path: metadata.name
+          value: installer-self-cr
+
+  - it: "portal accepts adminCreateNamespaces false"
+    set:
+      componentValues.portal: {"adminGroupWriteAccess": true, "adminCreateNamespaces": false}
+    asserts:
+      - notFailedTemplate: {}
+      - matchRegex:
+          path: data["installer.yaml"]
+          pattern: "adminCreateNamespaces: false"
+        documentSelector:
+          path: metadata.name
+          value: installer-self-cr
+
+  - it: "portal refuses an adminCreateNamespaces that is not a boolean"
+    set:
+      componentValues.portal: {"adminCreateNamespaces": "yes"}
+    asserts:
+      - failedTemplate:
+          errorPattern: "adminCreateNamespaces"
+
+  - it: "portal still refuses a misspelt adminCreateNamespace"
+    set:
+      componentValues.portal: {"adminCreateNamespace": true}
+    asserts:
+      - failedTemplate:
+          errorPattern: "adminCreateNamespace"
+
+  - it: "adminCreateNamespaces unset renders nothing: no key, no default of ours in the Installer object"
+    set:
+      componentValues.portal: {"adminGroupWriteAccess": true}
+    asserts:
+      - notFailedTemplate: {}
+      - notMatchRegex:
+          path: data["installer.yaml"]
+          pattern: "adminCreateNamespaces"
+        documentSelector:
+          path: metadata.name
+          value: installer-self-cr
+
+  - it: "blueprints-page accepts marketplace.builtinRegistryName and marketplacePageNamespace"
+    set:
+      componentValues.blueprints-page: {"marketplace": {"builtinRegistryName": "krateo-blueprints"}, "marketplacePageNamespace": "krateo-marketplace"}
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: "blueprints-page refuses a marketplace.builtinRegistryName that is not a string"
+    set:
+      componentValues.blueprints-page: {"marketplace": {"builtinRegistryName": 5}}
+    asserts:
+      - failedTemplate:
+          errorPattern: "builtinRegistryName"
+
+  - it: "blueprints-page refuses a marketplacePageNamespace that is not a string"
+    set:
+      componentValues.blueprints-page: {"marketplacePageNamespace": true}
+    asserts:
+      - failedTemplate:
+          errorPattern: "marketplacePageNamespace"
+
+  - it: "blueprints-page still refuses a misspelt marketplace key"
+    set:
+      componentValues.blueprints-page: {"marketplace": {"builtinRegistryNam": "x"}}
+    asserts:
+      - failedTemplate:
+          errorPattern: "builtinRegistryNam"
+
+  - it: "marketplace-page accepts marketplace.builtinRegistryName"
+    set:
+      componentValues.marketplace-page: {"marketplace": {"builtinRegistryName": "krateo-blueprints"}}
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: "marketplace-page refuses a marketplace.builtinRegistryName that is not a string"
+    set:
+      componentValues.marketplace-page: {"marketplace": {"builtinRegistryName": ["x"]}}
+    asserts:
+      - failedTemplate:
+          errorPattern: "builtinRegistryName"
+
+  - it: "marketplace-page still refuses a misspelt marketplace key"
+    set:
+      componentValues.marketplace-page: {"marketplace": {"builtinRegistryNam": "x"}}
+    asserts:
+      - failedTemplate:
+          errorPattern: "builtinRegistryNam"
