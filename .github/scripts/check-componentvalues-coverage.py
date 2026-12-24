@@ -231,10 +231,62 @@ def keys_for(validator, comp, vals):
     return sorted(out)
 
 
+def close_open_nodes(schema):
+    """Return (schema', n): a copy in which every object node under componentValues (and the root
+    $defs it can reference) that has `properties`, NO `additionalProperties` and NO
+    `x-kubernetes-preserve-unknown-fields: true` is CLOSED (additionalProperties: false).
+
+    WHY. For helm such a node is open, but core-provider's crdgen compiles it into a CRD node
+    without a preserve flag, and the apiserver PRUNES every key that node does not declare, with the
+    write reporting success. Measured on the live definition (v0-3-987): 54 of 54 such nodes carry
+    no flag. A check that treats them as open reports green while the key is dropped.
+
+    NOT closed: a node with `additionalProperties` (a schema or a boolean: the author chose), a
+    node with the preserve flag, a node without `properties`, and anything under if/then/else/not
+    (crdgen drops those). A node that declares only patternProperties is left as the author wrote it.
+    """
+    import copy
+    out = copy.deepcopy(schema)
+    count = [0]
+
+    def is_obj(n):
+        t = n.get("type")
+        return t is None or t == "object" or (isinstance(t, list) and "object" in t)
+
+    def walk(n):
+        if isinstance(n, list):
+            for x in n:
+                walk(x)
+            return
+        if not isinstance(n, dict):
+            return
+        if (isinstance(n.get("properties"), dict) and "additionalProperties" not in n
+                and n.get("x-kubernetes-preserve-unknown-fields") is not True and is_obj(n)):
+            n["additionalProperties"] = False
+            count[0] += 1
+        for k, v in n.items():
+            if k == "properties" and isinstance(v, dict):
+                for pv in v.values():
+                    walk(pv)
+            elif k in ("items", "additionalProperties", "allOf", "anyOf", "oneOf"):
+                walk(v)
+            elif k == "patternProperties" and isinstance(v, dict):
+                for pv in v.values():
+                    walk(pv)
+
+    walk(((out.get("properties") or {}).get("componentValues")) or {})
+    for key in ("$defs", "definitions"):
+        for dv in (out.get(key) or {}).values():
+            walk(dv)
+    return out, count[0]
+
+
 def measure(with_schema=True):
     import jsonschema
     schema = json.loads(SCHEMA.read_text(encoding="utf-8"))
     declared = ((schema.get("properties") or {}).get("componentValues") or {}).get("properties") or {}
+    schema, n_closed = close_open_nodes(schema)
+    print("  object nodes treated as CLOSED (properties, no additionalProperties, no preserve flag): %d" % n_closed)
     v = jsonschema.Draft202012Validator(schema)
     pins = load_pins()
     targets = sorted(set(pins) & set(declared))
@@ -533,6 +585,10 @@ def main() -> int:
         for comp, s in sorted(new_sites.items()):
             for path in s:
                 print("::error::  NEW    %-28s %s" % (comp, path))
+        print("::error::A node with `properties` and no `additionalProperties` is open for helm but "
+              "CLOSED in the cluster (the compiled CRD drops the keys it does not declare, silently), "
+              "so it counts as closed here: declare the key, or put "
+              "`x-kubernetes-preserve-unknown-fields: true` on the node if it must take any key.")
         print("::error::Declare the key in componentValues.%s (mirroring the chart's own schema, "
               "with NO `default:` -- crdgen materialises installer-schema defaults into every CR, "
               "where the CR beats the chart's values.yaml), then re-run --write-baseline."
@@ -628,6 +684,39 @@ def self_test() -> int:
         if not ok:
             print("        want=%s got=%s" % (want, got))
 
+
+    # --- a node with `properties` and no `additionalProperties` is open for helm and CLOSED in the cluster
+    # (the compiled CRD prunes the keys it does not declare). Four cases, each through close_open_nodes().
+    def _wrap(node):
+        return {"type": "object", "properties": {"componentValues": {"type": "object", "additionalProperties": False, "properties": {
+            "comp": {"type": "object", "additionalProperties": False, "properties": {"cfg": node}}}}}}
+
+    base_node = {"type": "object", "properties": {"known": {"type": "string"}}}
+    flagged = dict(base_node, **{"x-kubernetes-preserve-unknown-fields": True})
+    with_ap = dict(base_node, additionalProperties={"type": "string"})
+    for label, node, vals, want in [
+        ("an open node (properties, no additionalProperties, no flag) with an undeclared chart key is a finding",
+         base_node, {"cfg": {"known": "a", "other": "b"}}, ["cfg/other"]),
+        ("the same node with x-kubernetes-preserve-unknown-fields: true is NOT a finding",
+         flagged, {"cfg": {"known": "a", "other": "b"}}, []),
+        ("the same node with additionalProperties as a schema is NOT a finding",
+         with_ap, {"cfg": {"known": "a", "other": "b"}}, []),
+        ("the same node with every chart key declared is NOT a finding",
+         base_node, {"cfg": {"known": "a"}}, []),
+    ]:
+        closed, n = close_open_nodes(_wrap(node))
+        got = keys_for(jsonschema.Draft202012Validator(closed), "comp", vals)
+        want_n = 1 if node is base_node else 0
+        ok = got == want and n == want_n
+        bad += 0 if ok else 1
+        print("  %-4s %s" % ("ok" if ok else "FAIL", label))
+        if not ok:
+            print("        want=%s got=%s closed=%d (want %d)" % (want, got, n, want_n))
+    orig = _wrap(base_node)
+    close_open_nodes(orig)
+    if "additionalProperties" in orig["properties"]["componentValues"]["properties"]["comp"]["properties"]["cfg"]:
+        bad += 1
+        print("  FAIL close_open_nodes modified its input")
 
     # --- schema-declared keys with NO values.yaml default (the blind spot this change closes).
     chart_schema = {"type": "object", "properties": {
