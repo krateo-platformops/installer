@@ -27,8 +27,16 @@ That route is accepted when the INSTALLER's componentValues set mcpEntry.enabled
 component name (the chart default is off, so unset means off).
 
 GATING. Checked only when the component's `feature` AND every `requiresFeatures` entry are truthy (helm
-truthiness) in the scenario's merged values. Scenarios: chart/values.yaml, and chart/values.yaml +
-chart/values-agent-only.yaml. The rest is printed SKIPPED with the feature that is off. Per-cluster
+truthiness) in the scenario's merged values. Scenarios: chart/values.yaml, and chart/values.yaml + each
+profile in OVERLAYS (the agent-only profile and the full example). The rest is printed SKIPPED with the
+feature that is off.
+
+registerOnly. A pinned component that a scenario's own `components` list marks `registerOnly: true` is
+registered but not installed (Pass A registers it, Pass B never emits it), so it needs no route: it is
+SKIPPED, and the line names the file that says so ("registerOnly in <file>"), so an omission stays
+visible. Only an explicit `registerOnly: true` counts; another name, `false` or no entry does not. A
+component that is registerOnly AND routed (mcpEntry enabled with its backend) is REFUSED as a
+contradiction: one of the two statements is wrong. Per-cluster
 `components:` overrides (clusters/demo) are not evaluated. External entries (static.host, no
 backendRef) are exempt: no in-cluster component, no front by design.
 
@@ -49,7 +57,7 @@ import tempfile
 import yaml
 
 BASE = "chart/values.yaml"
-OVERLAYS = ["chart/values-agent-only.yaml"]
+OVERLAYS = ["chart/values-agent-only.yaml", "examples/kind-full-profile/values-full.yaml"]
 PINS = "chart/files/component-pins.min.yaml"
 AGP = "agentgateway-policies"
 SUFFIX = "-mcp-server"
@@ -176,11 +184,22 @@ def rendered_entries(docs):
     return out
 
 
+def register_only(merged, origin=None):
+    """name -> where the scenario says registerOnly: true. `origin` (name -> file label) is filled by
+    scenarios() for the overlay files; a mapping that came from the merged values alone is labelled
+    by the scenario."""
+    out = {}
+    for e in merged.get("components") or []:
+        if isinstance(e, dict) and e.get("name") and e.get("registerOnly") is True:
+            out[str(e["name"])] = (origin or {}).get(str(e["name"])) or "the scenario values"
+    return out
+
+
 def agp_values(merged):
     return (merged.get("componentValues") or {}).get(AGP) or {}
 
 
-def evaluate(label, pins, merged, render):
+def evaluate(label, pins, merged, render, origin=None):
     """Return (lines, refused). Raises Environment."""
     icv = agp_values(merged)
     eff = rendered_entries(render(icv))
@@ -194,6 +213,7 @@ def evaluate(label, pins, merged, render):
     if not isinstance(feats, dict):
         raise Environment(f"{label}: no `features` mapping in the merged values")
     mcp_entry = icv.get("mcpEntry") or {}
+    reg = register_only(merged, origin)
     lines = [f"  effective set from render ({len(eff)}): " + ", ".join(
         f"{n} [{k}]" for n, k in sorted(eff.items()))]
     refused, by_name = [], {c["name"]: c for c in pins}
@@ -215,6 +235,15 @@ def evaluate(label, pins, merged, render):
             lines.append(f"  SKIPPED  {name}: feature {off[0]} is OFF (not checked)")
             continue
         want = COMPONENT_ENTRY.get(name)
+        if name in reg:
+            if want == MCP_ENTRY and truthy(mcp_entry.get("enabled")) and mcp_entry.get("backend") == name:
+                refused.append(name)
+                lines.append(f"  REFUSED  {name}: registerOnly in {reg[name]} (never installed) AND the installer's "
+                             f"mcpEntry routes to it (enabled, backend {name!r}): contradiction, one of the two is wrong")
+            else:
+                lines.append(f"  SKIPPED  {name}: registerOnly in {reg[name]} (registered, not installed: "
+                             f"no route needed)")
+            continue
         if want is None:
             refused.append(name)
             lines.append(f"  REFUSED  {name}: feature {c.get('feature')} is ON, it looks like an MCP "
@@ -237,10 +266,12 @@ def evaluate(label, pins, merged, render):
 
 
 def scenarios(root):
+    """(label, merged values, registerOnly origin). The origin is the overlay file that sets the entry."""
     base = load(os.path.join(root, BASE))
-    out = [(BASE, base)]
+    out = [(BASE, base, register_only(base, {n: BASE for n in register_only(base)}))]
     for o in OVERLAYS:
-        out.append((f"{BASE} + {o}", deep_merge(base, load(os.path.join(root, o)))))
+        ov = load(os.path.join(root, o))
+        out.append((f"{BASE} + {o}", deep_merge(base, ov), register_only(ov, {n: o for n in register_only(ov)})))
     return out
 
 
@@ -254,9 +285,9 @@ def run(root, make_render=HelmRender):
     render = make_render(agp)
     print(f"agp chart {agp.get('version')} from {agp.get('repo')}, rendered per scenario")
     refused = False
-    for label, merged in scenarios(root):
+    for label, merged, origin in scenarios(root):
         print(f"scenario {label}")
-        lines, bad = evaluate(label, pins, merged, render)
+        lines, bad = evaluate(label, pins, merged, render, origin)
         print("\n".join(lines))
         refused = refused or bool(bad)
     return 1 if refused else 0
@@ -289,15 +320,20 @@ def self_test():
     comps = lambda *cs: list(cs)
     C = lambda name, feat, **kw: dict(name=name, kind="XMcpServer", feature=feat, **kw)
 
-    def ev(pins, feats, vals=None, docs=DOCS, pad=True):
+    def ev(pins, feats, vals=None, docs=DOCS, pad=True, components=None, out=None):
         # every map row must name a pinned component, so pad with off-feature stubs for the rest
         if pad:
             have = {c["name"] for c in pins}
             pins = pins + [dict(name=k, kind="XMcpServer", feature="off") for k in COMPONENT_ENTRY
                            if k not in have]
         merged = {"features": feats, "componentValues": {AGP: vals or {}}}
+        if components is not None:
+            merged["components"] = components
         try:
-            _, bad = evaluate("t", pins, merged, lambda v: docs)
+            lines, bad = evaluate("t", pins, merged, lambda v: docs,
+                                  {n: "values-x.yaml" for n in register_only(merged)})
+            if out is not None:
+                out.extend(lines)
             return "refused" if bad else "pass"
         except Environment:
             return "environment"
@@ -342,6 +378,35 @@ def self_test():
           ev([dict(name="core-provider-agent", kind="CoreProviderAgent", mcpBackend=True, feature="a")],
              {"a": True}) == "pass")
 
+    M = C("agentiko-mcp-server", "a")
+    ENTRY_OFF = {"mcpEntry": {"backend": "agentiko-mcp-server"}}
+    ENTRY_ON = {"mcpEntry": {"enabled": True, "backend": "agentiko-mcp-server"}}
+    ro = lambda **kw: [dict(name="agentiko-mcp-server", **kw)]
+    check("S18 no entry, feature on, mcpEntry off -> refused (the starting point)",
+          ev([M], {"a": True}, ENTRY_OFF) == "refused")
+    check("S19 registerOnly true in the scenario's components -> skipped, pass",
+          ev([M], {"a": True}, ENTRY_OFF, components=ro(registerOnly=True)) == "pass")
+    seen = []
+    ev([M], {"a": True}, ENTRY_OFF, components=ro(registerOnly=True), out=seen)
+    check("S20 the skip is NAMED with its reason and file", any(
+        "SKIPPED  agentiko-mcp-server: registerOnly in values-x.yaml" in l for l in seen))
+    check("S21 registerOnly false -> still refused",
+          ev([M], {"a": True}, ENTRY_OFF, components=ro(registerOnly=False)) == "refused")
+    check("S22 registerOnly for ANOTHER component -> still refused",
+          ev([M], {"a": True}, ENTRY_OFF,
+             components=[dict(name="some-other-component", registerOnly=True)]) == "refused")
+    check("S23 components entry without registerOnly -> still refused",
+          ev([M], {"a": True}, ENTRY_OFF, components=ro(version="1.0.0")) == "refused")
+    check("S24 registerOnly AND routed (mcpEntry on, its backend) -> refused as a contradiction",
+          ev([M], {"a": True}, ENTRY_ON, components=ro(registerOnly=True)) == "refused")
+    seen = []
+    ev([M], {"a": True}, ENTRY_ON, components=ro(registerOnly=True), out=seen)
+    check("S25 the contradiction is named", any("contradiction" in l for l in seen))
+    check("S26 routed and NOT registerOnly -> pass (unchanged)",
+          ev([M], {"a": True}, ENTRY_ON) == "pass")
+    check("S27 registerOnly skips only the named component: another unrouted one is still refused",
+          ev([M, C("clickhouse-mcp-server", "a")], {"a": True}, ENTRY_OFF, components=ro(registerOnly=True)) == "refused")
+
     def dead(pin):
         def r(values):
             raise Environment("cannot pull")
@@ -349,7 +414,9 @@ def self_test():
     with tempfile.TemporaryDirectory() as td:
         os.makedirs(os.path.join(td, "chart/files"))
         pathlib.Path(td, BASE).write_text("features: {a: true}\n")
-        pathlib.Path(td, OVERLAYS[0]).write_text("features: {a: true}\n")
+        for ov in OVERLAYS:
+            os.makedirs(os.path.dirname(os.path.join(td, ov)), exist_ok=True)
+            pathlib.Path(td, ov).write_text("features: {a: true}\n")
         agp = {"name": AGP, "version": "1", "repo": "oci://x"}
         pins = lambda *cs: pathlib.Path(td, PINS).write_text(yaml.safe_dump({"components": [agp, *cs]}))
         # every COMPONENT_ENTRY key is pinned, features off except `a`
@@ -363,6 +430,18 @@ def self_test():
         pins(*full)
         rc = main_run(td, lambda pin: (lambda v: DOCS))
         check(f"S17 whole tree, enabled component missing -> REFUSED exit {rc} (want 1)", rc == 1)
+        # the same tree, but the LAST overlay (the full example) states the omission: that scenario passes, the others still refuse
+        pathlib.Path(td, OVERLAYS[-1]).write_text(
+            "features: {a: true}\ncomponents: [{name: clickhouse-mcp-server, registerOnly: true}]\n")
+        rc = main_run(td, lambda pin: (lambda v: DOCS))
+        check(f"S28 whole tree: registerOnly in one overlay does not excuse the other scenarios, exit {rc} (want 1)", rc == 1)
+        for ov in OVERLAYS:
+            pathlib.Path(td, ov).write_text(
+                "features: {a: true}\ncomponents: [{name: clickhouse-mcp-server, registerOnly: true}]\n")
+        pathlib.Path(td, BASE).write_text(
+            "features: {a: true}\ncomponents: [{name: clickhouse-mcp-server, registerOnly: true}]\n")
+        rc = main_run(td, lambda pin: (lambda v: DOCS))
+        check(f"S29 whole tree: every scenario states the omission -> exit {rc} (want 0)", rc == 0)
     print("self-test " + ("PASSED" if ok else "FAILED"))
     return 0 if ok else 1
 

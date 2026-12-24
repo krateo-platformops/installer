@@ -1,0 +1,138 @@
+# templates/agents-require-gateway.yaml -- a person's own helm install / upgrade is refused when the
+# resulting platform would have features.coreAgents on and features.agentGateway off.
+# lookup is disabled in `helm template`, so these run under helm-unittest (kubernetesProvider).
+# Features outside valuesOwnedFeatures keep the live Installer's value; listed ones take the values file's.
+suite: agents require the agent gateway
+templates:
+  - templates/agents-require-gateway.yaml
+tests:
+  - it: "fresh install, agents on, gateway off -> refused"
+    set:
+      bootstrap.coreProvider.enabled: true
+      valuesOwnedFeatures: [coreAgents]
+      features.coreAgents: true
+    kubernetesProvider:
+      scheme: &scheme
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v0-3-600/Installer":
+          gvr: {group: composition.krateo.io, version: v0-3-600, resource: installers}
+          namespaced: true
+      objects: []
+    asserts:
+      - failedTemplate:
+          errorPattern: 'agents require the agent gateway'
+
+  - it: "fresh install, agents on, gateway on -> renders"
+    set:
+      bootstrap.coreProvider.enabled: true
+      valuesOwnedFeatures: [coreAgents, agentGateway]
+      features.coreAgents: true
+      features.agentGateway: true
+    kubernetesProvider:
+      scheme: *scheme
+      objects: []
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: "fresh install, agents off -> renders"
+    set:
+      bootstrap.coreProvider.enabled: true
+    kubernetesProvider:
+      scheme: *scheme
+      objects: []
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: "composition mode (not a person's upgrade) -> never refused"
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.coreAgents: true
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: "existing platform, live agents on and gateway off, values silent -> refused"
+    set:
+      bootstrap.coreProvider.enabled: true
+    kubernetesProvider:
+      scheme: *scheme
+      objects: &live
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: installers.composition.krateo.io}
+          spec:
+            group: composition.krateo.io
+            names: {kind: Installer}
+            versions:
+              - {name: v0-3-600, served: true, storage: true}
+        - apiVersion: composition.krateo.io/v0-3-600
+          kind: Installer
+          metadata: {name: installer, namespace: krateo-system}
+          spec:
+            features: {coreAgents: true, agentGateway: false}
+    asserts:
+      - failedTemplate:
+          errorPattern: 'agents require the agent gateway'
+
+  - it: "existing platform, same live state, gateway listed in valuesOwnedFeatures and on -> renders"
+    set:
+      bootstrap.coreProvider.enabled: true
+      valuesOwnedFeatures: [agentGateway]
+      features.agentGateway: true
+    kubernetesProvider:
+      scheme: *scheme
+      objects: *live
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: "existing platform, same live state, agents listed and switched off -> renders"
+    set:
+      bootstrap.coreProvider.enabled: true
+      valuesOwnedFeatures: [coreAgents]
+      features.coreAgents: false
+    kubernetesProvider:
+      scheme: *scheme
+      objects: *live
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: "existing platform, gateway on in the live object, values silent -> renders"
+    set:
+      bootstrap.coreProvider.enabled: true
+    kubernetesProvider:
+      scheme: *scheme
+      objects:
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: installers.composition.krateo.io}
+          spec:
+            group: composition.krateo.io
+            names: {kind: Installer}
+            versions:
+              - {name: v0-3-600, served: true, storage: true}
+        - apiVersion: composition.krateo.io/v0-3-600
+          kind: Installer
+          metadata: {name: installer, namespace: krateo-system}
+          spec:
+            features: {coreAgents: true, agentGateway: true}
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: "existing platform, gateway on only in values and NOT listed -> the live (off) value counts -> refused"
+    set:
+      bootstrap.coreProvider.enabled: true
+      valuesOwnedFeatures: [coreAgents]
+      features.coreAgents: true
+      features.agentGateway: true
+    kubernetesProvider:
+      scheme: *scheme
+      objects: *live
+    asserts:
+      - failedTemplate:
+          errorPattern: 'agents require the agent gateway'

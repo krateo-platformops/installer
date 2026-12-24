@@ -250,6 +250,8 @@ EXPECTED_PASSTHROUGH = [
     #   sets `route` (krateo-057 and krateo-demo: 0 of 1 each; `route` was PRUNED before this, so it
     #   could not have been persisted), so this binds nothing that exists.
     "componentValues.model-configs.models.additionalProperties.route.auth",
+    # features   agents require the agent gateway
+    "features",
 ]
 
 
