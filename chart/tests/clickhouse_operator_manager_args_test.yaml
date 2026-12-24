@@ -1,0 +1,73 @@
+# clickhouse-operator 0.1.6: operator.manager.args (the manager's arguments; the chart's own default adds --disable-version-update-checks) is declared in
+# componentValues next to operator.manager.resources, so the Installer CRD does not prune it. The list reaches the emitted ClickhouseOperator spec
+# unchanged, an entry that is not a string is refused, and not set renders nothing for it. No default of ours. Nothing here proves the installer CRD keeps
+# the key (helm-unittest has no apiserver): the CRD is compiled from this schema, which is why it is declared.
+suite: componentValues.clickhouse-operator operator.manager.args
+templates:
+  - templates/compositions.yaml
+tests:
+  - it: "operator.manager.args set in componentValues lands unchanged in the emitted spec"
+    set:
+      bootstrap.coreProvider.enabled: false
+      componentValues:
+        clickhouse-operator:
+          operator:
+            manager:
+              args: ["--leader-elect", "--disable-version-update-checks"]
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v0-1-6/ClickhouseOperator":
+          gvr: {group: composition.krateo.io, version: v0-1-6, resource: clickhouseoperators}
+          namespaced: true
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: clickhouseoperators.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: ClickhouseOperator}, versions: [{name: v0-1-6, served: true}]}}
+        - {apiVersion: composition.krateo.io/v0-1-6, kind: ClickhouseOperator, metadata: {name: clickhouse-operator, namespace: krateo-system}}
+    asserts:
+      - notFailedTemplate: {}
+      - equal: {path: "spec.operator.manager.args", value: ["--leader-elect", "--disable-version-update-checks"]}
+        documentSelector: {path: kind, value: ClickhouseOperator}
+  - it: "UNSET = UNCHANGED: without the key nothing is rendered for it"
+    set:
+      bootstrap.coreProvider.enabled: false
+      componentValues:
+        clickhouse-operator:
+          operator:
+            manager:
+              resources: {requests: {cpu: 50m}}
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v0-1-6/ClickhouseOperator":
+          gvr: {group: composition.krateo.io, version: v0-1-6, resource: clickhouseoperators}
+          namespaced: true
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: clickhouseoperators.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: ClickhouseOperator}, versions: [{name: v0-1-6, served: true}]}}
+        - {apiVersion: composition.krateo.io/v0-1-6, kind: ClickhouseOperator, metadata: {name: clickhouse-operator, namespace: krateo-system}}
+    asserts:
+      - notFailedTemplate: {}
+      - notExists: {path: "spec.operator.manager.args"}
+        documentSelector: {path: kind, value: ClickhouseOperator}
+  - it: "GUARD: an entry that is not a string is refused"
+    set:
+      bootstrap.coreProvider.enabled: false
+      componentValues:
+        clickhouse-operator:
+          operator:
+            manager:
+              args: ["--leader-elect", 5]
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v0-1-6/ClickhouseOperator":
+          gvr: {group: composition.krateo.io, version: v0-1-6, resource: clickhouseoperators}
+          namespaced: true
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: clickhouseoperators.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: ClickhouseOperator}, versions: [{name: v0-1-6, served: true}]}}
+        - {apiVersion: composition.krateo.io/v0-1-6, kind: ClickhouseOperator, metadata: {name: clickhouse-operator, namespace: krateo-system}}
+    asserts:
+      - failedTemplate:
+          errorPattern: "args"

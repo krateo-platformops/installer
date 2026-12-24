@@ -56,22 +56,10 @@ EVENTS = ("pull_request", "pull_request_target", "push")
 # Gates that point at the whole chart directory. Each has been read and judged; the filter lists the
 # specific files that matter, and widening it to chart/** would re-run these on every chart edit.
 TREE_READS = {
-    "check-componentvalues-unset.py":
-        "renders the whole chart, but asserts only componentValuesUnset handling; triggers on the "
-        "files that implement it (self-bootstrap.yaml, _helpers.tpl, values.schema.json). AMBIGUOUS, "
-        "left as is.",
-    "check-tls-feature-wiring.py":
-        "copies and renders the whole chart; triggers on the files carrying TLS wiring. Chart.yaml "
-        "is read only to substitute CHART_VERSION. AMBIGUOUS, left as is.",
-    "check-jsonschema-cm-grant.py":
-        "CHART is only the source dir for a probe; the sole file taken from it is "
-        "templates/_helpers.tpl, which is in the filter.",
-    "check-kog-urls.py":
-        "CHART is only the source dir for a probe; the sole file taken from it is "
-        "templates/_helpers.tpl, which is in the filter.",
-    "check-subagents.py":
-        "CHART is only the source dir for a probe; the sole file taken from it is "
-        "templates/_helpers.tpl, which is in the filter.",
+    # Empty on purpose: the five gates that used to be listed here (componentvalues-unset, tls-feature-wiring,
+    # jsonschema-cm-grant, kog-urls, subagents) now run on EVERY pull request and push (checks.yaml has no
+    # `paths:` filter), so they cannot be skipped and need no review entry. An entry for a gate that is
+    # not filtered is a refusal (stale), by design.
 }
 
 # Scripts that are run BY HAND and deliberately have no workflow. Same review rule as above: a reason,

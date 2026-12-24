@@ -793,11 +793,16 @@ components:
   # already required in 0.11.2); values.yaml image.tag moves and showback.url loses its "" default (an unset url is now refused by the schema, an empty one by the
   # template). The installer is unaffected: this pin writes showback.url from the showback peer (internalPeerUrls), so a default install still renders. Templates:
   # the child-reader and host-meter readinessProbe path /healthz -> /readyz (liveness stays /healthz). Go change: child-reader proration of unattributed usage.
-  # requires-showback stays '>= 0.13.3', met by the showback 0.13.3 pin; roll showback first. The hand-kept image.tag default moved with the pin.
+  # requires-showback stays '>= 0.13.3', met by the showback 0.13.3 pin; roll showback first. The installer's hand-kept image default in values.schema.json (image.tag) moves with the pin.
   # PROBES oci://ghcr.io/krateo-platformops/charts/cmp-usage-collector: 0.11.4 resolves; 0.11.2 (outgoing, positive control) resolves; 9.9.99 not found.
   # Digests are in the PR body.
+  # 0.11.4 -> 0.11.5. Both published charts pulled and compared in full: templates, tests and values.schema.json are IDENTICAL; values.yaml differs in image.tag only (0.11.4 -> 0.11.5; the installer's own image default in values.schema.json
+  #   moves with the pin) and Chart.yaml in its version labels. requires-showback stays '>= 0.13.3' (unchanged), met by the showback 0.13.3 pin, so the chart needs no newer showback. The release
+  #   changes one thing in the program: a changed ledger row never reuses the open revision's revision_start (at least one millisecond after it), which is in the child-reader's diff only
+  #   (internal/childreader/external.go, read from the repository's compare 0.11.4...0.11.5); the rest is CI and a changelog. No new key, no new object.
+  # PROBES oci://ghcr.io/krateo-platformops/charts/cmp-usage-collector: 0.11.5 resolves; 0.11.4 (outgoing, positive control) resolves; 9.9.9 not found.
   kind: CmpUsageCollector
-  version: 0.11.4
+  version: 0.11.5
   deps:
   - showback
   requiresApiGroups:
@@ -6705,10 +6710,11 @@ components:
     - path: rdc.env.URL_AUTHN
       peer: authn
 - name: clickhouse-operator
+  # 0.1.2 -> 0.1.6: the chart now sets the manager arguments (operator.manager.args, which replaces the upstream default list; it adds --disable-version-update-checks, so the operator no longer asks clickhouse.com for its release list). The upstream operator subchart is the same 0.0.7. Only the operator's own pod restarts, not ClickHouse or Keeper (read from the charts, not measured). Goes with ClickHouse's own night, never in the collectors' step.
   kind: ClickhouseOperator
   # cdc pool MEMBERSHIP (not sizing): runs in the "platform" cdc pool with the other platform components.
   pool: platform
-  version: 0.1.2
+  version: 0.1.6
   # resources: per-Kind override, 2026-11-15. observability's 7-day container
   #   working-set max for this cdc was 123.0 MiB on 60s samples, so treat it as a FLOOR
   #   rather than a peak. 144Mi is that x1.15 rounded up to 16Mi (core-provider's method).
@@ -7981,6 +7987,43 @@ components:
   feature: auditWorm
   requiresApiGroups:
   - observability.krateo.io
+- name: krateo-certificate-probe
+  # NEW COMPONENT, wired 2026-12-23, OFF BY DEFAULT (features.certificateProbe default false). Published from
+  # krateo-platformops/observability tag 3.1.195. A CronJob (every 6 hours) that reads the certificate each public HTTPS address
+  # behind the platform's Gateways really serves and logs one JSON line per certificate (address, days left, name match, chain
+  # valid, issuer) plus one run line, krateo.certificate.probe.run. The certificate-expiry alerts of krateo-observability stay
+  # silent without it, and those alerts ship only with krateo-observability 0.1.117 (this repo pins 0.1.114 when this was written).
+  #
+  # VERIFIED AT PIN TIME, not taken from the release note:
+  #   pullable      0.1.0 found at oci://ghcr.io/krateo-platformops/charts (the default registry, no repo key)
+  #   schema        root additionalProperties:false, ZERO defaults, NO root-level `required`, `global` the only open object
+  #   componentValues  mirrors the chart's schema leaf by leaf (compared both ways); `global` is the installer's canonical block;
+  #                 no default is carried into the node
+  #   ships no CRDs, no hooks, no lookup
+  #
+  # THE CHART'S OWN `enabled` IS FALSE BY DEFAULT and the chart then renders NOTHING. So that features.certificateProbe on can never
+  # leave the check silently blind, compositions.yaml fills enabled=true when the component is emitted (fill-if-absent: an explicit
+  # componentValues false still wins, an operator's choice).
+  #
+  # networkPolicy.apiServerCidrs IS REQUIRED (the probe has to reach the Kubernetes API server, which is not a pod): the endpoint of
+  # the Service `kubernetes` (kubectl get endpoints kubernetes), NOT its cluster address; networkPolicy.apiServerPort is the port it
+  # really listens on. templates/feature-dependencies.yaml refuses the render, naming the leaf, when the feature is on, the network
+  # policy is not switched off and apiServerCidrs is empty. Nothing is derived: no lookup in this chart knows that endpoint.
+  # connectVia: dns (default), or gateway-status when the cluster cannot reach its own public address; with a private gateway address
+  # also remove that range from networkPolicy.except.
+  #
+  # TWO IMAGES FROM DOCKER HUB (alpine/k8s, nicolaka/netshoot, both pinned by digest in the chart) ARE NOT AFFECTED BY
+  # global.imageRegistry: this chart does not apply it. A cluster that mirrors every registry must set image.discover.repository and
+  # image.probe.repository itself.
+  #
+  # NO DEPS, like otel-collector-export: the probe reads the Gateway API through kubectl and runs alone; with no Gateway API in the
+  # cluster it writes one run line, success, checked 0. Its lines reach ClickHouse only if the collector is installed. Switching it on
+  # restarts nothing; the first run is at the next slot (every 6 hours). First proof on a real API server: one line
+  # krateo.certificate.probe.run with result success and checked > 0.
+  kind: KrateoCertificateProbe
+  version: 0.1.0
+  tier: observability
+  feature: certificateProbe
 # 0.1.21 (2026-11-05, tag 3.1.40, appVersion 1.4.0). A FOUR-CHART JUMP from 0.1.17, so the
 # image moves 1.2.0 -> 1.4.0, not a dependency bump:
 #   0.1.18 metadata only · 0.1.19 image 1.3.0 + auditScoping · 0.1.20 image 1.3.1 (Go 1.26 +
@@ -10194,7 +10237,9 @@ components:
   # observer.apiGroups / observer.extraRules / observer.allowSensitiveRules are new (declared in componentValues without defaults);
   # the CRDs chart differs in provenance only.
   # 0.2.105: CRDs chart differs from 0.2.104 in provenance only.
-  version: 0.2.105
+  # 0.2.105 -> 0.2.107 (0.2.106 skipped, contained in 0.2.107): the Alert CRD gains the optional spec.evidenceWhere (with a validation rule: refused together with metricRef) and status.lastPushedAt; two descriptions change. Old and new charts pulled and compared; 9.9.9 refused as the control.
+  # 0.2.107 -> 0.2.109 (0.2.108 was never released; 0.2.109 contains it): the CRDs chart is unchanged since 0.2.107. Apply this chart FIRST, then alert-provider.
+  version: 0.2.109
   tier: observability
   # feature: portal, NOT specialistAgents (installer#482). This chart contains exactly ONE resource --
   # crd/alerts.observability.krateo.io -- and its consumer is krateo-observability, which is gated on
@@ -10458,7 +10503,9 @@ components:
   # observer.apiGroups / observer.extraRules / observer.allowSensitiveRules are new (declared in componentValues without defaults);
   # the CRDs chart differs in provenance only.
   # 0.2.105: the service account reads no Secret by default (one only if config.compareModelSecretName names it); the HyperDX token bootstrap job gets its own ServiceAccount, Role and RoleBinding (patch on that one Secret); the analysis reads no compositions and no external-secrets stores by default. New key config.compareModelSecretName (default empty, declared in componentValues). Both charts compared against 0.2.104 in full.
-  version: 0.2.105
+  # 0.2.105 -> 0.2.107 (0.2.106 skipped, contained in 0.2.107): new optional value config.recoveredAfter (a Go duration; the chart default "0" keeps closing of recovered incidents off; declared in componentValues without a default); the service account may get the one Incident CRD by name; the error text of a failed analysis is one fixed sentence per cause. Old and new charts pulled and compared; 9.9.9 refused as the control.
+  # 0.2.107 -> 0.2.109 (0.2.108 was never released): no value added, removed or renamed. An Alert deleted during its warm-up is gone within seconds; every incident closed as recovered is read back (a wrong resolution switches closing off for all alerts, with one error line); alerts that recover together close within two passes. Restarts alert-provider's pod only. config.recoveredAfter keeps the chart default "0" (closing off) until a value sets it.
+  version: 0.2.109
   # 0.2.57 carries alert-provider#76 (provider-runtime v1.7.2) and #77, which adds 'incident-provider' to
   # DEFAULT_ALERTS_JSON's reconcile-error `NOT IN` list. Measured on the published chart here, not taken
   # from the release notes: rendered at --kube-version 1.33.0, rc=0, 294 -> 331 lines (floor asserted, so
@@ -11720,7 +11767,9 @@ components:
   # PROBES (helm pull, fresh empty dirs): 0.2.6 pulled and its digest equals the publisher's; 0.2.3
   # pulled as the positive control; 9.9.99 "not found" as the negative control.
   # 0.2.8: the CRDs carry maxLength 256 on a review comment (AccessReviewCampaign and AccessReviewDecision; existing longer comments stay readable, an update of such an object is refused) and the new status field blockedReason. Compared against 0.2.6 in full.
-  version: 0.2.8
+  # 0.2.8 -> 0.2.9: BYTE-IDENTICAL CRDs. Both published trees compared in full: Chart.yaml (version labels) is the only file that differs. Lockstep with access-review only.
+  # PROBES oci://ghcr.io/krateo-platformops/charts: access-review-crds 0.2.9 found; 0.2.8 (outgoing, positive control) found; 9.9.9 not found.
+  version: 0.2.9
   tier: platform
   feature: accessReview
 - name: access-review
@@ -11777,7 +11826,15 @@ components:
   # digest equals the publisher's; 0.2.5 pulled as the positive control; 9.9.99 "not found" as the
   # negative control.
   # 0.2.8: a closed campaign shows its result on its page with a Download of the report and its checksum; the page's role also reads alerts, markdowns and collapses of the widgets group; a Markdown widget takes plain text only when the cluster's CRD declares it (a lookup, falls back to the fenced form); the image tag default moves to 0.2.8. Values keys: none new, none changed, none removed. Compared against 0.2.6 in full.
-  version: 0.2.8
+  # 0.2.8 -> 0.2.9. Both published charts compared in full. New typed values `otel` (auditLogs, tracing, endpoint; the node is closed in the chart), declared in componentValues in this
+  #   same change, WITHOUT defaults: the chart's own defaults are auditLogs true, tracing false, endpoint "" and apply when the key is unset. THE CHART'S DEFAULT CHANGES THE POD: with
+  #   auditLogs true (the default) the deployment gets OTEL_AUDIT_LOGS_ENABLED=true, OTEL_EXPORTER_OTLP_ENDPOINT=http://$(HOST_IP):4318 and a HOST_IP env from status.hostIP, so every pod
+  #   sends its audit records to the OpenTelemetry agent on its own node; without one it counts the lost records and says so every ten minutes. An extraEnv entry of the same name wins and
+  #   is never rendered twice. Other changes: the validating admission policy messages become plain `message` strings (the messageExpression that named the requester is gone), the grants
+  #   table and its detail page gain a scope column, and the approve and revoke dialogs name the subject, role and scope; values.yaml image.tag 0.2.8 -> 0.2.9. No CRD change (access-review-crds
+  #   0.2.9 is byte-identical to 0.2.8). requires-* annotations unchanged. extraEnv is unchanged.
+  # PROBES oci://ghcr.io/krateo-platformops/charts: access-review 0.2.9 found; 0.2.8 (outgoing, positive control) found; 9.9.9 not found.
+  version: 0.2.9
   deps:
   - access-review-crd
   tier: platform
@@ -13163,6 +13220,12 @@ components:
   requiresApiGroups:
     - policies.kyverno.io
 - name: krateo-capability-roles
+  # krateo-capability-roles 0.7.18 -> 0.11.0, compared leaf by leaf with the published 0.7.18: ONE key added, customRoles.portalAdminsRead.release (the
+  # portal's release name, which a second, narrow exception of the Kyverno-narrowing policy admits; an empty string switches it off), declared in
+  # componentValues without a default of ours. The chart's own default is "portal", so with customRoles.enabled an unset key means the exception is ON
+  # (rendered against 0.7.18 with customRoles.enabled, this is the only new rule apart from the two below); set release to "" to keep 0.7.18's render.
+  # Also changed in the chart, whatever the values: the tenant reader and admin bindings give no generated access to a namespace labelled
+  # identity.krateo.io/access=none, and the tenant-roles guard names the field and the count of the entries, not the entries themselves.
   # ADOPTION, not a new install (Diego, 2026-11-10). This chart is already deployed on krateo-demo as
   # a HAND-INSTALLED release (rev 5, krateo-capability-roles-0.6.2, krateo-system) that the installer
   # does not manage. Pinning it at the version that is LIVE — 0.6.2, not a newer one — so the takeover
@@ -13274,7 +13337,7 @@ components:
   kind: KrateoCapabilityRoles
   chart: krateo-capability-roles
   repo: oci://ghcr.io/krateo-platformops/krateo-saas
-  version: 0.7.18
+  version: 0.11.0
   deps:
   - portal
   # requiresApiGroups: widgets.templates.krateo.io, templates.krateo.io -- the chart RENDERS kinds of these groups (verified by `helm template` at the
@@ -13354,6 +13417,14 @@ components:
   tier: platform
   feature: scheduledExport
 - name: krateo-secret-stores
+  # krateo-secret-stores 0.9.0 -> 0.11.0: three new optional keys, all declared in componentValues from the published chart's schema, none with a
+  # default of ours: stores[].providerAccess (secretNames, manageNamespace, namespaceLabels: namespace, ServiceAccount, Role and RoleBinding for a
+  # `kubernetes` store; 0.9.0 refuses a store that names it), secretReaders[] (a Role and RoleBinding for another namespace's account) and
+  # externalSecrets[] (an ExternalSecret per entry, creationPolicy Orphan and deletionPolicy Retain fixed, its namespace added to the store's conditions
+  # and its key to the Role of providerAccess). Without any of them the render is the one of 0.9.0 (the chart's goldens are unchanged). Compared leaf by
+  # leaf with 0.9.0: three keys added, none removed or retyped. providerAccess.secretNames is not required any more. When providerAccess is set,
+  # secretNames has to list every name the Role already holds: a name left out loses its read right at the next render.
+  # Do not switch on the realm chart's smtp externalSecret for the same Secret: two writers.
   # krateo-secret-stores 0.9.0 (was 0.7.11): the store shape CHANGED and the old one is refused by the chart. Each store is
   # {name, provider: {<eso-provider>: {...}}, conditions} -- provider is ONE generic block holding exactly one key (the ESO provider
   # name) whose value is passed verbatim, and conditions is required (a store without it is usable from every namespace). The old
@@ -13377,7 +13448,7 @@ components:
   kind: KrateoSecretStores
   chart: krateo-secret-stores
   repo: oci://ghcr.io/krateo-platformops/krateo-saas
-  version: 0.9.0
+  version: 0.11.0
   requiresApiGroups:
   - external-secrets.io
   deps:
@@ -13385,6 +13456,14 @@ components:
   tier: platform
   feature: secretStores
 - name: krateo-tag-governance
+  # krateo-tag-governance 0.7.18 -> 0.11.0, compared leaf by leaf with the published 0.7.18. Declared in componentValues, closed and without a default
+  # of ours: governance.scope.tenantLabel.{key,value}, governance.namespaceGuard.{enabled,groups,allowedAnnotations,neverAllowedKeys} (off by default; one
+  # admission guard on Namespace updates and the one `patch namespaces` grant) and governance.remediation.namespaces.enabled.
+  # BREAKING in the values: governance.remediation.targets[] takes {group, kind, resource} (plus an optional clusterScoped) instead of {apiVersion, kind,
+  # resource}; an entry in the old form is refused by the chart at render (`apiVersion` not allowed, `group` missing), and so by the schema here. A values
+  # set that does not set targets keeps the chart's default, the Deployment target in the new form. Nothing in this repo sets targets.
+  # The default render keeps the same three ClusterRoles and bindings; what changes without any value is the forms (severity, scope fields) and,
+  # with portal.enabled, the page (filters, selects, a tag-scope RESTAction). The frontend floors of Chart.yaml are unchanged.
   # NEW COMPONENT, 0.7.3 (the only release of this chart's line that carries the compliance view).
   # Published under the krateo-saas OCI base, not charts/, so `repo` is mandatory; chart version is
   # unprefixed (the saas git tag is v0.7.3).
@@ -13468,7 +13547,7 @@ components:
   kind: KrateoTagGovernance
   chart: krateo-tag-governance
   repo: oci://ghcr.io/krateo-platformops/krateo-saas
-  version: 0.7.18
+  version: 0.11.0
   deps:
   - portal
   # requiresApiGroups: widgets.templates.krateo.io, templates.krateo.io -- the chart RENDERS kinds of these groups (verified by `helm template` at the

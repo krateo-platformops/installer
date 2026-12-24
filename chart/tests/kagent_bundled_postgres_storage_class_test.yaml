@@ -1,0 +1,85 @@
+# The storage class of kagent's bundled PostgreSQL volume reaches the kagent composition, and is
+# not written when it is left out.
+#
+# componentValues.kagent.kagentapp.database.postgres.bundled.storageClassName is declared in the
+# schema WITHOUT a default: the kagent chart's own value (empty, which means the cluster's default
+# class) must keep applying when nothing is set, and the key must not appear on the composition.
+# The class of an existing volume cannot be changed, so a value set later does not move the data;
+# the schema description says to set it before the first installation.
+suite: "kagent bundled PostgreSQL storage class - passed on when set, absent when not"
+templates:
+  - templates/compositions.yaml
+tests:
+  - it: "set: the value reaches spec.kagentapp of the kagent composition, and the size is untouched"
+    set:
+      features.coreAgents: true
+      features.agentGateway: true
+      bootstrap.coreProvider.enabled: false
+      componentValues.kagent.kagentapp.database.postgres.bundled.storageClassName: example-class
+    kubernetesProvider:
+      scheme: &scheme
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v0-1-7/KagentCrds":
+          gvr: {group: composition.krateo.io, version: v0-1-7, resource: kagentcrdses}
+          namespaced: true
+        "composition.krateo.io/v0-1-32/Kagent":
+          gvr: {group: composition.krateo.io, version: v0-1-32, resource: kagents}
+          namespaced: true
+      objects: &objs
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: kagentcrdses.composition.krateo.io}
+          spec:
+            group: composition.krateo.io
+            names: {kind: KagentCrds}
+            versions: [{name: v0-1-7, served: true}]
+        # THE SUBJECT: Kagent v0-1-32 DECLARES both perUserRbac and kagentapp
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: kagents.composition.krateo.io}
+          spec:
+            group: composition.krateo.io
+            names: {kind: Kagent}
+            versions:
+              - name: v0-1-32
+                served: true
+                schema:
+                  openAPIV3Schema:
+                    type: object
+                    properties:
+                      spec:
+                        type: object
+                        properties:
+                          perUserRbac: {type: object}
+                          kagentapp: {type: object}
+        - apiVersion: composition.krateo.io/v0-1-7
+          kind: KagentCrds
+          metadata: {name: kagent-crds, namespace: krateo-system}
+          status:
+            conditions: [{type: Ready, status: "True"}, {type: Synced, status: "True"}]
+    asserts:
+      - notFailedTemplate: {}
+      - equal:
+          path: spec.kagentapp.database.postgres.bundled.storageClassName
+          value: example-class
+        documentSelector: {path: kind, value: Kagent}
+      - notExists:
+          path: spec.kagentapp.database.postgres.bundled.storage
+        documentSelector: {path: kind, value: Kagent}
+
+  - it: "left out: nothing about the database is written on the composition"
+    set:
+      features.coreAgents: true
+      features.agentGateway: true
+      bootstrap.coreProvider.enabled: false
+    kubernetesProvider:
+      scheme: *scheme
+      objects: *objs
+    asserts:
+      - notFailedTemplate: {}
+      - exists: {path: spec.kagentapp.kagent-tools.enabled}
+        documentSelector: {path: kind, value: Kagent}
+      - notExists:
+          path: spec.kagentapp.database
+        documentSelector: {path: kind, value: Kagent}
