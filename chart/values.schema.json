@@ -2868,6 +2868,27 @@
             "authorization": {
               "additionalProperties": false,
               "properties": {
+              "defaultSubjects": {
+                "type": "object",
+                "additionalProperties": false,
+                "description": "Default subjects.",
+                "properties": {
+                  "users": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "groups": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  }
+                }
+              },
                 "enabled": {
                   "description": "Render the Gateway-level Allow policy carrying layers 1 and 3. false leaves the gateway authenticating without authorizing.",
                   "type": "boolean"
@@ -3167,6 +3188,14 @@
                   },
                   "type": "array"
                 },
+              "samePriceModels": {
+                "type": "array",
+                "description": "Model names allowed at more than one provider.",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
                 "vertexRateClass": {
                   "description": "The Vertex rate class applied to the Gemini rows on the Vertex provider (gcp.vertex_ai). The catalog holds one rate per row, and the non-global rate class is published above the global one. auto: follow the configured endpoint: llm.vertexai.region global or empty is global; any other region, the us and eu multi-regions included, is nonGlobal. global or nonGlobal: that published rate class, whatever endpoint is configured; an explicit value may deliberately differ from the endpoint's class. This key never changes where requests go; the endpoint is stated only by llm.vertexai.region. Absent means auto. On an install whose region is not global and that sets nothing, the chart version that introduces this key raises those rows to the non-global rate.",
                   "enum": [
@@ -5409,6 +5438,11 @@
                         },
                         "type": "object"
                       },
+                    "maxToolRounds": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "description": "Tool rounds of this route."
+                    },
                       "name": {
                         "pattern": "^[a-z0-9]([-a-z0-9]{0,28}[a-z0-9])?$",
                         "type": "string"
@@ -5447,7 +5481,29 @@
                         "maxLength": 32,
                         "pattern": "^([0-9]{1,5}(h|m|s|ms)){1,4}$",
                         "type": "string"
+                      },
+                    "toolHistory": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "maxChars"
+                      ],
+                      "description": "Tool-result shortening of this route.",
+                      "properties": {
+                        "maxChars": {
+                          "type": "integer",
+                          "minimum": 1
+                        },
+                        "newestMaxChars": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "agentMaxChars": {
+                          "type": "integer",
+                          "minimum": 0
+                        }
                       }
+                    }
                     },
                     "required": [
                       "name",
@@ -5845,7 +5901,11 @@
                           },
                           "description": "<planName> => limit; selected by the condition apiKey.plan == \"<planName>\".",
                           "type": "object"
-                        }
+                        },
+                      "requireKnownPlan": {
+                        "type": "boolean",
+                        "description": "Refuse a key without a known plan."
+                      }
                       },
                       "type": "object"
                     },
@@ -5917,6 +5977,239 @@
                       },
                       "type": "object"
                     },
+                  "modelRoutes": {
+                    "type": "array",
+                    "description": "Extra public model routes.",
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "name",
+                        "pathPrefix",
+                        "timeout",
+                        "custom"
+                      ],
+                      "properties": {
+                        "name": {
+                          "type": "string",
+                          "pattern": "^[a-z0-9]([-a-z0-9]{0,38}[a-z0-9])?$"
+                        },
+                        "pathPrefix": {
+                          "type": "string",
+                          "pattern": "^/[A-Za-z0-9._~/-]*[A-Za-z0-9._~-]$"
+                        },
+                        "timeout": {
+                          "type": "string",
+                          "maxLength": 32,
+                          "pattern": "^([0-9]{1,5}(h|m|s|ms)){1,4}$"
+                        },
+                        "requestHeaders": {
+                          "type": "object",
+                          "propertyNames": {
+                            "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$"
+                          },
+                          "additionalProperties": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 2048
+                          }
+                        },
+                        "credits": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "properties": {
+                            "requireKnownPlan": {
+                              "type": "boolean"
+                            },
+                            "key": {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            "plans": {
+                              "type": "object",
+                              "additionalProperties": {
+                                "type": "object",
+                                "additionalProperties": false,
+                                "properties": {
+                                  "tokens": {
+                                    "type": "integer",
+                                    "minimum": 1
+                                  },
+                                  "requests": {
+                                    "type": "integer",
+                                    "minimum": 1
+                                  },
+                                  "burst": {
+                                    "type": "integer",
+                                    "minimum": 0
+                                  },
+                                  "unit": {
+                                    "type": "string",
+                                    "enum": [
+                                      "Seconds",
+                                      "Minutes",
+                                      "Hours"
+                                    ]
+                                  }
+                                }
+                              }
+                            },
+                            "default": {
+                              "type": "object",
+                              "additionalProperties": false,
+                              "properties": {
+                                "tokens": {
+                                  "type": "integer",
+                                  "minimum": 1
+                                },
+                                "requests": {
+                                  "type": "integer",
+                                  "minimum": 1
+                                },
+                                "burst": {
+                                  "type": "integer",
+                                  "minimum": 0
+                                },
+                                "unit": {
+                                  "type": "string",
+                                  "enum": [
+                                    "Seconds",
+                                    "Minutes",
+                                    "Hours"
+                                  ]
+                                }
+                              }
+                            }
+                          }
+                        },
+                        "custom": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "required": [
+                            "model"
+                          ],
+                          "properties": {
+                            "model": {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            "host": {
+                              "type": "string"
+                            },
+                            "port": {
+                              "type": "integer",
+                              "minimum": 1,
+                              "maximum": 65535
+                            },
+                            "backendRef": {
+                              "type": "object",
+                              "additionalProperties": false,
+                              "properties": {
+                                "kind": {
+                                  "type": "string",
+                                  "enum": [
+                                    "Service",
+                                    "InferencePool"
+                                  ]
+                                },
+                                "name": {
+                                  "type": "string"
+                                },
+                                "port": {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 65535
+                                }
+                              }
+                            },
+                            "formats": {
+                              "type": "array",
+                              "minItems": 1,
+                              "items": {
+                                "type": "object",
+                                "additionalProperties": false,
+                                "required": [
+                                  "type"
+                                ],
+                                "properties": {
+                                  "type": {
+                                    "type": "string",
+                                    "enum": [
+                                      "Completions",
+                                      "Messages",
+                                      "Responses",
+                                      "Embeddings",
+                                      "AnthropicTokenCount",
+                                      "Realtime",
+                                      "Rerank"
+                                    ]
+                                  },
+                                  "path": {
+                                    "type": "string"
+                                  }
+                                }
+                              }
+                            },
+                            "auth": {
+                              "type": "object",
+                              "additionalProperties": false,
+                              "properties": {
+                                "secretRef": {
+                                  "type": "object",
+                                  "additionalProperties": false,
+                                  "required": [
+                                    "name",
+                                    "key"
+                                  ],
+                                  "properties": {
+                                    "name": {
+                                      "type": "string",
+                                      "minLength": 1
+                                    },
+                                    "key": {
+                                      "type": "string",
+                                      "minLength": 1
+                                    }
+                                  }
+                                }
+                              }
+                            },
+                            "tls": {
+                              "type": "object",
+                              "additionalProperties": false,
+                              "properties": {
+                                "enabled": {
+                                  "type": "boolean"
+                                },
+                                "sni": {
+                                  "type": "string"
+                                },
+                                "caCertificateRef": {
+                                  "type": "object",
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "kind": {
+                                      "type": "string",
+                                      "enum": [
+                                        "Secret",
+                                        "ConfigMap"
+                                      ]
+                                    },
+                                    "name": {
+                                      "type": "string"
+                                    },
+                                    "key": {
+                                      "type": "string"
+                                    }
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  },
                     "parentRef": {
                       "additionalProperties": false,
                       "description": "Attach mode: when name is set, the route attaches to listener sectionName of a Gateway this chart does not own, and the chart renders no listener, Gateway or certificate for it (`listener` is not read). Unset (name empty) = this chart owns the listener. sectionName is required in attach mode; namespace defaults to the release namespace.",
@@ -6172,7 +6465,11 @@
                                     "description": "Unit of time of the limit."
                                   }
                                 }
-                              }
+                              },
+                            "requireKnownPlan": {
+                              "type": "boolean",
+                              "description": "Refuse a key without a known plan."
+                            }
                             }
                           },
                           "rowCost": {
@@ -6388,17 +6685,43 @@
                       "minLength": 1,
                       "description": "The CEL variable holding the LLM request body. Describes the request shape, so it governs every messages rewrite this chart renders, not just the budget. `llmRequest` is confirmed against a live gateway."
                     },
+                  "byHeader": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "description": "Per-header rounds.",
+                    "properties": {
+                      "name": {
+                        "type": "string"
+                      },
+                      "rounds": {
+                        "type": "object",
+                        "additionalProperties": {
+                          "type": "integer",
+                          "minimum": 1
+                        }
+                      }
+                    }
+                  },
                     "enabled": {
                       "type": "boolean",
                       "default": false,
                       "description": "Render the turn budget. Leave false until the probe has confirmed `bodyRoot` on a real request in this environment."
                     },
+                  "logStopped": {
+                    "type": "boolean",
+                    "description": "Log a stopped turn."
+                  },
                     "maxMessages": {
                       "type": "integer",
                       "default": 150,
                       "minimum": 1,
                       "description": "Messages a turn may reach before tool calls are clamped off. MESSAGES, not tool calls — a tool-call round trip adds two (the assistant reply carrying tool_calls, then the tool result), so ~30 calls is ~62 messages. Set it above every healthy turn and below every grind, and take the figure from the probe rather than from a call count."
                     },
+                  "maxToolRounds": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Tool rounds of this route."
+                  },
                     "messagesField": {
                       "type": "string",
                       "default": "messages",
@@ -6409,6 +6732,15 @@
                       "type": "string",
                       "description": "System message appended when the budget is spent, so the model answers from what it has instead of apologising. Empty clamps tool_choice only."
                     },
+                  "nudgeRole": {
+                    "type": "string",
+                    "enum": [
+                      "",
+                      "system",
+                      "user"
+                    ],
+                    "description": "Role of the nudge message."
+                  },
                     "routeName": {
                       "type": "string",
                       "default": "",
@@ -8187,6 +8519,7 @@
                       "enum": [
                         "address",
                         "port",
+                        "cilium",
                         "external"
                       ],
                       "description": "How the egress rule to the apiserver is written. address (default): an ipBlock rule on apiserverCIDRs (required) and apiserverPorts. port: ports and no destination; apiserverPorts is required and 443 is refused; apiserverCIDRs must be empty. external: the chart renders no apiserver rule and the operator supplies one with the network plugin's own means, or every request through the hop fails; apiserverCIDRs and apiserverPorts must be empty."
@@ -9236,7 +9569,11 @@
                                 "description": "Unit of time of the limit."
                               }
                             }
-                          }
+                          },
+                        "requireKnownPlan": {
+                          "type": "boolean",
+                          "description": "Refuse a key without a known plan."
+                        }
                         }
                       }
                     },
@@ -9395,6 +9732,16 @@
               },
               "type": "object"
             },
+          "sessionSharing": {
+            "type": "object",
+            "additionalProperties": false,
+            "description": "Share links for conversations.",
+            "properties": {
+              "enabled": {
+                "type": "boolean"
+              }
+            }
+          },
             "sessionTrace": {
               "additionalProperties": false,
               "description": "Allows the portal's Evidence panel to read a session's stored activity (GET /api/sessions/...). Read-only.",

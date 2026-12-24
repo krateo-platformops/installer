@@ -1,0 +1,111 @@
+# agentgateway-policies 0.8.33: the value paths the chart adds since 0.8.30 are declared in the Installer's closed schema (no defaults of ours):
+# authorization.defaultSubjects, costCatalog.samePriceModels, sessionSharing, llm.extraRoutes[].{toolHistory,maxToolRounds},
+# llm.publicRoute.modelRoutes, llm.publicRoute.credits.requireKnownPlan, llm.publicRoute.upstreamRoutes[].credits.requireKnownPlan,
+# realtimeRelayHop.routes[].credits.requireKnownPlan and llm.turnBudget.{maxToolRounds,byHeader,logStopped,nudgeRole}.
+suite: agentgateway-policies values keys
+templates:
+  - templates/definitions.yaml
+set:
+  bootstrap.coreProvider.enabled: false
+tests:
+  - it: "the added keys are accepted"
+    set:
+      componentValues.agentgateway-policies.authorization.defaultSubjects: {users: [example-user], groups: [example-group]}
+      componentValues.agentgateway-policies.costCatalog.samePriceModels: [example-model]
+      componentValues.agentgateway-policies.sessionSharing: {enabled: true}
+      componentValues.agentgateway-policies.llm.extraRoutes:
+        - name: example
+          routePrefix: /example
+          provider: custom
+          timeout: 60s
+          custom: {model: example-model}
+          toolHistory: {maxChars: 2000, newestMaxChars: 4000, agentMaxChars: 1000}
+          maxToolRounds: 12
+      componentValues.agentgateway-policies.llm.publicRoute.credits.requireKnownPlan: true
+      componentValues.agentgateway-policies.llm.publicRoute.modelRoutes:
+        - name: example
+          pathPrefix: /example
+          timeout: 60s
+          requestHeaders: {x-example: value}
+          credits: {requireKnownPlan: true}
+          custom: {model: example-model}
+      componentValues.agentgateway-policies.llm.publicRoute.upstreamRoutes:
+        - name: example
+          pathPrefix: /example-upstream
+          upstream: {host: upstream.example.com}
+          credits: {requireKnownPlan: true}
+      componentValues.agentgateway-policies.realtimeRelayHop.routes:
+        - name: example
+          pathPrefix: /example-realtime
+          provider: openaiRealtime
+          model: {pinned: example-model}
+          auth: {}
+          credits: {requireKnownPlan: true}
+      componentValues.agentgateway-policies.llm.turnBudget: {maxToolRounds: 20, logStopped: true, nudgeRole: system, byHeader: {name: x-example, rounds: {example: 5}}}
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: "FALSIFIER: defaultSubjects is closed: a misspelt key is refused"
+    set:
+      componentValues.agentgateway-policies.authorization.defaultSubjects.user: [example-user]
+    asserts:
+      - failedTemplate:
+          errorPattern: "user"
+
+  - it: "FALSIFIER: sessionSharing.enabled is a boolean"
+    set:
+      componentValues.agentgateway-policies.sessionSharing.enabled: "yes"
+    asserts:
+      - failedTemplate:
+          errorPattern: "enabled"
+
+  - it: "FALSIFIER: turnBudget.nudgeRole is one of empty, system, user"
+    set:
+      componentValues.agentgateway-policies.llm.turnBudget.nudgeRole: assistant
+    asserts:
+      - failedTemplate:
+          errorPattern: "nudgeRole"
+
+  - it: "FALSIFIER: turnBudget.maxToolRounds is not negative"
+    set:
+      componentValues.agentgateway-policies.llm.turnBudget.maxToolRounds: -1
+    asserts:
+      - failedTemplate:
+          errorPattern: "maxToolRounds"
+
+  - it: "FALSIFIER: toolHistory needs maxChars"
+    set:
+      componentValues.agentgateway-policies.llm.extraRoutes:
+        - name: example
+          toolHistory: {newestMaxChars: 10}
+    asserts:
+      - failedTemplate:
+          errorPattern: "maxChars"
+
+  - it: "FALSIFIER: a model route needs a pathPrefix"
+    set:
+      componentValues.agentgateway-policies.llm.publicRoute.modelRoutes:
+        - name: example
+          timeout: 60s
+          custom: {model: example-model}
+    asserts:
+      - failedTemplate:
+          errorPattern: "pathPrefix"
+
+  - it: "FALSIFIER: a model route name is a DNS label"
+    set:
+      componentValues.agentgateway-policies.llm.publicRoute.modelRoutes:
+        - name: Example_1
+          pathPrefix: /example
+          timeout: 60s
+          custom: {model: example-model}
+    asserts:
+      - failedTemplate:
+          errorPattern: "name"
+
+  - it: "FALSIFIER: requireKnownPlan is a boolean on the public route"
+    set:
+      componentValues.agentgateway-policies.llm.publicRoute.credits.requireKnownPlan: "yes"
+    asserts:
+      - failedTemplate:
+          errorPattern: "requireKnownPlan"
