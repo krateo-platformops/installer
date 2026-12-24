@@ -211,11 +211,11 @@ RENDER_VALUES = {
 # already satisfy that, so none is supplied here.
 OPT_IN_RENDER_VALUES = {
     "krateo-llm-usage-writer": {"enabled": True},
-    # krateo-certificate-probe 0.1.0: `enabled` defaults to false and nothing is rendered until it is true (its values.yaml). With it on the
-    # chart also refuses an empty networkPolicy.apiServerCidrs while its network policy is on, so that is supplied too, in documentation
-    # space (203.0.113.0/24: nobody's address), the shape of the chart's own ci/default-values.yaml. The installer fills enabled=true and
-    # refuses the empty list first (features.certificateProbe, templates/feature-dependencies.yaml).
-    "krateo-certificate-probe": {"enabled": True, "networkPolicy": {"apiServerCidrs": ["203.0.113.10/32"]}},
+    # krateo-certificate-probe 0.1.1: `enabled` defaults to false and nothing is rendered until it is true (its values.yaml). With it on the
+    # installer also refuses an empty networkPolicy.apiServerPorts while its network policy is on (the chart's own default is [6443]), so
+    # that is supplied too. The installer fills enabled=true and refuses the empty list first (features.certificateProbe,
+    # templates/feature-dependencies.yaml).
+    "krateo-certificate-probe": {"enabled": True, "networkPolicy": {"apiServerPorts": [6443]}},
     # krateo-postgres-backup-check 0.1.0: the same shape (`enabled` false renders nothing; with it on the chart refuses an empty
     # networkPolicy.apiServerCidrs while its policy is on). The installer fills enabled=true and refuses the empty list first.
     "krateo-postgres-backup-check": {"enabled": True, "networkPolicy": {"apiServerCidrs": ["203.0.113.10/32"]}},

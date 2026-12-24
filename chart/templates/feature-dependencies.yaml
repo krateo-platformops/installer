@@ -34,13 +34,15 @@
      hand the refusal to core-provider, where it surfaces late and far from the cause. Arms ONLY when features.otelExport is true
      and fails, naming the leaf, when destinations is absent, null or an empty list. There is deliberately no fallback destination:
      where telemetry leaves the cluster to is the operator's decision and no value here could be correct for them.
-     ---- features.certificateProbe -> a non-empty componentValues['krateo-certificate-probe'].networkPolicy.apiServerCidrs ----
-     The probe's network policy lets it reach the Kubernetes API server, which is not a pod: only the address list names it, and the
-     chart's own default is empty. The chart refuses to render with an empty list while its network policy is on, but that refusal
-     would surface late, inside core-provider; with the policy off and no policy of one's own the probe would run with no egress rule
-     at all. Arms ONLY when features.certificateProbe is true and networkPolicy.enabled is not explicitly false, and fails, naming the
-     leaf, when apiServerCidrs is absent, null or an empty list. There is deliberately no fallback address: it is the endpoint of the
-     Service `kubernetes` (kubectl get endpoints kubernetes), which differs per cluster, and `lookup` is not allowed in this file.
+     ---- features.certificateProbe -> a non-empty componentValues['krateo-certificate-probe'].networkPolicy.apiServerPorts ----
+     The probe's network policy has to let it reach the Kubernetes API server, which is not a pod. From krateo-certificate-probe 0.1.1 the
+     chart names it by networkPolicy.apiServerEgress: port (its default, the API server's own TCP port in apiServerPorts, no address),
+     address (those ports to the CIDRs in apiServerCIDRs) or cilium (the entity kube-apiserver on apiServerPorts). The chart refuses a
+     missing list itself, but that refusal would surface late, inside core-provider; with the policy off and no policy of one's own the
+     probe would run with no egress rule at all. Arms ONLY when features.certificateProbe is true and networkPolicy.enabled is not
+     explicitly false, and fails, naming the leaf, when apiServerPorts is absent, null or an empty list; with apiServerEgress address it
+     fails the same way when apiServerCIDRs is empty. There is deliberately no fallback: the port (and the address) differ per cluster,
+     and `lookup` is not allowed in this file. The removed keys apiServerCidrs and apiServerPort are not in the schema any more.
      ---- features.postgresBackupCheck -> a non-empty componentValues['krateo-postgres-backup-check'].networkPolicy.apiServerCidrs ----
      Same reasoning as the certificate probe: the check reads the Cluster objects from the Kubernetes API server, which is not a pod, and
      its network policy can name it only through the address list; the chart's own default is empty and it refuses an empty list while
@@ -89,8 +91,11 @@
 {{- end }}
 {{- if eq (toString .Values.features.certificateProbe) "true" }}
 {{- $cpNp := dig "krateo-certificate-probe" "networkPolicy" dict $cv }}
-{{- if and (ne (toString (get $cpNp "enabled")) "false") (not (get $cpNp "apiServerCidrs")) }}
-{{- fail "installer: features.certificateProbe is true, but componentValues['krateo-certificate-probe'].networkPolicy.apiServerCidrs is empty or unset. The probe's network policy has to let it reach the Kubernetes API server, which is not a pod, so it needs the address: the endpoint of the Service `kubernetes` (kubectl get endpoints kubernetes, a list such as [\"203.0.113.10/32\"]), not its cluster address; also set networkPolicy.apiServerPort when the API server does not listen on 443. There is no default: the address differs per cluster. Without it the check would run blind or not at all, so the installer refuses first, here, naming the leaf. To bring your own network policy instead, set componentValues['krateo-certificate-probe'].networkPolicy.enabled to false." }}
+{{- if and (ne (toString (get $cpNp "enabled")) "false") (not (get $cpNp "apiServerPorts")) }}
+{{- fail "installer: features.certificateProbe is true, but componentValues['krateo-certificate-probe'].networkPolicy.apiServerPorts is empty or unset. The probe's network policy has to let it reach the Kubernetes API server, which is not a pod, so it needs the port the API server listens on (a list such as [6443]; read it with kubectl get endpointslices -n default -l kubernetes.io/service-name=kubernetes). There is no default: the port differs per cluster. Without it the check would run blind or not at all, so the installer refuses first, here, naming the leaf. To bring your own network policy instead, set componentValues['krateo-certificate-probe'].networkPolicy.enabled to false." }}
+{{- end }}
+{{- if and (ne (toString (get $cpNp "enabled")) "false") (eq (toString (get $cpNp "apiServerEgress")) "address") (not (get $cpNp "apiServerCIDRs")) }}
+{{- fail "installer: features.certificateProbe is true with networkPolicy.apiServerEgress address, but componentValues['krateo-certificate-probe'].networkPolicy.apiServerCIDRs is empty or unset. That form names the API server by address: the endpoint of the Service `kubernetes` (a list such as [\"203.0.113.10/32\"]), not its cluster address. There is no default: the address differs per cluster. Use apiServerEgress port or cilium to name no address." }}
 {{- end }}
 {{- end }}
 {{- if eq (toString .Values.features.postgresBackupCheck) "true" }}
