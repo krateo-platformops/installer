@@ -58,8 +58,8 @@ OPERATOR_INPUTS = {
     "componentValues.external-dns.external-dns.txtOwnerId": "krateo-ci",
     "componentValues.external-dns.external-dns.domainFilters": ["example.test"],
     "componentValues.otel-collector-export.destinations": [{"name": "primary", "endpoint": "https://otlp.example.com:4318"}],
-    # the probe's network policy needs the API server's address, which differs per cluster: no fallback exists (feature-dependencies.yaml)
-    "componentValues.krateo-certificate-probe.networkPolicy.apiServerCidrs": ["203.0.113.10/32"],
+    # the probe's network policy needs the API server's port, which differs per cluster: no fallback exists (feature-dependencies.yaml)
+    "componentValues.krateo-certificate-probe.networkPolicy.apiServerPorts": [6443],
     # same for the postgres backup check: it reads the Cluster objects from the API server (feature-dependencies.yaml, features.postgresBackupCheck)
     "componentValues.krateo-postgres-backup-check.networkPolicy.apiServerCidrs": ["203.0.113.10/32"],
     "internalTls.certManagerNamespace": "cert-manager",
