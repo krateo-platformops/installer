@@ -1,0 +1,314 @@
+# krateo-observability 0.1.118 (0.1.117 and before): the value paths the chart adds are declared in the Installer's closed schema (no defaults of ours):
+# defaultAlerts.certificateProbe, defaultAlerts.gates.gatewayWarningsMetric (and that name as a `gate` value), evidenceWhere on alert
+# entries, clickstack.clickhouse.cluster.spec.settings.extraConfig.send_crash_reports and clickstack.hyperdx.config.USAGE_STATS_ENABLED. 0.1.118 adds
+# defaultAlerts.foreignWorkloads and the alert-entry keys skipsForeignWorkloads, skipsForeignWorkloadsWhere, skipsForeignWorkloadsNote.
+suite: krateo-observability values keys
+templates:
+  - templates/definitions.yaml
+set:
+  bootstrap.coreProvider.enabled: false
+tests:
+  - it: "certificateProbe is accepted"
+    set:
+      componentValues.krateo-observability.defaultAlerts.certificateProbe:
+        expected: true
+        maxAgeHours: 13
+        namespace: example-probe
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: "FALSIFIER: certificateProbe is closed: a misspelt key is refused"
+    set:
+      componentValues.krateo-observability.defaultAlerts.certificateProbe.maxAge: 13
+    asserts:
+      - failedTemplate:
+          errorPattern: "maxAge"
+
+  - it: "FALSIFIER: certificateProbe.expected is a boolean: a string is refused"
+    set:
+      componentValues.krateo-observability.defaultAlerts.certificateProbe.expected: "yes"
+    asserts:
+      - failedTemplate:
+          errorPattern: "expected"
+
+  - it: "FALSIFIER: certificateProbe.maxAgeHours is at least 1"
+    set:
+      componentValues.krateo-observability.defaultAlerts.certificateProbe.maxAgeHours: 0
+    asserts:
+      - failedTemplate:
+          errorPattern: "maxAgeHours"
+
+  - it: "FALSIFIER: certificateProbe.maxAgeHours is at most 144"
+    set:
+      componentValues.krateo-observability.defaultAlerts.certificateProbe.maxAgeHours: 145
+    asserts:
+      - failedTemplate:
+          errorPattern: "maxAgeHours"
+
+  - it: "the gatewayWarningsMetric switch is accepted"
+    set:
+      componentValues.krateo-observability.defaultAlerts.gates.gatewayWarningsMetric: true
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: "FALSIFIER: gatewayWarningsMetric is a boolean: a string is refused"
+    set:
+      componentValues.krateo-observability.defaultAlerts.gates.gatewayWarningsMetric: "yes"
+    asserts:
+      - failedTemplate:
+          errorPattern: "gatewayWarningsMetric"
+
+  - it: "an alert entry in extraAlerts may carry gate gates.gatewayWarningsMetric and evidenceWhere"
+    set:
+      componentValues.krateo-observability.defaultAlerts.extraAlerts:
+        - name: x
+          severity: High
+          displayName: x
+          gate: gates.gatewayWarningsMetric
+          evidenceWhere: "ServiceName = 'example'"
+          threshold: "1"
+          thresholdType: above
+          interval: 1d
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: "FALSIFIER: evidenceWhere is a string: a number is refused"
+    set:
+      componentValues.krateo-observability.defaultAlerts.extraAlerts:
+        - name: x
+          severity: High
+          displayName: x
+          evidenceWhere: 1
+          threshold: "1"
+          thresholdType: above
+          interval: 1d
+    asserts:
+      - failedTemplate:
+          errorPattern: "evidenceWhere"
+
+  - it: "an alert entry in alerts may carry gate gates.gatewayWarningsMetric and evidenceWhere"
+    set:
+      componentValues.krateo-observability.defaultAlerts.alerts:
+        - name: x
+          severity: High
+          displayName: x
+          gate: gates.gatewayWarningsMetric
+          evidenceWhere: "ServiceName = 'example'"
+          threshold: "1"
+          thresholdType: above
+          interval: 1d
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: "send_crash_reports is accepted"
+    set:
+      componentValues.krateo-observability.clickstack.clickhouse.cluster.spec.settings.extraConfig.send_crash_reports:
+        enabled: "true"
+        send_logical_errors: "false"
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: "extraConfig is open: another config file the operator takes is accepted (the node passes unknown keys through)"
+    set:
+      componentValues.krateo-observability.clickstack.clickhouse.cluster.spec.settings.extraConfig.query_log:
+        ttl: "event_date + INTERVAL 7 DAY"
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: "FALSIFIER: send_crash_reports is closed: a misspelt key is refused"
+    set:
+      componentValues.krateo-observability.clickstack.clickhouse.cluster.spec.settings.extraConfig.send_crash_reports.enable: "true"
+    asserts:
+      - failedTemplate:
+          errorPattern: "enable"
+
+  - it: "FALSIFIER: send_crash_reports.enabled is a string: a boolean is refused"
+    set:
+      componentValues.krateo-observability.clickstack.clickhouse.cluster.spec.settings.extraConfig.send_crash_reports.enabled: true
+    asserts:
+      - failedTemplate:
+          errorPattern: "enabled"
+
+  - it: "USAGE_STATS_ENABLED is accepted as a string, and any other hyperdx.config string is still accepted"
+    set:
+      componentValues.krateo-observability.clickstack.hyperdx.config:
+        USAGE_STATS_ENABLED: "true"
+        SOME_OTHER_SETTING: "x"
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: "FALSIFIER: USAGE_STATS_ENABLED is a string: a boolean is refused"
+    set:
+      componentValues.krateo-observability.clickstack.hyperdx.config.USAGE_STATS_ENABLED: false
+    asserts:
+      - failedTemplate:
+          errorPattern: "USAGE_STATS_ENABLED"
+
+  - it: "foreignWorkloads is accepted with namespace, name and exceptName"
+    set:
+      componentValues.krateo-observability.defaultAlerts.foreignWorkloads:
+        - namespace: "tenant-.+"
+          name: ".+-x-.+-x-.+"
+          exceptName: ".+-x-(a|b)-x-.+"
+        - namespace: other
+          name: ".*"
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: "FALSIFIER: foreignWorkloads entry needs a name"
+    set:
+      componentValues.krateo-observability.defaultAlerts.foreignWorkloads:
+        - namespace: x
+    asserts:
+      - failedTemplate:
+          errorPattern: "name"
+
+  - it: "FALSIFIER: foreignWorkloads entry needs a namespace"
+    set:
+      componentValues.krateo-observability.defaultAlerts.foreignWorkloads:
+        - name: x
+    asserts:
+      - failedTemplate:
+          errorPattern: "namespace"
+
+  - it: "FALSIFIER: foreignWorkloads entry is closed: a misspelt key is refused"
+    set:
+      componentValues.krateo-observability.defaultAlerts.foreignWorkloads:
+        - namespace: x
+          name: y
+          exceptNames: z
+    asserts:
+      - failedTemplate:
+          errorPattern: "exceptNames"
+
+  - it: "FALSIFIER: foreignWorkloads exceptName is not empty"
+    set:
+      componentValues.krateo-observability.defaultAlerts.foreignWorkloads:
+        - namespace: x
+          name: y
+          exceptName: ""
+    asserts:
+      - failedTemplate:
+          errorPattern: "exceptName"
+
+  - it: "FALSIFIER: foreignWorkloads is a list: a string is refused"
+    set:
+      componentValues.krateo-observability.defaultAlerts.foreignWorkloads: "x"
+    asserts:
+      - failedTemplate:
+          errorPattern: "foreignWorkloads"
+
+  - it: "an alert entry in alerts may carry skipsForeignWorkloads, skipsForeignWorkloadsWhere and skipsForeignWorkloadsNote"
+    set:
+      componentValues.krateo-observability.defaultAlerts.alerts:
+        - name: x
+          severity: High
+          displayName: x
+          skipsForeignWorkloads: true
+          skipsForeignWorkloadsWhere: "Body LIKE '%x%'"
+          skipsForeignWorkloadsNote: "whose message names a missing volume source"
+          threshold: "1"
+          thresholdType: above
+          interval: 1d
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: "FALSIFIER: skipsForeignWorkloads is a boolean in alerts: a string is refused"
+    set:
+      componentValues.krateo-observability.defaultAlerts.alerts:
+        - name: x
+          severity: High
+          displayName: x
+          skipsForeignWorkloads: "yes"
+          threshold: "1"
+          thresholdType: above
+          interval: 1d
+    asserts:
+      - failedTemplate:
+          errorPattern: "skipsForeignWorkloads"
+
+  - it: "FALSIFIER: skipsForeignWorkloadsWhere is a string in alerts: a number is refused"
+    set:
+      componentValues.krateo-observability.defaultAlerts.alerts:
+        - name: x
+          severity: High
+          displayName: x
+          skipsForeignWorkloadsWhere: 1
+          threshold: "1"
+          thresholdType: above
+          interval: 1d
+    asserts:
+      - failedTemplate:
+          errorPattern: "skipsForeignWorkloadsWhere"
+
+  - it: "FALSIFIER: skipsForeignWorkloadsNote is a string in alerts: a number is refused"
+    set:
+      componentValues.krateo-observability.defaultAlerts.alerts:
+        - name: x
+          severity: High
+          displayName: x
+          skipsForeignWorkloadsNote: 1
+          threshold: "1"
+          thresholdType: above
+          interval: 1d
+    asserts:
+      - failedTemplate:
+          errorPattern: "skipsForeignWorkloadsNote"
+
+  - it: "an alert entry in extraAlerts may carry skipsForeignWorkloads, skipsForeignWorkloadsWhere and skipsForeignWorkloadsNote"
+    set:
+      componentValues.krateo-observability.defaultAlerts.extraAlerts:
+        - name: x
+          severity: High
+          displayName: x
+          skipsForeignWorkloads: true
+          skipsForeignWorkloadsWhere: "Body LIKE '%x%'"
+          skipsForeignWorkloadsNote: "whose message names a missing volume source"
+          threshold: "1"
+          thresholdType: above
+          interval: 1d
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: "FALSIFIER: skipsForeignWorkloads is a boolean in extraAlerts: a string is refused"
+    set:
+      componentValues.krateo-observability.defaultAlerts.extraAlerts:
+        - name: x
+          severity: High
+          displayName: x
+          skipsForeignWorkloads: "yes"
+          threshold: "1"
+          thresholdType: above
+          interval: 1d
+    asserts:
+      - failedTemplate:
+          errorPattern: "skipsForeignWorkloads"
+
+  - it: "FALSIFIER: skipsForeignWorkloadsWhere is a string in extraAlerts: a number is refused"
+    set:
+      componentValues.krateo-observability.defaultAlerts.extraAlerts:
+        - name: x
+          severity: High
+          displayName: x
+          skipsForeignWorkloadsWhere: 1
+          threshold: "1"
+          thresholdType: above
+          interval: 1d
+    asserts:
+      - failedTemplate:
+          errorPattern: "skipsForeignWorkloadsWhere"
+
+  - it: "FALSIFIER: skipsForeignWorkloadsNote is a string in extraAlerts: a number is refused"
+    set:
+      componentValues.krateo-observability.defaultAlerts.extraAlerts:
+        - name: x
+          severity: High
+          displayName: x
+          skipsForeignWorkloadsNote: 1
+          threshold: "1"
+          thresholdType: above
+          interval: 1d
+    asserts:
+      - failedTemplate:
+          errorPattern: "skipsForeignWorkloadsNote"
+
