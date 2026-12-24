@@ -17,6 +17,15 @@
 {{- range $pc := ((.Files.Get "files/component-pins.min.yaml" | fromYaml).components | default list) }}
 {{- $_ := set $pinned (toString $pc.name) true }}
 {{- end }}
+{{/* How many entries name each blueprint namespace, and which namespaces already have their Namespace
+     document: several entries may share one namespace, and it is rendered ONCE (two documents of one
+     name collide). The label krateo.io/blueprint names ONE blueprint, so it stays only on a
+     namespace that exactly one entry names, whatever the order of the entries. */}}
+{{- $nsCount := dict }}
+{{- range $x := $components }}
+{{- if $x.namespace }}{{- $_ := set $nsCount (toString $x.namespace) (add1 (int (index $nsCount (toString $x.namespace)))) }}{{- end }}
+{{- end }}
+{{- $nsDone := dict }}
 {{- range $c := $components }}
 {{/* registerOnly (catalog) blueprints are always registered while installDefinitions is on, so the
      blueprint appears in the portal; their Composition emission is suppressed in compositions.yaml. */}}
@@ -103,23 +112,32 @@
      empty. So this cannot silently mis-fire on RBAC, and 057's chart-inspector SA does hold
      namespaces get/list (measured). Why the kc-roll057 render saw NotFound is still open. */}}
 {{- $existingNs := lookup "v1" "Namespace" "" $cdNamespace }}
-{{- if or (not $existingNs) (eq (dig "metadata" "annotations" "meta.helm.sh/release-name" "" $existingNs) $.Release.Name) }}
+{{- if and (not (hasKey $nsDone $cdNamespace)) (or (not $existingNs) (eq (dig "metadata" "annotations" "meta.helm.sh/release-name" "" $existingNs) $.Release.Name)) }}
+{{- $_ := set $nsDone $cdNamespace true }}
 ---
 apiVersion: v1
 kind: Namespace
 metadata:
   name: {{ $cdNamespace }}
+  {{- if eq (int (index $nsCount (toString $cdNamespace))) 1 }}
   labels:
     krateo.io/blueprint: {{ $c.name }}
+  {{- end }}
   annotations:
     helm.sh/resource-policy: keep
 {{- end }}
 {{- with $c.readerGroups }}
+{{/* One Role and one RoleBinding PER COMPONENT, named after it: two blueprints that share a
+     namespace and each carry readerGroups must not render two objects with one name. This does NOT
+     keep them apart: the rule on compositiondefinitions covers the namespace, so each group sees the
+     other's definition; only the form's ConfigMap is limited by name. The name needs no cut: a
+     component name already has to fit a label value (63), and an object name allows 253. */}}
+{{- $readerRole := printf "%s-blueprint-readers" $c.name }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
-  name: blueprint-readers
+  name: {{ $readerRole }}
   namespace: {{ $cdNamespace }}
 rules:
   - apiGroups: ["core.krateo.io"]
@@ -146,12 +164,12 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
-  name: blueprint-readers
+  name: {{ $readerRole }}
   namespace: {{ $cdNamespace }}
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
-  name: blueprint-readers
+  name: {{ $readerRole }}
 subjects:
   {{- range $g := . }}
   - apiGroup: rbac.authorization.k8s.io

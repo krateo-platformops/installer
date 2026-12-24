@@ -1,0 +1,192 @@
+# Blueprints that share a namespace each get their own reader Role and RoleBinding, named after the component.
+# One shared Role per namespace is wrong too: with different groups each group would read the other's blueprint.
+suite: reader Role and RoleBinding are named per component
+templates:
+  - templates/definitions.yaml
+set:
+  bootstrap.coreProvider.enabled: false
+  installDefinitions: true
+tests:
+  - it: "one entry: a Role and a RoleBinding named after the component, the binding points at that Role"
+    set:
+      components:
+        - {name: bp-a, kind: BpA, version: 0.1.0, registerOnly: true, tier: catalog, repo: "oci://example.invalid/charts", namespace: ns-a, readerGroups: [group-a]}
+    asserts:
+      - hasDocuments: {count: 48}
+      - equal: {path: metadata.namespace, value: ns-a}
+        documentSelector: {path: metadata.name, value: bp-a-blueprint-readers, matchMany: true}
+      - equal: {path: roleRef.name, value: bp-a-blueprint-readers}
+        documentSelector: {path: kind, value: RoleBinding}
+      - equal:
+          path: subjects
+          value:
+            - {apiGroup: rbac.authorization.k8s.io, kind: Group, name: group-a}
+        documentSelector: {path: kind, value: RoleBinding}
+
+  - it: "two entries in different namespaces: each has its own pair, in its own namespace"
+    set:
+      components:
+        - {name: bp-a, kind: BpA, version: 0.1.0, registerOnly: true, tier: catalog, repo: "oci://example.invalid/charts", namespace: ns-a, readerGroups: [group-a]}
+        - {name: bp-b, kind: BpB, version: 0.1.0, registerOnly: true, tier: catalog, repo: "oci://example.invalid/charts", namespace: ns-b, readerGroups: [group-b]}
+    asserts:
+      - hasDocuments: {count: 52}
+      - equal: {path: metadata.namespace, value: ns-a}
+        documentSelector: {path: metadata.name, value: bp-a-blueprint-readers, matchMany: true}
+      - equal: {path: metadata.namespace, value: ns-b}
+        documentSelector: {path: metadata.name, value: bp-b-blueprint-readers, matchMany: true}
+
+  - it: "two entries in ONE namespace with different groups: two Roles, each binding names only its own Role and group"
+    set:
+      components:
+        - {name: bp-a, kind: BpA, version: 0.1.0, registerOnly: true, tier: catalog, repo: "oci://example.invalid/charts", namespace: shared, readerGroups: [group-a]}
+        - {name: bp-b, kind: BpB, version: 0.1.0, registerOnly: true, tier: catalog, repo: "oci://example.invalid/charts", namespace: shared, readerGroups: [group-b]}
+    asserts:
+      # 44 documents without any entry; per entry a definition, a Role and a RoleBinding; one Namespace for the shared name.
+      - hasDocuments: {count: 51}
+      - equal: {path: metadata.namespace, value: shared}
+        documentSelector: {path: metadata.name, value: bp-a-blueprint-readers, matchMany: true}
+      - equal: {path: metadata.namespace, value: shared}
+        documentSelector: {path: metadata.name, value: bp-b-blueprint-readers, matchMany: true}
+      - equal:
+          path: subjects
+          value:
+            - {apiGroup: rbac.authorization.k8s.io, kind: Group, name: group-a}
+        documentSelector: {path: roleRef.name, value: bp-a-blueprint-readers}
+      - equal:
+          path: subjects
+          value:
+            - {apiGroup: rbac.authorization.k8s.io, kind: Group, name: group-b}
+        documentSelector: {path: roleRef.name, value: bp-b-blueprint-readers}
+      # every Role carries a component's name; the old fixed name would fail this (the control that would have noticed the collision)
+      - matchRegex: {path: metadata.name, pattern: '^bp-[ab]-blueprint-readers$'}
+        documentSelector: {path: kind, value: Role, matchMany: true}
+      - matchRegex: {path: metadata.name, pattern: '^bp-[ab]-blueprint-readers$'}
+        documentSelector: {path: kind, value: RoleBinding, matchMany: true}
+
+  - it: "two entries in one namespace, only one with readerGroups: one pair"
+    set:
+      components:
+        - {name: bp-a, kind: BpA, version: 0.1.0, registerOnly: true, tier: catalog, repo: "oci://example.invalid/charts", namespace: shared, readerGroups: [group-a]}
+        - {name: bp-b, kind: BpB, version: 0.1.0, registerOnly: true, tier: catalog, repo: "oci://example.invalid/charts", namespace: shared}
+    asserts:
+      - hasDocuments: {count: 49}
+
+  - it: "without readerGroups no Role and no RoleBinding is emitted"
+    set:
+      components:
+        - {name: bp-a, kind: BpA, version: 0.1.0, registerOnly: true, tier: catalog, repo: "oci://example.invalid/charts", namespace: ns-a}
+    asserts:
+      - hasDocuments: {count: 46}
+
+  - it: "two entries in one namespace render exactly ONE Namespace, without the single-blueprint label"
+    set:
+      components:
+        - {name: bp-a, kind: BpA, version: 0.1.0, registerOnly: true, tier: catalog, repo: "oci://example.invalid/charts", namespace: shared, readerGroups: [group-a]}
+        - {name: bp-b, kind: BpB, version: 0.1.0, registerOnly: true, tier: catalog, repo: "oci://example.invalid/charts", namespace: shared, readerGroups: [group-b]}
+    asserts:
+      # a selector that matches two documents makes the assertion fail ("multiple indexes found"): this is the check for exactly one
+      - isKind: {of: Namespace}
+        documentSelector: {path: metadata.name, value: shared}
+      - equal: {path: 'metadata.annotations["helm.sh/resource-policy"]', value: keep}
+        documentSelector: {path: metadata.name, value: shared}
+      - notExists: {path: 'metadata.labels["krateo.io/blueprint"]'}
+        documentSelector: {path: metadata.name, value: shared}
+
+  - it: "the order of the entries does not change the Namespace"
+    set:
+      components:
+        - {name: bp-b, kind: BpB, version: 0.1.0, registerOnly: true, tier: catalog, repo: "oci://example.invalid/charts", namespace: shared, readerGroups: [group-b]}
+        - {name: bp-a, kind: BpA, version: 0.1.0, registerOnly: true, tier: catalog, repo: "oci://example.invalid/charts", namespace: shared, readerGroups: [group-a]}
+    asserts:
+      - hasDocuments: {count: 51}
+      - isKind: {of: Namespace}
+        documentSelector: {path: metadata.name, value: shared}
+      - notExists: {path: 'metadata.labels["krateo.io/blueprint"]'}
+        documentSelector: {path: metadata.name, value: shared}
+
+  - it: "one entry alone in its namespace keeps the label with its own name"
+    set:
+      components:
+        - {name: bp-a, kind: BpA, version: 0.1.0, registerOnly: true, tier: catalog, repo: "oci://example.invalid/charts", namespace: ns-a, readerGroups: [group-a]}
+        - {name: bp-b, kind: BpB, version: 0.1.0, registerOnly: true, tier: catalog, repo: "oci://example.invalid/charts", namespace: ns-b, readerGroups: [group-b]}
+    asserts:
+      - equal: {path: 'metadata.labels["krateo.io/blueprint"]', value: bp-a}
+        documentSelector: {path: metadata.name, value: ns-a}
+      - equal: {path: 'metadata.labels["krateo.io/blueprint"]', value: bp-b}
+        documentSelector: {path: metadata.name, value: ns-b}
+
+  - it: "the namespace does not exist yet: exactly one Namespace for two entries"
+    release: {name: inst}
+    kubernetesProvider:
+      scheme:
+        "v1/Namespace":
+          gvr: {version: v1, resource: namespaces}
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: unrelated.example.invalid}, spec: {group: example.invalid, names: {kind: Unrelated, plural: unrelateds}, scope: Namespaced, versions: []}}
+    set:
+      components:
+        - {name: bp-a, kind: BpA, version: 0.1.0, registerOnly: true, tier: catalog, repo: "oci://example.invalid/charts", namespace: shared, readerGroups: [group-a]}
+        - {name: bp-b, kind: BpB, version: 0.1.0, registerOnly: true, tier: catalog, repo: "oci://example.invalid/charts", namespace: shared, readerGroups: [group-b]}
+    asserts:
+      - hasDocuments: {count: 51}
+      - isKind: {of: Namespace}
+        documentSelector: {path: metadata.name, value: shared}
+
+  - it: "the namespace exists and carries this release's name: still exactly one Namespace for two entries"
+    release: {name: inst}
+    kubernetesProvider:
+      scheme:
+        "v1/Namespace":
+          gvr: {version: v1, resource: namespaces}
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: unrelated.example.invalid}, spec: {group: example.invalid, names: {kind: Unrelated, plural: unrelateds}, scope: Namespaced, versions: []}}
+        - {apiVersion: v1, kind: Namespace, metadata: {name: shared, annotations: {meta.helm.sh/release-name: inst}}}
+    set:
+      components:
+        - {name: bp-a, kind: BpA, version: 0.1.0, registerOnly: true, tier: catalog, repo: "oci://example.invalid/charts", namespace: shared, readerGroups: [group-a]}
+        - {name: bp-b, kind: BpB, version: 0.1.0, registerOnly: true, tier: catalog, repo: "oci://example.invalid/charts", namespace: shared, readerGroups: [group-b]}
+    asserts:
+      - hasDocuments: {count: 51}
+      - isKind: {of: Namespace}
+        documentSelector: {path: metadata.name, value: shared}
+
+  - it: "the namespace exists and belongs to somebody else (another release): none"
+    release: {name: inst}
+    kubernetesProvider:
+      scheme:
+        "v1/Namespace":
+          gvr: {version: v1, resource: namespaces}
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: unrelated.example.invalid}, spec: {group: example.invalid, names: {kind: Unrelated, plural: unrelateds}, scope: Namespaced, versions: []}}
+        - {apiVersion: v1, kind: Namespace, metadata: {name: shared, annotations: {meta.helm.sh/release-name: somebody-else}}}
+    set:
+      components:
+        - {name: bp-a, kind: BpA, version: 0.1.0, registerOnly: true, tier: catalog, repo: "oci://example.invalid/charts", namespace: shared, readerGroups: [group-a]}
+        - {name: bp-b, kind: BpB, version: 0.1.0, registerOnly: true, tier: catalog, repo: "oci://example.invalid/charts", namespace: shared, readerGroups: [group-b]}
+    asserts:
+      # CONTROL that the faked object takes effect: the same render with no such object gives 51 documents, with it 50
+      - hasDocuments: {count: 50}
+
+  - it: "the namespace exists with no release annotation at all (made by hand): none"
+    release: {name: inst}
+    kubernetesProvider:
+      scheme:
+        "v1/Namespace":
+          gvr: {version: v1, resource: namespaces}
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: unrelated.example.invalid}, spec: {group: example.invalid, names: {kind: Unrelated, plural: unrelateds}, scope: Namespaced, versions: []}}
+        - {apiVersion: v1, kind: Namespace, metadata: {name: shared, annotations: {}}}
+    set:
+      components:
+        - {name: bp-a, kind: BpA, version: 0.1.0, registerOnly: true, tier: catalog, repo: "oci://example.invalid/charts", namespace: shared, readerGroups: [group-a]}
+        - {name: bp-b, kind: BpB, version: 0.1.0, registerOnly: true, tier: catalog, repo: "oci://example.invalid/charts", namespace: shared, readerGroups: [group-b]}
+    asserts:
+      - hasDocuments: {count: 50}
