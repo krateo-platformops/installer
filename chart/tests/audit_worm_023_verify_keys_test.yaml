@@ -1,0 +1,183 @@
+# krateo-audit-worm 0.2.3 (0.2.2 is skipped): the verifier's second speed and the query limits. The new keys under verify
+# (fastWindowHours, batchSeals, batchSleepSeconds, queryTimeoutSeconds, full.schedule, full.activeDeadlineSeconds, full.maxAgeHours,
+# expiry.retentionDays), clickhouse.connectTimeoutSeconds and seal.queryTimeoutSeconds are declared in the closed componentValues
+# schema exactly as the published chart's schema has them (types and minimums), with no default of ours: unset, the chart's own
+# values apply. The nodes are closed and the Installer CRD is compiled from this schema, so an undeclared key is pruned in a CR;
+# here, in chart values, it is refused. Each refusal has a positive control (CASE 1) that sets the same key validly.
+# Nothing needs a cluster.
+suite: krateo-audit-worm 0.2.3 new keys are declared, closed and bounded
+templates:
+  - templates/compositions.yaml
+set:
+  bootstrap.coreProvider.enabled: false
+tests:
+- it: CASE 1 -- every new key, with the chart's own default values, is accepted
+  set:
+    componentValues:
+      krateo-audit-worm:
+        clickhouse:
+          connectTimeoutSeconds: 30
+        seal:
+          queryTimeoutSeconds: 120
+        verify:
+          fastWindowHours: 26
+          batchSeals: 1000
+          batchSleepSeconds: 0
+          queryTimeoutSeconds: 120
+          full:
+            schedule: "37 4 * * *"
+            activeDeadlineSeconds: 14400
+            maxAgeHours: 48
+          expiry:
+            retentionDays: 0
+  asserts:
+    - notFailedTemplate: {}
+- it: CASE 2 -- only verify.schedule set, nothing is refused
+  set:
+    componentValues:
+      krateo-audit-worm:
+        verify:
+          schedule: "7 * * * *"
+  asserts:
+    - notFailedTemplate: {}
+- it: CASE 3 CONTROL -- fastWindowHours below 2 is refused
+  set:
+    componentValues:
+      krateo-audit-worm:
+        verify:
+          fastWindowHours: 1
+  asserts:
+    - failedTemplate:
+        errorPattern: 'fastWindowHours'
+- it: CASE 4 CONTROL -- batchSeals below 10 is refused
+  set:
+    componentValues:
+      krateo-audit-worm:
+        verify:
+          batchSeals: 9
+  asserts:
+    - failedTemplate:
+        errorPattern: 'batchSeals'
+- it: CASE 5 CONTROL -- batchSleepSeconds below 0 is refused
+  set:
+    componentValues:
+      krateo-audit-worm:
+        verify:
+          batchSleepSeconds: -1
+  asserts:
+    - failedTemplate:
+        errorPattern: 'batchSleepSeconds'
+- it: CASE 6 CONTROL -- full.activeDeadlineSeconds below 60 is refused
+  set:
+    componentValues:
+      krateo-audit-worm:
+        verify:
+          full:
+            activeDeadlineSeconds: 59
+  asserts:
+    - failedTemplate:
+        errorPattern: 'activeDeadlineSeconds'
+- it: CASE 7 CONTROL -- full.maxAgeHours below 2 is refused
+  set:
+    componentValues:
+      krateo-audit-worm:
+        verify:
+          full:
+            maxAgeHours: 1
+  asserts:
+    - failedTemplate:
+        errorPattern: 'maxAgeHours'
+- it: CASE 8 CONTROL -- full.schedule must not be empty
+  set:
+    componentValues:
+      krateo-audit-worm:
+        verify:
+          full:
+            schedule: ''
+  asserts:
+    - failedTemplate:
+        errorPattern: 'schedule'
+- it: CASE 9 CONTROL -- expiry.retentionDays below 0 is refused
+  set:
+    componentValues:
+      krateo-audit-worm:
+        verify:
+          expiry:
+            retentionDays: -1
+  asserts:
+    - failedTemplate:
+        errorPattern: 'retentionDays'
+- it: CASE 10 CONTROL -- batchSeals as a string is refused
+  set:
+    componentValues:
+      krateo-audit-worm:
+        verify:
+          batchSeals: many
+  asserts:
+    - failedTemplate:
+        errorPattern: 'batchSeals'
+- it: CASE 11 CONTROL -- an unknown key inside full is refused (the node is closed)
+  set:
+    componentValues:
+      krateo-audit-worm:
+        verify:
+          full:
+            junk: 1
+  asserts:
+    - failedTemplate:
+        errorPattern: 'full.*(additional|Additional) propert'
+- it: CASE 12 CONTROL -- an unknown key inside expiry is refused (the node is closed)
+  set:
+    componentValues:
+      krateo-audit-worm:
+        verify:
+          expiry:
+            junk: 1
+  asserts:
+    - failedTemplate:
+        errorPattern: 'expiry.*(additional|Additional) propert'
+- it: CASE 13 CONTROL -- an unknown key next to them in verify is refused
+  set:
+    componentValues:
+      krateo-audit-worm:
+        verify:
+          fastWindow: 26
+  asserts:
+    - failedTemplate:
+        errorPattern: 'fastWindow'
+- it: CASE 14 CONTROL -- clickhouse.connectTimeoutSeconds below 1 is refused
+  set:
+    componentValues:
+      krateo-audit-worm:
+        clickhouse:
+          connectTimeoutSeconds: 0
+  asserts:
+    - failedTemplate:
+        errorPattern: 'connectTimeoutSeconds'
+- it: CASE 15 CONTROL -- seal.queryTimeoutSeconds below 1 is refused
+  set:
+    componentValues:
+      krateo-audit-worm:
+        seal:
+          queryTimeoutSeconds: 0
+  asserts:
+    - failedTemplate:
+        errorPattern: 'queryTimeoutSeconds'
+- it: CASE 16 CONTROL -- verify.queryTimeoutSeconds below 1 is refused
+  set:
+    componentValues:
+      krateo-audit-worm:
+        verify:
+          queryTimeoutSeconds: 0
+  asserts:
+    - failedTemplate:
+        errorPattern: 'queryTimeoutSeconds'
+- it: CASE 17 CONTROL -- verify.queryTimeoutSeconds as a string is refused
+  set:
+    componentValues:
+      krateo-audit-worm:
+        verify:
+          queryTimeoutSeconds: slow
+  asserts:
+    - failedTemplate:
+        errorPattern: 'queryTimeoutSeconds'
