@@ -1,0 +1,116 @@
+# features.groupsPage -- the opt-in portal /groups pages (component groups-page), off by default.
+#
+# WHAT IS PINNED HERE
+#   1. OFF (the default, nothing set): the component is not emitted. definitions.yaml renders exactly the documents it rendered
+#      before the component existed (the count is pinned in both directions, with the feature ON as the control).
+#   2. ON: the CompositionDefinition is emitted at the pinned chart version, in the pages pool.
+#   3. The componentValues node is closed and typed as the chart's schema has it: namespace, readerGroups, service.endpointName,
+#      service.endpointNamespace and declaredKinds (each item needs kind, apiVersion and plural). Each refusal has a control that
+#      sets the same key validly.
+#
+# HOW ABSENCE/PRESENCE IS ASSERTED. A documentSelector that matches nothing is an ERROR in helm-unittest, so absence is asserted
+# with exact document counts, as in postgres_backup_check_feature_test.yaml.
+#
+# NEGATIVE CONTROL. Removing the pin (or its `feature:`) makes the ON cases lose their document; removing the node from
+# values.schema.json turns the componentValues cases into refusals of the valid controls.
+suite: features.groupsPage emits groups-page, and its componentValues node is closed
+templates:
+  - templates/definitions.yaml
+set:
+  bootstrap.coreProvider.enabled: false
+  installDefinitions: true
+tests:
+  - it: "OFF: the CompositionDefinitions rendered are exactly those without groups-page (44; ON renders 45)"
+    template: templates/definitions.yaml
+    asserts:
+      - hasDocuments:
+          count: 44
+  - it: "ON: the CompositionDefinition is emitted, at the pinned chart version"
+    template: templates/definitions.yaml
+    set:
+      features.groupsPage: true
+    asserts:
+      - hasDocuments:
+          count: 45
+      - isKind:
+          of: CompositionDefinition
+        documentSelector:
+          path: spec.chart.url
+          value: oci://ghcr.io/krateo-platformops/charts/groups-page
+      - equal:
+          path: spec.chart.version
+          value: 1.8.319
+        documentSelector:
+          path: spec.chart.url
+          value: oci://ghcr.io/krateo-platformops/charts/groups-page
+  - it: "componentValues: every key, set validly, is accepted"
+    template: templates/definitions.yaml
+    set:
+      componentValues:
+        groups-page:
+          namespace: example-groups
+          readerGroups: [admins]
+          service:
+            endpointName: example-endpoint
+            endpointNamespace: example-system
+          declaredKinds:
+            - kind: ExampleGroup
+              apiVersion: example.invalid/v1
+              plural: examplegroups
+    asserts:
+      - notFailedTemplate: {}
+  - it: "CONTROL: an unknown key at the root of the node is refused (the node is closed)"
+    template: templates/definitions.yaml
+    set:
+      componentValues:
+        groups-page:
+          readerGroup: [admins]
+    asserts:
+      - failedTemplate:
+          errorPattern: 'readerGroup'
+  - it: "CONTROL: an unknown key inside service is refused"
+    template: templates/definitions.yaml
+    set:
+      componentValues:
+        groups-page:
+          service:
+            endpoint: example
+    asserts:
+      - failedTemplate:
+          errorPattern: 'endpoint'
+  - it: "CONTROL: a declaredKinds entry without plural is refused"
+    template: templates/definitions.yaml
+    set:
+      componentValues:
+        groups-page:
+          declaredKinds:
+            - kind: ExampleGroup
+              apiVersion: example.invalid/v1
+    asserts:
+      - failedTemplate:
+          errorPattern: 'plural'
+  - it: "CONTROL: readerGroups is a list of strings, a string is refused"
+    template: templates/definitions.yaml
+    set:
+      componentValues:
+        groups-page:
+          readerGroups: admins
+    asserts:
+      - failedTemplate:
+          errorPattern: 'readerGroups'
+  - it: "CONTROL: namespace must not be empty"
+    template: templates/definitions.yaml
+    set:
+      componentValues:
+        groups-page:
+          namespace: ""
+    asserts:
+      - failedTemplate:
+          errorPattern: 'namespace'
+  - it: "CONTROL: features.groupsPage is a boolean, a string is refused"
+    template: templates/definitions.yaml
+    set:
+      features.groupsPage: "yes"
+    asserts:
+      - failedTemplate:
+          errorPattern: 'groupsPage'
