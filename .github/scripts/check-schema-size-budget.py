@@ -317,7 +317,50 @@ BUDGET_BYTES = 1_030_000
 #     shipped minified 575,000   3 versions = 1,603,633 bytes   REFUSED: etcdserver: request is too large (the control: the procedure can fail)
 # What this does NOT show: a different Kubernetes or etcd, or one schema shape other than the real one grown by cloning. Re-measure if
 # crdgen, core-provider's status schema (VERSION_FIXED_BYTES, VACUUM_BYTES) or the apiserver limits change.
-MINIFIED_BUDGET = 495_000
+# TWO ROWS, NOT THREE (core-provider's own answer, 2026-12-24): since 2.13.95 (#489) a version add drops the due versions in
+# the SAME write and waits while one is inside its grace, so a CRD never carries more than the current row plus one new row.
+# The only way to a third row is a version HELD by a reference (status.servedVersionsHeld); core-provider checks that BEFORE
+# it writes and answers Ready=False/ServedVersionRefused, which continues by itself once the holder is gone. Its own limit is
+# on the pair: old row + new row must stay under CORE_PROVIDER_ROW_LIMIT bytes of JSON (below etcd's 1,572,864); a pair over it
+# answers Ready=False/CompositionCRDTooLarge and does NOT recover by itself, only a smaller schema does. So:
+#     (CORE_PROVIDER_ROW_LIMIT - VACUUM_BYTES) / 2 = 688,561 per row compiled
+#     (688,561 - VERSION_FIXED_BYTES) / COMPILE_SPEC_RATIO = 750,300 shipped-minified (the ceiling, no margin)
+# 600,000 is 80% of that ceiling.
+#
+# MEASURED BASIS (2026-12-24, kind v1.36.4, core-provider 2.13.192 with its CRDs, a made-up chart whose schema is padded with real
+# component subtrees; schema 599,980 shipped-minified; descriptions stripped as the release does):
+#     one served row in the CRD ........................ 544,872 bytes at 599,980 and 761,484 at 849,990 (slope 0.866 per minified byte);
+#                                                        the formula above predicts 555,279 at 600,000, so it is 1.9% on the safe side
+#     A -> B at 600,000 ................................ B served and Ready in 12-13 s; the biggest CRD write sampled each second 1,091,567
+#     a third version requested while the previous one is still in its removal period: it waits for that removal (437-439 s) and then
+#         continues by itself; biggest CRD 1,113,725 bytes (two rows + placeholder) = 79.6% of 1,400,000. The same wait happens with a
+#         19,992-byte schema, so the wait does not depend on size.
+#     way back inside the removal period ............... served again at once (9-37 s), no wait
+#     CONTROL 850,000 (two rows) ....................... Ready=False/CompositionCRDTooLarge, the old version keeps serving; core-provider's message
+#         names the transitional write (1,549,646 bytes) against the 1,400,000 budget; it does NOT recover by itself; going back to a small
+#         version repaired it in 17 s. The control can fail, so the pass at 600,000 means something.
+#     per-version schema ConfigMap ..................... object 697,434 bytes at 599,980 (1.162 x the minified size), 66% of 1 MiB; 1 MiB would be
+#         reached at about 902,000, above the pair limit, so wall 1 does not bind first
+# Ceiling at this schema shape: 2 x (row + 1,258) + 24,162 <= 1,400,000 gives about 763,000 minified; the formula's 750,300 is the lower one.
+#     a third row, through a held version (status.servedVersionsHeld): refused before it is written (Ready=False/ServedVersionRefused, the write
+#         would have been 1,639,147 bytes against the 1,400,000 limit), the old version keeps serving, and the version continues by itself
+#         once the version is no longer in use (495 s); at 19,992 bytes the same steps write a third row, so the refusal is about size.
+# THE PAIR. The gate counts twice the NEW size (old row + new row). That is right as long as both versions were checked against the same
+# budget, which they were: a pair of two versions that each passed stays under the limit.
+# THE CONDITION. 600,000 applies only from core-provider 2.13.192 on (TWO_ROW_FLOOR): only from there is a third row refused before writing.
+# Below it, or with the pinned version unreadable, the budget is 495,000 as before.
+# NOT measured here: an application's status during that refusal, a different schema shape, a different Kubernetes or etcd. Re-measure if
+# core-provider's limit, status schema or crdgen change.
+CORE_PROVIDER_ROW_LIMIT = 1_400_000
+WARN_FRACTION = 0.90   # from this fraction of ANY wall's limit the gate prints a ::warning:: (exit code unchanged)
+FORMER_MINIFIED_BUDGET = 495_000    # the budget under core-provider before 2.13.192, and whenever the pinned version is unknown
+TWO_ROW_MINIFIED_BUDGET = 600_000   # for core-provider >= TWO_ROW_FLOOR
+TWO_ROW_FLOOR = (2, 13, 192)        # from this core-provider a third row is refused before it is written, so a CRD never carries more than two
+
+
+def minified_budget(cp_version):
+    """600,000 only when the pinned core-provider is known and at or above TWO_ROW_FLOOR; otherwise 495,000, as before."""
+    return TWO_ROW_MINIFIED_BUDGET if cp_version is not None and cp_version >= TWO_ROW_FLOOR else FORMER_MINIFIED_BUDGET
 
 # WALL 3 -- HELM'S OWN RELEASE SECRET, discovered the hard way on 2026-11-14. helm stores EVERY
 # release revision in a Secret, and a Secret's data may not exceed 1 MiB DECODED. The release record
@@ -508,11 +551,26 @@ def compaction_active(cp_version):
     return cp_version is not None and cp_version >= COMPACT_CONFIGMAP_FLOOR
 
 
+def warnings_for(walls):
+    """`::warning::` lines for every wall at or above WARN_FRACTION of its limit but not over it.
+    `walls` is a list of (name, value, limit, what). Over the limit is an error elsewhere, not a warning here."""
+    out = []
+    for name, value, limit, what in walls:
+        if value is None or limit <= 0:
+            continue
+        if WARN_FRACTION * limit <= value <= limit:
+            out.append("::warning::check-schema-size-budget: %s is at %.1f%% of its limit: %s is %s of %s, %s left. %s"
+                       % (name, 100.0 * value / limit, what, f"{value:,}", f"{limit:,}", f"{limit - value:,}",
+                          "Plan the next size before the next addition, not after the first refusal."))
+    return out
+
+
 def verdict(disk_bytes: int, minified_bytes: int, baseline: int = None,
             cp_version=None, archive_bytes=None, stripped=()):
     """(ok, lines) -- pure, so the self-test exercises it without a file or a cluster."""
     per = projected(minified_bytes)
     compact = compaction_active(cp_version)
+    budget = minified_budget(cp_version)
     lines = []
 
     # ---- WALL 1: which quantity the per-version ConfigMap actually holds ----
@@ -557,16 +615,23 @@ def verdict(disk_bytes: int, minified_bytes: int, baseline: int = None,
         "WALL 2  the CRD object / etcd request, measured on the SHIPPED (description-stripped) schema",
         "  shipped minified %s -> compiled per served version ~%s (x%s + %s)"
         % (f"{minified_bytes:,}", f"{per:,}", COMPILE_SPEC_RATIO, f"{VERSION_FIXED_BYTES:,}"),
-        "  shipped-minified budget %s   headroom %s"
-        % (f"{MINIFIED_BUDGET:,}", f"{MINIFIED_BUDGET - minified_bytes:+,}"),
+        "  shipped-minified budget %s (%s)   headroom %s"
+        % (f"{budget:,}", ("core-provider >= %s: two served versions" % ".".join(map(str, TWO_ROW_FLOOR)))
+           if budget == TWO_ROW_MINIFIED_BUDGET else ("core-provider below %s or unknown: the former budget" % ".".join(map(str, TWO_ROW_FLOOR))),
+           f"{budget - minified_bytes:+,}"),
     ]
     for n in (1, 2, 3):
         tot = crd_bytes(per, n)
         lines.append("    at %d served version(s): %9s" % (n, f"{tot:,}")
                      + ("" if tot <= APISERVER_LIMIT else "  <-- over the apiserver limit"))
-    lines.append("  hard limit %s. core-provider ADDS the new version before pruning the old, so a "
-                 "roll transiently needs the n+1 row." % f"{APISERVER_LIMIT:,}")
-    ok_mini = minified_bytes <= MINIFIED_BUDGET
+    lines.append("  etcd limit %s. Since core-provider 2.13.95 the CRD carries the current row plus ONE new row (the 2 row line); "
+                 "the 3 row line is shown for reference only: a third row can exist only through a held version, and core-provider "
+                 "refuses that BEFORE writing (Ready=False/ServedVersionRefused)." % f"{APISERVER_LIMIT:,}")
+    pair = crd_bytes(per, 2)
+    lines.append("  core-provider's own limit: old row + new row (+ placeholder) %s of %s%s"
+                 % (f"{pair:,}", f"{CORE_PROVIDER_ROW_LIMIT:,}",
+                    "" if pair <= CORE_PROVIDER_ROW_LIMIT else "  <-- CompositionCRDTooLarge, which does NOT recover by itself"))
+    ok_mini = minified_bytes <= budget and pair <= CORE_PROVIDER_ROW_LIMIT
 
     # ---- WALL 3: helm's own release Secret, via the dep-free packaged archive ----
     if archive_bytes is None:
@@ -593,6 +658,13 @@ def verdict(disk_bytes: int, minified_bytes: int, baseline: int = None,
             "near miss); published 287,648 -> record 543,348 (+505,228, safe)",
         ]
 
+    walls = [("wall 1 (schema ConfigMap)", minified_bytes if compact else disk_bytes,
+              CONFIGMAP_LIMIT if compact else BUDGET_BYTES, "the stored schema"),
+             ("wall 2 (CRD rows)", minified_bytes, budget, "the shipped-minified schema"),
+             ("wall 2 (core-provider's pair limit)", pair, CORE_PROVIDER_ROW_LIMIT, "old row + new row")]
+    if archive_bytes is not None:
+        walls.append(("wall 3 (helm release Secret, dep-free archive)", archive_bytes, ARCHIVE_BUDGET, "the packaged archive"))
+    lines += warnings_for(walls)
     return (ok_wall1 and ok_mini and ok_arch), lines
 
 
@@ -699,6 +771,7 @@ def self_test() -> int:
     """The instrument must detect something: every wall, both directions, and the measured history."""
     bad = 0
     ON, BELOW = (2, 13, 95), (2, 13, 82)
+    TWO, PRE = TWO_ROW_FLOOR, (2, 13, 191)   # the first core-provider with two rows, and the one just below it
     SAFE_ARCH = 247_364          # measured: the dep-free archive of main on 2026-11-14
 
     def case(label, want, **kw):
@@ -738,14 +811,58 @@ def self_test() -> int:
          cp_version=BELOW, disk_bytes=900_000)
 
     # ---- WALL 2: unchanged, and still the durable one ----
-    case("minified over the durable budget is refused", False,
-         minified_bytes=MINIFIED_BUDGET + 1)
-    case("minified AT the budget (495,000) passes", True, minified_bytes=495_000)
-    case("minified one byte over the budget (495,001) is refused", False, minified_bytes=495_001)
+    case("two-row budget: 600,000 passes with the floor 2.13.192", True, minified_bytes=600_000, cp_version=TWO)
+    case("two-row budget: 600,001 is refused with the floor 2.13.192", False, minified_bytes=600_001, cp_version=TWO)
+    case("two-row budget: 600,000 passes above the floor", True, minified_bytes=600_000, cp_version=(2, 13, 193))
+    case("600,000 is REFUSED with 2.13.191", False, minified_bytes=600_000, cp_version=PRE)
+    case("600,000 is REFUSED with an unknown core-provider", False, minified_bytes=600_000, cp_version=None)
+    case("former budget: 495,000 passes with 2.13.192", True, minified_bytes=495_000, cp_version=TWO)
+    case("former budget: 495,000 passes with 2.13.191", True, minified_bytes=495_000, cp_version=PRE)
+    case("former budget: 495,000 passes with an unknown core-provider", True, minified_bytes=495_000, cp_version=None)
+    case("former budget: 495,001 is refused with 2.13.191", False, minified_bytes=495_001, cp_version=PRE)
+    case("former budget: 495,001 is refused with an unknown core-provider", False, minified_bytes=495_001, cp_version=None)
+    case("former budget: 495,001 passes with 2.13.192 (the two-row budget applies)", True, minified_bytes=495_001, cp_version=TWO)
     case("the old budget figure 480,000 still passes", True, minified_bytes=480_000)
     # the three-version CRD at the budget must stay under the lowest measured ceiling, with room (the margin the budget rests on)
-    assert crd_bytes(projected(495_000), 3) <= 1_569_310 * 0.92, "the budget would leave less than 8% to the lowest ceiling"
-    assert crd_bytes(projected(495_001), 3) < 1_572_864, "495,001 itself must not be what breaks the apiserver"
+    # the budget on TWO rows must stay under core-provider's own pair limit with room, and that limit under etcd's
+    assert crd_bytes(projected(TWO_ROW_MINIFIED_BUDGET), 2) <= CORE_PROVIDER_ROW_LIMIT * 0.85, "the budget would leave less than 15% to core-provider's pair limit"
+    assert crd_bytes(projected(TWO_ROW_MINIFIED_BUDGET + 1), 2) < CORE_PROVIDER_ROW_LIMIT, "the budget plus one byte must not itself be what core-provider refuses"
+    assert CORE_PROVIDER_ROW_LIMIT < APISERVER_LIMIT, "core-provider's own limit must sit under etcd's"
+
+    # ---- the WARNING at 90% of EVERY wall: just below it silent, at it loud, over it an error and no warning; exit code unchanged ----
+    def warns(label, want, wall, **kw):
+        nonlocal bad
+        a = dict(disk_bytes=900_000, minified_bytes=300_000, baseline=None, cp_version=ON, archive_bytes=SAFE_ARCH)
+        a.update(kw)
+        ok, ls = verdict(**a)
+        got = [l for l in ls if l.startswith("::warning::") and wall in l]
+        fired = len(got) > 0
+        if fired != want:
+            bad += 1
+        print("  %s %-58s warning=%-5s (wanted %s)" % ("ok " if fired == want else "FAIL", label, fired, want))
+        return ok
+    W2 = 540_000   # 90% of 600,000, written out so that moving WARN_FRACTION or the budget fails here
+    warns("wall 2: one byte below 90%% of the budget (%s): silent" % f"{W2 - 1:,}", False, "wall 2 (CRD rows)", minified_bytes=W2 - 1, cp_version=TWO)
+    if not warns("wall 2: at 90%% of the budget (%s): warns, still passes" % f"{W2:,}", True, "wall 2 (CRD rows)", minified_bytes=W2, cp_version=TWO):
+        bad += 1; print("  FAIL a warning must not change the exit code (wall 2)")
+    warns("wall 2: over the budget: an error, not a warning", False, "wall 2 (CRD rows)", minified_bytes=TWO_ROW_MINIFIED_BUDGET + 1, cp_version=TWO)
+    W3 = 315_000   # 90% of 350,000, written out
+    warns("wall 3: one byte below 90%% of the archive budget (%s): silent" % f"{W3 - 1:,}", False, "wall 3", archive_bytes=W3 - 1)
+    if not warns("wall 3: at 90%% of the archive budget (%s): warns, still passes" % f"{W3:,}", True, "wall 3", archive_bytes=W3):
+        bad += 1; print("  FAIL a warning must not change the exit code (wall 3)")
+    warns("wall 3: over the archive budget: an error, not a warning", False, "wall 3", archive_bytes=ARCHIVE_BUDGET + 1)
+    W1 = 943_719   # the first whole byte at or above 90% of 1,048,576 (943,718.4), written out
+    warns("wall 1 (compact ConfigMap): at 90% of 1 MiB warns", True, "wall 1", minified_bytes=W1)
+    warns("wall 1 (compact ConfigMap): one byte below 90%: silent", False, "wall 1", minified_bytes=W1 - 1)
+    m_pair = 700_000   # pair 1,3xx,xxx: above 90% (1,260,000) of core-provider's 1,400,000 and still below it
+    warns("pair limit: above 90% of core-provider's own limit warns", True, "pair limit", minified_bytes=max(m_pair, 0))
+    # a warning line carries the size and what is left
+    _, ls = verdict(disk_bytes=900_000, minified_bytes=W2, cp_version=TWO, archive_bytes=SAFE_ARCH)
+    wl = [l for l in ls if l.startswith("::warning::")]
+    if not (wl and f"{W2:,}" in wl[0] and f"{TWO_ROW_MINIFIED_BUDGET - W2:,}" in wl[0]):
+        bad += 1; print("  FAIL the warning must name the size and what is left: %r" % wl)
+    else:
+        print("  ok  the warning names the size and what is left")
 
     # ---- WALL 3: the release Secret ----
     case("archive under the budget passes", True, archive_bytes=ARCHIVE_BUDGET - 1)
@@ -1027,7 +1144,7 @@ def main(argv) -> int:
     if ok:
         print(f"check-schema-size-budget: OK — wall 1 on the MINIFIED schema ({mini:,} <= "
               f"{CONFIGMAP_LIMIT:,}) because core-provider "
-              f"{'.'.join(map(str, cp))} carries #485; wall 2 shipped-minified {mini:,} <= {MINIFIED_BUDGET:,}; "
+              f"{'.'.join(map(str, cp))} carries #485; wall 2 shipped-minified {mini:,} <= {minified_budget(cp):,}; "
               f"wall 3 dep-free archive {arch:,} <= {ARCHIVE_BUDGET:,}")
         return 0
     if arch is None:
@@ -1056,9 +1173,9 @@ def main(argv) -> int:
               f"was 722,800 bytes of comment prose in files/component-pins.yaml, which is now "
               f".helmignore'd in favour of the generated data-only copy.")
         return 1
-    if not (minified_bytes_ok := mini <= MINIFIED_BUDGET):
+    if not (minified_bytes_ok := mini <= minified_budget(cp)):
         print(f"::error::check-schema-size-budget: the SHIPPED (description-stripped) {SCHEMA} is {mini:,} bytes MINIFIED "
-              f"(committed file: {committed_mini:,}), over the durable budget of {MINIFIED_BUDGET:,}. That budget comes from wall 2 under "
+              f"(committed file: {committed_mini:,}), over the durable budget of {minified_budget(cp):,} (600,000 only with core-provider {'.'.join(map(str, TWO_ROW_FLOOR))} or later). That budget comes from wall 2 under "
               f"core-provider #484, which caps the CRD at current + one transitional version: "
               f"(minified x {COMPILE_SPEC_RATIO} + {VERSION_FIXED_BYTES:,}) x 2 + {VACUUM_BYTES:,} must stay under {APISERVER_LIMIT:,}. "
               f"This one does not go away when #485 ships.")
