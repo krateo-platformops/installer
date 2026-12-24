@@ -30,6 +30,13 @@ set) and the `features` named in `valuesOwnedFeatures`. Any other key changed in
 changes nothing on a running cluster; patch the live CR. The CI guard `check-self-cr-carries-keys` fails a
 new top-level schema key that is neither carried nor excluded with a reason.
 
+A `default:` in `values.schema.json` is documentation for the key, not a value the install carries: the
+composition CRD that core-provider builds follows `values.yaml` (core-provider#686), so a schema default
+reaches the Installer CR only when `values.yaml` has the same key. Where one of this chart's own templates
+reads the leaf and has no fallback, put the key in `values.yaml` (as `componentValues.break-glass` does);
+the CI guard `check-schema-defaults-reach-the-cr` renders the chart with and without the defaults that
+`values.yaml` lacks and fails when the two differ.
+
 ## Top-level surface
 
 | Key | Default | What it does |
