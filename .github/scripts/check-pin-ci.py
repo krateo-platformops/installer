@@ -467,6 +467,50 @@ def _run_id_from_url(url):
     return m.group(1) if m else None
 
 
+def _run_meta(slug, sha):
+    """{run_id: {"e": triggering event, "p": workflow path}} for every workflow run at `sha`, or {} if unreadable.
+
+    `p` is the run's `path` field. For a workflow written in a repository it is that file's path
+    (.github/workflows/<file>); for GitHub's own dynamic workflows it is a path that is not a file of
+    the repository (see _is_github_dependabot_updates). An unreadable answer is {} = UNKNOWN.
+    """
+    out, rc, _err = sh("gh", "api", f"repos/{slug}/actions/runs?head_sha={sha}&per_page=100",
+                       "--jq", '[.workflow_runs[] | {i:(.id|tostring), e:.event, p:.path}]')
+    if rc != 0:
+        return {}
+    try:
+        rows = json.loads(out or "[]")
+    except json.JSONDecodeError:
+        return {}
+    return {r["i"]: {"e": r.get("e"), "p": r.get("p")} for r in rows if r.get("i")}
+
+
+# GitHub's own search for newer dependencies ("Dependabot Updates") is a DYNAMIC workflow: it has no file in
+# the repository. Measured 2026-12-24 on krateo-platformops/observability, run 51550032915 (commit
+# cfcb4afc), read with `gh api repos/<slug>/actions/runs/<id>`:
+#     event: "dynamic"   path: "dynamic/dependabot/dependabot-updates"   actor / triggering_actor: dependabot[bot]
+#     name and display_title: "github_actions in / for ... - Update #1820475438"   (the check-run is named "Dependabot")
+# That run failed because GitHub could not find its own updater image ("No such image:
+# dependabot-updater-github-actions") and "This workflow run cannot be retried". It says nothing about the
+# commit. Approved by the owner of this gate: leave out ONLY this, nothing broader.
+#
+# WHICH FIELDS, and why not the others. The run's `name` and the check-run's name are chosen freely by any
+# workflow file (`name:`, `run-name:`, a job called "Dependabot"), so they prove nothing. The actor can also
+# be a person (the "Check for updates" button runs the same workflow as that person). `event` and `path` are
+# not chosen by a workflow: a repository workflow's event is one of its `on:` triggers, and `dynamic` is not
+# a trigger one can write; its path is the file under .github/workflows/, never `dynamic/...`. So the rule needs
+# BOTH `event == "dynamic"` AND `path == DEPENDABOT_UPDATES_PATH`, exactly. A workflow file of one's own cannot
+# produce this pair as far as the documented trigger list and the file location go; that is a property of
+# GitHub, not something this script can prove, which is why the left-out runs are always printed.
+# The other dynamic workflows (dependency graph, CodeQL default setup, copilot) have other paths and stay judged.
+DEPENDABOT_UPDATES_PATH = "dynamic/dependabot/dependabot-updates"
+LEFT_OUT = {}
+
+
+def _is_github_dependabot_updates(row):
+    return bool(row) and row.get("e") == "dynamic" and row.get("p") == DEPENDABOT_UPDATES_PATH
+
+
 def _run_events(slug, sha):
     """{run_id: triggering event} for every workflow run at `sha`, or {} if unreadable.
 
@@ -639,6 +683,10 @@ IGNORED_FAILS = {}
 def ci_at(slug, sha, chart=None):
     """_ci_at_core() plus a note naming any NON_CORRECTNESS_CHECKS failure it ignored."""
     verdict, detail = _ci_at_core(slug, sha, chart)
+    left = LEFT_OUT.get((slug, sha))
+    if left:
+        detail += " [LEFT OUT of the verdict: " + "; ".join(
+            f"run {x['run']} ({x['n']}): {x['reason']}" for x in left) + "]"
     ignored = IGNORED_FAILS.get((slug, sha))
     if ignored:
         detail += (f" [IGNORED non-correctness check-run failure(s), see NON_CORRECTNESS_CHECKS: "
@@ -685,6 +733,25 @@ def _ci_at_core(slug, sha, chart=None):
         IGNORED_FAILS[(slug, sha)] = ignored
     bad_runs = [r for r in runs if r.get("c") in BAD_CONCLUSIONS
                 and r.get("n") not in NON_CORRECTNESS_CHECKS]
+    meta = {}
+    LEFT_OUT.pop((slug, sha), None)
+    if bad_runs:
+        # GitHub's own "Dependabot Updates" runs (event dynamic AND its fixed path) that FAILED are left out, and
+        # named. Everything else is judged as before; an unreadable list of runs leaves nothing out.
+        meta = _run_meta(slug, sha)
+        left = [r for r in bad_runs if _is_github_dependabot_updates(meta.get(_run_id_from_url(r.get("u") or "")))]
+        if left:
+            LEFT_OUT[(slug, sha)] = [{"n": r["n"], "run": _run_id_from_url(r.get("u") or ""),
+                                      "reason": "failed run of GitHub's own Dependabot Updates (event dynamic, path "
+                                                + DEPENDABOT_UPDATES_PATH + "); it is about dependency updates, not this commit"}
+                                     for r in left]
+            gone = {id(r) for r in left}
+            runs = [r for r in runs if id(r) not in gone]
+            bad_runs = [r for r in bad_runs if id(r) not in gone]
+            n_counted = len([r for r in runs if r.get("n") not in NON_CORRECTNESS_CHECKS])
+            if not runs:
+                return "notested", (f"the only check-run(s) at {sha[:8]} were GitHub's own Dependabot Updates run(s) "
+                                    f"left out of the verdict: nothing tested this code")
     bad = sorted({r["n"] for r in bad_runs})
     pending = sorted({r["n"] for r in runs if r.get("s") != "completed"})
     if bad:
@@ -711,7 +778,7 @@ def _ci_at_core(slug, sha, chart=None):
         # message now says what is true: a manual run failed, the commit's own CI did not.
         # Passing it would need a named, recorded exception -- deliberately NOT built here, by the
         # author who was blocked by this gate when writing it.
-        events = _run_events(slug, sha)
+        events = {k: v.get("e") for k, v in meta.items()}
         if events:
             def _ev(r):
                 rid = _run_id_from_url(r.get("u") or "")
