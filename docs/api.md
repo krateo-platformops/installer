@@ -138,6 +138,7 @@ Two `.Values.components` interactions (validated by name against the pins,
   (never a ClusterRole) reading `compositiondefinitions`, bound to each group. A
   blueprint's namespace is its visibility scope (portal#261). Only the definition moves:
   registerOnly emits no Composition, so nothing is stranded in `namespaces.krateo`.
+  Each blueprint gets its own Role and RoleBinding, named `<name>-blueprint-readers`. Groups of blueprints that share a namespace see each other's definitions; use a namespace of its own for each blueprint to keep them apart.
   `readerGroups` without a blueprint `namespace` fails the render, because a reader Role
   in `namespaces.krateo` would expose every platform definition; so does either key on a
   pinned component. Moving a definition that already has instances is a
