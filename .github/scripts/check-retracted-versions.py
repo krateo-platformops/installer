@@ -1488,6 +1488,8 @@ def _forward_cases(real_charts, everything):
     #    pin, and chart_refs must resolve EVERY member -- else read_publishers silently reads fewer.
     live = dict(load_sources() or [])
     portal = live.get("krateo-platformops/portal", set())
+    # 23 since 2026-12-24, when groups-page was first pinned as a component and added to the portal publisher row
+    # (portal tag 1.8.319 carries helm/groups-page; portal's retracted-versions.yaml names it nowhere), so a retraction of it is enforceable.
     # 22 since 2026-12-16, when blueprint-onboarding-page was first pinned as a component (installer#1779)
     # and added to the portal publisher row, probed at portal tag 1.8.304, so a retraction of it is enforceable.
     # 21 since 2026-12-06, when access-requests-page was first pinned as a component (installer#1390)
@@ -1497,9 +1499,9 @@ def _forward_cases(real_charts, everything):
     # what catches a chart being dropped from the declaration, which would make that publisher's
     # retraction of it silently unenforceable. Move it deliberately, with the reason, never to
     # make a run go green.
-    check("9. live: portal declares public-pages, builder-publish AND services-page, 22 in all: %d"
+    check("9. live: portal declares public-pages, builder-publish AND services-page, 23 in all: %d"
           % len(portal),
-          {"public-pages", "builder-publish", "services-page"} <= portal and len(portal) == 22)
+          {"public-pages", "builder-publish", "services-page"} <= portal and len(portal) == 23)
     refs = chart_refs(everything)
     check("9. live: chart_refs resolves every scope member: %d of %d" % (len(refs), len(everything)),
           len(refs) == len(everything))
