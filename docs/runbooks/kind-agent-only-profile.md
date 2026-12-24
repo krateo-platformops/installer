@@ -97,6 +97,7 @@ bootstrap:
 features:
   coreProvider: true       # engine-present marker
   coreAgents: true          # kagent + installer-agent + autopilot (ships repo-mcp-server) + core-provider-agent
+  agentGateway: true
   portal: false             # the agent turns the platform on later
   oasgenProvider: false
   specialistAgents: false   # not the 4 component specialist agents yet

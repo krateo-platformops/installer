@@ -112,6 +112,7 @@ features:
   portal: true             # authn -> snowplow -> frontend -> portal + observability
   oasgenProvider: true
   coreAgents: true         # kagent + installer-agent + autopilot (ships repo-mcp-server) + core-provider-agent
+  agentGateway: true
   specialistAgents: true   # the 4 component agents + clickhouse-mcp (needs coreAgents)
 exposure:
   type: NodePort           # kind has no LoadBalancer controller
