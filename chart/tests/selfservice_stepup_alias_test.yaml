@@ -1,0 +1,140 @@
+# parent-sso-step-up-flow-alias in the selfservice-platform ConfigMap follows the realm's ladder.
+# selfservice-krateo defaults to krateo-portal-stepup, but with stepUpLadder.realmFlow on the realm chart binds the portal to
+# <flowAlias>-levels, so a customer order never became Ready on a fresh platform. The installer now writes the realm's name when the
+# ladder is on, the realm is a component and the operator did not set the key. The expected names below are spelled out, not computed,
+# so the suite fails if the rule in inst.realmStepUpPortalFlowAlias and the realm chart's rule (flowAlias, or flowAlias-levels with
+# realmFlow) ever drift apart; the realm chart's own default alias is krateo-portal-stepup (read in charts 0.25.0 and 0.30.0).
+suite: parent-sso-step-up-flow-alias follows the realm's step-up flow
+templates:
+  - templates/selfservice-platform.yaml
+tests:
+  - it: "CASE 1 -- ladder on, realmFlow on, no alias set: the flow is krateo-portal-stepup-levels"
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.keycloak: true
+      selfservicePlatform: {sso-federation: "false"}
+      componentValues:
+        krateo-keycloak-realm:
+          stepUpLadder: {enabled: true, realmFlow: true}
+    asserts:
+      - equal: {path: data.parent-sso-step-up-flow-alias, value: krateo-portal-stepup-levels}
+      - equal: {path: data.sso-federation, value: "false"}
+  - it: "CASE 2 -- ladder on, realmFlow off: the flow is the plain alias"
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.keycloak: true
+      selfservicePlatform: {sso-federation: "false"}
+      componentValues:
+        krateo-keycloak-realm:
+          stepUpLadder: {enabled: true}
+    asserts:
+      - equal: {path: data.parent-sso-step-up-flow-alias, value: krateo-portal-stepup}
+  - it: "CASE 3a -- the realm's own alias is read from the value the realm gets (realmFlow on)"
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.keycloak: true
+      selfservicePlatform: {sso-federation: "false"}
+      componentValues:
+        krateo-keycloak-realm:
+          stepUpLadder: {enabled: true, realmFlow: true, flowAlias: my-flow}
+    asserts:
+      - equal: {path: data.parent-sso-step-up-flow-alias, value: my-flow-levels}
+  - it: "CASE 3b -- the realm's own alias is read from the value the realm gets (realmFlow off)"
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.keycloak: true
+      selfservicePlatform: {sso-federation: "false"}
+      componentValues:
+        krateo-keycloak-realm:
+          stepUpLadder: {enabled: true, flowAlias: my-flow}
+    asserts:
+      - equal: {path: data.parent-sso-step-up-flow-alias, value: my-flow}
+  - it: "CASE 4 -- an explicit value always wins, even when it differs from the realm's flow"
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.keycloak: true
+      selfservicePlatform: {parent-sso-step-up-flow-alias: operator-flow}
+      componentValues:
+        krateo-keycloak-realm:
+          stepUpLadder: {enabled: true, realmFlow: true}
+    asserts:
+      - equal: {path: data.parent-sso-step-up-flow-alias, value: operator-flow}
+  - it: "CASE 5a -- ladder off: nothing is written"
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.keycloak: true
+      selfservicePlatform: {sso-federation: "false"}
+      componentValues:
+        krateo-keycloak-realm:
+          stepUpLadder: {enabled: false, realmFlow: true}
+    asserts:
+      - notExists: {path: data.parent-sso-step-up-flow-alias}
+  - it: "CASE 5b -- no stepUpLadder value at all: nothing is written"
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.keycloak: true
+      selfservicePlatform: {sso-federation: "false"}
+    asserts:
+      - notExists: {path: data.parent-sso-step-up-flow-alias}
+  - it: "CASE 5c -- no realm component (keycloak off): nothing is written although the values ask for a ladder"
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.keycloak: false
+      selfservicePlatform: {sso-federation: "false"}
+      componentValues:
+        krateo-keycloak-realm:
+          stepUpLadder: {enabled: true, realmFlow: true}
+    asserts:
+      - notExists: {path: data.parent-sso-step-up-flow-alias}
+  - it: "CASE 6 -- selfservicePlatform empty: no ConfigMap, as before"
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.keycloak: true
+      componentValues:
+        krateo-keycloak-realm:
+          stepUpLadder: {enabled: true, realmFlow: true}
+    asserts:
+      - hasDocuments: {count: 0}
+  - it: "CASE 4b -- the OLD name set explicitly wins with realmFlow on (the way back of a platform that is live on the old flow)"
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.keycloak: true
+      selfservicePlatform: {parent-sso-step-up-flow-alias: krateo-portal-stepup}
+      componentValues:
+        krateo-keycloak-realm:
+          stepUpLadder: {enabled: true, realmFlow: true}
+    asserts:
+      - equal: {path: data.parent-sso-step-up-flow-alias, value: krateo-portal-stepup}
+  - it: "CASE 4c -- the NEW name set explicitly is kept as it is"
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.keycloak: true
+      selfservicePlatform: {parent-sso-step-up-flow-alias: krateo-portal-stepup-levels}
+      componentValues:
+        krateo-keycloak-realm:
+          stepUpLadder: {enabled: true, realmFlow: true}
+    asserts:
+      - equal: {path: data.parent-sso-step-up-flow-alias, value: krateo-portal-stepup-levels}
+  - it: "CASE 7 -- the realm is only registered (registerOnly), not installed here: nothing is written"
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.keycloak: true
+      selfservicePlatform: {sso-federation: "false"}
+      components:
+        - {name: krateo-keycloak-realm, registerOnly: true}
+      componentValues:
+        krateo-keycloak-realm:
+          stepUpLadder: {enabled: true, realmFlow: true}
+    asserts:
+      - notExists: {path: data.parent-sso-step-up-flow-alias}
+  - it: "CASE 8 -- an empty flowAlias is refused by the schema (the helper never sees it)"
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.keycloak: true
+      selfservicePlatform: {sso-federation: "false"}
+      componentValues:
+        krateo-keycloak-realm:
+          stepUpLadder: {enabled: true, realmFlow: true, flowAlias: ""}
+    asserts:
+      - failedTemplate:
+          errorPattern: 'flowAlias.*(match|pattern)'

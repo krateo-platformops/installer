@@ -1,0 +1,47 @@
+name: check-realm-stepup-alias
+
+# The step-up flow name the installer writes into selfservice-platform (inst.realmStepUpPortalFlowAlias) must equal the one
+# the PINNED krateo-keycloak-realm chart creates: the chart is pulled and rendered with the ladder on, realmFlow on and off,
+# flowAlias unset and set, and compared with the installer helper rendered the same way. A republished chart changes the
+# result without a pin change, so it runs on a schedule too.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "29 3 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  realm-stepup-alias:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: Set up helm
+        uses: azure/setup-helm@dda3372f752e03dde6b3237bc9431cdc2f7a02a2 # v5.0.0
+        with:
+          version: v3.22.2
+      - name: Install PyYAML
+        run: pip install --quiet pyyaml
+      - name: Registry login
+        run: |
+          if [ -z "${{ secrets.PACKAGES_TOKEN }}" ]; then
+            echo "::error::PAT is not set or not visible to this repository. This gate pulls the pinned"
+            echo "::error::chart to read its values.yaml, and private packages"
+            echo "::error::answer 401 to an unauthenticated runner. Failing rather than skipping."
+            exit 1
+          fi
+          echo "${{ secrets.PACKAGES_TOKEN }}" | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
+      - name: Self-test the rules with no registry
+        run: python3 .github/scripts/check-realm-stepup-alias.py --self-test
+      - name: Check the realm flow name
+        run: python3 .github/scripts/check-realm-stepup-alias.py

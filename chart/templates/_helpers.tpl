@@ -2128,6 +2128,33 @@ the surgical upgrade patch — so the two paths cannot drift.
    | toJson -}}
 {{- end -}}
 
+{{/* inst.realmStepUpPortalFlowAlias -- the alias of the browser flow that krateo-keycloak-realm binds to the portal client, which
+     selfservice-krateo must also bind every child's sign-in client to (ConfigMap selfservice-platform, key
+     parent-sso-step-up-flow-alias). Returns the alias, or "" when nothing is known for certain.
+
+     The realm chart's own rule (its helper for the effective alias of the portal's step-up flow, read in charts 0.25.0 and 0.30.0):
+       stepUpLadder.enabled false       no ladder, no flow           -> ""
+       enabled, realmFlow false         <stepUpLadder.flowAlias>
+       enabled, realmFlow true          <stepUpLadder.flowAlias>-levels   (a NEW flow; the existing one stays, unbound)
+     stepUpLadder.flowAlias is read from componentValues.krateo-keycloak-realm, the value the realm composition itself gets. When it is
+     unset the realm chart's own default applies, krateo-portal-stepup, which is written HERE as the one literal fallback (it is the
+     only copy in this chart; a test pins the relation to the composition's value for every case that sets one). "" when the realm is not
+     a component of this installation (absent, registerOnly or switched off), or the ladder is not on: the caller then writes nothing. */}}
+{{- define "inst.realmStepUpPortalFlowAlias" -}}
+{{- $top := . -}}
+{{- $on := false -}}
+{{- range $m := (include "inst.componentsYaml" $top | fromYaml).components -}}
+{{- if and (eq (toString $m.name) "krateo-keycloak-realm") (not $m.registerOnly) (eq (include "inst.compEnabled" (list $top $m)) "true") -}}{{- $on = true -}}{{- end -}}
+{{- end -}}
+{{- $cv := default dict $top.Values.componentValues -}}
+{{- $lad := (include "inst.digSafe" (dict "from" $cv "path" (list "krateo-keycloak-realm" "stepUpLadder") "default" dict) | fromJson).v -}}
+{{- if and $on (kindIs "map" $lad) (eq (toString (get $lad "enabled")) "true") -}}
+{{- $fa := get $lad "flowAlias" -}}
+{{- if not (and (kindIs "string" $fa) (ne $fa "")) -}}{{- $fa = "krateo-portal-stepup" -}}{{- end -}}
+{{- if eq (toString (get $lad "realmFlow")) "true" -}}{{- printf "%s-levels" $fa -}}{{- else -}}{{- $fa -}}{{- end -}}
+{{- end -}}
+{{- end -}}
+
 {{/* inst.idlAccessRequestKeycloak -- what the installer KNOWS FOR CERTAIN about identity-lifecycle's accessRequest.keycloak
      url, realm and issuer. args: (list $top $components). Returns JSON {derive: bool, url, realm, issuer}.
 
