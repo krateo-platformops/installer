@@ -2750,6 +2750,35 @@ agents:
 {{- if and $x.keycloakPlatformRealmOnly (ne ($x.gatewayMode | default "host") "path") (eq (include "inst.featureEnabled" (list $top "keycloak")) "true") -}}true{{- end -}}
 {{- end -}}
 
+{{/* inst.keycloakPlatformHostPaths -- the path prefixes the PLATFORM Keycloak host routes when
+     exposure.keycloakPlatformRealmOnly narrows it (httproutes.yaml). args: $top. Returns YAML
+     {realms, paths}. realms = the platform realm, then -- only when features.keycloakUpstreamRealm is
+     on and componentValues.keycloak-upstream-realm.realm.name is set -- that component's realm. That
+     realm is reached on the SAME public host (by browsers and by Keycloak itself), so it is derived
+     from the component's own realm name and nobody sets a second key. paths = the prefixes of every
+     realm in `realms` from inst.keycloakRealmPrefixes (the one rule), de-duplicated in order, so
+     /resources/ appears once. A realm equal to the platform realm is not added twice. "master" is the
+     admin realm: naming it here is a render failure, never a quiet route (same posture as
+     exposure.additionalRealmHosts). Component off, name unset: exactly the platform realm's two
+     prefixes, as before. */}}
+{{- define "inst.keycloakPlatformHostPaths" -}}
+{{- $top := . -}}
+{{- $platform := include "inst.platformRealm" $top -}}
+{{- $realms := list $platform -}}
+{{- if eq (include "inst.featureEnabled" (list $top "keycloakUpstreamRealm")) "true" -}}
+{{- $up := toString (dig "keycloak-upstream-realm" "realm" "name" "" (default dict $top.Values.componentValues)) -}}
+{{- if eq $up "master" -}}{{- fail "componentValues.keycloak-upstream-realm.realm.name is \"master\", the Keycloak admin realm. The platform Keycloak host routes the realms of the platform and of keycloak-upstream-realm; routing master would put the admin sign-in and token endpoints on a public host." -}}{{- end -}}
+{{- if and $up (ne $up $platform) -}}{{- $realms = append $realms $up -}}{{- end -}}
+{{- end -}}
+{{- $paths := list -}}
+{{- range $r := $realms -}}
+{{- range $p := (include "inst.keycloakRealmPrefixes" (list $top $r) | fromYaml).paths -}}
+{{- if not (has $p $paths) -}}{{- $paths = append $paths $p -}}{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- dict "realms" $realms "paths" $paths | toYaml -}}
+{{- end -}}
+
 {{/* inst.realmHosts — the validated exposure.additionalRealmHosts set. args: $top. Returns YAML
      `hosts:` list of {host, realm, listener, paths}. Renders NOTHING (empty list) when the list is
      empty/absent or features.keycloak is off -- the accessRequestIntake posture, NOT keycloakRealm's

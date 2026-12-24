@@ -1,0 +1,691 @@
+# keycloak-upstream-realm 0.3.0: a SECOND realm that stands in for a customer's own identity provider
+# (demonstrations and tests), opt-in on features.keycloakUpstreamRealm.
+#
+# WHAT IS ASSERTED
+#   1. OFF by default: nothing rendered. ON: exactly ONE more CompositionDefinition, at the pinned chart
+#      and version, and nothing else along with it.
+#   2. ORDER: with its dependencies Ready the Composition is emitted; with keycloak-config-kog NOT Ready,
+#      or External Secrets NOT Ready, or an API group not served, it is WITHHELD and the reason says why.
+#      It carries no dependency on krateo-keycloak-realm (that chart's customer providers read the Secret
+#      THIS one generates, so a dep either way would wait forever): a fixture with NO krateo-keycloak-realm
+#      Composition still emits it.
+#   3. The values node is CLOSED and takes the chart's own shape. The names below are fake.
+suite: keycloak-upstream-realm is opt-in (features.keycloakUpstreamRealm)
+templates:
+  - templates/definitions.yaml
+  - templates/compositions.yaml
+  - templates/withheld-components.yaml
+set:
+  bootstrap.coreProvider.enabled: false
+  installDefinitions: true
+tests:
+  - it: "OFF by default: no keycloak-upstream-realm CompositionDefinition (the baseline count)"
+    template: templates/definitions.yaml
+    asserts:
+      - hasDocuments:
+          count: 44
+
+  - it: "ON: exactly one more CompositionDefinition, pointing at the pinned chart and version"
+    template: templates/definitions.yaml
+    set:
+      features.keycloakUpstreamRealm: true
+    asserts:
+      - hasDocuments:
+          count: 45
+      - equal:
+          path: spec.chart.version
+          value: 0.3.0
+        documentSelector:
+          path: spec.chart.url
+          value: oci://ghcr.io/krateo-blueprints/charts/keycloak-upstream-realm
+      - equal:
+          path: metadata.name
+          value: keycloak-upstream-realm
+        documentSelector:
+          path: spec.chart.url
+          value: oci://ghcr.io/krateo-blueprints/charts/keycloak-upstream-realm
+
+  - it: "keycloak ON, upstream realm OFF: the count without this component (the base for the next case)"
+    template: templates/definitions.yaml
+    set:
+      features.keycloak: true
+    asserts:
+      - hasDocuments:
+          count: 50
+
+  - it: "ON with keycloak: one more again, and only one"
+    template: templates/definitions.yaml
+    set:
+      features.keycloak: true
+      features.keycloakUpstreamRealm: true
+    asserts:
+      - hasDocuments:
+          count: 51
+
+  # ---- the Composition layer ----------------------------------------------------------------
+  # inst.depsReady SKIPS a dep whose own feature is off, so the emitted case runs with keycloak and
+  # External Secrets off and only the three API groups served. The ESO leg turns External Secrets on
+  # through features.serviceDesk with NO ESO Composition: the component must then be withheld on it
+  # (the same render with External Secrets Ready is emitted, so the pair is a real control).
+  # The KOG leg uses features.keycloak with nothing served, where the reason must name
+  # keycloak-config-kog.
+  #
+  # FIXTURE TRAP, learnt the hard way: the fake cluster pluralises a kind that already ends in `s` as
+  # `<kind>es`, so ExternalSecrets is the resource `externalsecretses`, not `externalsecrets` or
+  # `externalsecretss`. With the wrong resource the lookup of the Ready object returns EMPTY, the
+  # dependency reads "not Ready" and the component looks withheld forever -- which is how this suite
+  # first read as a dependency that could never be satisfied. It was the fixture, not the pin.
+  - it: "ON, its three API groups served, keycloak and External Secrets OFF (their deps are skipped), NO platform-realm Composition: emitted (no dependency on krateo-keycloak-realm)"
+    template: templates/compositions.yaml
+    set:
+      features.keycloakUpstreamRealm: true
+    kubernetesProvider:
+      scheme: &scheme
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v0-3-0/KeycloakUpstreamRealm":
+          gvr: {group: composition.krateo.io, version: v0-3-0, resource: keycloakupstreamrealms}
+          namespaced: true
+        "composition.krateo.io/v2-15-0/ExternalSecrets":
+          gvr: {group: composition.krateo.io, version: v2-15-0, resource: externalsecretses}
+          namespaced: true
+      objects:
+        - &crdUp
+          apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: keycloakupstreamrealms.composition.krateo.io}
+          spec: {group: composition.krateo.io, names: {kind: KeycloakUpstreamRealm}, versions: [{name: v0-3-0, served: true}]}
+        - &crdEso
+          apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: externalsecretses.composition.krateo.io}
+          spec: {group: composition.krateo.io, names: {kind: ExternalSecrets}, versions: [{name: v2-15-0, served: true}]}
+        - &crdKc
+          apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: keycloakrealms.keycloak.ogen.krateo.io}
+          spec: {group: keycloak.ogen.krateo.io, names: {kind: KeycloakRealm}, versions: [{name: v1, served: true}]}
+        - &crdEsIo
+          apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: externalsecrets.external-secrets.io}
+          spec: {group: external-secrets.io, names: {kind: ExternalSecret}, versions: [{name: v1, served: true}]}
+        - &crdGenIo
+          apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: passwords.generators.external-secrets.io}
+          spec: {group: generators.external-secrets.io, names: {kind: Password}, versions: [{name: v1alpha1, served: true}]}
+        - &crdOgen
+          apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: restdefinitions.ogen.krateo.io}
+          spec: {group: ogen.krateo.io, names: {kind: RestDefinition}, versions: [{name: v1alpha1, served: true}]}
+        - &crdSaAuthn
+          apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: serviceaccounts.serviceaccount.authn.krateo.io}
+          spec: {group: serviceaccount.authn.krateo.io, names: {kind: ServiceAccount}, versions: [{name: v1alpha1, served: true}]}
+        - &crdTpl
+          apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: apis.templates.krateo.io}
+          spec: {group: templates.krateo.io, names: {kind: API}, versions: [{name: v1, served: true}]}
+        - &crdKcOrg
+          apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: keycloaks.k8s.keycloak.org}
+          spec: {group: k8s.keycloak.org, names: {kind: Keycloak}, versions: [{name: v2alpha1, served: true}]}
+        - &esoReady
+          apiVersion: composition.krateo.io/v2-15-0
+          kind: ExternalSecrets
+          metadata: {name: external-secrets, namespace: krateo-system}
+          status: {conditions: [{type: Ready, status: "True"}, {type: Synced, status: "True"}]}
+    asserts:
+      - isKind:
+          of: KeycloakUpstreamRealm
+        documentSelector:
+          path: metadata.name
+          value: keycloak-upstream-realm
+      - equal:
+          path: apiVersion
+          value: composition.krateo.io/v0-3-0
+        documentSelector:
+          path: metadata.name
+          value: keycloak-upstream-realm
+
+  - it: "External Secrets ON and Ready (the dependency that must be satisfiable): the Composition is emitted"
+    template: templates/compositions.yaml
+    set:
+      features.keycloakUpstreamRealm: true
+      features.serviceDesk: true
+    kubernetesProvider:
+      scheme: *scheme
+      objects: [*crdUp, *crdEso, *crdKc, *crdEsIo, *crdGenIo, *crdOgen, *crdSaAuthn, *crdTpl, *crdKcOrg, *esoReady]
+    asserts:
+      - isKind:
+          of: KeycloakUpstreamRealm
+        documentSelector:
+          path: metadata.name
+          value: keycloak-upstream-realm
+
+  - it: "flag OFF with every prerequisite present: not emitted and not in the withheld report"
+    template: templates/withheld-components.yaml
+    set:
+      features.keycloakUpstreamRealm: false
+      features.serviceDesk: true
+    kubernetesProvider:
+      scheme: *scheme
+      objects: [*crdUp, *crdEso, *crdKc, *crdEsIo, *crdGenIo, *crdOgen, *crdSaAuthn, *crdTpl, *crdKcOrg, *esoReady]
+    asserts:
+      - notMatchRegex:
+          path: data["withheld.yaml"]
+          pattern: 'keycloak-upstream-realm'
+
+  - it: "External Secrets ON and not Ready: the component is WITHHELD on its dependency (the case above, with the feature off, is emitted)"
+    template: templates/withheld-components.yaml
+    set:
+      features.keycloakUpstreamRealm: true
+      features.serviceDesk: true
+    kubernetesProvider:
+      scheme: *scheme
+      objects:
+        - *crdUp
+        - *crdEso
+        - *crdKc
+        - *crdEsIo
+        - *crdGenIo
+        - *crdOgen
+        - *crdSaAuthn
+        - *crdTpl
+        - *crdKcOrg
+        - apiVersion: composition.krateo.io/v2-15-0
+          kind: ExternalSecrets
+          metadata: {name: external-secrets, namespace: krateo-system}
+          status: {conditions: [{type: Ready, status: "False"}, {type: Synced, status: "True"}]}
+    asserts:
+      - matchRegex:
+          path: data["withheld.yaml"]
+          pattern: '"keycloak-upstream-realm": ".*dependencies not Ready yet.*external-secrets'
+
+  - it: "keycloak-config-kog is a dependency: with the keycloak chain not served the reason names it"
+    template: templates/withheld-components.yaml
+    set:
+      features.keycloakUpstreamRealm: true
+      features.keycloak: true
+    kubernetesProvider:
+      scheme: *scheme
+      objects: [*crdUp, *crdEso, *crdKc, *crdEsIo, *crdGenIo, *esoReady]
+    asserts:
+      - matchRegex:
+          path: data["withheld.yaml"]
+          pattern: '"keycloak-upstream-realm": ".*keycloak-config-kog needs'
+
+  - it: "generators.external-secrets.io NOT served: the component is withheld and the reason names the group"
+    template: templates/withheld-components.yaml
+    set:
+      features.keycloakUpstreamRealm: true
+      features.serviceDesk: true
+    kubernetesProvider:
+      scheme: *scheme
+      objects: [*crdUp, *crdEso, *crdKc, *crdEsIo, *esoReady]
+    asserts:
+      - matchRegex:
+          path: data["withheld.yaml"]
+          pattern: '"keycloak-upstream-realm": ".*generators\.external-secrets\.io'
+
+  # ---- the values node ----------------------------------------------------------------------
+  # Fake names throughout. The shape is the one the chart's owner publishes: configuration, realm,
+  # groups, users and downstreams with an OIDC client whose secret is generated, and a SAML client.
+  - it: "the chart's own values shape is ACCEPTED by the closed node"
+    template: templates/definitions.yaml
+    set:
+      features.keycloakUpstreamRealm: true
+      componentValues:
+        keycloak-upstream-realm:
+          configuration:
+            create: true
+            name: example-admin
+          realm:
+            name: example
+            displayName: Example
+          groups:
+            - name: group-a
+            - name: group-b
+          users:
+            - username: user-a
+              email: user-a@example.invalid
+              firstName: First
+              lastName: Last
+              emailVerified: true
+              groups:
+                - /group-a
+          downstreams:
+            - name: downstream
+              baseUrl: https://keycloak.example.invalid
+              realm: downstream-realm
+              oidc:
+                enabled: true
+                alias: example-oidc
+                clientId: downstream
+                secret:
+                  name: example-oidc-broker
+                  key: clientSecret
+              saml:
+                enabled: true
+                alias: example-saml
+    asserts:
+      - hasDocuments:
+          count: 45
+
+  - it: "an UNKNOWN key is REFUSED (the node is closed)"
+    template: templates/definitions.yaml
+    set:
+      features.keycloakUpstreamRealm: true
+      componentValues:
+        keycloak-upstream-realm:
+          realm:
+            name: example
+            notAKey: true
+    asserts:
+      - failedTemplate: {}
+
+  - it: "an unknown key INSIDE a downstream is REFUSED too"
+    template: templates/definitions.yaml
+    set:
+      componentValues:
+        keycloak-upstream-realm:
+          downstreams:
+            - name: downstream
+              oidc:
+                notAKey: true
+    asserts:
+      - failedTemplate: {}
+
+  # ---- 0.3.0: realm.resetPasswordAllowed and realm.smtp ---------------------------------------
+  # Both are declared closed, without a default of ours, the chart's own shape. The Installer CRD prunes an undeclared key
+  # silently, so the cases that set them read them back from the EMITTED composition spec. The SMTP credentials are NAMES of keys
+  # of an existing Secret (credentialsSecret): the schema has no member that could hold a value, and a `password` key is refused.
+  # Host and addresses are example.com ones.
+  - it: "0.3.0: realm.resetPasswordAllowed and a basic-auth realm.smtp land in the emitted composition spec"
+    template: templates/compositions.yaml
+    set:
+      features.keycloakUpstreamRealm: true
+      features.serviceDesk: true
+      componentValues:
+        keycloak-upstream-realm:
+          realm:
+            name: example
+            resetPasswordAllowed: true
+            smtp:
+              enabled: true
+              host: smtp.example.com
+              port: "587"
+              from: no-reply@example.com
+              fromDisplayName: Example
+              replyTo: help@example.com
+              auth: "true"
+              starttls: "true"
+              ssl: "false"
+              authType: basic
+              credentialsSecret:
+                name: example-smtp
+                userKey: username
+                passwordKey: password
+    kubernetesProvider:
+      scheme: *scheme
+      objects: [*crdUp, *crdEso, *crdKc, *crdEsIo, *crdGenIo, *crdOgen, *crdSaAuthn, *crdTpl, *crdKcOrg, *esoReady]
+    asserts:
+      - isKind:
+          of: KeycloakUpstreamRealm
+        documentSelector:
+          path: metadata.name
+          value: keycloak-upstream-realm
+      - equal:
+          path: spec.realm.resetPasswordAllowed
+          value: true
+        documentSelector:
+          path: metadata.name
+          value: keycloak-upstream-realm
+      - equal:
+          path: spec.realm.smtp.enabled
+          value: true
+        documentSelector:
+          path: metadata.name
+          value: keycloak-upstream-realm
+      - equal:
+          path: spec.realm.smtp.host
+          value: smtp.example.com
+        documentSelector:
+          path: metadata.name
+          value: keycloak-upstream-realm
+      - equal:
+          path: spec.realm.smtp.port
+          value: "587"
+        documentSelector:
+          path: metadata.name
+          value: keycloak-upstream-realm
+      - equal:
+          path: spec.realm.smtp.from
+          value: no-reply@example.com
+        documentSelector:
+          path: metadata.name
+          value: keycloak-upstream-realm
+      - equal:
+          path: spec.realm.smtp.fromDisplayName
+          value: Example
+        documentSelector:
+          path: metadata.name
+          value: keycloak-upstream-realm
+      - equal:
+          path: spec.realm.smtp.replyTo
+          value: help@example.com
+        documentSelector:
+          path: metadata.name
+          value: keycloak-upstream-realm
+      - equal:
+          path: spec.realm.smtp.auth
+          value: "true"
+        documentSelector:
+          path: metadata.name
+          value: keycloak-upstream-realm
+      - equal:
+          path: spec.realm.smtp.starttls
+          value: "true"
+        documentSelector:
+          path: metadata.name
+          value: keycloak-upstream-realm
+      - equal:
+          path: spec.realm.smtp.ssl
+          value: "false"
+        documentSelector:
+          path: metadata.name
+          value: keycloak-upstream-realm
+      - equal:
+          path: spec.realm.smtp.authType
+          value: basic
+        documentSelector:
+          path: metadata.name
+          value: keycloak-upstream-realm
+      - equal:
+          path: spec.realm.smtp.credentialsSecret.name
+          value: example-smtp
+        documentSelector:
+          path: metadata.name
+          value: keycloak-upstream-realm
+      - equal:
+          path: spec.realm.smtp.credentialsSecret.userKey
+          value: username
+        documentSelector:
+          path: metadata.name
+          value: keycloak-upstream-realm
+      - equal:
+          path: spec.realm.smtp.credentialsSecret.passwordKey
+          value: password
+        documentSelector:
+          path: metadata.name
+          value: keycloak-upstream-realm
+
+  - it: "0.3.0: a token-auth realm.smtp lands in the emitted composition spec"
+    template: templates/compositions.yaml
+    set:
+      features.keycloakUpstreamRealm: true
+      features.serviceDesk: true
+      componentValues:
+        keycloak-upstream-realm:
+          realm:
+            name: example
+            smtp:
+              enabled: true
+              host: smtp.example.com
+              from: no-reply@example.com
+              authType: token
+              token:
+                url: https://login.example.com/token
+                clientId: example-client
+                scope: https://mail.example.com/.default
+              credentialsSecret:
+                name: example-smtp
+                userKey: username
+                clientSecretKey: clientSecret
+    kubernetesProvider:
+      scheme: *scheme
+      objects: [*crdUp, *crdEso, *crdKc, *crdEsIo, *crdGenIo, *crdOgen, *crdSaAuthn, *crdTpl, *crdKcOrg, *esoReady]
+    asserts:
+      - isKind:
+          of: KeycloakUpstreamRealm
+        documentSelector:
+          path: metadata.name
+          value: keycloak-upstream-realm
+      - equal:
+          path: spec.realm.smtp.authType
+          value: token
+        documentSelector:
+          path: metadata.name
+          value: keycloak-upstream-realm
+      - equal:
+          path: spec.realm.smtp.token.url
+          value: https://login.example.com/token
+        documentSelector:
+          path: metadata.name
+          value: keycloak-upstream-realm
+      - equal:
+          path: spec.realm.smtp.token.clientId
+          value: example-client
+        documentSelector:
+          path: metadata.name
+          value: keycloak-upstream-realm
+      - equal:
+          path: spec.realm.smtp.token.scope
+          value: https://mail.example.com/.default
+        documentSelector:
+          path: metadata.name
+          value: keycloak-upstream-realm
+      - equal:
+          path: spec.realm.smtp.credentialsSecret.clientSecretKey
+          value: clientSecret
+        documentSelector:
+          path: metadata.name
+          value: keycloak-upstream-realm
+
+  - it: "0.3.0: resetPasswordAllowed false is emitted as false (a declaration, not an absence)"
+    template: templates/compositions.yaml
+    set:
+      features.keycloakUpstreamRealm: true
+      features.serviceDesk: true
+      componentValues:
+        keycloak-upstream-realm:
+          realm:
+            name: example
+            resetPasswordAllowed: false
+    kubernetesProvider:
+      scheme: *scheme
+      objects: [*crdUp, *crdEso, *crdKc, *crdEsIo, *crdGenIo, *crdOgen, *crdSaAuthn, *crdTpl, *crdKcOrg, *esoReady]
+    asserts:
+      - isKind:
+          of: KeycloakUpstreamRealm
+        documentSelector:
+          path: metadata.name
+          value: keycloak-upstream-realm
+      - equal:
+          path: spec.realm.resetPasswordAllowed
+          value: false
+        documentSelector:
+          path: metadata.name
+          value: keycloak-upstream-realm
+      - notExists:
+          path: spec.realm.smtp
+        documentSelector:
+          path: metadata.name
+          value: keycloak-upstream-realm
+
+  - it: "0.3.0: neither key set: the emitted spec carries neither (nothing changes)"
+    template: templates/compositions.yaml
+    set:
+      features.keycloakUpstreamRealm: true
+      features.serviceDesk: true
+      componentValues:
+        keycloak-upstream-realm:
+          realm:
+            name: example
+    kubernetesProvider:
+      scheme: *scheme
+      objects: [*crdUp, *crdEso, *crdKc, *crdEsIo, *crdGenIo, *crdOgen, *crdSaAuthn, *crdTpl, *crdKcOrg, *esoReady]
+    asserts:
+      - isKind:
+          of: KeycloakUpstreamRealm
+        documentSelector:
+          path: metadata.name
+          value: keycloak-upstream-realm
+      - notExists:
+          path: spec.realm.resetPasswordAllowed
+        documentSelector:
+          path: metadata.name
+          value: keycloak-upstream-realm
+      - notExists:
+          path: spec.realm.smtp
+        documentSelector:
+          path: metadata.name
+          value: keycloak-upstream-realm
+
+  - it: "0.3.0 CONTROL: an unknown key inside smtp is refused (the node is closed)"
+    template: templates/definitions.yaml
+    set:
+      features.keycloakUpstreamRealm: true
+      componentValues:
+        keycloak-upstream-realm:
+          realm:
+            name: example
+            smtp:
+              enabled: true
+              junk: 1
+    asserts:
+      - failedTemplate:
+          errorPattern: 'smtp.*(additional|Additional) propert'
+
+  - it: "0.3.0 CONTROL: a password VALUE has no member to land in: smtp.password is refused"
+    template: templates/definitions.yaml
+    set:
+      features.keycloakUpstreamRealm: true
+      componentValues:
+        keycloak-upstream-realm:
+          realm:
+            name: example
+            smtp:
+              password: not-a-real-value
+    asserts:
+      - failedTemplate:
+          errorPattern: 'smtp.*(additional|Additional) propert'
+
+  - it: "0.3.0 CONTROL: a value key inside credentialsSecret is refused (names only)"
+    template: templates/definitions.yaml
+    set:
+      features.keycloakUpstreamRealm: true
+      componentValues:
+        keycloak-upstream-realm:
+          realm:
+            name: example
+            smtp:
+              credentialsSecret:
+                name: example-smtp
+                password: not-a-real-value
+    asserts:
+      - failedTemplate:
+          errorPattern: 'credentialsSecret.*(additional|Additional) propert'
+
+  - it: "0.3.0 CONTROL: an unknown key inside token is refused"
+    template: templates/definitions.yaml
+    set:
+      features.keycloakUpstreamRealm: true
+      componentValues:
+        keycloak-upstream-realm:
+          realm:
+            name: example
+            smtp:
+              token:
+                junk: 1
+    asserts:
+      - failedTemplate:
+          errorPattern: 'token.*(additional|Additional) propert'
+
+  - it: "0.3.0 CONTROL: port must be digits"
+    template: templates/definitions.yaml
+    set:
+      features.keycloakUpstreamRealm: true
+      componentValues:
+        keycloak-upstream-realm:
+          realm:
+            name: example
+            smtp:
+              port: abc
+    asserts:
+      - failedTemplate:
+          errorPattern: 'port.*(pattern|match)'
+
+  - it: "0.3.0 CONTROL: authType is basic or token"
+    template: templates/definitions.yaml
+    set:
+      features.keycloakUpstreamRealm: true
+      componentValues:
+        keycloak-upstream-realm:
+          realm:
+            name: example
+            smtp:
+              authType: oauth
+    asserts:
+      - failedTemplate:
+          errorPattern: 'authType.*(enum|one of)'
+
+  - it: "0.3.0 CONTROL: auth is the string true or false, not a boolean"
+    template: templates/definitions.yaml
+    set:
+      features.keycloakUpstreamRealm: true
+      componentValues:
+        keycloak-upstream-realm:
+          realm:
+            name: example
+            smtp:
+              auth: yes-please
+    asserts:
+      - failedTemplate:
+          errorPattern: 'auth.*(enum|one of)'
+
+  - it: "0.3.0 CONTROL: resetPasswordAllowed is a boolean or null, not a string"
+    template: templates/definitions.yaml
+    set:
+      features.keycloakUpstreamRealm: true
+      componentValues:
+        keycloak-upstream-realm:
+          realm:
+            name: example
+            resetPasswordAllowed: sure
+    asserts:
+      - failedTemplate:
+          errorPattern: 'resetPasswordAllowed.*(boolean|null|type)'
+
+  - it: "0.3.0 CONTROL: an empty credentialsSecret key name is refused"
+    template: templates/definitions.yaml
+    set:
+      features.keycloakUpstreamRealm: true
+      componentValues:
+        keycloak-upstream-realm:
+          realm:
+            name: example
+            smtp:
+              credentialsSecret:
+                userKey: ''
+    asserts:
+      - failedTemplate:
+          errorPattern: 'userKey.*(minLength|length|short)'
+
+  - it: "0.3.0: resetPasswordAllowed null and an empty smtp are accepted (the unset forms)"
+    template: templates/definitions.yaml
+    set:
+      features.keycloakUpstreamRealm: true
+      componentValues:
+        keycloak-upstream-realm:
+          realm:
+            name: example
+            resetPasswordAllowed: null
+            smtp: {}
+    asserts:
+      - notFailedTemplate: {}

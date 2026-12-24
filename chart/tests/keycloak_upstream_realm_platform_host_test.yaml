@@ -1,0 +1,274 @@
+# keycloak-upstream-realm on the PLATFORM host. With exposure.keycloakPlatformRealmOnly the platform
+# Keycloak host routes only the platform realm; the component's realm is reached on the SAME host, so its
+# two prefixes (inst.keycloakRealmPrefixes) join the route, derived from
+# componentValues.keycloak-upstream-realm.realm.name. Assertions are on RENDERED rule values.
+# Not proven here: that a live Gateway/Keycloak behaves accordingly. NOT covered: the plain-HTTP redirect
+# route (<name>-http). It renders only when a live Gateway is READ by name, which helm-unittest cannot serve
+# (see edge_test.yaml and httproutes_test.yaml). By reading the template it carries a single rule with a
+# RequestRedirect filter and no `matches`, and $realmPaths is only used in the HTTPS route's rule loop, so
+# it has no paths to add; that is a reading of the source, not a render.
+suite: keycloakUpstreamRealm - platform-host keycloak route
+templates:
+  - templates/httproutes.yaml
+tests:
+  - it: control - both off, one unmatched rule as on main
+    set: &base
+      exposure.type: Gateway
+      exposure.baseDomain: example.com
+      exposure.gatewayRef.name: krateo-gateway
+      exposure.gatewayRef.namespace: krateo-system
+      bootstrap.coreProvider.enabled: false
+      features.keycloak: true
+      features.keycloakUpstreamRealm: false
+    kubernetesProvider: &fixture
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "v1/Service":
+          gvr: {version: v1, resource: services}
+          namespaced: true
+      objects:
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: httproutes.gateway.networking.k8s.io
+        - apiVersion: v1
+          kind: Service
+          metadata:
+            name: keycloak-service
+            namespace: krateo-system
+    asserts:
+      - documentIndex: 0
+        equal:
+          path: spec.rules
+          value:
+            - backendRefs:
+                - name: keycloak-service
+                  port: 8080
+
+  - it: component off, realm-only on - platform prefixes only
+    set:
+      <<: *base
+      exposure.keycloakPlatformRealmOnly: true
+      componentValues.keycloak-upstream-realm.realm.name: example-signin
+    kubernetesProvider: *fixture
+    asserts:
+      - documentIndex: 0
+        equal:
+          path: spec.rules
+          value:
+            - matches:
+                - path: {type: PathPrefix, value: /realms/krateo/}
+              backendRefs:
+                - name: keycloak-service
+                  port: 8080
+            - matches:
+                - path: {type: PathPrefix, value: /resources/}
+              backendRefs:
+                - name: keycloak-service
+                  port: 8080
+
+  - it: component on, realm-only off - unnarrowed, byte-identical to main
+    set:
+      <<: *base
+      features.keycloakUpstreamRealm: true
+      componentValues.keycloak-upstream-realm.realm.name: example-signin
+    kubernetesProvider: *fixture
+    asserts:
+      - documentIndex: 0
+        equal:
+          path: spec.rules
+          value:
+            - backendRefs:
+                - name: keycloak-service
+                  port: 8080
+
+  - it: both on - the component realm joins the platform host, resources once
+    set:
+      <<: *base
+      exposure.keycloakPlatformRealmOnly: true
+      features.keycloakUpstreamRealm: true
+      componentValues.keycloak-upstream-realm.realm.name: example-signin
+    kubernetesProvider: *fixture
+    asserts:
+      - documentIndex: 0
+        equal:
+          path: spec.rules
+          value:
+            - matches:
+                - path: {type: PathPrefix, value: /realms/krateo/}
+              backendRefs:
+                - name: keycloak-service
+                  port: 8080
+            - matches:
+                - path: {type: PathPrefix, value: /resources/}
+              backendRefs:
+                - name: keycloak-service
+                  port: 8080
+            - matches:
+                - path: {type: PathPrefix, value: /realms/example-signin/}
+              backendRefs:
+                - name: keycloak-service
+                  port: 8080
+
+  - it: both on, relativePath /keycloak - both realms under it
+    set:
+      <<: *base
+      exposure.keycloakPlatformRealmOnly: true
+      features.keycloakUpstreamRealm: true
+      componentValues.keycloak-upstream-realm.realm.name: example-signin
+      componentValues.keycloak.keycloak.http.relativePath: /keycloak
+    kubernetesProvider: *fixture
+    asserts:
+      - documentIndex: 0
+        equal:
+          path: spec.rules
+          value:
+            - matches:
+                - path: {type: PathPrefix, value: /keycloak/realms/krateo/}
+              backendRefs:
+                - name: keycloak-service
+                  port: 8080
+            - matches:
+                - path: {type: PathPrefix, value: /keycloak/resources/}
+              backendRefs:
+                - name: keycloak-service
+                  port: 8080
+            - matches:
+                - path: {type: PathPrefix, value: /keycloak/realms/example-signin/}
+              backendRefs:
+                - name: keycloak-service
+                  port: 8080
+
+  - it: both on, renamed platform realm - the component realm is still added
+    set:
+      <<: *base
+      exposure.keycloakPlatformRealmOnly: true
+      features.keycloakUpstreamRealm: true
+      componentValues.keycloak-upstream-realm.realm.name: example-signin
+      componentValues.krateo-keycloak-realm.realm.name: example
+    kubernetesProvider: *fixture
+    asserts:
+      - documentIndex: 0
+        equal:
+          path: spec.rules
+          value:
+            - matches:
+                - path: {type: PathPrefix, value: /realms/example/}
+              backendRefs:
+                - name: keycloak-service
+                  port: 8080
+            - matches:
+                - path: {type: PathPrefix, value: /resources/}
+              backendRefs:
+                - name: keycloak-service
+                  port: 8080
+            - matches:
+                - path: {type: PathPrefix, value: /realms/example-signin/}
+              backendRefs:
+                - name: keycloak-service
+                  port: 8080
+
+  - it: both on, component realm equals the platform realm - not routed twice
+    set:
+      <<: *base
+      exposure.keycloakPlatformRealmOnly: true
+      features.keycloakUpstreamRealm: true
+      componentValues.keycloak-upstream-realm.realm.name: krateo
+    kubernetesProvider: *fixture
+    asserts:
+      - documentIndex: 0
+        equal:
+          path: spec.rules
+          value:
+            - matches:
+                - path: {type: PathPrefix, value: /realms/krateo/}
+              backendRefs:
+                - name: keycloak-service
+                  port: 8080
+            - matches:
+                - path: {type: PathPrefix, value: /resources/}
+              backendRefs:
+                - name: keycloak-service
+                  port: 8080
+
+  - it: both on, realm name unset - platform prefixes only, no failure
+    set:
+      <<: *base
+      exposure.keycloakPlatformRealmOnly: true
+      features.keycloakUpstreamRealm: true
+    kubernetesProvider: *fixture
+    asserts:
+      - documentIndex: 0
+        equal:
+          path: spec.rules
+          value:
+            - matches:
+                - path: {type: PathPrefix, value: /realms/krateo/}
+              backendRefs:
+                - name: keycloak-service
+                  port: 8080
+            - matches:
+                - path: {type: PathPrefix, value: /resources/}
+              backendRefs:
+                - name: keycloak-service
+                  port: 8080
+
+  - it: both on, realm name master - the render fails, master is never routed
+    set:
+      <<: *base
+      exposure.keycloakPlatformRealmOnly: true
+      features.keycloakUpstreamRealm: true
+      componentValues.keycloak-upstream-realm.realm.name: master
+    kubernetesProvider: *fixture
+    asserts:
+      - failedTemplate:
+          errorPattern: 'is "master", the Keycloak admin realm'
+
+  - it: never /admin and never bare /realms/ with the component realm added
+    set:
+      <<: *base
+      exposure.keycloakPlatformRealmOnly: true
+      features.keycloakUpstreamRealm: true
+      componentValues.keycloak-upstream-realm.realm.name: example-signin
+    kubernetesProvider: *fixture
+    asserts:
+      - documentIndex: 0
+        notContains:
+          path: spec.rules
+          content:
+            matches:
+              - path: {type: PathPrefix, value: /realms/}
+          any: true
+      - documentIndex: 0
+        notContains:
+          path: spec.rules
+          content:
+            matches:
+              - path: {type: PathPrefix, value: /admin}
+          any: true
+
+  - it: both on, features.keycloak off - no keycloak route at all
+    set:
+      <<: *base
+      features.keycloak: false
+      exposure.keycloakPlatformRealmOnly: true
+      features.keycloakUpstreamRealm: true
+      componentValues.keycloak-upstream-realm.realm.name: example-signin
+    kubernetesProvider: *fixture
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: both on, gatewayMode path - path mode keeps its own rule, nothing added here
+    set:
+      <<: *base
+      exposure.gatewayMode: path
+      exposure.keycloakPlatformRealmOnly: true
+      features.keycloakUpstreamRealm: true
+      componentValues.keycloak-upstream-realm.realm.name: example-signin
+    kubernetesProvider: *fixture
+    asserts:
+      - notMatchRegex:
+          path: spec.rules[0].matches[0].path.value
+          pattern: example-signin
