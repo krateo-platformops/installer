@@ -65,6 +65,14 @@ K8S_NATIVE_OPEN = {
 # Open objects that are NOT k8s-native and are deliberate. Each needs a reason, because an entry
 # here is a reviewed decision to accept an unbounded subtree on the live CRD.
 DECLARED_OPEN = {
+    "/properties/componentValues/properties/krateo-observability/properties/clickstack/properties/clickhouse/properties/cluster/properties/spec/properties/settings/properties/extraConfig":
+        "krateo-observability clickstack.clickhouse.cluster.spec.settings.extraConfig: vendor passthrough. The "
+        "ClickHouse operator takes any config file name here and merges each one into the server's config "
+        "directory, so a list of names would drop valid settings. The literal x-kubernetes-preserve-unknown-fields "
+        "is needed because the node also has a declared property (send_crash_reports): without the literal, the "
+        "cluster would prune every key that is not declared. All enclosing objects (componentValues, "
+        "krateo-observability, clickstack, clickhouse, cluster, spec, settings) stay closed. Path-exact. Delete "
+        "this entry if the chart ever types the node",
     "/properties/componentValues/properties/identity-lifecycle/properties/accessRequest/properties/hubspot":
         "identity-lifecycle accessRequest.hubspot: the node has to stay and stay open. The chart refuses an "
         "active old block with a message that names the new keys (accessRequest.crm.*). If the installer closed "

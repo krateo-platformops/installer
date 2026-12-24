@@ -26830,6 +26830,28 @@
                               "additionalProperties": false,
                               "description": "ClickHouseCluster spec.settings. Declared so ClickHouse USERS are expressible through the installer at all -- before this there was no path: cluster.spec declared only containerTemplate/dataVolumeClaimSpec/podTemplate/replicas/shards behind additionalProperties:false, so adding a user meant a hand edit to the cluster CR that the cdc reverts. Found on the A0 test day, where an OpenStack usage emitter and showback each needed their own scoped principal and there was no way to give them one.",
                               "properties": {
+                                "extraConfig": {
+                                  "type": "object",
+                                  "x-kubernetes-preserve-unknown-fields": true,
+                                  "description": "ClickHouse server config files. Passes unknown keys through, as the chart's own node does: the operator takes any config file name here (the chart ships asynchronous_metric_log, http_handlers, metric_log, part_log, query_log, text_log and trace_log). Only the key the chart's new defaults set is declared.",
+                                  "properties": {
+                                    "send_crash_reports": {
+                                      "type": "object",
+                                      "additionalProperties": false,
+                                      "description": "Config keys the chart sets.",
+                                      "properties": {
+                                        "enabled": {
+                                          "type": "string",
+                                          "description": "\"true\" or \"false\"."
+                                        },
+                                        "send_logical_errors": {
+                                          "type": "string",
+                                          "description": "\"true\" or \"false\"."
+                                        }
+                                      }
+                                    }
+                                  }
+                                },
                                 "extraUsersConfig": {
                                   "additionalProperties": false,
                                   "description": "Extra ClickHouse users, rendered into the cluster's users config. The CRD types this as x-kubernetes-preserve-unknown-fields, so the shape is ClickHouse's own.",
@@ -27242,7 +27264,13 @@
                       "additionalProperties": {
                         "type": "string"
                       },
-                      "description": "Opaque passthrough into the upstream clickstack hyperdx.config map (rendered into the clickstack-config ConfigMap). In Gateway path mode the installer computes FRONTEND_URL from the gateway origin (fill-if-absent); an explicit value here wins. USAGE_STATS_ENABLED: \"false\" (a string) switches off usage reports. No schema default (schema-defaults rule).",
+                      "properties": {
+                        "USAGE_STATS_ENABLED": {
+                          "type": "string",
+                          "description": "A string. The chart sets it."
+                        }
+                      },
+                      "description": "Opaque passthrough into the upstream clickstack hyperdx.config map (rendered into the clickstack-config ConfigMap). In Gateway path mode the installer computes FRONTEND_URL from the gateway origin (fill-if-absent); an explicit value here wins. USAGE_STATS_ENABLED: a string. No schema default (schema-defaults rule).",
                       "title": "HyperDX config (clickstack-config ConfigMap passthrough)",
                       "type": "object"
                     },
@@ -27835,11 +27863,28 @@
                       "displayName": {
                         "type": "string"
                       },
+                      "skipsForeignWorkloads": {
+                        "type": "boolean",
+                        "description": "The alert leaves out events about the objects defaultAlerts.foreignWorkloads lists. Only for an alert whose where reads the event's involvedObject."
+                      },
+                      "skipsForeignWorkloadsNote": {
+                        "type": "string",
+                        "description": "With skipsForeignWorkloadsWhere: the words that follow 'the ones' in the description, saying which events are left out."
+                      },
+                      "skipsForeignWorkloadsWhere": {
+                        "type": "string",
+                        "description": "With skipsForeignWorkloads: an SQL condition on the row. Only an event of a listed object that ALSO satisfies it is left out; the others keep counting."
+                      },
+                      "evidenceWhere": {
+                        "type": "string",
+                        "description": "ClickHouse SQL filter, over the same source, for rows that prove the alert's stream is collected (log and span alerts)."
+                      },
                       "gate": {
                         "type": "string",
                         "enum": [
                           "sessionRelay",
-                          "gates.gatewayRejectsMetric"
+                          "gates.gatewayRejectsMetric",
+                          "gates.gatewayWarningsMetric"
                         ],
                         "description": "A values switch the entry waits for: sessionRelay = defaultAlerts.sessionRelay.enabled; gates.<name> = defaultAlerts.gates.<name>. Without the switch the entry is not rendered. Absent: not gated. Declared on the ITEMS of both `alerts` and `extraAlerts` because their item shapes are closed: the chart's own default alert entries carry `gate: sessionRelay`, so copying one into either list to adjust it would otherwise have the field refused or pruned. The enum mirrors the chart's own schema at 0.1.114, which refuses any other value at render; a new gate arrives with a krateo-observability release and widens this enum in the same pin PR. The chart enforces the constraint; only the shape is declared here."
                       },
@@ -28004,6 +28049,26 @@
                   "description": "Also ship the extended tier: catch-all and baseline-relative alerts whose thresholds mean 'far above normal' rather than 'anything at all', and which need retuning per cluster.",
                   "type": "boolean"
                 },
+                "certificateProbe": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "expected": {
+                      "type": "boolean",
+                      "description": "true where krateo-certificate-probe is installed: a missing probe run then fires its alert."
+                    },
+                    "maxAgeHours": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 144,
+                      "description": "How old the probe's latest line may be before its alerts stop trusting it. At most 144 hours."
+                    },
+                    "namespace": {
+                      "type": "string",
+                      "description": "Namespace krateo-certificate-probe runs in; empty means the release namespace."
+                    }
+                  }
+                },
                 "containerLogs": {
                   "description": "Whether the default alert rules whose signal is container stdout/stderr (signal: containerLogs) are rendered. The chart's own default is true, so leave this unset on a normal install. Set false only on an install whose collector does not collect container logs (for example a child install's collector in deployment mode with presets.logsCollection: false); those rules are then not rendered, rather than false-firing for lack of signal. No default is declared here on purpose: a schema default is compiled into every Installer CR and would override the component chart's own value.",
                   "type": "boolean"
@@ -28043,6 +28108,20 @@
                   },
                   "uniqueItems": true
                 },
+                "foreignWorkloads": {
+                  "type": "array",
+                  "description": "Objects of other platforms that run on this cluster, left out of the alerts that carry skipsForeignWorkloads. An entry is {namespace, name}, each a full-match RE2 pattern, both required; an event is left out only when the involved object's namespace and name match the same entry. The chart's own default is an empty list, which changes nothing. No default is declared here on purpose: a schema default is compiled into every Installer CR and would override the component chart's own value.",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["namespace", "name"],
+                    "properties": {
+                      "namespace": {"type": "string", "minLength": 1, "description": "Full-match RE2 pattern over involvedObject.namespace."},
+                      "name": {"type": "string", "minLength": 1, "description": "Full-match RE2 pattern over involvedObject.name. Required on purpose: write \".*\" to mean every object in the namespace."},
+                      "exceptName": {"type": "string", "minLength": 1, "description": "Optional full-match RE2 pattern over involvedObject.name: an event whose name matches it is not left out, even when namespace and name match. An empty string is refused."}
+                    }
+                  }
+                },
                 "extraAlerts": {
                   "type": "array",
                   "description": "Alerts added to the default set, each with the same shape as an `alerts` entry and rendered through the same template (tier and signal gates, metricRef and the other checks apply). The chart's own default is an empty list. A name that is a default alert's, or listed twice here, fails the render. Unlike `alerts`, setting this keeps the curated defaults. Mirrors the chart's node; its item shape is the same as defaultAlerts.alerts[] here. First appears in krateo-observability 0.1.98. No default is declared here on purpose: a schema default is compiled into every Installer CR and would override the component chart's own value.",
@@ -28055,11 +28134,28 @@
                       "displayName": {
                         "type": "string"
                       },
+                      "skipsForeignWorkloads": {
+                        "type": "boolean",
+                        "description": "The alert leaves out events about the objects defaultAlerts.foreignWorkloads lists. Only for an alert whose where reads the event's involvedObject."
+                      },
+                      "skipsForeignWorkloadsNote": {
+                        "type": "string",
+                        "description": "With skipsForeignWorkloadsWhere: the words that follow 'the ones' in the description, saying which events are left out."
+                      },
+                      "skipsForeignWorkloadsWhere": {
+                        "type": "string",
+                        "description": "With skipsForeignWorkloads: an SQL condition on the row. Only an event of a listed object that ALSO satisfies it is left out; the others keep counting."
+                      },
+                      "evidenceWhere": {
+                        "type": "string",
+                        "description": "ClickHouse SQL filter, over the same source, for rows that prove the alert's stream is collected (log and span alerts)."
+                      },
                       "gate": {
                         "type": "string",
                         "enum": [
                           "sessionRelay",
-                          "gates.gatewayRejectsMetric"
+                          "gates.gatewayRejectsMetric",
+                          "gates.gatewayWarningsMetric"
                         ],
                         "description": "A values switch the entry waits for: sessionRelay = defaultAlerts.sessionRelay.enabled; gates.<name> = defaultAlerts.gates.<name>. Without the switch the entry is not rendered. Absent: not gated. Declared on the ITEMS of both `alerts` and `extraAlerts` because their item shapes are closed: the chart's own default alert entries carry `gate: sessionRelay`, so copying one into either list to adjust it would otherwise have the field refused or pruned. The enum mirrors the chart's own schema at 0.1.114, which refuses any other value at render; a new gate arrives with a krateo-observability release and widens this enum in the same pin PR. The chart enforces the constraint; only the shape is declared here."
                       },
@@ -28222,6 +28318,10 @@
                   "properties": {
                     "gatewayRejectsMetric": {
                       "description": "Ship sre-gateway-config-rejected-metric. Off until the counter name agentgateway_xds_rejects_total is read from a live /metrics page.",
+                      "type": "boolean"
+                    },
+                    "gatewayWarningsMetric": {
+                      "description": "Ship sre-gateway-config-skipped-metric, the counter variant of the log alert.",
                       "type": "boolean"
                     }
                   },
