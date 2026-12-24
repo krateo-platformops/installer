@@ -62,7 +62,7 @@ tests:
           value: oci://ghcr.io/krateo-platformops/charts/otel-collector-export
       - equal:
           path: spec.chart.version
-          value: 0.1.2
+          value: 0.1.8
         documentSelector:
           path: spec.chart.url
           value: oci://ghcr.io/krateo-platformops/charts/otel-collector-export
@@ -109,7 +109,7 @@ tests:
         - apiVersion: apiextensions.k8s.io/v1
           kind: CustomResourceDefinition
           metadata: {name: otelcollectorexports.composition.krateo.io}
-          spec: {group: composition.krateo.io, names: {kind: OtelCollectorExport}, versions: [{name: v0-1-2, served: true}]}
+          spec: {group: composition.krateo.io, names: {kind: OtelCollectorExport}, versions: [{name: v0-1-8, served: true}]}
     asserts:
       - isKind:
           of: OtelCollectorExport
@@ -147,6 +147,111 @@ tests:
         documentSelector:
           path: metadata.name
           value: otel-collector-export
+  - it: "ON with the values of the export test (signals on the destination and on a scope entry), CRD served: the Composition is there and carries them"
+    template: templates/compositions.yaml
+    set:
+      features.otelExport: true
+      componentValues:
+        otel-collector-export:
+          destinations:
+            - name: receiver
+              endpoint: https://receiver.example.com
+              protocol: http
+              signals: [logs, metrics, traces]
+              headers:
+                - name: Authorization
+                  secretKeyRef: {name: export-credentials, key: authorization}
+              compression: gzip
+              timeout: 10s
+          scope:
+            namespaces: [otel-export-test]
+            unscoped: false
+            include:
+              - attribute: example.com/export
+                signals: [metrics, traces]
+          networkPolicy:
+            peers:
+              - podSelector: {matchLabels: {app.kubernetes.io/name: krateo-export-test}}
+            egress:
+              - {cidr: 192.0.2.10/32, ports: [443]}
+            dnsPeers:
+              - ipBlock: {cidr: 192.0.2.53/32}
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+      objects:
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: otelcollectorexports.composition.krateo.io}
+          spec: {group: composition.krateo.io, names: {kind: OtelCollectorExport}, versions: [{name: v0-1-8, served: true}]}
+    asserts:
+      - isKind:
+          of: OtelCollectorExport
+        documentSelector:
+          path: metadata.name
+          value: otel-collector-export
+      - equal:
+          path: spec.destinations[0].signals
+          value: [logs, metrics, traces]
+        documentSelector:
+          path: metadata.name
+          value: otel-collector-export
+      - equal:
+          path: spec.scope.include
+          value:
+            - attribute: example.com/export
+              signals: [metrics, traces]
+        documentSelector:
+          path: metadata.name
+          value: otel-collector-export
+      - equal:
+          path: spec.scope.namespaces
+          value: [otel-export-test]
+        documentSelector:
+          path: metadata.name
+          value: otel-collector-export
+  - it: "OFF with the same values and the CRD served: no OtelCollectorExport is emitted"
+    template: templates/compositions.yaml
+    set:
+      features.otelExport: false
+      componentValues:
+        otel-collector-export:
+          destinations:
+            - name: receiver
+              endpoint: https://receiver.example.com
+              protocol: http
+              signals: [logs, metrics, traces]
+              headers:
+                - name: Authorization
+                  secretKeyRef: {name: export-credentials, key: authorization}
+              compression: gzip
+              timeout: 10s
+          scope:
+            namespaces: [otel-export-test]
+            unscoped: false
+            include:
+              - attribute: example.com/export
+                signals: [metrics, traces]
+          networkPolicy:
+            peers:
+              - podSelector: {matchLabels: {app.kubernetes.io/name: krateo-export-test}}
+            egress:
+              - {cidr: 192.0.2.10/32, ports: [443]}
+            dnsPeers:
+              - ipBlock: {cidr: 192.0.2.53/32}
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+      objects:
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: otelcollectorexports.composition.krateo.io}
+          spec: {group: composition.krateo.io, names: {kind: OtelCollectorExport}, versions: [{name: v0-1-8, served: true}]}
+    asserts:
+      - hasDocuments:
+          count: 0
   - it: "ON, destinations UNSET: refused, naming the leaf"
     template: templates/feature-dependencies.yaml
     set:

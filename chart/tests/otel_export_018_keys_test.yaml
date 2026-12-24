@@ -1,0 +1,155 @@
+# otel-collector-export 0.1.8: the keys scope.include, fields, separateUnverifiedFilter and externalSecrets are declared in the
+# closed componentValues schema exactly as the published chart's schema has them (types and closed nodes), with no default of ours.
+# The nodes are closed and the Installer CRD is compiled from this schema, so an undeclared key is pruned in a CR; here, in chart
+# values, it is refused. Each refusal sits next to CASE 1, which sets the same keys validly. Nothing needs a cluster.
+suite: otel-collector-export 0.1.8 keys are declared, closed and typed
+templates:
+  - templates/compositions.yaml
+set:
+  bootstrap.coreProvider.enabled: false
+tests:
+- it: CASE 1 -- every new key, set as the chart documents it, is accepted
+  set:
+    componentValues:
+      otel-collector-export:
+        scope:
+          include:
+            - attribute: example.com/export
+              matches: "true"
+              signals: [metrics, traces]
+        fields:
+          logs: {resourceAttributes: [k8s.namespace.name], attributes: [event.name], body: false, scope: false, metadata: false}
+          audit: {resourceAttributes: [], attributes: [], body: false}
+          traces: {resourceAttributes: [k8s.namespace.name], spanName: true, events: false, links: false, statusMessage: false}
+          metrics: {names: ["krateo\\..*"], attributes: [status], exemplars: false}
+        separateUnverifiedFilter: true
+        externalSecrets:
+          - name: export-credentials
+            storeRef: {name: platform-store, kind: ClusterSecretStore}
+            refreshInterval: 1h
+            data:
+              - secretKey: authorization
+                remoteRef: {key: export/primary, property: token}
+  asserts:
+    - notFailedTemplate: {}
+- it: CASE 2 CONTROL -- scope.include signals must be one of logs, metrics, traces
+  set:
+    componentValues:
+      otel-collector-export:
+        scope:
+          include:
+            - attribute: a
+              signals: [spans]
+  asserts:
+    - failedTemplate:
+        errorPattern: 'signals'
+- it: CASE 3 CONTROL -- scope.include entry needs an attribute
+  set:
+    componentValues:
+      otel-collector-export:
+        scope:
+          include:
+            - matches: x
+  asserts:
+    - failedTemplate:
+        errorPattern: 'attribute'
+- it: CASE 4 CONTROL -- an unknown key inside a scope.include entry is refused
+  set:
+    componentValues:
+      otel-collector-export:
+        scope:
+          include:
+            - attribute: a
+              junk: 1
+  asserts:
+    - failedTemplate:
+        errorPattern: 'junk'
+- it: CASE 5 CONTROL -- fields.metrics.names must be a list of strings
+  set:
+    componentValues:
+      otel-collector-export:
+        fields:
+          metrics:
+            names: 5
+  asserts:
+    - failedTemplate:
+        errorPattern: 'names'
+- it: CASE 6 CONTROL -- fields.traces.spanName must be a boolean
+  set:
+    componentValues:
+      otel-collector-export:
+        fields:
+          traces:
+            spanName: sometimes
+  asserts:
+    - failedTemplate:
+        errorPattern: 'spanName'
+- it: CASE 7 CONTROL -- an unknown kind inside fields is refused (the node is closed)
+  set:
+    componentValues:
+      otel-collector-export:
+        fields:
+          profiles:
+            body: true
+  asserts:
+    - failedTemplate:
+        errorPattern: 'profiles'
+- it: CASE 8 CONTROL -- an unknown key inside fields.logs is refused (the node is closed)
+  set:
+    componentValues:
+      otel-collector-export:
+        fields:
+          logs:
+            junk: true
+  asserts:
+    - failedTemplate:
+        errorPattern: 'junk'
+- it: CASE 9 CONTROL -- separateUnverifiedFilter must be a boolean
+  set:
+    componentValues:
+      otel-collector-export:
+        separateUnverifiedFilter: maybe
+  asserts:
+    - failedTemplate:
+        errorPattern: 'separateUnverifiedFilter'
+- it: CASE 10 CONTROL -- an unknown key inside an externalSecrets item is refused
+  set:
+    componentValues:
+      otel-collector-export:
+        externalSecrets:
+          - name: a
+            junk: 1
+  asserts:
+    - failedTemplate:
+        errorPattern: 'junk'
+- it: CASE 11 CONTROL -- an unknown key inside externalSecrets storeRef is refused
+  set:
+    componentValues:
+      otel-collector-export:
+        externalSecrets:
+          - name: a
+            storeRef: {name: s, junk: 1}
+  asserts:
+    - failedTemplate:
+        errorPattern: 'junk'
+- it: CASE 12 -- networkPolicy.peers accepts the other NetworkPolicyPeer selectors as the chart documents them
+  set:
+    componentValues:
+      otel-collector-export:
+        networkPolicy:
+          peers:
+            - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: example}}
+              podSelector: {matchLabels: {a: b}}
+            - ipBlock: {cidr: 10.0.0.0/8}
+  asserts:
+    - notFailedTemplate: {}
+- it: CASE 13 CONTROL -- an unknown key inside a peers item is refused
+  set:
+    componentValues:
+      otel-collector-export:
+        networkPolicy:
+          peers:
+            - junk: 1
+  asserts:
+    - failedTemplate:
+        errorPattern: 'junk'
