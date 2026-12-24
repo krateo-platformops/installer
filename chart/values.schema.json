@@ -24594,6 +24594,114 @@
           "additionalProperties": false,
           "description": "Overrides for krateo-keycloak-realm. Every object here is a keycloak-config-kog custom resource, so this component renders nothing until the KOG has generated its CRDs -- which is what requiresApiGroups keycloak.ogen.krateo.io gates on. The key list is keycloak-provider-kog's final one for 0.1.0; resourceGroup is deliberately NOT exposed, because it names the API group the KOG generates into and belongs to keycloak-config-kog, not to a per-install override. NO `default:` anywhere below: a default here would propagate into the Installer CR and become a silent live override. The chart's own values.yaml carries the defaults instead.",
           "properties": {
+            "secondFactor": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "Opt-in second factor (a code or a security key) for the members of the given groups, and the step-up settings that go with it. Three switches, rolled one after the other: amr.enabled, then oidcConfig.enabled, then enabled. Needs authn-crds 0.88.0 or later for oidcConfig.stepUp. The chart refuses a switch whose earlier switch is off.",
+              "properties": {
+                "amr": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "enabled": {
+                      "type": "boolean",
+                      "description": "Switch 1: the steps that prove a factor carry a reference value, so Keycloak puts pwd and otp in amr. Needs stepUpLadder.realmFlow."
+                    }
+                  }
+                },
+                "oidcConfig": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "enabled": {
+                      "type": "boolean",
+                      "description": "Switch 2: spec.secondFactor in every OIDCConfig. Needs amr.enabled and authn-crds 0.88.0 or later."
+                    },
+                    "stepUp": {
+                      "type": "string",
+                      "enum": [
+                        "",
+                        "Record",
+                        "Require"
+                      ],
+                      "description": "What authn does with a step-up whose token has no proving value. Empty leaves the field out (authn's own default, Require); Record lets it through and logs it; Require refuses it."
+                    }
+                  }
+                },
+                "enabled": {
+                  "type": "boolean",
+                  "description": "Switch 3: the second factor itself. Refused without the two switches above."
+                },
+                "groups": {
+                  "type": "array",
+                  "maxItems": 64,
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 255
+                  },
+                  "description": "Names of groups declared in groups[] whose members give a second factor."
+                },
+                "attribute": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "name": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 64,
+                      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$"
+                    },
+                    "value": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 64
+                    }
+                  },
+                  "description": "The group attribute that marks a group as one whose members give a second factor."
+                },
+                "directGrantFlowAlias": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 63,
+                  "pattern": "^[a-z0-9][a-z0-9-]*$",
+                  "description": "Alias of the direct grant flow."
+                },
+                "upstreams": {
+                  "type": "array",
+                  "maxItems": 64,
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "alias": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 255
+                      },
+                      "claim": {
+                        "type": "string",
+                        "enum": [
+                          "amr",
+                          "acr"
+                        ]
+                      },
+                      "acceptedValues": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 32,
+                        "items": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 128
+                        }
+                      }
+                    }
+                  },
+                  "description": "Identity providers whose own second factor counts, by alias, the claim that carries it and the values accepted."
+                }
+              }
+            },
             "agentRegistration": {
               "type": "object",
               "description": "Anonymous dynamic client registration for personal agents: clients start disabled, loopback-only redirects, mcp scope only.",
@@ -25274,6 +25382,11 @@
               "additionalProperties": false,
               "description": "The portal's OIDC client: public (no secret), authorization code + PKCE S256, with a groups claim carrying bare group names. clientId must match the value authn's OIDCConfig uses.",
               "properties": {
+                "baseUrl": {
+                  "type": "string",
+                  "maxLength": 255,
+                  "description": "A way back to the portal from Keycloak's own pages (the base URL the realm's portal client shows). Unset leaves it out."
+                },
                 "clientId": {
                   "type": "string"
                 },
@@ -25312,6 +25425,18 @@
             "realm": {
               "additionalProperties": false,
               "properties": {
+                "editUsernameAllowed": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ],
+                  "description": "Whether users of the realm may change their own username. Unset renders nothing, so Keycloak keeps its own value; false and true are declarations that are put back at the next poll if changed in the console. Needs keycloak-config-kog 0.30.0 or later: the chart refuses to render where the installed KeycloakRealm CRD does not declare it. New in krateo-keycloak-realm 0.27.0. NO DEFAULT HERE on purpose: the chart's own default is unset."
+                },
+                "accountTheme": {
+                  "type": "string",
+                  "maxLength": 128,
+                  "description": "The theme of the account console, where a person manages their own profile and password. Empty (the default) renders nothing. Needs keycloak-config-kog 0.28.0 or later: the chart refuses to render where the installed KeycloakRealm CRD does not declare it. New in krateo-keycloak-realm 0.27.0. NO DEFAULT HERE on purpose: a `default:` in this schema is written into every Installer CR; the chart's own values.yaml carries the default."
+                },
                 "actionTokenGeneratedByAdminLifespan": {
                   "description": "Lifetime of administrator-sent action links (the set-password email), in SECONDS. 259200 is 72 hours.",
                   "type": "integer"
@@ -25342,6 +25467,14 @@
                   "type": "object",
                   "additionalProperties": false,
                   "properties": {
+                  "preset": {
+                    "type": "string",
+                    "enum": [
+                      "",
+                      "standard"
+                    ],
+                    "description": "A named set of brute-force values. Empty (the default) renders nothing. standard: protection enabled, 10 failures, 300 s wait increment, 900 s maximum wait, no permanent lockout. Keys set explicitly override the preset; enabled false switches the protection off whatever the preset says. New in krateo-keycloak-realm 0.28.0. NO DEFAULT HERE on purpose."
+                  },
                     "enabled": {
                       "type": [
                         "boolean",
@@ -25729,6 +25862,41 @@
               "items": {
                 "additionalProperties": false,
                 "properties": {
+                  "generatedPassword": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "description": "A password generated INSIDE the cluster for an account that a program signs in with (a monitoring check, a probe): no mailbox, no person. Off by default. External Secrets Operator generates it into a Secret (keys username and password) and the KeycloakUser applies it; nobody sees it. It satisfies realm.passwordPolicy (length and character classes derived from it; the render refuses what cannot be satisfied). With realm.passwordPolicy.expireDays the password EXPIRES: raise generation before that. New in krateo-keycloak-realm 0.26.0. NO DEFAULT HERE on purpose: the chart's own values.yaml carries the defaults.",
+                    "properties": {
+                      "enabled": {
+                        "type": "boolean",
+                        "description": "Render the generator, the ExternalSecret and the KeycloakUser credential. Refused together with deactivated: true or enabled: false."
+                      },
+                      "length": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 1024,
+                        "description": "Characters. 0 derives it from realm.passwordPolicy (at least 32). Refused below minLength or the characters the policy's classes need, and above the realm's maximum (64, or the maxLength(N) entry of passwordPolicy.extra)."
+                      },
+                      "generation": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 1000000,
+                        "description": "Raise it (never lower it) to set a NEW password: the Secret changes and the KOG applies it once. Needed before realm.passwordPolicy.expireDays elapses."
+                      },
+                      "secretName": {
+                        "type": "string",
+                        "maxLength": 253,
+                        "pattern": "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$",
+                        "description": "Name of the Secret the consumer reads (same namespace as the release). Default <KeycloakUser object name>-password. Unique per user."
+                      },
+                      "rotateEvery": {
+                        "type": "string",
+                        "maxLength": 32,
+                        "pattern": "^([0-9]+h)?([0-9]+m)?([0-9]+s)?$",
+                        "description": "Regenerate the password at this interval (e.g. 720h): External Secrets writes a new one into the same Secret and the KOG pushes it to Keycloak at its next poll (3 minutes). Empty (the default) never regenerates it on its own. With realm.passwordPolicy.expireDays it must not exceed two thirds of it, so a failed rotation can be noticed."
+                      }
+                    }
+                  },
                   "deactivated": {
                     "type": "boolean",
                     "description": "The leaver: no GroupMembership is rendered and one identity-lifecycle UserLifecycle (state Deactivated) disables the account, fires the back-channel logout and revokes the user's grants. The KeycloakUser's spec is NOT changed (the KOG treats enabled as create-only). Needs identityLifecycle.enabled and baseURL."
