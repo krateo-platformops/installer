@@ -880,14 +880,15 @@
        Fill-if-absent (unlike the exposure/vertexAI wiring above), so componentValues wins.
        Every tunable lives in the policies chart; the two values read here only so proxy.url and
        the controller's claim follow an override of them. */ -}}
-{{- if $top.Values.features.agentGateway -}}
+{{- /* The gateway's address, resolved ONCE and BEFORE the gateway block, because alert-provider's A2A
+     address is decided after it (it also depends on features.coreAgents, not only on the gateway):
+     every URL built from these (the controller's proxy, the LLM hop, alert-provider's A2A calls)
+     states the defaults in exactly one place instead of re-spelling them at each site. */ -}}
 {{- $agw := dig "agentgateway-policies" "gateway" dict (default dict $top.Values.componentValues) -}}
-{{- $userClaim := dig "agentgateway-policies" "jwt" "userClaim" "sub" (default dict $top.Values.componentValues) -}}
-{{- /* The gateway's address, resolved ONCE: every URL below (the controller's proxy, the LLM hop,
-     alert-provider's A2A calls) is built from these, so the defaults are stated in exactly one
-     place instead of being re-spelled at each site. */ -}}
 {{- $gwName := default "krateo-agent-gateway" $agw.name -}}
 {{- $gwPort := int (default 8080 $agw.port) -}}
+{{- if $top.Values.features.agentGateway -}}
+{{- $userClaim := dig "agentgateway-policies" "jwt" "userClaim" "sub" (default dict $top.Values.componentValues) -}}
 {{- if eq $c.name "kagent" -}}
 {{- /* The controller's default `unsecure` mode stamps a static admin@kagent.dev and forwards
      nothing, so every agent would see one identity no matter who called. */ -}}
@@ -1091,27 +1092,6 @@
 {{- $authnUrl = printf "http://authn.%s.svc.cluster.local:%v" $top.Values.namespaces.krateo (int $authnPort) -}}
 {{- end -}}
 {{- $_ := include "inst.fillPath" (dict "target" $spec "path" (list "config" "authnUrl") "value" $authnUrl) -}}
-{{- /* And route its A2A call to incident-agent THROUGH the gateway so the minted JWT is gateway-
-     validated and per-agent RBAC is enforced on that hop — not merely presented to a directly-dialed
-     Service (kagent agents get this for free via the controller's proxy.url rewrite; a plain webhook
-     does not). Use the gateway's CONTROLLER A2A path (/api/a2a/<ns>/incident-agent) — the same route
-     the frontend uses for autopilot — which needs no x-kagent-host header and no app change. The
-     gateway is on its OWN listener port (not exposure.port). Fill-if-absent, so the chart default
-     (direct incident-agent:8080) correctly stands when the gateway is OFF and nothing enforces RBAC.
-     THIRD CASE: gateway ON but kagent NOT installed (features.coreAgents false -- kagent's own pin
-     `feature`). incident-agent does not exist then, so the path above answers 500 "service not found"
-     on every RCA call (~every 6 min; 240 per 24h measured at the gateway). The alert-provider chart's
-     own no-agent mode is config.autopilotA2aUrl "" (one open incident per alert, condition
-     AnalysisUnavailable, no agent or model calls), so fill THAT. Still fill-if-absent: $spec holds only
-     what the operator wrote (the component chart's default is not in it), so an explicit
-     componentValues value wins, and "" is a written value, not an omitted key, so a URL written by an
-     earlier render is overwritten rather than stranded. Not inst.forceOrClear: that would clobber an
-     operator value on its ON arm and its OFF arm is a null, which yields the non-empty chart default. */ -}}
-{{- $a2a := "" -}}
-{{- if eq (include "inst.featureEnabled" (list $top "coreAgents")) "true" -}}
-{{- $a2a = printf "http://%s.%s.svc.cluster.local:%v/api/a2a/%s/incident-agent" $gwName $top.Values.namespaces.krateo $gwPort $top.Values.namespaces.krateo -}}
-{{- end -}}
-{{- $_ := include "inst.fillPath" (dict "target" $spec "path" (list "config" "autopilotA2aUrl") "value" $a2a) -}}
 {{- end -}}
 {{- /* HyperDX FRONTEND_URL (#100): in Gateway path mode point HyperDX's own SPA at the gateway origin it
      is served on (its platform-hdx listener at gatewayPort), so HyperDX's browser redirects/links
@@ -1141,6 +1121,33 @@
 {{- if $hdxOrigin -}}
 {{- $_ := include "inst.fillPath" (dict "target" $spec "path" (list "clickstack" "hyperdx" "config" "FRONTEND_URL") "value" $hdxOrigin) -}}
 {{- end -}}
+{{- end -}}
+{{- end -}}
+{{- /* alert-provider's A2A address (config.autopilotA2aUrl): ONE place decides, for every combination of
+     features.coreAgents and features.agentGateway.
+       agents OFF (any gateway) -> "". With the gateway ON the controller A2A path below answers 500
+         "service not found" on every RCA call (~every 6 min; 240 per 24h measured at the gateway). With
+         the gateway OFF the component chart's own default (the in-cluster address of incident-agent) would
+         stand although no agent exists, and an incident of a platform alert could close itself after two failed retries. Both are
+         the chart's no-agent mode, which is the empty string: one open incident per alert, condition
+         AnalysisUnavailable, no agent or model calls, an incident stays open for a person.
+       agents ON + gateway ON   -> the gateway's CONTROLLER A2A path (/api/a2a/<ns>/incident-agent), the
+         same route the frontend uses for autopilot, which needs no x-kagent-host header and no app change:
+         the minted JWT is gateway-validated and per-agent RBAC is enforced on that hop (a plain webhook gets
+         no controller proxy rewrite). The gateway is on its OWN listener port (not exposure.port).
+       agents ON + gateway OFF  -> the key is not written: the chart default (direct incident-agent:8080)
+         correctly stands, nothing enforces RBAC.
+     (features.coreAgents is kagent's own pin `feature`; incident-agent ships with it.) Fill-if-absent, so an
+     operator value wins in every case; $spec holds only what the operator wrote (the component chart's
+     default is not in it). "" is a WRITTEN value, not an omitted key, so a URL written by an earlier render
+     is overwritten rather than stranded. Not inst.forceOrClear: its ON arm would clobber an operator value
+     and its OFF arm is a null, which yields the non-empty chart default. config.authnUrl is decided in the
+     gateway block above and is not touched here. */ -}}
+{{- if eq $c.name "alert-provider" -}}
+{{- if ne (include "inst.featureEnabled" (list $top "coreAgents")) "true" -}}
+{{- $_ := include "inst.fillPath" (dict "target" $spec "path" (list "config" "autopilotA2aUrl") "value" "") -}}
+{{- else if $top.Values.features.agentGateway -}}
+{{- $_ := include "inst.fillPath" (dict "target" $spec "path" (list "config" "autopilotA2aUrl") "value" (printf "http://%s.%s.svc.cluster.local:%v/api/a2a/%s/incident-agent" $gwName $top.Values.namespaces.krateo $gwPort $top.Values.namespaces.krateo)) -}}
 {{- end -}}
 {{- end -}}
 {{- /* external-dns passthrough (a) -- MOVED OUT of the features.agentGateway conditional above, same

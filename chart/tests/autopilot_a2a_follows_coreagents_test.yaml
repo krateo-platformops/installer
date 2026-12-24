@@ -6,8 +6,14 @@
 # "service not found" from the gateway: 240 in 24h measured. The alert-provider chart's own no-agent
 # mode is autopilotA2aUrl "" (AnalysisUnavailable, no agent/model calls).
 #
-# MECHANISM: fill-if-absent, value "" when agents are off. Not inst.forceOrClear: its ON arm would
-# overwrite an operator-set value and its OFF arm is a null, which yields the non-empty chart default.
+# The same without the gateway: the key was written only inside the gateway block, so with the gateway
+# OFF and the agents OFF (the default installation) the component chart's own default stayed, the direct
+# address of an agent that does not exist, and an incident of a platform alert could close itself after two failed retries.
+#
+# MECHANISM: ONE place decides (after the gateway block), fill-if-absent. Agents OFF: "" whether or not
+# the gateway is on. Agents ON + gateway ON: the gateway A2A URL. Agents ON + gateway OFF: the key is not
+# written. Not inst.forceOrClear: its ON arm would overwrite an operator-set value and its OFF arm is a
+# null, which yields the non-empty chart default.
 #
 # FIXTURE: alert-provider is served at its pinned tag and ALREADY EXISTS as a Composition (deps-gate
 # `$exists` escape). check-test-fixture-served-tags requires the tag to follow the pin.
@@ -91,7 +97,7 @@ tests:
       - equal: {path: spec.config.authnUrl, value: ""}
         documentSelector: {path: kind, value: AlertProvider}
 
-  - it: "agents OFF + gateway OFF: the block is not entered, key stays absent (chart default stands)"
+  - it: "agents OFF + gateway OFF (the default installation): autopilotA2aUrl is the empty string, present as a key"
     set:
       features.portal: true
       features.agentGateway: false
@@ -99,6 +105,47 @@ tests:
       bootstrap.coreProvider.enabled: false
     kubernetesProvider: *fixture
     asserts:
+      - exists: {path: spec.config.autopilotA2aUrl}
+        documentSelector: {path: kind, value: AlertProvider}
+      - equal: {path: spec.config.autopilotA2aUrl, value: ""}
+        documentSelector: {path: kind, value: AlertProvider}
+      # config.authnUrl is decided in the gateway block and stays as it was: not written without the gateway
+      - notExists: {path: spec.config.authnUrl}
+        documentSelector: {path: kind, value: AlertProvider}
+
+  - it: "agents OFF + gateway OFF: an operator-set autopilotA2aUrl WINS"
+    set:
+      features.portal: true
+      features.agentGateway: false
+      features.coreAgents: false
+      componentValues.alert-provider.config.autopilotA2aUrl: http://operator.example.invalid:9/a2a
+      bootstrap.coreProvider.enabled: false
+    kubernetesProvider: *fixture
+    asserts:
+      - equal: {path: spec.config.autopilotA2aUrl, value: "http://operator.example.invalid:9/a2a"}
+        documentSelector: {path: kind, value: AlertProvider}
+
+  - it: "agents OFF + gateway OFF: an operator-set EMPTY string stays empty"
+    set:
+      features.portal: true
+      features.agentGateway: false
+      features.coreAgents: false
+      componentValues.alert-provider.config.autopilotA2aUrl: ""
+      bootstrap.coreProvider.enabled: false
+    kubernetesProvider: *fixture
+    asserts:
+      - equal: {path: spec.config.autopilotA2aUrl, value: ""}
+        documentSelector: {path: kind, value: AlertProvider}
+
+  - it: "agents ON + gateway OFF: the key is absent (the component chart's own default, the direct address of incident-agent, stands)"
+    set:
+      features.portal: true
+      features.agentGateway: false
+      features.coreAgents: true
+      bootstrap.coreProvider.enabled: false
+    kubernetesProvider: *fixture
+    asserts:
+      - notFailedTemplate: {}
       - notExists: {path: spec.config.autopilotA2aUrl}
         documentSelector: {path: kind, value: AlertProvider}
 
