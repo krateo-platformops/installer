@@ -272,3 +272,116 @@ tests:
       - notMatchRegex:
           path: spec.rules[0].matches[0].path.value
           pattern: example-signin
+
+  - it: own host - the realm is routed ONLY on its own host, the platform host keeps the platform prefixes
+    set:
+      <<: *base
+      exposure.keycloakPlatformRealmOnly: true
+      features.keycloakUpstreamRealm: true
+      componentValues.keycloak-upstream-realm.realm.name: example-signin
+      exposure.additionalRealmHosts:
+        - host: signin.example.com
+          realm: example-signin
+    kubernetesProvider: *fixture
+    asserts:
+      - hasDocuments:
+          count: 2
+      - documentIndex: 0
+        equal:
+          path: spec.rules
+          value:
+            - matches:
+                - path: {type: PathPrefix, value: /realms/krateo/}
+              backendRefs:
+                - name: keycloak-service
+                  port: 8080
+            - matches:
+                - path: {type: PathPrefix, value: /resources/}
+              backendRefs:
+                - name: keycloak-service
+                  port: 8080
+      - documentIndex: 1
+        equal:
+          path: spec.hostnames
+          value: [signin.example.com]
+      - documentIndex: 1
+        equal:
+          path: spec.rules
+          value:
+            - matches:
+                - path: {type: PathPrefix, value: /realms/example-signin/}
+              backendRefs:
+                - name: keycloak-service
+                  port: 8080
+            - matches:
+                - path: {type: PathPrefix, value: /resources/}
+              backendRefs:
+                - name: keycloak-service
+                  port: 8080
+
+  - it: no own host - the realm stays on the platform host as before
+    set:
+      <<: *base
+      exposure.keycloakPlatformRealmOnly: true
+      features.keycloakUpstreamRealm: true
+      componentValues.keycloak-upstream-realm.realm.name: example-signin
+    kubernetesProvider: *fixture
+    asserts:
+      - hasDocuments:
+          count: 1
+      - documentIndex: 0
+        contains:
+          path: spec.rules
+          content:
+            matches:
+              - path: {type: PathPrefix, value: /realms/example-signin/}
+            backendRefs:
+              - name: keycloak-service
+                port: 8080
+
+  - it: an own-host entry for ANOTHER realm - the component's realm stays on the platform host
+    set:
+      <<: *base
+      exposure.keycloakPlatformRealmOnly: true
+      features.keycloakUpstreamRealm: true
+      componentValues.keycloak-upstream-realm.realm.name: example-signin
+      exposure.additionalRealmHosts:
+        - host: customer-idp.example.com
+          realm: customer-idp
+    kubernetesProvider: *fixture
+    asserts:
+      - hasDocuments:
+          count: 2
+      - documentIndex: 0
+        contains:
+          path: spec.rules
+          content:
+            matches:
+              - path: {type: PathPrefix, value: /realms/example-signin/}
+            backendRefs:
+              - name: keycloak-service
+                port: 8080
+      - documentIndex: 1
+        equal:
+          path: spec.hostnames
+          value: [customer-idp.example.com]
+
+  - it: own host, keycloakPlatformRealmOnly off - the platform route is unnarrowed as before
+    set:
+      <<: *base
+      features.keycloakUpstreamRealm: true
+      componentValues.keycloak-upstream-realm.realm.name: example-signin
+      exposure.additionalRealmHosts:
+        - host: signin.example.com
+          realm: example-signin
+    kubernetesProvider: *fixture
+    asserts:
+      - hasDocuments:
+          count: 2
+      - documentIndex: 0
+        equal:
+          path: spec.rules
+          value:
+            - backendRefs:
+                - name: keycloak-service
+                  port: 8080

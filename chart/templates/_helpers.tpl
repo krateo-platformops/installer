@@ -2760,7 +2760,9 @@ agents:
      /resources/ appears once. A realm equal to the platform realm is not added twice. "master" is the
      admin realm: naming it here is a render failure, never a quiet route (same posture as
      exposure.additionalRealmHosts). Component off, name unset: exactly the platform realm's two
-     prefixes, as before. */}}
+     prefixes, as before. A realm that has its own host in exposure.additionalRealmHosts (inst.realmHosts, the
+     validated list, compared by the same realm name) is routed ONLY there and is left out here: one realm is
+     published on one origin. */}}
 {{- define "inst.keycloakPlatformHostPaths" -}}
 {{- $top := . -}}
 {{- $platform := include "inst.platformRealm" $top -}}
@@ -2768,7 +2770,9 @@ agents:
 {{- if eq (include "inst.featureEnabled" (list $top "keycloakUpstreamRealm")) "true" -}}
 {{- $up := toString (dig "keycloak-upstream-realm" "realm" "name" "" (default dict $top.Values.componentValues)) -}}
 {{- if eq $up "master" -}}{{- fail "componentValues.keycloak-upstream-realm.realm.name is \"master\", the Keycloak admin realm. The platform Keycloak host routes the realms of the platform and of keycloak-upstream-realm; routing master would put the admin sign-in and token endpoints on a public host." -}}{{- end -}}
-{{- if and $up (ne $up $platform) -}}{{- $realms = append $realms $up -}}{{- end -}}
+{{- $own := false -}}
+{{- range $h := (include "inst.realmHosts" $top | fromYaml).hosts | default list -}}{{- if eq (toString $h.realm) $up -}}{{- $own = true -}}{{- end -}}{{- end -}}
+{{- if and $up (ne $up $platform) (not $own) -}}{{- $realms = append $realms $up -}}{{- end -}}
 {{- end -}}
 {{- $paths := list -}}
 {{- range $r := $realms -}}
