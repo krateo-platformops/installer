@@ -1332,9 +1332,11 @@ overridable; all other pin fields (kind/chart/deps/tier/feature/exposure) remain
      upgradeToVersion is the same kind of key (it is what triggers that migration under Manual), so it
      is listed for the same reason: left out, an override on a pinned component is dropped silently.
      pool is per-cluster intent too: it moves a definition into a shared cdc, which a small cluster
-     needs to fit its memory requests. Sizing stays in core-provider.cdc.pool. */}}
+     needs to fit its memory requests. Sizing stays in core-provider.cdc.pool.
+     scaleToZero is per-cluster intent for the same reason: a small cluster idles controllers whose
+     blueprint has no compositions. It is a boolean and false is a real value (it turns it off). */}}
 {{- $fields := dict -}}
-{{- range $k := (list "version" "registerOnly" "tier" "repo" "chart" "upgradePolicy" "upgradeToVersion" "pool") -}}
+{{- range $k := (list "version" "registerOnly" "tier" "repo" "chart" "upgradePolicy" "upgradeToVersion" "pool" "scaleToZero") -}}
 {{- if hasKey $o $k -}}{{- $_ := set $fields $k (index $o $k) -}}{{- end -}}
 {{- end -}}
 {{/* requiresApiGroups / requiresKinds are TIGHTEN-ONLY: a value is UNIONED with the pin's list when

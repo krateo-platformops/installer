@@ -357,7 +357,7 @@ spec:
   {{- end }}
   upgradePolicy: {{ $c.upgradePolicy | quote }}
   {{- end }}
-  {{- if or $c.resources $c.pool $c.workers }}
+  {{- if or $c.resources $c.pool $c.workers (kindIs "bool" $c.scaleToZero) }}
   {{/* Per-Kind CDC controller resources, at spec.controller.resources.
 
        IT USED TO RENDER AT spec.resources AND WAS SILENTLY DISCARDED. The CompositionDefinition
@@ -398,10 +398,25 @@ spec:
        vanishes while kubectl prints "patched". That is the same mechanism that discarded every
        spec.resources pin above for months, so the schema entry is not paperwork.
 
-       ALL THREE KEYS NEST UNDER ONE `controller:`. They used to be one block because `resources` was
+       ALL FOUR KEYS NEST UNDER ONE `controller:`. They used to be one block because `resources` was
        the only one; emitting a second `{{- with }}` would write `controller:` twice and produce
        invalid YAML that no gate here would catch, because the render would still parse as a
-       later key silently replacing the earlier one. */}}
+       later key silently replacing the earlier one.
+
+       spec.controller.scaleToZero (boolean) stops this blueprint's controller while no composition
+       of it exists and starts it when the first appears (core-provider CRD >= 2.13.84). It is
+       written WHENEVER the key is set, `false` included, and only then: `with` would drop false,
+       and false must be able to turn the behaviour off on a cluster whose pin or earlier CR said
+       true. Unset writes nothing and the CRD default (false) applies, so the render is
+       byte-identical to before. It makes `controller:` appear on its own, which is why it is in the
+       `if or` above. scaleToZeroHoldDown is deliberately not carried: the CRD default (10m) is
+       the value to run until an operator has a reason to differ. */}}
+  {{- if and (kindIs "bool" $c.scaleToZero) $c.scaleToZero $c.pool }}
+  {{- fail (printf "component %q sets scaleToZero: true together with pool %q. core-provider's CompositionDefinition CRD refuses the pair (spec.controller.pool and spec.controller.scaleToZero are mutually exclusive: a pool's process is shared by every member), and it would do so at apply time, far from this value. Either leave scaleToZero unset or false on this component, or take it out of the pool." $c.name (toString $c.pool)) }}
+  {{- end }}
+  {{- if and (kindIs "bool" $c.scaleToZero) $c.scaleToZero $c.targetRef }}
+  {{- fail (printf "component %q sets scaleToZero: true together with targetRef. core-provider's CompositionDefinition CRD supports scaleToZero for local definitions only (core-provider#442), so it would refuse the definition at apply time. Leave scaleToZero unset or false on a targeted component." $c.name) }}
+  {{- end }}
   controller:
     {{- with $c.resources }}
     resources:
@@ -412,6 +427,9 @@ spec:
     {{- end }}
     {{- with $c.workers }}
     workers: {{ . }}
+    {{- end }}
+    {{- if kindIs "bool" $c.scaleToZero }}
+    scaleToZero: {{ $c.scaleToZero }}
     {{- end }}
   {{- end }}
 {{- end }}
