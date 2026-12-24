@@ -1,7 +1,7 @@
-# krateo-observability 0.1.118 (0.1.117 and before): the value paths the chart adds are declared in the Installer's closed schema (no defaults of ours):
-# defaultAlerts.certificateProbe, defaultAlerts.gates.gatewayWarningsMetric (and that name as a `gate` value), evidenceWhere on alert
-# entries, clickstack.clickhouse.cluster.spec.settings.extraConfig.send_crash_reports and clickstack.hyperdx.config.USAGE_STATS_ENABLED. 0.1.118 adds
-# defaultAlerts.foreignWorkloads and the alert-entry keys skipsForeignWorkloads, skipsForeignWorkloadsWhere, skipsForeignWorkloadsNote.
+# krateo-observability 0.1.119 (0.1.118 and before): the value paths the chart adds are declared in the Installer's closed schema (no defaults of ours):
+# defaultAlerts.gates.postgresBackupCheck (and that name as a `gate` value), defaultAlerts.postgresBackupCheck.namespace and metadataAnnotations on alert entries.
+# Earlier: defaultAlerts.certificateProbe, defaultAlerts.gates.gatewayWarningsMetric, evidenceWhere on alert entries, clickstack.clickhouse.cluster.spec.settings.extraConfig.send_crash_reports,
+# clickstack.hyperdx.config.USAGE_STATS_ENABLED, defaultAlerts.foreignWorkloads and the alert-entry keys skipsForeignWorkloads, skipsForeignWorkloadsWhere, skipsForeignWorkloadsNote.suite: krateo-observability values keys
 suite: krateo-observability values keys
 templates:
   - templates/definitions.yaml
@@ -312,3 +312,44 @@ tests:
       - failedTemplate:
           errorPattern: "skipsForeignWorkloadsNote"
 
+  - it: "0.1.119: the Postgres backup check switch, its namespace and metadataAnnotations are accepted"
+    set:
+      componentValues.krateo-observability.defaultAlerts.gates.postgresBackupCheck: true
+      componentValues.krateo-observability.defaultAlerts.postgresBackupCheck.namespace: example-checks
+      componentValues.krateo-observability.defaultAlerts.extraAlerts:
+        - name: example-alert
+          threshold: "1"
+          thresholdType: above
+          interval: 15m
+          gate: gates.postgresBackupCheck
+          metadataAnnotations:
+            example.invalid/note: "yes"
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: "FALSIFIER: the Postgres backup check switch is a boolean: a string is refused"
+    set:
+      componentValues.krateo-observability.defaultAlerts.gates.postgresBackupCheck: "yes"
+    asserts:
+      - failedTemplate:
+          errorPattern: "postgresBackupCheck"
+
+  - it: "FALSIFIER: postgresBackupCheck is closed: a misspelt key is refused"
+    set:
+      componentValues.krateo-observability.defaultAlerts.postgresBackupCheck.namespaces: example
+    asserts:
+      - failedTemplate:
+          errorPattern: "namespaces"
+
+  - it: "FALSIFIER: metadataAnnotations values are strings: a number is refused"
+    set:
+      componentValues.krateo-observability.defaultAlerts.extraAlerts:
+        - name: example-alert
+          threshold: "1"
+          thresholdType: above
+          interval: 15m
+          metadataAnnotations:
+            example.invalid/note: 3
+    asserts:
+      - failedTemplate:
+          errorPattern: "metadataAnnotations"

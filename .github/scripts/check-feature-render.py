@@ -72,6 +72,8 @@ def render(chart_dir, features):
     # (templates/feature-dependencies.yaml): the address of the Kubernetes API server differs per cluster and has no default. Same
     # reasoning as otelExport above; 203.0.113.10/32 is documentation space, nobody's address. With the feature off it is an unread leaf.
     args += ["--set", "componentValues.krateo-certificate-probe.networkPolicy.apiServerCidrs[0]=203.0.113.10/32"]
+    # Same for features.postgresBackupCheck (krateo-postgres-backup-check): refused without its networkPolicy.apiServerCidrs.
+    args += ["--set", "componentValues.krateo-postgres-backup-check.networkPolicy.apiServerCidrs[0]=203.0.113.10/32"]
     p = subprocess.run(args, capture_output=True, text=True)
     if p.returncode != 0:
         print(f"::error::render failed for features={features}")

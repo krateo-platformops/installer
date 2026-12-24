@@ -7293,7 +7293,14 @@ components:
   # Do not roll it together with a collector roll. Declared in the closed schema: clickstack.clickhouse.cluster.spec.settings.extraConfig.send_crash_reports,
   # clickstack.hyperdx.config.USAGE_STATS_ENABLED, defaultAlerts.certificateProbe, defaultAlerts.gates.gatewayWarningsMetric (also as a `gate` value), evidenceWhere on alert entries.
   # 0.1.118: reworded-message matching in five alerts; new value defaultAlerts.foreignWorkloads (default empty, changes nothing) and alert-entry keys skipsForeignWorkloads, skipsForeignWorkloadsWhere, skipsForeignWorkloadsNote, declared in the closed schema. Nothing restarts.
-  version: 0.1.118
+  # 0.1.119 (from 0.1.118), DIFFED IN FULL by pulling both charts: four files differ (Chart.yaml, templates/default-alerts.yaml, values.yaml,
+  # values.schema.json); every Alert the chart ships carries the annotation observability.krateo.io/about-composition: "false" (metadata only,
+  # the 55 default specs are byte-identical); two alerts for the session relay's permission and one more Metric (relay-permissions-corrupt-entries);
+  # two alerts for krateo-postgres-backup-check, OFF behind defaultAlerts.gates.postgresBackupCheck. Declared in the closed schema, no default:
+  # defaultAlerts.gates.postgresBackupCheck (also as a `gate` value), defaultAlerts.postgresBackupCheck.namespace, metadataAnnotations on alert
+  # entries. Chart.yaml krateo.io/requires-* floors unchanged. The schema ConfigMap/Job/CronJob reference gets a new name suffix: the schema Job
+  # runs once. No image, setting, volume or environment variable changes.
+  version: 0.1.119
   deps:
   - clickhouse-operator
   - mongodb-operator
@@ -8081,6 +8088,28 @@ components:
   version: 0.1.0
   tier: observability
   feature: certificateProbe
+- name: krateo-postgres-backup-check
+  # NEW COMPONENT, OFF BY DEFAULT (features.postgresBackupCheck default false). Published from krateo-platformops/observability tag 3.1.198.
+  # An hourly CronJob that reads every CloudNativePG Cluster and, for a database that uses the barman-cloud plugin, the plugin's ObjectStore, and
+  # logs one JSON line per database (event krateo.postgres.backup.check; result ok, young, excluded, not_configured, never, stale,
+  # archiving_failed, last_failed or unknown) plus one run line (krateo.postgres.backup.run). It changes nothing in the cluster. It has no image of
+  # its own (a shell and jq in a ConfigMap on alpine/k8s, pinned by digest in the chart, so global.imageRegistry does not apply to it).
+  # Rights: get and list on clusters.postgresql.cnpg.io and objectstores.barmancloud.cnpg.io, get on /apis and the two groups' discovery
+  # documents; no Secrets, nothing that writes. Without the CloudNativePG CRDs it writes one run line, kinds_not_served, and exits 0.
+  #
+  # THE CHART'S OWN `enabled` IS FALSE BY DEFAULT and the chart then renders NOTHING, so compositions.yaml fills enabled=true when the component
+  # is emitted (fill-if-absent: an explicit componentValues false still wins, an operator's choice).
+  # networkPolicy.apiServerCidrs IS REQUIRED while its network policy is on (the endpoint of the Service `kubernetes`, not its cluster address);
+  # templates/feature-dependencies.yaml refuses the render naming the leaf, as for krateo-certificate-probe. Nothing is derived.
+  # componentValues mirrors the chart's schema leaf by leaf except networkPolicy.dnsPeers, podSecurityContext and containerSecurityContext
+  # (ruled in .github/componentvalues-coverage-intentional.yaml); no default is carried into the node.
+  # The two alerts of krateo-observability 0.1.119 that read its lines stay off behind defaultAlerts.gates.postgresBackupCheck; the installer
+  # does not set it. Switch it on only after the check has written a run line, or sre-postgres-backup-check-silent fires by design.
+  # NO DEPS: it runs alone; its lines reach ClickHouse only where the collector is installed.
+  kind: KrateoPostgresBackupCheck
+  version: 0.1.0
+  tier: observability
+  feature: postgresBackupCheck
 # 0.1.21 (2026-11-05, tag 3.1.40, appVersion 1.4.0). A FOUR-CHART JUMP from 0.1.17, so the
 # image moves 1.2.0 -> 1.4.0, not a dependency bump:
 #   0.1.18 metadata only · 0.1.19 image 1.3.0 + auditScoping · 0.1.20 image 1.3.1 (Go 1.26 +
