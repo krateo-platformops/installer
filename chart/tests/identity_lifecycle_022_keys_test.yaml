@@ -1,0 +1,230 @@
+# identity-lifecycle 0.22.0 (from 0.19.0): the new keys are declared in the installer schema, closed and typed, and reach the emitted IdentityLifecycle composition; the
+# key smtp.tenantId, which the chart no longer uses, is no longer declared, so a values file that still sets it is refused by the schema (CASE 5) and not dropped silently.
+# Each refusal has a positive control with the same node written validly (CASES 1-4). FIXTURE: IdentityLifecycle served at its pinned tag (check-test-fixture-served-tags).
+suite: identity-lifecycle 0.22.0 keys are declared and the retired tenantId is refused
+templates:
+  - templates/compositions.yaml
+tests:
+  - it: "CASE 1 -- the mail settings of 0.22.0 land (token url and scope, tls, username, caBundle, mode basic)"
+    set:
+      features.identityLifecycle: true
+      features.keycloak: true
+      bootstrap.coreProvider.enabled: false
+      componentValues.identity-lifecycle.accessRequest.smtp.mode: xoauth2
+      componentValues.identity-lifecycle.accessRequest.smtp.tls: starttls
+      componentValues.identity-lifecycle.accessRequest.smtp.username: example-user
+      componentValues.identity-lifecycle.accessRequest.smtp.token.url: https://login.example.test/oauth2/token
+      componentValues.identity-lifecycle.accessRequest.smtp.token.scope: https://mail.example.test/.default
+      componentValues.identity-lifecycle.accessRequest.smtp.caBundle.configMap: example-ca
+      componentValues.identity-lifecycle.accessRequest.smtp.caBundle.key: ca.crt
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v0-22-0/IdentityLifecycle":
+          gvr: {group: composition.krateo.io, version: v0-22-0, resource: identitylifecycles}
+          namespaced: true
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: identitylifecycles.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: IdentityLifecycle}, versions: [{name: v0-22-0, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: clusterpolicies.policies.kyverno.io}, spec: {group: policies.kyverno.io, names: {kind: ClusterPolicy}, versions: [{name: v1, served: true}]}}
+        - {apiVersion: composition.krateo.io/v0-22-0, kind: IdentityLifecycle, metadata: {name: identity-lifecycle, namespace: krateo-system}}
+    asserts:
+      - notFailedTemplate: {}
+      - equal: {path: "spec.accessRequest.smtp.token.url", value: "https://login.example.test/oauth2/token"}
+        documentSelector: {path: kind, value: IdentityLifecycle}
+      - equal: {path: "spec.accessRequest.smtp.token.scope", value: "https://mail.example.test/.default"}
+        documentSelector: {path: kind, value: IdentityLifecycle}
+      - equal: {path: "spec.accessRequest.smtp.tls", value: "starttls"}
+        documentSelector: {path: kind, value: IdentityLifecycle}
+      - equal: {path: "spec.accessRequest.smtp.username", value: "example-user"}
+        documentSelector: {path: kind, value: IdentityLifecycle}
+      - equal: {path: "spec.accessRequest.smtp.caBundle.configMap", value: "example-ca"}
+        documentSelector: {path: kind, value: IdentityLifecycle}
+      - equal: {path: "spec.accessRequest.smtp.caBundle.key", value: "ca.crt"}
+        documentSelector: {path: kind, value: IdentityLifecycle}
+  - it: "CASE 1b -- smtp.mode basic is accepted"
+    set:
+      features.identityLifecycle: true
+      features.keycloak: true
+      bootstrap.coreProvider.enabled: false
+      componentValues.identity-lifecycle.accessRequest.smtp.mode: basic
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v0-22-0/IdentityLifecycle":
+          gvr: {group: composition.krateo.io, version: v0-22-0, resource: identitylifecycles}
+          namespaced: true
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: identitylifecycles.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: IdentityLifecycle}, versions: [{name: v0-22-0, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: clusterpolicies.policies.kyverno.io}, spec: {group: policies.kyverno.io, names: {kind: ClusterPolicy}, versions: [{name: v1, served: true}]}}
+        - {apiVersion: composition.krateo.io/v0-22-0, kind: IdentityLifecycle, metadata: {name: identity-lifecycle, namespace: krateo-system}}
+    asserts:
+      - notFailedTemplate: {}
+      - equal: {path: "spec.accessRequest.smtp.mode", value: "basic"}
+        documentSelector: {path: kind, value: IdentityLifecycle}
+  - it: "CASE 2 -- accountInvitation, email.actions, intake metrics peer and username reserve land"
+    set:
+      features.identityLifecycle: true
+      features.keycloak: true
+      bootstrap.coreProvider.enabled: false
+      componentValues.identity-lifecycle.accountInvitation.enabled: false
+      componentValues.identity-lifecycle.accountInvitation.allowedGroups: ["/example"]
+      componentValues.identity-lifecycle.accountInvitation.protectedGroups: ["example-admins"]
+      componentValues.identity-lifecycle.accessRequest.email.actions: ["UPDATE_PASSWORD", "CONFIGURE_TOTP"]
+      componentValues.identity-lifecycle.accessRequest.intake.networkPolicy.metrics.enabled: false
+      componentValues.identity-lifecycle.accessRequest.intake.networkPolicy.metrics.namespace: example-monitoring
+      componentValues.identity-lifecycle.accessRequest.authn.usernameReserve.enabled: false
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v0-22-0/IdentityLifecycle":
+          gvr: {group: composition.krateo.io, version: v0-22-0, resource: identitylifecycles}
+          namespaced: true
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: identitylifecycles.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: IdentityLifecycle}, versions: [{name: v0-22-0, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: clusterpolicies.policies.kyverno.io}, spec: {group: policies.kyverno.io, names: {kind: ClusterPolicy}, versions: [{name: v1, served: true}]}}
+        - {apiVersion: composition.krateo.io/v0-22-0, kind: IdentityLifecycle, metadata: {name: identity-lifecycle, namespace: krateo-system}}
+    asserts:
+      - notFailedTemplate: {}
+      - equal: {path: "spec.accountInvitation.allowedGroups[0]", value: "/example"}
+        documentSelector: {path: kind, value: IdentityLifecycle}
+      - equal: {path: "spec.accountInvitation.protectedGroups[0]", value: "example-admins"}
+        documentSelector: {path: kind, value: IdentityLifecycle}
+      - equal: {path: "spec.accessRequest.email.actions[1]", value: "CONFIGURE_TOTP"}
+        documentSelector: {path: kind, value: IdentityLifecycle}
+      - equal: {path: "spec.accessRequest.intake.networkPolicy.metrics.namespace", value: "example-monitoring"}
+        documentSelector: {path: kind, value: IdentityLifecycle}
+      - equal: {path: "spec.accessRequest.authn.usernameReserve.enabled", value: false}
+        documentSelector: {path: kind, value: IdentityLifecycle}
+  - it: "CASE 3 -- the groups service block lands"
+    set:
+      features.identityLifecycle: true
+      features.keycloak: true
+      bootstrap.coreProvider.enabled: false
+      componentValues.identity-lifecycle.groups.enabled: false
+      componentValues.identity-lifecycle.groups.provider: keycloak
+      componentValues.identity-lifecycle.groups.replicas: 2
+      componentValues.identity-lifecycle.groups.prefix: /example
+      componentValues.identity-lifecycle.groups.protected: ["/example/admins"]
+      componentValues.identity-lifecycle.groups.token.issuer: https://login.example.test/realms/example
+      componentValues.identity-lifecycle.groups.secondFactor.acr: example-acr
+      componentValues.identity-lifecycle.groups.limits.readsPerMinute: 600
+      componentValues.identity-lifecycle.groups.keycloak.realm: example
+      componentValues.identity-lifecycle.groups.keycloak.clientSecretRef.name: example-secret
+      componentValues.identity-lifecycle.groups.route.enabled: false
+      componentValues.identity-lifecycle.groups.networkPolicy.metrics.namespace: example-monitoring
+      componentValues.identity-lifecycle.groups.endpoint.enabled: false
+      componentValues.identity-lifecycle.groups.resources.limits.cpu: 500m
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v0-22-0/IdentityLifecycle":
+          gvr: {group: composition.krateo.io, version: v0-22-0, resource: identitylifecycles}
+          namespaced: true
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: identitylifecycles.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: IdentityLifecycle}, versions: [{name: v0-22-0, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: clusterpolicies.policies.kyverno.io}, spec: {group: policies.kyverno.io, names: {kind: ClusterPolicy}, versions: [{name: v1, served: true}]}}
+        - {apiVersion: composition.krateo.io/v0-22-0, kind: IdentityLifecycle, metadata: {name: identity-lifecycle, namespace: krateo-system}}
+    asserts:
+      - notFailedTemplate: {}
+      - equal: {path: "spec.groups.provider", value: "keycloak"}
+        documentSelector: {path: kind, value: IdentityLifecycle}
+      - equal: {path: "spec.groups.replicas", value: 2}
+        documentSelector: {path: kind, value: IdentityLifecycle}
+      - equal: {path: "spec.groups.prefix", value: "/example"}
+        documentSelector: {path: kind, value: IdentityLifecycle}
+      - equal: {path: "spec.groups.protected[0]", value: "/example/admins"}
+        documentSelector: {path: kind, value: IdentityLifecycle}
+      - equal: {path: "spec.groups.token.issuer", value: "https://login.example.test/realms/example"}
+        documentSelector: {path: kind, value: IdentityLifecycle}
+      - equal: {path: "spec.groups.secondFactor.acr", value: "example-acr"}
+        documentSelector: {path: kind, value: IdentityLifecycle}
+      - equal: {path: "spec.groups.limits.readsPerMinute", value: 600}
+        documentSelector: {path: kind, value: IdentityLifecycle}
+      - equal: {path: "spec.groups.keycloak.realm", value: "example"}
+        documentSelector: {path: kind, value: IdentityLifecycle}
+      - equal: {path: "spec.groups.keycloak.clientSecretRef.name", value: "example-secret"}
+        documentSelector: {path: kind, value: IdentityLifecycle}
+      - equal: {path: "spec.groups.networkPolicy.metrics.namespace", value: "example-monitoring"}
+        documentSelector: {path: kind, value: IdentityLifecycle}
+      - equal: {path: "spec.groups.resources.limits.cpu", value: "500m"}
+        documentSelector: {path: kind, value: IdentityLifecycle}
+  - it: "CASE 4 CONTROL -- the mail settings without tenantId are accepted"
+    set:
+      features.identityLifecycle: true
+      features.keycloak: true
+      bootstrap.coreProvider.enabled: false
+      componentValues.identity-lifecycle.accessRequest.smtp.mode: xoauth2
+      componentValues.identity-lifecycle.accessRequest.smtp.clientId: example-client
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v0-22-0/IdentityLifecycle":
+          gvr: {group: composition.krateo.io, version: v0-22-0, resource: identitylifecycles}
+          namespaced: true
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: identitylifecycles.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: IdentityLifecycle}, versions: [{name: v0-22-0, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: clusterpolicies.policies.kyverno.io}, spec: {group: policies.kyverno.io, names: {kind: ClusterPolicy}, versions: [{name: v1, served: true}]}}
+        - {apiVersion: composition.krateo.io/v0-22-0, kind: IdentityLifecycle, metadata: {name: identity-lifecycle, namespace: krateo-system}}
+    asserts:
+      - notFailedTemplate: {}
+      - equal: {path: "spec.accessRequest.smtp.clientId", value: "example-client"}
+        documentSelector: {path: kind, value: IdentityLifecycle}
+  - it: "CASE 5 -- a values file that still sets accessRequest.smtp.tenantId is refused, not dropped"
+    set:
+      features.identityLifecycle: true
+      features.keycloak: true
+      bootstrap.coreProvider.enabled: true
+      componentValues.identity-lifecycle.accessRequest.smtp.tenantId: example-tenant
+    asserts:
+      - failedTemplate:
+          errorPattern: '(additional|Additional) propert'
+  - it: "CASE 6 -- an unknown key under accessRequest.smtp.token is refused"
+    set:
+      features.identityLifecycle: true
+      features.keycloak: true
+      bootstrap.coreProvider.enabled: true
+      componentValues.identity-lifecycle.accessRequest.smtp.token.zzNotAKey: true
+    asserts:
+      - failedTemplate:
+          errorPattern: '(additional|Additional) propert'
+  - it: "CASE 7 -- an unknown key under groups is refused"
+    set:
+      features.identityLifecycle: true
+      features.keycloak: true
+      bootstrap.coreProvider.enabled: true
+      componentValues.identity-lifecycle.groups.zzNotAKey: true
+    asserts:
+      - failedTemplate:
+          errorPattern: '(additional|Additional) propert'
+  - it: "CASE 8 -- an unknown smtp.mode is refused"
+    set:
+      features.identityLifecycle: true
+      features.keycloak: true
+      bootstrap.coreProvider.enabled: true
+      componentValues.identity-lifecycle.accessRequest.smtp.mode: zz
+    asserts:
+      - failedTemplate:
+          errorPattern: '(enum|Enum|one of|must be)'
+  - it: "CASE 9 -- an unknown email action is refused"
+    set:
+      features.identityLifecycle: true
+      features.keycloak: true
+      bootstrap.coreProvider.enabled: true
+      componentValues.identity-lifecycle.accessRequest.email.actions: ["ZZ_NOT_AN_ACTION"]
+    asserts:
+      - failedTemplate:
+          errorPattern: '(enum|Enum|one of|must be)'
+  - it: "CASE 10 -- an unknown key under accountInvitation is refused"
+    set:
+      features.identityLifecycle: true
+      features.keycloak: true
+      bootstrap.coreProvider.enabled: true
+      componentValues.identity-lifecycle.accountInvitation.zzNotAKey: true
+    asserts:
+      - failedTemplate:
+          errorPattern: '(additional|Additional) propert'

@@ -6277,6 +6277,20 @@ components:
   # identity-lifecycle chart only when accessRequest.enabled is true. Without it the page's Role failed
   # `namespaces "krateo-access-requests" not found` forever and the Installer never became Ready.
   - accessRequests
+- name: groups-page
+  # NEW COMPONENT, OFF BY DEFAULT behind a feature of its own (features.groupsPage, default false): the portal's /groups pages, as their own chart in their own namespace
+  # (krateo-groups by default). Pinned in step with the portal page line (1.8.319); the chart was pulled and read in full: root additionalProperties true, four values
+  # (namespace, readerGroups, service.{endpointName, endpointNamespace}, declaredKinds), all declared in componentValues in this same change, closed and WITHOUT defaults. Chart.yaml
+  # requires frontend and frontend-crd '>= 1.8.237' and snowplow and snowplow-crd '>= 1.12.92'; the pins are met. kind GroupsPage follows the rule of the other page charts.
+  # PROBES chart groups-page, default registry: 1.8.319 resolves; 1.8.316 audit-page (positive control for the line) resolves; groups-page 9.9.9 not found.
+  kind: GroupsPage
+  # cdc pool MEMBERSHIP (not sizing): runs in the "pages" cdc pool, like every page chart.
+  pool: pages
+  version: 1.8.319
+  deps:
+  - portal
+  tier: platform
+  feature: groupsPage
 - name: public-pages
   # PINNED BUT INERT. Its feature flag `publicPages` defaults FALSE and is NOT set on any
   # cluster, so inst.featureEnabled withholds it and the umbrella emits no
@@ -13108,7 +13122,12 @@ components:
   #   Status only: spec is unchanged, so no spec field, CRD version or enum value is removed. Both charts' descriptions of the same status fields
   #   are otherwise reworded from HubSpot to CRM.
   #   PROBES oci://ghcr.io/krateo-platformops/charts: identity-lifecycle-crds 0.19.0 resolves; 0.18.0 (outgoing, positive control) resolves; 9.9.99 not found.
-  version: 0.19.0
+  # 0.19.0 -> 0.22.0 (0.21.0 and 0.20.0 are skipped, never pinned; the CRD chart and the controller move together). Both charts pulled and diffed in full. identity-lifecycle-crds:
+  #   the accessrequests, accessrequestsubmissions, groupmemberships and userlifecycles CRDs gain optional fields, accessrequests.status.retentionResult gains the enum value removedearlier,
+  #   groupmemberships gains spec.expectedUserId (1 to 255 characters) with a transition rule `has(self.expectedUserId) == has(oldSelf.expectedUserId)` that holds for every stored object
+  #   (none has the field), and one CRD is new: accountinvitations (kept on removal, like all CRDs of this chart). Nothing is removed or narrowed.
+  # PROBES chart identity-lifecycle-crds: 0.22.0 found; 0.19.0 (outgoing, positive control) found; 9.9.9 not found.
+  version: 0.22.0
   tier: platform
   feature: identityLifecycle
 - name: kyverno
@@ -13441,7 +13460,18 @@ components:
   #   installer's own old accessRequest.hubspot node stays declared and is unused: nothing here (values, tests, examples) sets it. Chart schema
   #   keys removed: the 20 accessRequest.hubspot.* paths, which no default or test of this repo sets.
   #   PROBES oci://ghcr.io/krateo-platformops/charts: 0.19.0 resolves; 0.18.0 (outgoing, positive control) resolves; 9.9.99 not found.
-  version: 0.19.0
+  # 0.19.0 -> 0.22.0 (0.21.0 and 0.20.0 are skipped, never pinned). Both charts pulled and diffed in full: Chart.yaml, render-values.yaml, values.yaml, values.schema.json, _helpers.tpl,
+  #   accessrequest.yaml, deployment.yaml, intake.yaml and rbac.yaml differ; accountinvitation.yaml and groups.yaml are new templates, rendered only when their block is enabled. Chart.yaml
+  #   requires keycloak-config-kog '>= 0.29.0' (pinned 0.32.0). Schema against 0.19.0: +80 paths, none removed, no existing leaf narrowed except smtp.* lengths. Declared in componentValues
+  #   in this same change, closed and WITHOUT defaults: groups.* (enabled, provider, keycloak, token, secondFactor, protected, nameRule, prefix, limits, replicas, resources, route,
+  #   endpoint, networkPolicy, allowedOrigin, effectiveWithinSeconds, serviceAccountName), accountInvitation.{enabled, allowedGroups, protectedGroups}, accessRequest.email.actions,
+  #   accessRequest.intake.networkPolicy.metrics, accessRequest.authn.usernameReserve and accessRequest.smtp.{tls, username, token.{url, scope}, caBundle}; smtp.mode also accepts basic.
+  #   The chart no longer reads accessRequest.smtp.tenantId (the token endpoint and scope are smtp.token.url and smtp.token.scope) and stops the render when it is set with mode xoauth2 and no
+  #   token.url, so the key is no longer declared here (declared removal; the chart still lists it, ruled in componentvalues-coverage-intentional.yaml). A live Installer object or a values file that still sets accessRequest.smtp.tenantId must take it out and set smtp.token.url and smtp.token.scope in the same step.
+  #   The Deployment of the controller changes (image, environment, the file name of the mail secret); no object is new or gone with the defaults. Going back: 0.19.0 with the values of that
+  #   version (tenantId back, smtp.token out), then the CRD chart; the new status fields are dropped and the accountinvitations CRD stays.
+  # PROBES chart identity-lifecycle: 0.22.0 found; 0.19.0 (outgoing, positive control) found; 9.9.9 not found.
+  version: 0.22.0
   deps:
   - identity-lifecycle-crd
   tier: platform
