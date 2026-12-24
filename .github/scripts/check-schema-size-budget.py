@@ -122,8 +122,10 @@ CHART_YAML = "chart/Chart.yaml"
 # that cluster served more than one version at the time, which is the only reason the multiplication
 # was not in play.
 APISERVER_LIMIT = 1_572_864
-VACUUM_BYTES = 7_947
-COMPILE_RATIO = 0.96        # compiled-per-version / minified; measured 0.96 at both 0.3.633 and 0.3.634
+VACUUM_BYTES = 22_877       # measured on a live installation (2026-12-24): the placeholder version, dominated by the status schema
+COMPILE_SPEC_RATIO = 0.8868   # compiled spec / minified shipped schema; the HIGHEST of 14 published versions (0.3.952 to 0.3.1002), see the derivation above MINIFIED_BUDGET
+VERSION_FIXED_BYTES = 23_199  # what one served version carries besides the compiled spec: the status schema and the scaffolding. Constant per version; it moves with core-provider, not with this schema
+COMPILE_RATIO = COMPILE_SPEC_RATIO   # kept for the messages below; the per-version size is projected() = spec ratio x minified + VERSION_FIXED_BYTES
 
 # Budget under wall 1. 0.3.633 fitted with 7,518 bytes spare and 0.3.634 exceeded by 807, so the
 # usable range is narrow; a budget below the hard limit is what turns a wedged cluster into a
@@ -292,7 +294,30 @@ BUDGET_BYTES = 1_030_000
 # CONSEQUENCE, intended: if the strip is ever removed from release-oci the gate measures the
 # committed file (783,063) and REFUSES, which is correct -- that would put 3x the bytes in the CRD.
 # Re-measure the chain above if crdgen, the strip script or the release workflow changes.
-MINIFIED_BUDGET = 480_000
+# RE-DERIVED 2026-12-24 FROM A LIVE INSTALLATION, with the status part split out. The constant above (x0.96, one number for the whole
+# version) hid that a served version is TWO things: the compiled spec, which scales with this schema, and the status schema plus
+# scaffolding, which does not. Measured on a live installation, compiled version v0-3-987 (JSON, minified):
+#     spec 405,663   status 22,227   apiVersion 323   kind 324   metadata 17   rest 388   total 428,942
+#     the unserved placeholder version: status 22,227 as well, spec 61, total 22,877   (VACUUM_BYTES)
+# The status schema is a static file of core-provider (identical at 2.13.186 and 2.13.187, 21,255 bytes minified; 22,242 compiled by
+# the same crdgen), copied by core-provider into EVERY version including the placeholder. It does not grow with this schema.
+#   * spec ratio: the crdgen of the library core-provider uses, run on the published (description-stripped) schema of 14 versions,
+#     0.3.952 to 0.3.1002: compiled spec / minified runs 0.8785 to 0.8868. The HIGHEST is used (0.8868). The tool's spec part is
+#     1.2% LARGER than the live one for 0.3.987 (410,594 against 405,663), i.e. on the safe side.
+#   * VERSION_FIXED_BYTES = 23,199 = the tool's version (433,793) minus its spec (410,594) for 0.3.987, with the real status schema.
+#   * ceiling: the LOWEST measured one, 1,569,310 (the narrow accepted-but-never-established window above), with 3 rows
+#     (current + the transitional version + one vacated version in its grace period):
+#         (1,569,310 - 22,877) / 3 = 515,477 per version
+#         (515,477 - 23,199) / 0.8868 = 555,118 minified       explicit margin 10% -> 499,606, rounded DOWN to 495,000
+#     (the flag value 1,572,864 gives 556,453 and 500,808; the old whole-version ratio 0.920 / 0.924 measured live gives 504,271 / 502,088).
+# PROVEN on a real API server (kind v1.36.4, default etcd limits, crdgen of the same library; the schema grown from the real one by
+# cloning real component subtrees; status schema as core-provider's own): CRDs with ONE, TWO and THREE served versions plus the placeholder
+#     shipped minified 495,000   3 versions = 1,394,791 bytes   Established; a small annotation change on all 3 accepted; back to 2 accepted; deleted
+#     shipped minified 555,500   3 versions = 1,557,328 bytes   Established (this is the ceiling WITHOUT the margin)
+#     shipped minified 575,000   3 versions = 1,603,633 bytes   REFUSED: etcdserver: request is too large (the control: the procedure can fail)
+# What this does NOT show: a different Kubernetes or etcd, or one schema shape other than the real one grown by cloning. Re-measure if
+# crdgen, core-provider's status schema (VERSION_FIXED_BYTES, VACUUM_BYTES) or the apiserver limits change.
+MINIFIED_BUDGET = 495_000
 
 # WALL 3 -- HELM'S OWN RELEASE SECRET, discovered the hard way on 2026-11-14. helm stores EVERY
 # release revision in a Secret, and a Secret's data may not exceed 1 MiB DECODED. The release record
@@ -442,7 +467,7 @@ def prepare_schema_copy(chart_dir, keys, script=VENDORED_STRIP_PATH):
 
 def projected(minified_bytes: int) -> int:
     """Compiled size of ONE served CRD version, from the minified schema size."""
-    return int(minified_bytes * COMPILE_RATIO)
+    return int(minified_bytes * COMPILE_SPEC_RATIO) + VERSION_FIXED_BYTES
 
 
 def crd_bytes(per_version: int, n_served: int) -> int:
@@ -530,8 +555,8 @@ def verdict(disk_bytes: int, minified_bytes: int, baseline: int = None,
     # ---- WALL 2: the CRD object / etcd request ----
     lines += [
         "WALL 2  the CRD object / etcd request, measured on the SHIPPED (description-stripped) schema",
-        "  shipped minified %s -> compiled per served version ~%s (x%s)"
-        % (f"{minified_bytes:,}", f"{per:,}", COMPILE_RATIO),
+        "  shipped minified %s -> compiled per served version ~%s (x%s + %s)"
+        % (f"{minified_bytes:,}", f"{per:,}", COMPILE_SPEC_RATIO, f"{VERSION_FIXED_BYTES:,}"),
         "  shipped-minified budget %s   headroom %s"
         % (f"{MINIFIED_BUDGET:,}", f"{MINIFIED_BUDGET - minified_bytes:+,}"),
     ]
@@ -715,6 +740,12 @@ def self_test() -> int:
     # ---- WALL 2: unchanged, and still the durable one ----
     case("minified over the durable budget is refused", False,
          minified_bytes=MINIFIED_BUDGET + 1)
+    case("minified AT the budget (495,000) passes", True, minified_bytes=495_000)
+    case("minified one byte over the budget (495,001) is refused", False, minified_bytes=495_001)
+    case("the old budget figure 480,000 still passes", True, minified_bytes=480_000)
+    # the three-version CRD at the budget must stay under the lowest measured ceiling, with room (the margin the budget rests on)
+    assert crd_bytes(projected(495_000), 3) <= 1_569_310 * 0.92, "the budget would leave less than 8% to the lowest ceiling"
+    assert crd_bytes(projected(495_001), 3) < 1_572_864, "495,001 itself must not be what breaks the apiserver"
 
     # ---- WALL 3: the release Secret ----
     case("archive under the budget passes", True, archive_bytes=ARCHIVE_BUDGET - 1)
@@ -1029,7 +1060,7 @@ def main(argv) -> int:
         print(f"::error::check-schema-size-budget: the SHIPPED (description-stripped) {SCHEMA} is {mini:,} bytes MINIFIED "
               f"(committed file: {committed_mini:,}), over the durable budget of {MINIFIED_BUDGET:,}. That budget comes from wall 2 under "
               f"core-provider #484, which caps the CRD at current + one transitional version: "
-              f"minified x {COMPILE_RATIO} x 2 + {VACUUM_BYTES:,} must stay under {APISERVER_LIMIT:,}. "
+              f"(minified x {COMPILE_SPEC_RATIO} + {VERSION_FIXED_BYTES:,}) x 2 + {VACUUM_BYTES:,} must stay under {APISERVER_LIMIT:,}. "
               f"This one does not go away when #485 ships.")
     if disk <= BUDGET_BYTES:
         return 1 if not minified_bytes_ok else 0
