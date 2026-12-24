@@ -157,6 +157,27 @@ core-provider:
               memory: 896Mi
             limits:
               memory: 1472Mi
+        # The `crds` pool: the 7 CRD-only charts (the *-crd pins). Estimated need at ~50Mi + ~25Mi
+        # per member is ~225Mi; 7 dedicated controllers would reserve 7 x 128Mi = 896Mi.
+        crds:
+          workers: 4
+          resources:
+            requests:
+              cpu: 50m
+              memory: 320Mi
+            limits:
+              memory: 512Mi
+        # The `platform` pool: the 20 platform and observability components with `pool: platform`
+        # in the pins. Estimated need ~550Mi; 20 dedicated controllers would reserve ~2.6Gi.
+        # The installer's own definition and kyverno (its own namespace) keep dedicated controllers.
+        platform:
+          workers: 12
+          resources:
+            requests:
+              cpu: 200m
+              memory: 768Mi
+            limits:
+              memory: 1280Mi
 
 # Namespaces the umbrella manages. The observability stack (ClickStack, collectors,
 # MCP, agents) now runs entirely in `krateo` — there is no separate clickhouse
@@ -403,6 +424,10 @@ features:
   otelExport: false         # OPT-IN egress collector (component otel-collector-export): publishes the platform's own telemetry to external OTLP
                             # endpoints. Enabling it needs componentValues.otel-collector-export.destinations (the render is REFUSED without it) and
                             # sends telemetry OUTSIDE the cluster once a sender's exportCollector.endpoint points at it: a decision per install.
+  certificateProbe: false    # OPT-IN krateo-certificate-probe: reads, every 6 hours, the certificate each public HTTPS address behind the Gateways really serves. Needs
+                             # componentValues.krateo-certificate-probe.networkPolicy.apiServerCidrs (the render is REFUSED without it).
+  postgresBackupCheck: false # OPT-IN krateo-postgres-backup-check: reads, every hour, every CloudNativePG database and logs the age of its newest good backup. Needs
+                             # componentValues.krateo-postgres-backup-check.networkPolicy.apiServerCidrs (the render is REFUSED without it).
   capabilityRoles: false     # OPT-IN. Adoption target: already hand-installed on demo at
                              # 0.6.2. Needs Kyverno only if tenantReader.enabled stays true.
   scheduledExport: false     # OPT-IN krateo-scheduled-export. Needs at least one export (the chart refuses to render with
@@ -816,6 +841,14 @@ componentValues:
   portal:
     agents:
       enabled: true
+  # The two page charts preset [admins] from 1.8.314 (they preset [admins, tenants] in 1.8.313, which a default installation
+  # cannot use: it grants that group no shell). A platform whose tenants read these pages sets both lists here and portal.readerGroups.
+  alerts-page:
+    readerGroups:
+      - admins
+  incidents-page:
+    readerGroups:
+      - admins
   frontend:
     config:
       # THE SPEAK-BACK VOICE. A Cloud TTS voice serves exactly ONE language, and the code takes the
@@ -1233,39 +1266,6 @@ componentValues:
           values:
             bug: request_kind_bug
             feature: request_kind_feature
-      # The AGENT-API kinds. BOTH default to enabled:true in the chart and expect credential Secrets
-      # that the end-user design never provides (zendesk-api-credentials, a webhook signing Secret).
-      # Left on they would render RestDefinitions whose configuration cannot resolve.
-      ticket:
-        enabled: false
-      webhook:
-        enabled: false
-    plugin:
-      # The plugin image tag is NOT set here any more. 0.2.2 and earlier shipped a stale schema
-      # default (`0.1.0`, an image never published) which crdgen materialized into the Composition
-      # CR, beating the chart's own values and producing ImagePullBackOff -- see 0.3.619. acmp fixed
-      # it at source in 0.2.3: values.yaml now carries `tag: ""`, the template resolves
-      # `tag | default .Chart.AppVersion`, and the SCHEMA CARRIES NO DEFAULT so crdgen cannot
-      # materialize one. VERIFIED by rendering the published 0.2.3 chart: with no override it emits
-      # plugin:0.2.3, an explicit tag still wins (control), and plugin:0.2.3 exists in the registry
-      # while plugin:0.1.0 does not.
-      #
-      # REMOVING THIS KEY HERE IS NOT ENOUGH ON A LIVE CLUSTER. components-patch.json is an
-      # RFC-7386 merge patch, so an OMITTED key is PRESERVED: 057's CR still carries
-      # componentValues.zendesk-kog.plugin.image.tag "0.2.2" and will keep it. The roll that takes
-      # this tag MUST also carry `componentValuesUnset: [zendesk-kog.plugin.image.tag]`, which puts
-      # an explicit null into the patch. Asserted after the roll by reading the pod's image.
-      # Receives Zendesk webhook events; defaults ON and needs the signing Secret. Off with the
-      # webhook kind. NOTE the plugin DEPLOYMENT itself has no guard and always renders -- only the
-      # receiver is switched off here.
-      webhookReceiver:
-        enabled: false
-    snowplow:
-      # The three RESTActions (tickets-view, ticket-comments, ticket-route) back the OLD ticket
-      # widgets through the agent API. frontend's service-desk page reads ZendeskRequests directly
-      # and the "Open in Zendesk" link was dropped, so these would reference a kind that is now off.
-      restActions:
-        enabled: false
 
 # ---------------------------------------------------------------------------
 # Component DAG. `deps` = component names whose Compositions must be Ready=True
@@ -1398,45 +1398,270 @@ componentValues:
             # mongodb-kubernetes-operator: was 500m (x3); measured 0.00 while idle, which is exactly
             # why this is 100m and not lower -- it reconciles in bursts.
             cpu: 100m
-  # What alert-provider's root-cause analysis may read (get, list, watch; never Secrets). The chart's own default list
-  # also holds composition.krateo.io and external-secrets.io, whose objects can carry credentials and whose content goes to
-  # a language model, so it is left out here, on every platform. Whoever needs those groups sets the list. Setting it on the
-  # Installer object REPLACES this list completely (a list is not merged).
-  # EXPIRES with alert-provider 0.2.105, whose own default is the better list: this key must then be removed, and
-  # .github/scripts/check-do-not-pin.py (expiring defaults) fails while the pin is at or above 0.2.105 and it is still set.
-  alert-provider:
-    observer:
-      apiGroups:
-        - apps
-        - batch
-        - autoscaling
-        - policy
-        - networking.k8s.io
-        - rbac.authorization.k8s.io
-        - storage.k8s.io
-        - scheduling.k8s.io
-        - node.k8s.io
-        - discovery.k8s.io
-        - events.k8s.io
-        - coordination.k8s.io
-        - apiextensions.k8s.io
-        - apiregistration.k8s.io
-        - admissionregistration.k8s.io
-        - flowcontrol.apiserver.k8s.io
-        - resource.k8s.io
-        - metrics.k8s.io
-        - snapshot.storage.k8s.io
-        - gateway.networking.k8s.io
-        - observability.krateo.io
-        - core.krateo.io
-        - templates.krateo.io
-        - widgets.templates.krateo.io
-        - resourcetrees.krateo.io
-        - eventrouter.krateo.io
-        - events.agentiko.krateo.io
-        - cert-manager.io
-        - kyverno.io
-        - policies.kyverno.io
+  # ADDRESS MINIMISATION of the node agent (otel-collector-daemonset 0.1.59 and later; the pin moves in the same change). From that
+  # version on a visitor's public address is stored as a network (IPv4 /24, IPv6 /48) and the audit records of ordinary actions lose
+  # the client address. The exact address stays for refusals, for the chart's own list of actions, and for the RESOURCES below.
+  # The chart ships exactAddress.resources EMPTY, so without this list an administrator's change to a role, a secret or a policy
+  # would lose its address too: this is the list every installation starts from. An entry counts for everybody who writes that
+  # resource, not only administrators; verbs are required and no wildcard is allowed (the chart refuses an entry without verbs).
+  # A ConfigMap entry names its namespace (an exact name; a record without a namespace never matches).
+  # textKeys REPLACES the chart's default list, so its two default keys are repeated here, plus ipAddress (the key an identity
+  # provider uses in its error lines).
+  # exactAddress.actions is deliberately NOT set: a list given here replaces the chart's own list completely, and the chart's list
+  # grows with its versions. Way back: addressMinimisation.enabled, .traces.enabled and .audit.enabled, all false.
+  otel-collector-daemonset:
+    opentelemetry-collector:
+      config:
+        addressMinimisation:
+          textKeys:
+            - src.addr
+            - client.address
+            - ipAddress
+          audit:
+            exactAddress:
+              resources:
+                - group: rbac.authorization.k8s.io
+                  resource: roles
+                  verbs:
+                    - create
+                    - update
+                    - patch
+                    - delete
+                    - deletecollection
+                - group: rbac.authorization.k8s.io
+                  resource: rolebindings
+                  verbs:
+                    - create
+                    - update
+                    - patch
+                    - delete
+                    - deletecollection
+                - group: ''
+                  resource: secrets
+                  verbs:
+                    - create
+                    - update
+                    - patch
+                    - delete
+                    - deletecollection
+                - group: basic.authn.krateo.io
+                  resource: users
+                  verbs:
+                    - create
+                - group: identity.krateo.io
+                  resource: accessrequests
+                  verbs:
+                    - update
+                    - patch
+                    - delete
+                - group: breakglass.krateo.io
+                  resource: grants
+                  verbs:
+                    - create
+                - group: breakglass.krateo.io
+                  resource: grants
+                  subresource: status
+                  verbs:
+                    - patch
+                - group: accessreview.krateo.io
+                  resource: accessreviewcampaigns
+                  verbs:
+                    - create
+                - group: accessreview.krateo.io
+                  resource: accessreviewdecisions
+                  verbs:
+                    - create
+                - group: policies.kyverno.io
+                  resource: validatingpolicies
+                  verbs:
+                    - create
+                - group: agentgateway.dev
+                  resource: agentgatewaypolicies
+                  verbs:
+                    - create
+                - group: core.krateo.io
+                  resource: compositiondefinitions
+                  verbs:
+                    - create
+                    - patch
+                    - delete
+                - group: core.krateo.io
+                  resource: kubernetestargets
+                  verbs:
+                    - create
+                    - patch
+                    - delete
+                - group: kagent.dev
+                  resource: agents
+                  verbs:
+                    - create
+                    - patch
+                    - delete
+                - group: marketplace.krateo.io
+                  resource: marketplaceregistries
+                  verbs:
+                    - create
+                    - update
+                    - patch
+                    - delete
+                - group: marketplace.krateo.io
+                  resource: registryprobes
+                  verbs:
+                    - create
+                    - update
+                    - patch
+                    - delete
+                - group: observability.krateo.io
+                  resource: alerts
+                  verbs:
+                    - create
+                    - patch
+                    - delete
+                - group: observability.krateo.io
+                  resource: incidents
+                  verbs:
+                    - patch
+                    - delete
+                - group: observability.krateo.io
+                  resource: incidentapplies
+                  verbs:
+                    - create
+                - group: review.krateo.io
+                  resource: proposals
+                  verbs:
+                    - patch
+                - group: selfservice.krateo.io
+                  resource: announcements
+                  verbs:
+                    - create
+                    - update
+                    - patch
+                    - delete
+                - group: showback.krateo.io
+                  resource: charges
+                  verbs:
+                    - create
+                    - update
+                    - patch
+                    - delete
+                - group: showback.krateo.io
+                  resource: meterdefinitions
+                  verbs:
+                    - create
+                    - update
+                    - patch
+                    - delete
+                - group: showback.krateo.io
+                  resource: pricelists
+                  verbs:
+                    - create
+                    - update
+                    - patch
+                    - delete
+                - group: templates.krateo.io
+                  resource: restactions
+                  verbs:
+                    - create
+                - group: widgets.templates.krateo.io
+                  resource: themes
+                  verbs:
+                    - create
+                    - update
+                    - patch
+                - group: apps
+                  resource: deployments
+                  verbs:
+                    - patch
+                - group: ''
+                  resource: configmaps
+                  namespace: krateo-system
+                  verbs:
+                    - create
+                    - update
+                    - patch
+                - group: ''
+                  resource: configmaps
+                  namespace: krateo-custom-roles
+                  verbs:
+                    - create
+                    - update
+                    - patch
+                - group: composition.krateo.io
+                  resource: installers
+                  verbs:
+                    - update
+                    - patch
+                    - delete
+                - group: rbac.authorization.k8s.io
+                  resource: clusterroles
+                  verbs:
+                    - create
+                    - update
+                    - patch
+                    - delete
+                    - deletecollection
+                - group: rbac.authorization.k8s.io
+                  resource: clusterrolebindings
+                  verbs:
+                    - create
+                    - update
+                    - patch
+                    - delete
+                    - deletecollection
+                - group: admissionregistration.k8s.io
+                  resource: validatingadmissionpolicies
+                  verbs:
+                    - create
+                    - update
+                    - patch
+                    - delete
+                    - deletecollection
+                - group: admissionregistration.k8s.io
+                  resource: validatingadmissionpolicybindings
+                  verbs:
+                    - create
+                    - update
+                    - patch
+                    - delete
+                    - deletecollection
+                - group: admissionregistration.k8s.io
+                  resource: validatingwebhookconfigurations
+                  verbs:
+                    - create
+                    - update
+                    - patch
+                    - delete
+                    - deletecollection
+                - group: admissionregistration.k8s.io
+                  resource: mutatingwebhookconfigurations
+                  verbs:
+                    - create
+                    - update
+                    - patch
+                    - delete
+                    - deletecollection
+                - group: apiextensions.k8s.io
+                  resource: customresourcedefinitions
+                  verbs:
+                    - delete
+                    - deletecollection
+                - group: ''
+                  resource: namespaces
+                  verbs:
+                    - delete
+                    - deletecollection
+                - group: ''
+                  resource: pods
+                  subresource: exec
+                  verbs:
+                    - create
+                    - connect
+                - group: ''
+                  resource: pods
+                  subresource: attach
+                  verbs:
+                    - create
+                    - connect
 # ---------------------------------------------------------------------------
 # Dotted paths under componentValues to REMOVE from the live Installer CR.
 #
@@ -1462,6 +1687,10 @@ componentValues:
 # live change means a post-roll problem has one candidate, not three. Diego's call, 2026-11-22.
 componentValuesUnset:
   - agentgateway-policies.llm.retry
+  # alert-provider 0.2.105 ships its own default list for what the analysis may read. 0.2.104 needed this list
+  # set from here; an Installer object that already carries it keeps it (an omitted key is preserved), and the
+  # list would then override the better default of 0.2.105. The null removes it with the pin.
+  - alert-provider.observer.apiGroups
   # krateo-observability 0.1.59 takes ownership of the `chops` ClickHouse user: its hash comes only
   # from Secret clickhouse-chops-credentials via @from_env, and THE CHART'S RENDER FAILS if the
   # composition's spec still carries the inline hash. Both 057 and demo carried it (verified

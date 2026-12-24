@@ -1,0 +1,129 @@
+# The agent-only profile (chart/values-agent-only.yaml, read as the file itself) and what it installs.
+#
+# agentgateway-policies and agentiko-mcp-server render objects of API groups that come with the portal
+# (authn-crd, alert-provider-crd, incident-provider-crd), so with the portal off they are withheld, and once the
+# groups are served they are emitted. The profile states agentiko-mcp-server registerOnly (registered, not installed):
+# the controller and the policies are emitted, the component is not. Without that entry it is emitted.
+#
+# FIXTURE: a live composition of each kind at its pinned tag (so the deps gate takes its $exists escape and only the
+# API-group gate and registerOnly decide; check-test-fixture-served-tags requires the tags to follow the pins).
+# Each case also pins the number of documents (the controller and the agent fleet entry, plus the policies and the component where emitted): the count is what shows a kind NOT emitted.
+suite: agent-only profile installs the gateway controller, the policies after the portal, and not agentiko-mcp-server
+templates:
+  - templates/compositions.yaml
+values:
+  - ../values-agent-only.yaml
+set:
+  bootstrap.coreProvider.enabled: false
+  componentValues.agentgateway-policies.llm.provider: gemini
+tests:
+  - it: "portal off, groups not served: only the controller is emitted"
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v0-8-33/AgentgatewayController":
+          gvr: {group: composition.krateo.io, version: v0-8-33, resource: agentgatewaycontrollers}
+          namespaced: true
+        "composition.krateo.io/v0-8-33/AgentgatewayPolicies":
+          gvr: {group: composition.krateo.io, version: v0-8-33, resource: agentgatewaypolicieses}
+          namespaced: true
+        "composition.krateo.io/v0-3-4/AgentikoMcpServer":
+          gvr: {group: composition.krateo.io, version: v0-3-4, resource: agentikomcpservers}
+          namespaced: true
+        "composition.krateo.io/v0-8-20/Agentiko":
+          gvr: {group: composition.krateo.io, version: v0-8-20, resource: agentikos}
+          namespaced: true
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: agentgatewaycontrollers.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: AgentgatewayController}, versions: [{name: v0-8-33, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: agentgatewaypolicieses.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: AgentgatewayPolicies}, versions: [{name: v0-8-33, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: agentikomcpservers.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: AgentikoMcpServer}, versions: [{name: v0-3-4, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: agentikos.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: Agentiko}, versions: [{name: v0-8-20, served: true}]}}
+        - {apiVersion: composition.krateo.io/v0-8-33, kind: AgentgatewayController, metadata: {name: agentgateway-controller, namespace: krateo-system}, status: {conditions: [{type: Ready, status: "True"}]}}
+        - {apiVersion: composition.krateo.io/v0-8-20, kind: Agentiko, metadata: {name: agentiko, namespace: krateo-system}, status: {conditions: [{type: Ready, status: "True"}]}}
+        - {apiVersion: composition.krateo.io/v0-8-33, kind: AgentgatewayPolicies, metadata: {name: agentgateway-policies, namespace: krateo-system}, status: {conditions: [{type: Ready, status: "True"}]}}
+        - {apiVersion: composition.krateo.io/v0-3-4, kind: AgentikoMcpServer, metadata: {name: agentiko-mcp-server, namespace: krateo-system}, status: {conditions: [{type: Ready, status: "True"}]}}
+    asserts:
+      - exists: {path: metadata.name}
+        documentSelector: {path: kind, value: AgentgatewayController}
+      - exists: {path: metadata.name}
+        documentSelector: {path: kind, value: Agentiko}
+      - hasDocuments: {count: 2}
+  - it: "groups served: controller and policies are emitted, agentiko-mcp-server is not (registerOnly in the profile)"
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v0-8-33/AgentgatewayController":
+          gvr: {group: composition.krateo.io, version: v0-8-33, resource: agentgatewaycontrollers}
+          namespaced: true
+        "composition.krateo.io/v0-8-33/AgentgatewayPolicies":
+          gvr: {group: composition.krateo.io, version: v0-8-33, resource: agentgatewaypolicieses}
+          namespaced: true
+        "composition.krateo.io/v0-3-4/AgentikoMcpServer":
+          gvr: {group: composition.krateo.io, version: v0-3-4, resource: agentikomcpservers}
+          namespaced: true
+        "composition.krateo.io/v0-8-20/Agentiko":
+          gvr: {group: composition.krateo.io, version: v0-8-20, resource: agentikos}
+          namespaced: true
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: agentgatewaycontrollers.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: AgentgatewayController}, versions: [{name: v0-8-33, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: agentgatewaypolicieses.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: AgentgatewayPolicies}, versions: [{name: v0-8-33, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: agentikomcpservers.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: AgentikoMcpServer}, versions: [{name: v0-3-4, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: agentikos.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: Agentiko}, versions: [{name: v0-8-20, served: true}]}}
+        - {apiVersion: composition.krateo.io/v0-8-33, kind: AgentgatewayController, metadata: {name: agentgateway-controller, namespace: krateo-system}, status: {conditions: [{type: Ready, status: "True"}]}}
+        - {apiVersion: composition.krateo.io/v0-8-20, kind: Agentiko, metadata: {name: agentiko, namespace: krateo-system}, status: {conditions: [{type: Ready, status: "True"}]}}
+        - {apiVersion: composition.krateo.io/v0-8-33, kind: AgentgatewayPolicies, metadata: {name: agentgateway-policies, namespace: krateo-system}, status: {conditions: [{type: Ready, status: "True"}]}}
+        - {apiVersion: composition.krateo.io/v0-3-4, kind: AgentikoMcpServer, metadata: {name: agentiko-mcp-server, namespace: krateo-system}, status: {conditions: [{type: Ready, status: "True"}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: gateways.agentgateway.dev}, spec: {group: agentgateway.dev, names: {kind: Gateway}, versions: [{name: v1, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: serviceaccounts.serviceaccount.authn.krateo.io}, spec: {group: serviceaccount.authn.krateo.io, names: {kind: ServiceAccount}, versions: [{name: v1alpha1, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: alerts.observability.krateo.io}, spec: {group: observability.krateo.io, names: {kind: Alert}, versions: [{name: v1alpha1, served: true}]}}
+    asserts:
+      - exists: {path: metadata.name}
+        documentSelector: {path: kind, value: AgentgatewayController}
+      - exists: {path: metadata.name}
+        documentSelector: {path: kind, value: AgentgatewayPolicies}
+      - exists: {path: metadata.name}
+        documentSelector: {path: kind, value: Agentiko}
+      - hasDocuments: {count: 3}
+  - it: "CONTROL groups served and the registerOnly entry removed: agentiko-mcp-server is emitted too"
+    set:
+      components: []
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v0-8-33/AgentgatewayController":
+          gvr: {group: composition.krateo.io, version: v0-8-33, resource: agentgatewaycontrollers}
+          namespaced: true
+        "composition.krateo.io/v0-8-33/AgentgatewayPolicies":
+          gvr: {group: composition.krateo.io, version: v0-8-33, resource: agentgatewaypolicieses}
+          namespaced: true
+        "composition.krateo.io/v0-3-4/AgentikoMcpServer":
+          gvr: {group: composition.krateo.io, version: v0-3-4, resource: agentikomcpservers}
+          namespaced: true
+        "composition.krateo.io/v0-8-20/Agentiko":
+          gvr: {group: composition.krateo.io, version: v0-8-20, resource: agentikos}
+          namespaced: true
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: agentgatewaycontrollers.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: AgentgatewayController}, versions: [{name: v0-8-33, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: agentgatewaypolicieses.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: AgentgatewayPolicies}, versions: [{name: v0-8-33, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: agentikomcpservers.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: AgentikoMcpServer}, versions: [{name: v0-3-4, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: agentikos.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: Agentiko}, versions: [{name: v0-8-20, served: true}]}}
+        - {apiVersion: composition.krateo.io/v0-8-33, kind: AgentgatewayController, metadata: {name: agentgateway-controller, namespace: krateo-system}, status: {conditions: [{type: Ready, status: "True"}]}}
+        - {apiVersion: composition.krateo.io/v0-8-20, kind: Agentiko, metadata: {name: agentiko, namespace: krateo-system}, status: {conditions: [{type: Ready, status: "True"}]}}
+        - {apiVersion: composition.krateo.io/v0-8-33, kind: AgentgatewayPolicies, metadata: {name: agentgateway-policies, namespace: krateo-system}, status: {conditions: [{type: Ready, status: "True"}]}}
+        - {apiVersion: composition.krateo.io/v0-3-4, kind: AgentikoMcpServer, metadata: {name: agentiko-mcp-server, namespace: krateo-system}, status: {conditions: [{type: Ready, status: "True"}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: gateways.agentgateway.dev}, spec: {group: agentgateway.dev, names: {kind: Gateway}, versions: [{name: v1, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: serviceaccounts.serviceaccount.authn.krateo.io}, spec: {group: serviceaccount.authn.krateo.io, names: {kind: ServiceAccount}, versions: [{name: v1alpha1, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: alerts.observability.krateo.io}, spec: {group: observability.krateo.io, names: {kind: Alert}, versions: [{name: v1alpha1, served: true}]}}
+    asserts:
+      - exists: {path: metadata.name}
+        documentSelector: {path: kind, value: AgentgatewayController}
+      - exists: {path: metadata.name}
+        documentSelector: {path: kind, value: AgentgatewayPolicies}
+      - exists: {path: metadata.name}
+        documentSelector: {path: kind, value: AgentikoMcpServer}
+      - exists: {path: metadata.name}
+        documentSelector: {path: kind, value: Agentiko}
+      - hasDocuments: {count: 4}

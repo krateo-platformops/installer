@@ -1,0 +1,104 @@
+# Keys that selfservice 0.2.171 and the tenant-onboarding and user-layouts charts of that release read, declared here so the
+# Installer CRD does not prune them: selfservicePlatform.edge-hsts-max-age (a string, "0" = off, whole seconds up to 31536000)
+# and componentValues.<tenant-onboarding|user-layouts>.noAccess.ledger.adminGroups (a list of group names). No schema default
+# for any of them. selfservicePlatform is written to the ConfigMap by the template as it is (every key, quoted), so the key
+# needs no template change; CASE 1 proves it arrives.
+suite: selfservice 0.2.171 keys are declared and reach where they are read
+templates:
+  - templates/selfservice-platform.yaml
+  - templates/feature-dependencies.yaml
+tests:
+  - it: "CASE 1 -- edge-hsts-max-age reaches the selfservice-platform ConfigMap, quoted"
+    template: templates/selfservice-platform.yaml
+    set:
+      bootstrap.coreProvider.enabled: false
+      selfservicePlatform:
+        edge-hsts-max-age: "86400"
+    asserts:
+      - equal: {path: data.edge-hsts-max-age, value: "86400"}
+  - it: "CASE 2 -- 0 (off) and the upper bound 31536000 are accepted"
+    template: templates/selfservice-platform.yaml
+    set:
+      bootstrap.coreProvider.enabled: false
+      selfservicePlatform:
+        edge-hsts-max-age: "0"
+    asserts:
+      - equal: {path: data.edge-hsts-max-age, value: "0"}
+  - it: "CASE 2b -- the upper bound is accepted"
+    template: templates/selfservice-platform.yaml
+    set:
+      bootstrap.coreProvider.enabled: false
+      selfservicePlatform:
+        edge-hsts-max-age: "31536000"
+    asserts:
+      - equal: {path: data.edge-hsts-max-age, value: "31536000"}
+  - it: "CASE 3 -- one above the bound is refused"
+    template: templates/selfservice-platform.yaml
+    set:
+      bootstrap.coreProvider.enabled: false
+      selfservicePlatform:
+        edge-hsts-max-age: "31536001"
+    asserts:
+      - failedTemplate:
+          errorPattern: "edge-hsts-max-age"
+  - it: "CASE 4 -- a number with a fraction is refused"
+    template: templates/selfservice-platform.yaml
+    set:
+      bootstrap.coreProvider.enabled: false
+      selfservicePlatform:
+        edge-hsts-max-age: "1.5"
+    asserts:
+      - failedTemplate:
+          errorPattern: "edge-hsts-max-age"
+  - it: "CASE 5 -- a number that is not a string is refused (a ConfigMap value is a string)"
+    template: templates/selfservice-platform.yaml
+    set:
+      bootstrap.coreProvider.enabled: false
+      selfservicePlatform:
+        edge-hsts-max-age: 86400
+    asserts:
+      - failedTemplate:
+          errorPattern: "edge-hsts-max-age"
+  - it: "CASE 6 -- tenant-onboarding noAccess.ledger.adminGroups is accepted"
+    template: templates/feature-dependencies.yaml
+    set:
+      componentValues:
+        tenant-onboarding:
+          noAccess: {ledger: {adminGroups: ["admins", "/ops"]}}
+    asserts:
+      - hasDocuments: {count: 0}
+  - it: "CASE 7 -- user-layouts noAccess.ledger.adminGroups is accepted"
+    template: templates/feature-dependencies.yaml
+    set:
+      componentValues:
+        user-layouts:
+          noAccess: {ledger: {adminGroups: ["admins"]}}
+    asserts:
+      - hasDocuments: {count: 0}
+  - it: "CASE 8 -- adminGroups as a string is refused"
+    template: templates/feature-dependencies.yaml
+    set:
+      componentValues:
+        tenant-onboarding:
+          noAccess: {ledger: {adminGroups: "admins"}}
+    asserts:
+      - failedTemplate:
+          errorPattern: "adminGroups"
+  - it: "CASE 9 -- an empty group name is refused"
+    template: templates/feature-dependencies.yaml
+    set:
+      componentValues:
+        user-layouts:
+          noAccess: {ledger: {adminGroups: [""]}}
+    asserts:
+      - failedTemplate:
+          errorPattern: "adminGroups|minLength|length"
+  - it: "CASE 10 -- falsifier: a misspelled key next to noAccess.ledger.adminGroups in the closed component node is still refused"
+    template: templates/feature-dependencies.yaml
+    set:
+      componentValues:
+        tenant-onboarding:
+          noAcces: {ledger: {adminGroups: ["admins"]}}
+    asserts:
+      - failedTemplate:
+          errorPattern: "noAcces"

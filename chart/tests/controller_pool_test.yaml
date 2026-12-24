@@ -22,8 +22,10 @@
 suite: spec.controller.pool is membership and shares one controller key with resources
 templates:
   - templates/definitions.yaml
+  - templates/self-bootstrap.yaml
 tests:
   - it: "CASE 1 -- pool alone renders at spec.controller.pool"
+    template: templates/definitions.yaml
     set:
       components:
         - name: a-pooled-thing
@@ -41,6 +43,7 @@ tests:
           value: a-pooled-thing
 
   - it: "CASE 2 -- resources alone still renders at spec.controller.resources, unchanged"
+    template: templates/definitions.yaml
     set:
       components:
         - name: a-sized-thing
@@ -68,6 +71,7 @@ tests:
   # `controller:`, this renders and the LAST key wins -- so resources would be gone and only pool
   # would survive, silently. Asserting BOTH on the same object is the only way to see it.
   - it: "CASE 3 -- both set: ONE controller key carrying both, neither silently dropped"
+    template: templates/definitions.yaml
     set:
       components:
         - name: a-pooled-and-sized-thing
@@ -102,6 +106,7 @@ tests:
   # CONTROL. Without this, every case above would pass just as well if the template emitted
   # `controller:` unconditionally -- which would put an empty mapping on all 60 CDs.
   - it: "CASE 4 CONTROL -- neither set: NO controller key at all"
+    template: templates/definitions.yaml
     set:
       components:
         - name: a-plain-thing
@@ -115,3 +120,79 @@ tests:
         documentSelector:
           path: metadata.name
           value: a-plain-thing
+
+  # A values file moves a PINNED component into a pool: `pool` is an override, like `version`.
+  - it: "CASE 5 -- a pinned component without a pool takes one from a values override"
+    template: templates/definitions.yaml
+    set:
+      features.showback: true
+      components:
+        - name: showback
+          pool: crds
+    asserts:
+      - equal:
+          path: spec.controller.pool
+          value: crds
+        documentSelector:
+          path: metadata.name
+          value: showback
+
+  - it: "CASE 6 -- an override replaces the pin's own pool"
+    template: templates/definitions.yaml
+    set:
+      components:
+        - name: alerts-page
+          pool: platform
+    asserts:
+      - equal:
+          path: spec.controller.pool
+          value: platform
+        documentSelector:
+          path: metadata.name
+          value: alerts-page
+
+  # The default pools: pages, crds and platform from the pins; a pin without one stays dedicated.
+  - it: "CASE 7 CONTROL -- without an override the pins decide"
+    template: templates/definitions.yaml
+    set:
+      features.showback: true
+    asserts:
+      - equal:
+          path: spec.controller.pool
+          value: pages
+        documentSelector:
+          path: metadata.name
+          value: alerts-page
+      - equal:
+          path: spec.controller.pool
+          value: crds
+        documentSelector:
+          path: metadata.name
+          value: authn-crd
+      - equal:
+          path: spec.controller.pool
+          value: platform
+        documentSelector:
+          path: metadata.name
+          value: snowplow
+      - isNull:
+          path: spec.controller
+        documentSelector:
+          path: metadata.name
+          value: showback
+
+  # The override reaches a running install through the upgrade patch, with no pause.
+  - it: "CASE 8 -- the upgrade patch carries the override to the Installer CR"
+    template: templates/self-bootstrap.yaml
+    set:
+      bootstrap.coreProvider.enabled: true
+      components:
+        - name: showback
+          pool: crds
+    asserts:
+      - matchRegex:
+          path: data["components-patch.json"]
+          pattern: '"name":"showback"[^}]*"pool":"crds"'
+        documentSelector:
+          path: metadata.name
+          value: installer-self-cr

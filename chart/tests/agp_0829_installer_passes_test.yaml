@@ -1,0 +1,175 @@
+# Two installer settings that agentgateway-policies 0.8.29 would otherwise refuse:
+#  1. vertexAI.ambient: the policies chart refuses a Google backend that names no credential, so the installer states
+#     llm.vertexai.auth.gcp.ambient: true when (and only when) ambient is the operator's choice and no secretName is set.
+#  2. exposure.voice forces the speak-back route (tts.enabled); the policies chart has no default for tts.host, and the
+#     host is the speech provider's, so the installer refuses at render, in the component that needs it, instead of deriving one.
+suite: agentgateway-policies 0.8.29 - what the installer passes for Vertex credentials and for voice
+templates:
+  - templates/compositions.yaml
+tests:
+  - it: "ambient chosen, no secretName: llm.vertexai.auth.gcp.ambient is true"
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.agentGateway: true
+      componentValues.agentgateway-policies.llm.provider: gemini
+      vertexAI.enabled: true
+      vertexAI.projectID: example-project
+      vertexAI.ambient: true
+    kubernetesProvider: &kp
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v0-8-33/AgentgatewayPolicies":
+          gvr: {group: composition.krateo.io, version: v0-8-33, resource: agentgatewaypolicieses}
+          namespaced: true
+        "composition.krateo.io/v0-8-33/AgentgatewayController":
+          gvr: {group: composition.krateo.io, version: v0-8-33, resource: agentgatewaycontrollers}
+          namespaced: true
+        "v1/Service":
+          gvr: {version: v1, resource: services}
+          namespaced: true
+      objects:
+        - {apiVersion: v1, kind: Service, metadata: {name: example-unrelated, namespace: krateo-system}, spec: {clusterIP: 192.0.2.1}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: agentgatewaypolicieses.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: AgentgatewayPolicies}, versions: [{name: v0-8-33, served: true}]}}
+        - {apiVersion: composition.krateo.io/v0-8-33, kind: AgentgatewayPolicies, metadata: {name: agentgateway-policies, namespace: krateo-system}, status: {conditions: [{type: Ready, status: "True"}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: agentgatewaycontrollers.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: AgentgatewayController}, versions: [{name: v0-8-33, served: true}]}}
+        - {apiVersion: composition.krateo.io/v0-8-33, kind: AgentgatewayController, metadata: {name: agentgateway-controller, namespace: krateo-system}, status: {conditions: [{type: Ready, status: "True"}, {type: Synced, status: "True"}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: agentgatewaybackends.agentgateway.dev}, spec: {group: agentgateway.dev, names: {kind: AgentgatewayBackend}, versions: [{name: v1alpha1, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: serviceaccounts.serviceaccount.authn.krateo.io}, spec: {group: serviceaccount.authn.krateo.io, names: {kind: ServiceAccount}, versions: [{name: v1alpha1, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: alerts.observability.krateo.io}, spec: {group: observability.krateo.io, names: {kind: Alert}, versions: [{name: v1alpha1, served: true}]}}
+    asserts:
+      - equal:
+          path: spec.llm.vertexai.auth.gcp.ambient
+          value: true
+        documentSelector: &agp
+          path: metadata.name
+          value: agentgateway-policies
+      - notExists:
+          path: spec.llm.vertexai.auth.gcp.secretRef
+        documentSelector: *agp
+
+  - it: "secretName set, ambient not chosen: secretRef is passed, no ambient"
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.agentGateway: true
+      componentValues.agentgateway-policies.llm.provider: gemini
+      vertexAI.enabled: true
+      vertexAI.projectID: example-project
+      vertexAI.secretName: example-secret
+    kubernetesProvider: *kp
+    asserts:
+      - equal:
+          path: spec.llm.vertexai.auth.gcp.secretRef.name
+          value: example-secret
+        documentSelector: *agp
+      - notExists:
+          path: spec.llm.vertexai.auth.gcp.ambient
+        documentSelector: *agp
+
+  - it: "secretName and ambient both set: secretName is used, no ambient"
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.agentGateway: true
+      componentValues.agentgateway-policies.llm.provider: gemini
+      vertexAI.enabled: true
+      vertexAI.projectID: example-project
+      vertexAI.secretName: example-secret
+      vertexAI.ambient: true
+    kubernetesProvider: *kp
+    asserts:
+      - equal:
+          path: spec.llm.vertexai.auth.gcp.secretRef.name
+          value: example-secret
+        documentSelector: *agp
+      - notExists:
+          path: spec.llm.vertexai.auth.gcp.ambient
+        documentSelector: *agp
+
+  - it: "neither chosen (the install-level guard refuses it elsewhere): no credential is invented"
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.agentGateway: true
+      componentValues.agentgateway-policies.llm.provider: gemini
+      vertexAI.enabled: true
+      vertexAI.projectID: example-project
+    kubernetesProvider: *kp
+    asserts:
+      - notExists:
+          path: spec.llm.vertexai.auth
+        documentSelector: *agp
+
+  - it: "vertexAI off: nothing is passed even with ambient true"
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.agentGateway: true
+      componentValues.agentgateway-policies.llm.provider: gemini
+      vertexAI.enabled: false
+      vertexAI.ambient: true
+    kubernetesProvider: *kp
+    asserts:
+      - notExists:
+          path: spec.llm.vertexai
+        documentSelector: *agp
+
+  - it: "a componentValues value wins over the ambient the installer would pass"
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.agentGateway: true
+      componentValues.agentgateway-policies.llm.provider: gemini
+      vertexAI.enabled: true
+      vertexAI.projectID: example-project
+      vertexAI.ambient: true
+      componentValues.agentgateway-policies.llm.vertexai.auth.gcp.ambient: false
+    kubernetesProvider: *kp
+    asserts:
+      - equal:
+          path: spec.llm.vertexai.auth.gcp.ambient
+          value: false
+        documentSelector: *agp
+
+  - it: "voice on and tts.host empty: refused, naming the key to set"
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.agentGateway: true
+      componentValues.agentgateway-policies.llm.provider: gemini
+      exposure.type: Gateway
+      exposure.gatewayMode: path
+      exposure.voice: true
+      exposure.tls: {enabled: true, host: example.invalid, certificateRef: example-cert}
+    kubernetesProvider: *kp
+    asserts:
+      - failedTemplate:
+          errorPattern: "componentValues.agentgateway-policies.tts.host"
+
+  - it: "voice on and tts.host set in componentValues: renders, host passed through"
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.agentGateway: true
+      componentValues.agentgateway-policies.llm.provider: gemini
+      exposure.type: Gateway
+      exposure.gatewayMode: path
+      exposure.voice: true
+      exposure.tls: {enabled: true, host: example.invalid, certificateRef: example-cert}
+      componentValues.agentgateway-policies.tts.host: example-speech.invalid
+    kubernetesProvider: *kp
+    asserts:
+      - equal:
+          path: spec.tts.host
+          value: example-speech.invalid
+        documentSelector: *agp
+      - equal:
+          path: spec.tts.enabled
+          value: true
+        documentSelector: *agp
+
+  - it: "voice off: no tts.host is demanded and none is invented"
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.agentGateway: true
+      componentValues.agentgateway-policies.llm.provider: gemini
+    kubernetesProvider: *kp
+    asserts:
+      - notExists:
+          path: spec.tts.host
+        documentSelector: *agp
+

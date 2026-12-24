@@ -622,19 +622,122 @@ families:
       krateo-observability:
         - "clickstack/hyperdx/deployment/defaultConnections"
 
-  - id: audit-worm-export-declared-with-its-release
+  - id: audit-worm-0-2-1-keys-not-declared
     verdict: INTENTIONAL
     reason: >-
-      krateo-audit-worm 0.1.16 offers the daily evidence export as one `export` object, off by default (export.enabled
-      false renders nothing of it). It is not declared yet because the next krateo-audit-worm release extends the same
-      object, and a declaration copied now would have to be rewritten at once. Until the export is switched on nothing
-      sets it, so nothing is pruned that anyone wrote. This ruling is removed in the pin PR that declares `export`.
+      krateo-audit-worm 0.2.1 offers `export` (the off-cluster archive of the audit trail, switched off by the chart),
+      `images` (the key-service and openssl images, run only with checkpoint or export signing switched on),
+      `workVolume` (the size limit of the scratch volume) and `checkpointTable` (the name of the checkpoint table).
+      None is declared yet. `export` is set only together with the pin audit-worm-export, which declares it, and this
+      ruling loses that key then. Until then the closed node means a CR that names `export` has it pruned by the apiserver: nothing in the
+      chart changes, and the export stays off. `images`, `workVolume` and `checkpointTable` stay undeclared until an
+      installation needs one of them.
     evidence: >-
-      krateo-audit-worm 0.1.16: values.yaml top-level `export` with `enabled: false`; values.schema.json gains the
-      closed object `properties.export` (the only schema addition over 0.1.14); templates/cronjob-export.yaml,
-      cronjob-export-verify.yaml, externalsecret-export.yaml, networkpolicy-export.yaml and alerts-export.yaml all
-      sit inside `if .Values.export.enabled`, and templates/_helpers.tpl exportCheck fails the render when the
-      switch is on without its endpoint, bucket, prefix and key Secret.
+      krateo-audit-worm 0.2.1: values.yaml top-level `export` (enabled false), `images` (keyService, openssl),
+      `workVolume.sizeLimit` and `checkpointTable`; values.schema.json declares them in the closed root object.
     keys:
       krateo-audit-worm:
         - "<root>/export"
+        - "<root>/images"
+        - "<root>/workVolume"
+        - "<root>/checkpointTable"
+
+  - id: otel-daemonset-volume-percent-pipeline-processors
+    verdict: INTENTIONAL
+    reason: >-
+      otel-collector-daemonset 0.1.60 computes the percent of a volume claim in use on the node with three processors
+      under `opentelemetry-collector.config.processors`: `metricsgeneration/volume-used` (capacity minus available),
+      `metricsgeneration/volume-used-percent` (that over capacity, as a percent) and `filter/volume-used-intermediate`
+      (drops the intermediate series again). They are one chain: each reads what the one before wrote, and the chart's
+      own pipeline lists them in that order. Nobody should set one of them through the Installer CR: changing a single
+      rule breaks the metric `k8s.volume.used_percent` that krateo-observability's volume alerts read, or leaves the
+      intermediate series `k8s.volume.used` stored, and the installer sets none of them. The chart's own values schema does not
+      declare them either (it declares only transform, batch and memory_limiter under processors); a change to the
+      calculation is a chart release.
+    evidence: >-
+      helm pull oci://ghcr.io/krateo-platformops/charts/otel-collector-daemonset --version 0.1.60. values.yaml defines the
+      three processors under `opentelemetry-collector.config.processors` with the comment "PERCENT OF A CLAIM IN USE
+      (0.1.60)" and lists them in the metrics pipeline in the order filter/pvc-volumes, metricsgeneration/volume-used,
+      metricsgeneration/volume-used-percent, filter/volume-used-intermediate. values.schema.json declares only
+      transform, batch and memory_limiter below `config.processors`. Nothing in this repository's chart/values.yaml or
+      chart/tests sets any of the three.
+    keys:
+      otel-collector-daemonset:
+        - "opentelemetry-collector/config/processors/filter/volume-used-intermediate"
+        - "opentelemetry-collector/config/processors/metricsgeneration/volume-used"
+        - "opentelemetry-collector/config/processors/metricsgeneration/volume-used-percent"
+
+  - id: certificate-probe-0-1-0-dnspeers-not-declared
+    verdict: INTENTIONAL
+    reason: >-
+      krateo-certificate-probe 0.1.0 offers `networkPolicy.dnsPeers`: the extra peers the probe may send DNS queries to, on top of the namespaces its egress rule already names (default: none). The chart default applies; it is not settable through the installer yet. A value written under componentValues is refused when the values are rendered (the node is closed), not pruned later. It is declared when an installation needs a DNS server outside the cluster namespaces.
+    evidence: >-
+      krateo-certificate-probe 0.1.0, read from the pulled chart: values.yaml `networkPolicy.dnsPeers: []`; templates/networkpolicy.yaml appends them to the first egress rule; values.schema.json declares them in the closed `networkPolicy` object.
+    keys:
+      krateo-certificate-probe:
+        - "networkPolicy/dnsPeers"
+
+  - id: certificate-probe-0-1-0-podsecuritycontext-not-declared
+    verdict: INTENTIONAL
+    reason: >-
+      krateo-certificate-probe 0.1.0 offers `podSecurityContext`: the pod-level security context (runAsNonRoot, RuntimeDefault seccomp). The chart default is already the hardened one; the chart default applies and it is not settable through the installer yet. A value written under componentValues is refused when the values are rendered (the node is closed), not pruned later.
+    evidence: >-
+      krateo-certificate-probe 0.1.0, read from the pulled chart: values.yaml `podSecurityContext` (runAsNonRoot true, seccompProfile RuntimeDefault), templates/cronjob.yaml; values.schema.json declares it in the closed root object.
+    keys:
+      krateo-certificate-probe:
+        - "<root>/podSecurityContext"
+
+  - id: certificate-probe-0-1-0-containersecuritycontext-not-declared
+    verdict: INTENTIONAL
+    reason: >-
+      krateo-certificate-probe 0.1.0 offers `containerSecurityContext`: the container-level security context (read-only root filesystem, user 65534, no privilege escalation, all capabilities dropped). The chart default is already the hardened one; the chart default applies and it is not settable through the installer yet. A value written under componentValues is refused when the values are rendered (the node is closed), not pruned later.
+    evidence: >-
+      krateo-certificate-probe 0.1.0, read from the pulled chart: values.yaml `containerSecurityContext`, templates/cronjob.yaml; values.schema.json declares it in the closed root object.
+    keys:
+      krateo-certificate-probe:
+        - "<root>/containerSecurityContext"
+
+  - id: kagent-0-1-34-upstream-tools-rbac-not-declared
+    verdict: INTENTIONAL
+    reason: >-
+      kagent 0.1.34 sets the access of the upstream tool server under `kagentapp.kagent-tools.rbac`. The chart's default
+      stays: the upstream tool server reads only. Whoever needs tools that change the cluster uses the per-user tool
+      server with `perUserRbac.readOnly`, which is declared. An Installer is not meant to widen the upstream path, so the
+      key is left undeclared on purpose and is not settable through the installer.
+    evidence: >-
+      kagent 0.1.34, read from the chart source at that tag: values.yaml `kagentapp.kagent-tools.rbac` (read only by
+      default, with the matching `tools.args` entry); values.schema.json declares `kagentapp.kagent-tools` with the gate
+      only, and `perUserRbac.readOnly` is declared with the chart's default left to the chart.
+    keys:
+      kagent:
+        - "kagentapp/kagent-tools/rbac"
+
+  - id: postgres-backup-check-0-1-0-dnspeers-not-declared
+    verdict: INTENTIONAL
+    reason: >-
+      krateo-postgres-backup-check 0.1.0 offers `networkPolicy.dnsPeers`: the extra peers the check may send DNS queries to, on top of the namespaces its egress rule already names (default: none). The chart default applies; it is not settable through the installer.
+    evidence: >-
+      krateo-postgres-backup-check 0.1.0, read from the pulled chart: values.yaml `networkPolicy.dnsPeers: []`; templates/networkpolicy.yaml; values.schema.json declares it in the closed `networkPolicy` object.
+    keys:
+      krateo-postgres-backup-check:
+        - "networkPolicy/dnsPeers"
+
+  - id: postgres-backup-check-0-1-0-podsecuritycontext-not-declared
+    verdict: INTENTIONAL
+    reason: >-
+      krateo-postgres-backup-check 0.1.0 offers `podSecurityContext`: the pod-level security context (runAsNonRoot, RuntimeDefault seccomp). The chart default is already the hardened one; the chart default applies and it is not settable through the installer.
+    evidence: >-
+      krateo-postgres-backup-check 0.1.0, read from the pulled chart: values.yaml `podSecurityContext`, templates/cronjob.yaml; values.schema.json declares it in the closed root object.
+    keys:
+      krateo-postgres-backup-check:
+        - "<root>/podSecurityContext"
+
+  - id: postgres-backup-check-0-1-0-containersecuritycontext-not-declared
+    verdict: INTENTIONAL
+    reason: >-
+      krateo-postgres-backup-check 0.1.0 offers `containerSecurityContext`: the container-level security context (read-only root filesystem, user 65534, no privilege escalation, all capabilities dropped). The chart default is already the hardened one; the chart default applies and it is not settable through the installer.
+    evidence: >-
+      krateo-postgres-backup-check 0.1.0, read from the pulled chart: values.yaml `containerSecurityContext`, templates/cronjob.yaml; values.schema.json declares it in the closed root object.
+    keys:
+      krateo-postgres-backup-check:
+        - "<root>/containerSecurityContext"

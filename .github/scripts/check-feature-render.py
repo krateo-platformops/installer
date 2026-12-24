@@ -68,6 +68,12 @@ def render(chart_dir, features):
     # supplied for every render so the ON half is producible. With the feature off it sets only a componentValues leaf nothing reads.
     args += ["--set", "componentValues.otel-collector-export.destinations[0].name=ci-render",
              "--set", "componentValues.otel-collector-export.destinations[0].endpoint=https://otlp.example.invalid:4318"]
+    # features.certificateProbe is REFUSED without componentValues['krateo-certificate-probe'].networkPolicy.apiServerCidrs
+    # (templates/feature-dependencies.yaml): the address of the Kubernetes API server differs per cluster and has no default. Same
+    # reasoning as otelExport above; 203.0.113.10/32 is documentation space, nobody's address. With the feature off it is an unread leaf.
+    args += ["--set", "componentValues.krateo-certificate-probe.networkPolicy.apiServerCidrs[0]=203.0.113.10/32"]
+    # Same for features.postgresBackupCheck (krateo-postgres-backup-check): refused without its networkPolicy.apiServerCidrs.
+    args += ["--set", "componentValues.krateo-postgres-backup-check.networkPolicy.apiServerCidrs[0]=203.0.113.10/32"]
     p = subprocess.run(args, capture_output=True, text=True)
     if p.returncode != 0:
         print(f"::error::render failed for features={features}")

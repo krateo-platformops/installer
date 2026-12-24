@@ -1,0 +1,30 @@
+{{- /* agents-require-gateway: refuse a person's own `helm upgrade` / `helm install` (bootstrap mode only,
+       like appended-entry-guard.yaml). Features outside valuesOwnedFeatures are not carried by the
+       upgrade patch, so their value after the upgrade is the live Installer's: read it with lookup.
+       Only NotFound yields empty; any other lookup error fails the render. Renders nothing. */ -}}
+{{- if .Values.bootstrap.coreProvider.enabled }}
+{{- $feat := .Values.features | default dict }}
+{{- $owned := .Values.valuesOwnedFeatures | default list }}
+{{- $found := false }}
+{{- $live := dict }}
+{{- $crd := lookup "apiextensions.k8s.io/v1" "CustomResourceDefinition" "" "installers.composition.krateo.io" }}
+{{- if and $crd (hasKey $crd "spec") }}
+{{- $order := list }}
+{{- range $v := ($crd.spec.versions | default list) }}{{- if and $v.served $v.storage }}{{- $order = prepend $order $v.name }}{{- else if $v.served }}{{- $order = append $order $v.name }}{{- end }}{{- end }}
+{{- range $vn := $order }}
+{{- if not $found }}
+{{- $cr := lookup (printf "composition.krateo.io/%s" $vn) "Installer" $.Values.namespaces.krateo "installer" }}
+{{- if and $cr (hasKey $cr "spec") }}{{- $found = true }}{{- $live = ($cr.spec.features | default dict) }}{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- $on := dict }}
+{{- range $k := (list "coreAgents" "agentGateway") }}
+{{- $v := get $feat $k }}
+{{- if and $found (not (has $k $owned)) }}{{- $v = get $live $k }}{{- end }}
+{{- $_ := set $on $k (eq (toString $v) "true") }}
+{{- end }}
+{{- if and $on.coreAgents (not $on.agentGateway) }}
+{{- fail "agents require the agent gateway" }}
+{{- end }}
+{{- end }}

@@ -1,0 +1,265 @@
+# features.certificateProbe -- the opt-in certificate probe (component krateo-certificate-probe).
+#
+# WHAT IS PINNED HERE
+#   1. OFF (the default, nothing set): the component is not emitted. definitions.yaml renders exactly the documents it rendered
+#      before the component existed (the count is pinned in both directions, with the feature ON as the control).
+#   2. ON with networkPolicy.apiServerCidrs: the CompositionDefinition and the Composition are emitted at the pinned chart version,
+#      the Composition carries enabled=true (the chart renders nothing without it) and the addresses unchanged.
+#   3. ON with an explicit componentValues enabled=false: it stays false (the fill is fill-if-absent, an operator's choice wins).
+#   4. ON without apiServerCidrs (unset, null, empty list): the render is REFUSED, naming the leaf. With the network policy switched
+#      off by the operator the guard stays silent.
+#   5. The componentValues node is closed (it leaves out dnsPeers, podSecurityContext and containerSecurityContext, each ruled): an unknown key, a left-out leaf, an out-of-set connectVia and a malformed CIDR are refused by the schema.
+#
+# HOW ABSENCE/PRESENCE IS ASSERTED. A documentSelector that matches nothing is an ERROR in helm-unittest, so absence is asserted
+# with exact document counts, as in otel_export_feature_test.yaml.
+#
+# NEGATIVE CONTROL. Removing the guard block in templates/feature-dependencies.yaml turns the refusal cases into renders; removing
+# the fill in templates/compositions.yaml turns the enabled=true assertion red; removing the pin (or its `feature:`) makes the ON
+# cases lose their document.
+suite: features.certificateProbe emits krateo-certificate-probe, refuses it without the API server address
+templates:
+  - templates/definitions.yaml
+  - templates/compositions.yaml
+  - templates/feature-dependencies.yaml
+set:
+  bootstrap.coreProvider.enabled: false
+  installDefinitions: true
+tests:
+  - it: "OFF by default: the guard stays silent"
+    template: templates/feature-dependencies.yaml
+    asserts:
+      - hasDocuments:
+          count: 0
+  - it: "OFF, and the componentValues leaf set: the guard stays silent (the leaf alone enables nothing)"
+    template: templates/feature-dependencies.yaml
+    set:
+      componentValues:
+        krateo-certificate-probe:
+          networkPolicy:
+            apiServerCidrs: ["203.0.113.10/32"]
+    asserts:
+      - hasDocuments:
+          count: 0
+  - it: "OFF: the CompositionDefinitions rendered are exactly those without krateo-certificate-probe (44; ON renders 45)"
+    template: templates/definitions.yaml
+    asserts:
+      - hasDocuments:
+          count: 44
+  - it: "ON with apiServerCidrs: the CompositionDefinition is emitted, at the pinned chart version"
+    template: templates/definitions.yaml
+    set:
+      features.certificateProbe: true
+      componentValues:
+        krateo-certificate-probe:
+          networkPolicy:
+            apiServerCidrs: ["203.0.113.10/32"]
+    asserts:
+      - hasDocuments:
+          count: 45
+      - isKind:
+          of: CompositionDefinition
+        documentSelector:
+          path: spec.chart.url
+          value: oci://ghcr.io/krateo-platformops/charts/krateo-certificate-probe
+      - equal:
+          path: spec.chart.version
+          value: 0.1.0
+        documentSelector:
+          path: spec.chart.url
+          value: oci://ghcr.io/krateo-platformops/charts/krateo-certificate-probe
+  - it: "ON with apiServerCidrs: the guard is silent"
+    template: templates/feature-dependencies.yaml
+    set:
+      features.certificateProbe: true
+      componentValues:
+        krateo-certificate-probe:
+          networkPolicy:
+            apiServerCidrs: ["203.0.113.10/32"]
+    asserts:
+      - hasDocuments:
+          count: 0
+  - it: "ON, CRD served: the Composition carries enabled=true and the addresses and port unchanged"
+    template: templates/compositions.yaml
+    set:
+      features.certificateProbe: true
+      componentValues:
+        krateo-certificate-probe:
+          connectVia: gateway-status
+          networkPolicy:
+            apiServerCidrs: ["203.0.113.10/32", "203.0.113.11/32"]
+            apiServerPort: 6443
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+      objects:
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: krateocertificateprobes.composition.krateo.io}
+          spec: {group: composition.krateo.io, names: {kind: KrateoCertificateProbe}, versions: [{name: v0-1-0, served: true}]}
+    asserts:
+      - isKind:
+          of: KrateoCertificateProbe
+        documentSelector:
+          path: metadata.name
+          value: krateo-certificate-probe
+      - equal:
+          path: spec.enabled
+          value: true
+        documentSelector:
+          path: metadata.name
+          value: krateo-certificate-probe
+      - equal:
+          path: spec.connectVia
+          value: gateway-status
+        documentSelector:
+          path: metadata.name
+          value: krateo-certificate-probe
+      - equal:
+          path: spec.networkPolicy
+          value:
+            apiServerCidrs: ["203.0.113.10/32", "203.0.113.11/32"]
+            apiServerPort: 6443
+        documentSelector:
+          path: metadata.name
+          value: krateo-certificate-probe
+  - it: "ON with an explicit enabled=false: it stays false (fill-if-absent)"
+    template: templates/compositions.yaml
+    set:
+      features.certificateProbe: true
+      componentValues:
+        krateo-certificate-probe:
+          enabled: false
+          networkPolicy:
+            apiServerCidrs: ["203.0.113.10/32"]
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+      objects:
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: krateocertificateprobes.composition.krateo.io}
+          spec: {group: composition.krateo.io, names: {kind: KrateoCertificateProbe}, versions: [{name: v0-1-0, served: true}]}
+    asserts:
+      - equal:
+          path: spec.enabled
+          value: false
+        documentSelector:
+          path: metadata.name
+          value: krateo-certificate-probe
+  - it: "ON, apiServerCidrs UNSET: refused, naming the leaf"
+    template: templates/feature-dependencies.yaml
+    set:
+      features.certificateProbe: true
+    asserts:
+      - failedTemplate:
+          errorPattern: componentValues\['krateo-certificate-probe'\]\.networkPolicy\.apiServerCidrs is empty or unset
+  - it: "ON, apiServerCidrs an EMPTY list: refused, naming the leaf"
+    template: templates/feature-dependencies.yaml
+    set:
+      features.certificateProbe: true
+      componentValues:
+        krateo-certificate-probe:
+          networkPolicy:
+            apiServerCidrs: []
+    asserts:
+      - failedTemplate:
+          errorPattern: componentValues\['krateo-certificate-probe'\]\.networkPolicy\.apiServerCidrs is empty or unset
+  - it: "ON, other keys set but no apiServerCidrs: refused (a port alone is not an address)"
+    template: templates/feature-dependencies.yaml
+    set:
+      features.certificateProbe: true
+      componentValues:
+        krateo-certificate-probe:
+          networkPolicy:
+            apiServerPort: 6443
+    asserts:
+      - failedTemplate:
+          errorPattern: There is no default
+  - it: "ON, network policy switched off by the operator and no addresses: the guard stays silent (own policy)"
+    template: templates/feature-dependencies.yaml
+    set:
+      features.certificateProbe: true
+      componentValues:
+        krateo-certificate-probe:
+          networkPolicy:
+            enabled: false
+    asserts:
+      - hasDocuments:
+          count: 0
+  - it: "closed node: an unknown key is refused by the schema"
+    template: templates/feature-dependencies.yaml
+    set:
+      features.certificateProbe: true
+      componentValues:
+        krateo-certificate-probe:
+          bogusKey: true
+          networkPolicy:
+            apiServerCidrs: ["203.0.113.10/32"]
+    asserts:
+      - failedTemplate:
+          errorPattern: bogusKey
+  - it: "closed node: connectVia outside the chart's two values is refused by the schema"
+    template: templates/feature-dependencies.yaml
+    set:
+      features.certificateProbe: true
+      componentValues:
+        krateo-certificate-probe:
+          connectVia: both
+          networkPolicy:
+            apiServerCidrs: ["203.0.113.10/32"]
+    asserts:
+      - failedTemplate:
+          errorPattern: connectVia
+  - it: "closed node: a malformed CIDR is refused by the schema"
+    template: templates/feature-dependencies.yaml
+    set:
+      features.certificateProbe: true
+      componentValues:
+        krateo-certificate-probe:
+          networkPolicy:
+            apiServerCidrs: ["not-an-address"]
+    asserts:
+      - failedTemplate:
+          errorPattern: apiServerCidrs
+  - it: "left-out leaf networkPolicy.dnsPeers: a value is refused when the values are rendered (ruled in the intentional file)"
+    template: templates/feature-dependencies.yaml
+    set:
+      features.certificateProbe: true
+      componentValues:
+        krateo-certificate-probe:
+          networkPolicy:
+            apiServerCidrs: ["203.0.113.10/32"]
+            dnsPeers:
+              - ipBlock:
+                  cidr: 192.0.2.10/32
+    asserts:
+      - failedTemplate:
+          errorPattern: dnsPeers
+  - it: "left-out leaf podSecurityContext: a value is refused when the values are rendered (ruled in the intentional file)"
+    template: templates/feature-dependencies.yaml
+    set:
+      features.certificateProbe: true
+      componentValues:
+        krateo-certificate-probe:
+          networkPolicy:
+            apiServerCidrs: ["203.0.113.10/32"]
+          podSecurityContext:
+            runAsNonRoot: true
+    asserts:
+      - failedTemplate:
+          errorPattern: podSecurityContext
+  - it: "left-out leaf containerSecurityContext: a value is refused when the values are rendered (ruled in the intentional file)"
+    template: templates/feature-dependencies.yaml
+    set:
+      features.certificateProbe: true
+      componentValues:
+        krateo-certificate-probe:
+          networkPolicy:
+            apiServerCidrs: ["203.0.113.10/32"]
+          containerSecurityContext:
+            readOnlyRootFilesystem: true
+    asserts:
+      - failedTemplate:
+          errorPattern: containerSecurityContext

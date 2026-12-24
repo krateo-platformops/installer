@@ -97,9 +97,14 @@ bootstrap:
 features:
   coreProvider: true       # engine-present marker
   coreAgents: true          # kagent + installer-agent + autopilot (ships repo-mcp-server) + core-provider-agent
+  # The agent gateway's policies are installed once the portal is on, because they need kinds that come with it.
+  agentGateway: true
   portal: false             # the agent turns the platform on later
   oasgenProvider: false
   specialistAgents: false   # not the 4 component specialist agents yet
+components:
+  - name: agentiko-mcp-server    # registered, not installed: the MCP address needs Keycloak
+    registerOnly: true
 registryAuth:
   enabled: true
   username: <your-github-username>

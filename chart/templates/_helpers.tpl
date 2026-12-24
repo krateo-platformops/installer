@@ -1291,9 +1291,11 @@ overridable; all other pin fields (kind/chart/deps/tier/feature/exposure) remain
      definition lives and the pins file must be its only source; upgradePolicy decides only whether
      existing instances migrate, which is per-cluster operator intent, so the CR is its right source.
      upgradeToVersion is the same kind of key (it is what triggers that migration under Manual), so it
-     is listed for the same reason: left out, an override on a pinned component is dropped silently. */}}
+     is listed for the same reason: left out, an override on a pinned component is dropped silently.
+     pool is per-cluster intent too: it moves a definition into a shared cdc, which a small cluster
+     needs to fit its memory requests. Sizing stays in core-provider.cdc.pool. */}}
 {{- $fields := dict -}}
-{{- range $k := (list "version" "registerOnly" "tier" "repo" "chart" "upgradePolicy" "upgradeToVersion") -}}
+{{- range $k := (list "version" "registerOnly" "tier" "repo" "chart" "upgradePolicy" "upgradeToVersion" "pool") -}}
 {{- if hasKey $o $k -}}{{- $_ := set $fields $k (index $o $k) -}}{{- end -}}
 {{- end -}}
 {{/* requiresApiGroups / requiresKinds are TIGHTEN-ONLY: a value is UNIONED with the pin's list when
