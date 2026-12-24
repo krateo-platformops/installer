@@ -108,6 +108,29 @@ def plumbing_version(gomod_text):
     return ver, replaced
 
 
+def requirements(gomod_text):
+    """module -> version for every require line (direct and indirect) of a go.mod."""
+    out = {}
+    for line in gomod_text.splitlines():
+        m = re.match(r"^\s*(?:require\s+)?(\S+)\s+(v\S+)", line)
+        if m and not line.lstrip().startswith(("module ", "go ", "toolchain ", "replace ", "//")):
+            out[m.group(1)] = m.group(2)
+    return out
+
+
+def module_differences(theirs_text, ours_text):
+    """Modules in BOTH go.mod files whose versions differ, except golang.org/x/*.
+
+    WHY ALL OF THEM. plumbing equal is not enough: Go picks the lowest version plumbing asks for, while
+    core-provider lifts cel-go, the k8s.io packages and the rest. Validation and the CEL cost estimate come
+    from exactly those packages, so a check on other versions could accept or refuse what the platform does
+    not. golang.org/x/* is exempt: ours may be HIGHER for a CVE fix (x/net), and it does not decide validation.
+    """
+    theirs, ours = requirements(theirs_text), requirements(ours_text)
+    return sorted((m, ours[m], theirs[m]) for m in set(theirs) & set(ours)
+                  if ours[m] != theirs[m] and not m.startswith("golang.org/x/"))
+
+
 def check_versions():
     pin = pinned_core_provider()
     say("pinned core-provider: %s" % pin)
@@ -122,6 +145,13 @@ def check_versions():
     if ours != theirs:
         problems.append("hack/compile-installer-crd/go.mod requires plumbing %s but core-provider %s is built with %s. "
                         "Move ours: (cd hack/compile-installer-crd && go get %s@%s && go mod tidy)" % (ours, pin, theirs, PLUMBING, theirs))
+    diffs = module_differences(up, open(os.path.join(PROGRAM, "go.mod"), encoding="utf-8").read())
+    if diffs:
+        lines = "\n".join("  %s: ours %s, core-provider %s" % d for d in diffs)
+        fix = " && ".join("go get %s@%s" % (m, theirs_v) for m, _, theirs_v in diffs)
+        problems.append("%d module(s) in hack/compile-installer-crd/go.mod differ from core-provider %s's go.mod "
+                        "(validation and the CEL cost estimate come from them):\n%s\nMove ours: (cd hack/compile-installer-crd && %s && go mod tidy)"
+                        % (len(diffs), pin, lines, fix))
     status = fetch(RAW % (pin, UPSTREAM_STATUS))
     if status != open(STATUS_VENDORED, "rb").read():
         problems.append("hack/compile-installer-crd/status.schema.json differs from core-provider %s's %s. "
@@ -215,6 +245,18 @@ def self_test(exe, schema_path, values_path):
         ("accept", "a harmless rule (has() guards the field)", "/properties/features", "!has(self.%s) || true" % missing[0], ""),
     ]
     ok = True
+    ours_text = open(os.path.join(PROGRAM, "go.mod"), encoding="utf-8").read()
+    probe = "github.com/google/cel-go"
+    cur = requirements(ours_text)[probe]
+    drifted = ours_text.replace("%s %s" % (probe, cur), "%s v0.0.1" % probe, 1)
+    got = module_differences(ours_text, drifted)
+    good = [d[0] for d in got] == [probe]
+    say("  %s one module changed (%s) is refused, naming it: %s" % ("ok  " if good else "FAIL", probe, got))
+    ok &= good
+    xs = [m for m in requirements(ours_text) if m.startswith("golang.org/x/")][0]
+    good = module_differences(ours_text, ours_text.replace("%s %s" % (xs, requirements(ours_text)[xs]), "%s v0.0.1" % xs, 1)) == []
+    say("  %s a golang.org/x module may differ (CVE floor): %s" % ("ok  " if good else "FAIL", xs))
+    ok &= good
     code, out = run(exe, schema_path, values_path)
     verdict = code == 0
     say("  %s the unmodified shipped schema compiles: %s" % ("ok  " if verdict else "FAIL", out.splitlines()[-1][:160] if out else code))
