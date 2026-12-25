@@ -395,6 +395,13 @@ MIN_DERIVED_LEN = 4
 # NEVER placeheld), every path is PRINTED per chart, and a placeholder that reaches a rendered image
 # reference is a FAIL. A blank reason is rejected. Reviewed in a diff.
 SYNTHETIC = [
+    {"component": "github-property-definitions", "path": "org", "value": "example-org",
+     "reason": "the GitHub organisation the properties are defined in: environment-specific, no default on purpose, and the chart "
+               "refuses a render without it while githubDefinitions is on (the chart default). A neutral name stands in for it; it feeds "
+               "CustomProperty objects, never an image."},
+    {"component": "github-property-definitions", "path": "configurationName", "value": "example-config",
+     "reason": "the name of the CustomPropertyConfiguration the definitions use: no default on purpose, and the chart refuses a render "
+               "without it while githubDefinitions is on. A neutral name stands in for it; it feeds CustomProperty objects, never an image."},
     {"component": "git-provider-token", "path": "privateKeyStore.name",
      "reason": "names the environment's ClusterSecretStore (a secret manager); the chart aborts without it and "
                "no CI value exists. It feeds an ExternalSecret reference, never an image."},

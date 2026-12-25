@@ -94,6 +94,13 @@ DECLARED_OPEN = {
         "Kubernetes networking/v1 NetworkPolicyPeer, spliced verbatim by the chart. Typing it here "
         "would re-declare a Kubernetes API type and reject valid values. Path-exact, not a name "
         "match; same reasoning as realtimeRelayHop.networkPolicy.extraAllowedFrom",
+    "/properties/componentValues/properties/restore-check/properties/networkPolicy/properties/keycloak/properties/storePeers/items":
+        "restore-check networkPolicy.keycloak.storePeers: each element is a Kubernetes networking/v1 NetworkPolicyPeer, "
+        "spliced verbatim by the chart, whose own schema leaves the items open. Typing it here would re-declare a "
+        "Kubernetes API type and reject valid values. Path-exact, not a name match",
+    "/properties/componentValues/properties/restore-check/properties/networkPolicy/properties/keycloak/properties/livePeers/items":
+        "restore-check networkPolicy.keycloak.livePeers: same as storePeers, a NetworkPolicyPeer spliced verbatim by the "
+        "chart, whose own schema leaves the items open. Path-exact, not a name match",
     "/properties/core-provider":
         "bootstrap subchart passthrough — core-provider's own values surface, not ours to enumerate",
     "/properties/core-provider-crds":
