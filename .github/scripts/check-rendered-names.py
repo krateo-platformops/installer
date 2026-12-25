@@ -63,6 +63,9 @@ _spec.loader.exec_module(_price_sets)
 
 RENDER_VALUES = {
     "internal-ca-bundle": {"target": {"namespaces": ["krateo-system"]}},
+    # github-property-definitions 0.2.172. Fails closed while githubDefinitions is on (the chart default): org and configurationName have no default on purpose
+    # (environment-specific names), and the chart refuses a render without them. Neutral placeholders; they feed CustomProperty objects only.
+    "github-property-definitions": {"org": "example-org", "configurationName": "example-config"},
     # trial-reaper 0.2.169. Fails closed: the template refuses a render with no trial.defaultPlan / trial.durationHours, which have no default on
     # purpose (a wrong silent value either ends tenants that should keep running or never ends any). Placeholders in the chart's documented form.
     "trial-reaper": {"trial": {"defaultPlan": "standard", "durationHours": 168}},

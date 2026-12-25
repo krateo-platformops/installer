@@ -630,6 +630,33 @@ artifact its own repo, chosen at publish). A **non-github.com host** (GitLab, Gi
 Enterprise) would need a `portal → builder-publish` `git.host` passthrough, which is not present
 today.
 
+### The tag list and the organization's tag properties (`features.githubPropertyDefinitions`)
+
+`github-property-definitions` keeps the ConfigMap `cmp-tag-properties` (the tag keys that child platforms receive) and, only when asked,
+defines the organization's GitHub custom properties for the platform's tags. It is gated on `features.githubPropertyDefinitions`,
+**off by default**, and nothing else switches it on.
+
+Without a GitHub organization (the tag list only):
+
+```yaml
+features:
+  githubPropertyDefinitions: true
+componentValues:
+  github-property-definitions:
+    githubDefinitions: false   # no GitHub definition is rendered; org and configurationName are not needed
+    publishToChildren: true    # keep the ConfigMap cmp-tag-properties
+    readForSignedIn: true      # optional: everybody signed in may read exactly that one ConfigMap
+```
+
+The component then needs no GitHub provider, no token and no organization: it is not held back by any of them.
+
+With `githubDefinitions: true` (the chart's own default) the chart also renders the GitHub custom property definitions, and refuses to
+render until `org` and `configurationName` are set; the installer defaults neither. The provider has to serve the `CustomProperty` kind
+(`componentValues.github-provider-kog.kinds`, when it is set at all, must list it) and the Configuration named by `configurationName`
+has to exist. Until the kind is served the chart cannot be rendered and the component retries by itself.
+
+On `helm upgrade` a feature that differs from its default must be listed in `valuesOwnedFeatures` (see above).
+
 ## `registryAuth`
 
 core-provider pulls every component chart **in-cluster** (and the umbrella's

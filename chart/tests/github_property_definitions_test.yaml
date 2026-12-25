@@ -1,0 +1,93 @@
+# github-property-definitions 0.2.172: an OPT-IN component (features.githubPropertyDefinitions, off by default) that keeps the tag list ConfigMap
+# and, only with githubDefinitions on, the organization's GitHub custom properties. With githubDefinitions false it renders without org and
+# without configurationName, so the pin carries no requiresApiGroups, no requiresKinds and no deps: the fixtures below serve ONLY the component's
+# own composition kind, no github.krateo.io kind at all, and no provider.
+#
+# FIXTURE VERSION: the component's composition kind is served at its pinned tag (check-test-fixture-served-tags).
+suite: github-property-definitions is off by default and renders without GitHub when githubDefinitions is false
+templates:
+  - templates/compositions.yaml
+tests:
+  - it: "OFF (the default), the component's kind served: nothing is emitted"
+    set:
+      bootstrap.coreProvider.enabled: false
+      componentValues:
+        github-property-definitions: {githubDefinitions: false, publishToChildren: true}
+    kubernetesProvider: &fixture
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: githubpropertydefinitionses.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: GithubPropertyDefinitions}, versions: [{name: v0-2-172, served: true}]}}
+    asserts:
+      - notFailedTemplate: {}
+      - hasDocuments: {count: 0}
+
+  - it: "ON with githubDefinitions false: emitted with exactly those values, with no org, no configurationName and no github.krateo.io kind served"
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.githubPropertyDefinitions: true
+      componentValues:
+        github-property-definitions: {githubDefinitions: false, publishToChildren: true, readForSignedIn: true}
+    kubernetesProvider: *fixture
+    asserts:
+      - notFailedTemplate: {}
+      - containsDocument: {kind: GithubPropertyDefinitions, apiVersion: composition.krateo.io/v0-2-172, name: github-property-definitions, namespace: krateo-system, any: true}
+      - equal: {path: spec, value: {githubDefinitions: false, publishToChildren: true, readForSignedIn: true}}
+        documentSelector: {path: kind, value: GithubPropertyDefinitions}
+
+  - it: "ON with githubDefinitions true: emitted with the operator's values (the chart refuses what is missing, not the installer)"
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.githubPropertyDefinitions: true
+      componentValues:
+        github-property-definitions: {githubDefinitions: true, org: example-org, configurationName: example-config}
+    kubernetesProvider: *fixture
+    asserts:
+      - notFailedTemplate: {}
+      - equal: {path: spec, value: {githubDefinitions: true, org: example-org, configurationName: example-config}}
+        documentSelector: {path: kind, value: GithubPropertyDefinitions}
+
+  - it: "an unknown key is refused: the node is closed"
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.githubPropertyDefinitions: true
+      componentValues:
+        github-property-definitions: {githubDefinitions: false, bogus: true}
+    kubernetesProvider: *fixture
+    asserts:
+      - failedTemplate:
+          errorPattern: "bogus"
+
+  - it: "an org that is not a GitHub organization name is refused"
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.githubPropertyDefinitions: true
+      componentValues:
+        github-property-definitions: {githubDefinitions: true, org: "-bad_org", configurationName: x}
+    kubernetesProvider: *fixture
+    asserts:
+      - failedTemplate:
+          errorPattern: "org"
+
+  - it: "githubDefinitions as a string is refused"
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.githubPropertyDefinitions: true
+      componentValues:
+        github-property-definitions: {githubDefinitions: "no"}
+    kubernetesProvider: *fixture
+    asserts:
+      - failedTemplate:
+          errorPattern: "githubDefinitions"
+
+  - it: "readForSignedIn as a string is refused"
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.githubPropertyDefinitions: true
+      componentValues:
+        github-property-definitions: {readForSignedIn: "yes"}
+    kubernetesProvider: *fixture
+    asserts:
+      - failedTemplate:
+          errorPattern: "readForSignedIn"
