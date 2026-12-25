@@ -1,0 +1,102 @@
+# Keycloak's route and the address it announces differ -> krateo-withheld-report says so, naming both keys and no
+# address. Never a failed render.
+suite: a Keycloak route that differs from the announced address is reported
+templates:
+  - templates/withheld-components.yaml
+set:
+  bootstrap.coreProvider.enabled: false
+  features.keycloak: true
+  exposure.type: Gateway
+  exposure.baseDomain: example.test
+  exposure.hosts.frontend: portal.example.test
+tests:
+  - it: "both set and different: reported"
+    set:
+      exposure.hosts.keycloak: id.example.test
+      componentValues.keycloak.keycloak.hostname: https://other.example.test
+    asserts:
+      - notFailedTemplate: {}
+      - matchRegex: {path: 'data["withheld.yaml"]', pattern: '"not-derived/keycloak-route": "exposure.hosts.keycloak and componentValues.keycloak.keycloak.hostname name different hosts'}
+      - matchRegex: {path: data.summary, pattern: " not-derived=keycloak-route$"}
+      - notMatchRegex: {path: 'data["withheld.yaml"]', pattern: 'example\.test'}
+
+  - it: "only the announced host, but it is the portal's: reported"
+    set:
+      componentValues.keycloak.keycloak.hostname: https://portal.example.test/keycloak
+    asserts:
+      - notFailedTemplate: {}
+      - matchRegex: {path: 'data["withheld.yaml"]', pattern: '"not-derived/keycloak-route": "the route was not moved'}
+      - matchRegex: {path: data.summary, pattern: " not-derived=keycloak-route$"}
+      - notMatchRegex: {path: 'data["withheld.yaml"]', pattern: 'example\.test'}
+
+  - it: "CONTROL both equal: nothing"
+    set:
+      exposure.hosts.keycloak: id.example.test
+      componentValues.keycloak.keycloak.hostname: https://ID.example.test:443/auth
+    asserts:
+      - notFailedTemplate: {}
+      - notMatchRegex: {path: 'data["withheld.yaml"]', pattern: keycloak-route}
+      - notMatchRegex: {path: data.summary, pattern: keycloak-route}
+
+  - it: "CONTROL only the announced host: nothing, the route follows"
+    set:
+      componentValues.keycloak.keycloak.hostname: https://other.example.test
+    asserts:
+      - notFailedTemplate: {}
+      - notMatchRegex: {path: 'data["withheld.yaml"]', pattern: keycloak-route}
+      - notMatchRegex: {path: data.summary, pattern: keycloak-route}
+
+  - it: "CONTROL only hosts.keycloak: nothing"
+    set:
+      exposure.hosts.keycloak: id.example.test
+    asserts:
+      - notFailedTemplate: {}
+      - notMatchRegex: {path: 'data["withheld.yaml"]', pattern: keycloak-route}
+      - notMatchRegex: {path: data.summary, pattern: keycloak-route}
+
+  - it: "CONTROL LoadBalancer exposure: nothing"
+    set:
+      exposure.hosts.keycloak: id.example.test
+      componentValues.keycloak.keycloak.hostname: https://other.example.test
+      exposure.type: LoadBalancer
+    asserts:
+      - notFailedTemplate: {}
+      - notMatchRegex: {path: 'data["withheld.yaml"]', pattern: keycloak-route}
+      - notMatchRegex: {path: data.summary, pattern: keycloak-route}
+
+  - it: "another component's host: reported"
+    set:
+      componentValues.keycloak.keycloak.hostname: https://authn.example.test
+    asserts:
+      - notFailedTemplate: {}
+      - matchRegex: {path: 'data["withheld.yaml"]', pattern: '"not-derived/keycloak-route": "the route was not moved'}
+      - matchRegex: {path: data.summary, pattern: " not-derived=keycloak-route$"}
+      - notMatchRegex: {path: 'data["withheld.yaml"]', pattern: 'example\.test|192\.0\.2|8443'}
+
+  - it: "an IP address: reported"
+    set:
+      componentValues.keycloak.keycloak.hostname: https://192.0.2.10:8443
+    asserts:
+      - notFailedTemplate: {}
+      - matchRegex: {path: 'data["withheld.yaml"]', pattern: '"not-derived/keycloak-route": "the route was not moved'}
+      - matchRegex: {path: data.summary, pattern: " not-derived=keycloak-route$"}
+      - notMatchRegex: {path: 'data["withheld.yaml"]', pattern: 'example\.test|192\.0\.2|8443'}
+
+  - it: "a single word: reported"
+    set:
+      componentValues.keycloak.keycloak.hostname: https://keycloak:8443
+    asserts:
+      - notFailedTemplate: {}
+      - matchRegex: {path: 'data["withheld.yaml"]', pattern: '"not-derived/keycloak-route": "the route was not moved'}
+      - matchRegex: {path: data.summary, pattern: " not-derived=keycloak-route$"}
+      - notMatchRegex: {path: 'data["withheld.yaml"]', pattern: 'example\.test|192\.0\.2|8443'}
+
+  - it: "CONTROL path mode: nothing"
+    set:
+      exposure.hosts.keycloak: id.example.test
+      componentValues.keycloak.keycloak.hostname: https://other.example.test
+      exposure.gatewayMode: path
+    asserts:
+      - notFailedTemplate: {}
+      - notMatchRegex: {path: 'data["withheld.yaml"]', pattern: keycloak-route}
+      - notMatchRegex: {path: data.summary, pattern: keycloak-route}
