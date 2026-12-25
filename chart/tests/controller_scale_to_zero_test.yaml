@@ -1,0 +1,214 @@
+# spec.controller.scaleToZero is the FOURTH key under the single `controller:` in definitions.yaml.
+#
+# It is a boolean, and `false` is a real value: it has to be able to switch the behaviour off on a
+# cluster whose earlier CR or pin said true, so the template tests the key's TYPE, not its truth.
+# Unset writes nothing at all, and the whole render is then byte-identical to before (measured by
+# rendering the chart with and without the change, default values and every feature on).
+#
+# The CompositionDefinition CRD (core-provider-crds 2.13.84 and later) refuses scaleToZero: true
+# together with pool, and together with a remote deploy.targetRef. Both are refused HERE, naming
+# the component, because the CRD would only say so at apply time on the definition, far from the
+# value that caused it.
+#
+# The key must also be declared in values.schema.json (components[] is closed; the Installer CRD
+# prunes an undeclared key silently), and it is an override on a pinned component, like pool.
+suite: spec.controller.scaleToZero is emitted when set, false included, and refused with pool
+templates:
+  - templates/definitions.yaml
+tests:
+  - it: "CASE 1 -- true alone renders spec.controller.scaleToZero: true, a boolean"
+    set:
+      components:
+        - name: an-idle-thing
+          kind: AnIdleThing
+          version: 1.0.0
+          registerOnly: true
+          tier: catalog
+          scaleToZero: true
+    asserts:
+      - equal:
+          path: spec.controller.scaleToZero
+          value: true
+        documentSelector:
+          path: metadata.name
+          value: an-idle-thing
+
+  - it: "CASE 2 -- false is WRITTEN, so it can turn the behaviour off"
+    set:
+      components:
+        - name: an-awake-thing
+          kind: AnAwakeThing
+          version: 1.0.0
+          registerOnly: true
+          tier: catalog
+          scaleToZero: false
+    asserts:
+      - equal:
+          path: spec.controller.scaleToZero
+          value: false
+        documentSelector:
+          path: metadata.name
+          value: an-awake-thing
+
+  - it: "CASE 3 CONTROL -- unset: no controller key at all"
+    set:
+      components:
+        - name: a-plain-thing
+          kind: APlainThing
+          version: 1.0.0
+          registerOnly: true
+          tier: catalog
+    asserts:
+      - isNull:
+          path: spec.controller
+        documentSelector:
+          path: metadata.name
+          value: a-plain-thing
+
+  - it: "CASE 4 -- with workers and resources: ONE controller key carrying all of them"
+    set:
+      components:
+        - name: a-full-thing
+          kind: AFullThing
+          version: 1.0.0
+          registerOnly: true
+          tier: catalog
+          workers: 3
+          scaleToZero: true
+          resources:
+            requests: {cpu: 100m, memory: 128Mi}
+            limits: {memory: 512Mi}
+    asserts:
+      - equal:
+          path: spec.controller.scaleToZero
+          value: true
+        documentSelector:
+          path: metadata.name
+          value: a-full-thing
+      - equal:
+          path: spec.controller.workers
+          value: 3
+        documentSelector:
+          path: metadata.name
+          value: a-full-thing
+      - equal:
+          path: spec.controller.resources.limits.memory
+          value: 512Mi
+        documentSelector:
+          path: metadata.name
+          value: a-full-thing
+
+  - it: "CASE 5 -- true with pool is refused, naming the component and the way out"
+    set:
+      components:
+        - name: a-pooled-thing
+          kind: APooledThing
+          version: 1.0.0
+          registerOnly: true
+          tier: catalog
+          pool: pages
+          scaleToZero: true
+    asserts:
+      - failedTemplate:
+          errorPattern: 'component "a-pooled-thing" sets scaleToZero: true together with pool "pages".*leave scaleToZero unset or false'
+
+  - it: "CASE 6 CONTROL -- false with pool is not refused: the CRD only refuses true"
+    set:
+      components:
+        - name: a-pooled-thing
+          kind: APooledThing
+          version: 1.0.0
+          registerOnly: true
+          tier: catalog
+          pool: pages
+          scaleToZero: false
+    asserts:
+      - equal:
+          path: spec.controller.pool
+          value: pages
+        documentSelector:
+          path: metadata.name
+          value: a-pooled-thing
+      - equal:
+          path: spec.controller.scaleToZero
+          value: false
+        documentSelector:
+          path: metadata.name
+          value: a-pooled-thing
+
+  - it: "CASE 7 -- true with a remote targetRef is refused, naming the component"
+    set:
+      components:
+        - name: a-remote-thing
+          kind: ARemoteThing
+          version: 1.0.0
+          registerOnly: true
+          tier: catalog
+          targetRef:
+            name: a-spoke
+          scaleToZero: true
+    asserts:
+      - failedTemplate:
+          errorPattern: 'component "a-remote-thing" sets scaleToZero: true together with targetRef'
+
+  # scaleToZero is an override on a PINNED component, like pool.
+  - it: "CASE 8 -- a pinned component without a pool takes scaleToZero from a values override"
+    template: templates/definitions.yaml
+    set:
+      features.showback: true
+      components:
+        - name: showback
+          scaleToZero: true
+    asserts:
+      - equal:
+          path: spec.controller.scaleToZero
+          value: true
+        documentSelector:
+          path: metadata.name
+          value: showback
+
+  - it: "CASE 9 -- a pinned component already in a pool is refused when a values override sets true"
+    template: templates/definitions.yaml
+    set:
+      components:
+        - name: snowplow
+          scaleToZero: true
+    asserts:
+      - failedTemplate:
+          errorPattern: 'component "snowplow" sets scaleToZero: true together with pool "platform"'
+
+  - it: "CASE 10 -- a pinned pooled component takes false from a values override"
+    template: templates/definitions.yaml
+    set:
+      components:
+        - name: snowplow
+          scaleToZero: false
+    asserts:
+      - equal:
+          path: spec.controller.scaleToZero
+          value: false
+        documentSelector:
+          path: metadata.name
+          value: snowplow
+      - equal:
+          path: spec.controller.pool
+          value: platform
+        documentSelector:
+          path: metadata.name
+          value: snowplow
+
+  - it: "CASE 11 CONTROL -- without an override the pins decide: no scaleToZero anywhere"
+    template: templates/definitions.yaml
+    set:
+      features.showback: true
+    asserts:
+      - isNull:
+          path: spec.controller.scaleToZero
+        documentSelector:
+          path: metadata.name
+          value: showback
+      - isNull:
+          path: spec.controller.scaleToZero
+        documentSelector:
+          path: metadata.name
+          value: snowplow
