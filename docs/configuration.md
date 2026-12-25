@@ -53,7 +53,7 @@ the CI guard `check-schema-defaults-reach-the-cr` renders the chart with and wit
 | `componentValues.<name>` | curated defaults | Per-component Composition-spec overrides, deep-merged — below. |
 | `registryAuth.*` | `enabled: false` | Credentials for in-cluster chart pulls from private registries — below. |
 | `components` | unset (pins file) | Advanced. Per-entry (matched by `name`): **override** a pinned component's `version` / `registerOnly` / `tier` / `pool` (e.g. `registerOnly: true` demotes it to registered-but-not-installed — how a nested/multi-tenant child opts out of a pinned component like `otel-collector-daemonset`), or **append** a new `registerOnly` catalog blueprint (optionally in its own `namespace`, visible to `readerGroups`). Only `name` is required for an override; an append needs `kind`+`version`. See [api](./api.md#component-pinsyaml--the-version-source-of-truth). |
-| `core-provider.*` | `otel.endpoint` preset | Bootstrap-subchart passthrough (only used while `bootstrap.coreProvider.enabled=true`); engine OTel export stays off until `core-provider.otel.enabled=true`. |
+| `core-provider.*` | `otel.endpoint` preset | Bootstrap-subchart passthrough (only used while `bootstrap.coreProvider.enabled=true`); engine OTel export stays off until `core-provider.otel.enabled=true`; its audit records need the explicit step under [Audit records](#audit-records-and-the-engine-core-provider) below. |
 
 ## `features` — the gates over the DAG
 
@@ -1005,3 +1005,27 @@ not a component, so its knobs are *not* `componentValues` entries. The chart pre
 `core-provider.otel.endpoint` to the collector daemonset Service (the only one with an
 OTLP :4318 listener) so that flipping `core-provider.otel.enabled=true` at deploy time
 is the whole story of turning on engine telemetry — don't also pass an endpoint.
+
+### Audit records, and the engine (core-provider)
+
+When `krateo-observability` and `otel-collector-daemonset` are both rendered, the installer switches on the audit
+records of the programs it configures through `componentValues` (snowplow, the REST controllers oasgen-provider generates,
+identity-lifecycle, access-review); an operator's explicit value always wins, and tracing is never switched on.
+
+**core-provider and the composition controllers are the one writer that is not derived.** The engine is a subchart that is
+rendered only by the bootstrap release (`bootstrap.coreProvider.enabled=true`); the Installer object carries
+`bootstrap.coreProvider.enabled: false`, and its top-level `core-provider:` values are not read in composition mode, so
+a template of this chart cannot decide them from the features. Switch it on with an explicit step in the values of the
+bootstrap release, where observability is installed:
+
+```yaml
+core-provider:
+  otel:
+    enabled: true     # the master gate; it also brings the controllers' metrics, every 30 seconds
+    auditLogs: true   # audit records only, of core-provider and every composition controller
+    tracing: false    # the chart default is true: it marks every composition's child objects, one new Helm revision each
+```
+
+The step restarts core-provider and then every composition controller once (one Deployment per CompositionDefinition,
+about 70 on a full install). Do it where `krateo-observability` is rendered: elsewhere the records go to an endpoint nobody
+answers and are dropped.
