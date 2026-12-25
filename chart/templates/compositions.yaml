@@ -319,6 +319,27 @@
 {{- include "inst.forceOrClear" (dict "target" $spec "path" (list "pam" "credentialsNamespace") "value" $bgd.namespace "on" $bgd.on) }}
 {{- include "inst.forceOrClear" (dict "target" $spec "path" (list "pam" "certGroupPrefix") "value" $bgd.prefix "on" $bgd.on) }}
 {{- end }}
+{{- if eq $c.name "authn" }}
+{{- /* features.tenantOnboarding needs authn's exactUsernames: the onboarding rule waits for labels that authn sets only while
+       exactUsernames.enabled is true (the chart default is false), so with the feature on and the key left alone every
+       component is Ready and no namespace ever follows a sign-in. So, with the feature ON:
+         - the key unset            -> written true here, authoritatively (BEFORE the componentValues merge, like the pam leaves above);
+         - an explicit true          -> true, the same;
+         - an explicit false         -> REFUSED at render, naming both keys: the feature cannot work with it, and a value that
+                                        quietly lost would hide the choice.
+       With the feature OFF the leaf is an explicit null (inst.forceOrClear), which clears a value this block wrote earlier and
+       LOSES to a value set in componentValues: an explicit true stays true, an explicit false stays false. No default in
+       values.schema.json: a default would be copied into every Installer object. Reads the RAW feature, not inst.featureEnabled. */}}
+{{- $ltCv := default dict (index (default dict $top.Values.componentValues) "authn") }}
+{{- $toOn := eq (toString (index $top.Values.features "tenantOnboarding")) "true" }}
+{{- if $toOn }}
+{{- $euSet := dig "exactUsernames" "enabled" "unset" $ltCv }}
+{{- if and (kindIs "bool" $euSet) (not $euSet) }}
+{{- fail "installer: features.tenantOnboarding is on and componentValues.authn.exactUsernames.enabled is false. Tenant onboarding waits for labels that authn writes only when exactUsernames.enabled is true, so no namespace would ever be provisioned. Remove componentValues.authn.exactUsernames.enabled (it is then switched on for you) or set it to true, or turn features.tenantOnboarding off." }}
+{{- end }}
+{{- end }}
+{{- $_ := include "inst.forceOrClear" (dict "target" $spec "path" (list "exactUsernames" "enabled") "value" true "on" $toOn) }}
+{{- end }}
 {{- /* break-glass itself (emitted only with its feature, so a plain forcePath: the pin is withdrawn with the feature). forcePath
        BEFORE the componentValues merge, so the derived value is authoritative. The two source leaves are written explicitly too,
        so the chart's own defaults are never relied on. */}}
@@ -1218,24 +1239,6 @@
 {{- fail (printf "installer: componentValues.authn.loginTimes.namespace is %q, which is the installer's own namespace or the authn component's namespace. The authn chart creates that namespace and grants its ServiceAccount a Role there over ConfigMaps, Roles and RoleBindings, which would be broad in a namespace that holds the platform; and a namespace that already exists cannot be adopted by Helm. Use a dedicated, not-yet-existing namespace (the default is krateo-signin-times), or \"\" to turn sign-in times off." $ltNs) -}}
 {{- end -}}
 {{- end -}}
-{{- /* features.tenantOnboarding needs authn's exactUsernames: the onboarding rule waits for labels that authn sets only while
-       exactUsernames.enabled is true (the chart default is false), so with the feature on and the key left alone every
-       component is Ready and no namespace ever follows a sign-in. So, with the feature ON:
-         - the key unset            -> written true here, authoritatively (before the componentValues merge);
-         - an explicit true          -> true, the same;
-         - an explicit false         -> REFUSED at render, naming both keys: the feature cannot work with it, and a value that
-                                        quietly lost would hide the choice.
-       With the feature OFF the leaf is an explicit null (inst.forceOrClear), which clears a value this block wrote earlier and
-       LOSES to a value set in componentValues: an explicit true stays true, an explicit false stays false. No default in
-       values.schema.json: a default would be copied into every Installer object. Reads the RAW feature, not inst.featureEnabled. */ -}}
-{{- $toOn := eq (toString (index $top.Values.features "tenantOnboarding")) "true" -}}
-{{- if $toOn -}}
-{{- $euSet := dig "exactUsernames" "enabled" "unset" $ltCv -}}
-{{- if and (kindIs "bool" $euSet) (not $euSet) -}}
-{{- fail "installer: features.tenantOnboarding is on and componentValues.authn.exactUsernames.enabled is false. Tenant onboarding waits for labels that authn writes only when exactUsernames.enabled is true, so no namespace would ever be provisioned. Remove componentValues.authn.exactUsernames.enabled (it is then switched on for you) or set it to true, or turn features.tenantOnboarding off." -}}
-{{- end -}}
-{{- end -}}
-{{- $_ := include "inst.forceOrClear" (dict "target" $spec "path" (list "exactUsernames" "enabled") "value" true "on" $toOn) -}}
 {{- $keyGen := ((($top.Values.authn).jwt).keyGeneration) | default 1 | int -}}
 {{- if gt $keyGen 1 -}}
 {{- $_ := include "inst.forcePath" (dict "target" $spec "path" (list "jwt" "signKeySecretName") "value" (include "inst.authnSigningKeySecretName" (list $keyGen))) -}}
