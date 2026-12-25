@@ -1,0 +1,74 @@
+# cmp-usage-collector 0.12.0 adds health.clickhouse.tls (serverName, caBundle.configMap, caBundle.key). They are declared in
+# componentValues['cmp-usage-collector'], closed, with no default of ours; the installer CRD prunes an undeclared key silently.
+# Each refusal has a settable case beside it, so a pass cannot come from a schema that validated nothing. Nothing needs a cluster.
+suite: componentValues -- cmp-usage-collector 0.12.0 health.clickhouse.tls
+templates:
+  - templates/appended-entry-guard.yaml
+tests:
+  - it: CASE 1 -- tls.serverName is settable
+    set:
+      componentValues:
+        cmp-usage-collector:
+          health:
+            clickhouse:
+              tls: {serverName: clickhouse.example.svc}
+    asserts:
+    - hasDocuments: {count: 0}
+  - it: CASE 2 -- tls.caBundle.configMap and tls.caBundle.key are settable
+    set:
+      componentValues:
+        cmp-usage-collector:
+          health:
+            clickhouse:
+              tls:
+                caBundle: {configMap: clickhouse-ca, key: ca.pem}
+    asserts:
+    - hasDocuments: {count: 0}
+  - it: CASE 3 -- tls.caBundle.configMap alone is settable (the chart's key default applies)
+    set:
+      componentValues:
+        cmp-usage-collector:
+          health:
+            clickhouse:
+              tls:
+                caBundle: {configMap: clickhouse-ca}
+    asserts:
+    - hasDocuments: {count: 0}
+  - it: CASE 4 CONTROL -- an unknown key under tls is rejected
+    set:
+      componentValues:
+        cmp-usage-collector:
+          health:
+            clickhouse:
+              tls: {verify: false}
+    asserts:
+    - failedTemplate: {errorPattern: cmp-usage-collector}
+  - it: CASE 5 CONTROL -- an unknown key under tls.caBundle is rejected
+    set:
+      componentValues:
+        cmp-usage-collector:
+          health:
+            clickhouse:
+              tls:
+                caBundle: {secret: x}
+    asserts:
+    - failedTemplate: {errorPattern: cmp-usage-collector}
+  - it: CASE 6 CONTROL -- an empty tls.caBundle.key is rejected
+    set:
+      componentValues:
+        cmp-usage-collector:
+          health:
+            clickhouse:
+              tls:
+                caBundle: {key: ''}
+    asserts:
+    - failedTemplate: {errorPattern: cmp-usage-collector}
+  - it: CASE 7 CONTROL -- a non-string tls.serverName is rejected
+    set:
+      componentValues:
+        cmp-usage-collector:
+          health:
+            clickhouse:
+              tls: {serverName: 5}
+    asserts:
+    - failedTemplate: {errorPattern: cmp-usage-collector}
