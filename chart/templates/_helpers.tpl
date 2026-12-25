@@ -329,6 +329,34 @@ component renders none of that group's kinds.
 {{- end -}}
 {{- end -}}
 
+{{/* inst.gatewayTypes -- "true" when this installation HAS the Gateway API types or has a component that brings them enabled; else "".
+     args: (list $top $components $allCRDs). Read by the cert-manager block of compositions.yaml: cert-manager 0.10.0 ships
+     config.gatewayAPI.enabled TRUE, and a controller started with it and no Gateway API CRDs in the cluster EXITS ("the Gateway API CRDs
+     do not seem to be present, but ExperimentalGatewayAPISupport is set to true"): crash-loop, every Certificate waits, and under
+     features.cnpgBackups the barman-cloud plugin stays withheld behind it. cert-manager is installed for cnpgBackups and internalTls with
+     NO Gateway API types, so the switch has to follow what the installation really has.
+     "Has" is read from the pins, not from a list kept here by hand: the component that renders the types is gateway-api-crds, and its own
+     `unlessFeatures` names the features whose components bundle the very same CRDs and so make it step aside (agentGateway: the
+     agentgateway-controller chart). The types are therefore on the way when that component is enabled OR any of those features is on. A
+     cluster that already SERVES the group (a hand install, a platform's own) has them as well. Nothing is looked up for a CRD that is only
+     being created by this very render: on a first installation the feature route above answers. */}}
+{{- define "inst.gatewayTypes" -}}
+{{- $top := index . 0 -}}{{- $components := index . 1 -}}{{- $allCRDs := index . 2 -}}
+{{- $on := "" -}}
+{{- range $p := $components -}}
+{{- if eq $p.name "gateway-api-crds" -}}
+{{- if eq (include "inst.compEnabled" (list $top $p)) "true" -}}{{- $on = "true" -}}{{- end -}}
+{{- range $f := (default list $p.unlessFeatures) -}}{{- if eq (include "inst.featureEnabled" (list $top $f)) "true" -}}{{- $on = "true" -}}{{- end -}}{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- range $crd := $allCRDs -}}
+{{- if eq $crd.spec.group "gateway.networking.k8s.io" -}}
+{{- range $crd.spec.versions -}}{{- if .served -}}{{- $on = "true" -}}{{- end -}}{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- $on -}}
+{{- end -}}
+
 {{/* inst.digSafe -- sprig's dig that treats a null or non-map step as ABSENT. args: (dict "from" <map> "path" (list "a" "b") "default" X). Returns JSON {"v": value}.
      sprig's dig stops the whole render with "interface conversion: interface {} is nil, not map[string]interface {}" when an
      intermediate value is null, and inst.featureEnabled runs for every component of every render, so one explicit null written
