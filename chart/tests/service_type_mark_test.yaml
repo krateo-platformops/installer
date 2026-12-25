@@ -1,0 +1,352 @@
+# spec.service for exposed components, and the pin mark `serviceType: false`.
+#
+# compositions.yaml writes spec.service.type for every `expose: true` pin: exposure.type under
+# LoadBalancer/NodePort, ClusterIP under Gateway. Two exposed charts (keycloak, identity-lifecycle)
+# declare no `service.type`, so the write was pruned and the component showed FieldsDeclared=False.
+# Their pins now carry `serviceType: false`: nothing is written for them. A pin without the mark is
+# unchanged (authn is the control below: its chart declares the field).
+#
+# Fixtures are the ones of authn_login_times_default_test.yaml (authn),
+# frontend_1_8_239_agentiko_notice_test.yaml (frontend) and
+# idl_retention_after_decision_test.yaml (identity-lifecycle), served at their pinned tags
+# (check-test-fixture-served-tags). On an authn, frontend or identity-lifecycle pin bump change only those
+# version strings.
+suite: spec.service follows the pin mark serviceType
+templates:
+  - templates/compositions.yaml
+tests:
+  - it: "MARKED (identity-lifecycle), LoadBalancer: no spec.service is written"
+    set:
+      features.identityLifecycle: true
+      features.keycloak: true
+      bootstrap.coreProvider.enabled: false
+    kubernetesProvider: &idl
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v0-26-0/IdentityLifecycle":
+          gvr: {group: composition.krateo.io, version: v0-26-0, resource: identitylifecycles}
+          namespaced: true
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: identitylifecycles.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: IdentityLifecycle}, versions: [{name: v0-26-0, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: clusterpolicies.policies.kyverno.io}, spec: {group: policies.kyverno.io, names: {kind: ClusterPolicy}, versions: [{name: v1, served: true}]}}
+        - {apiVersion: composition.krateo.io/v0-26-0, kind: IdentityLifecycle, metadata: {name: identity-lifecycle, namespace: krateo-system}}
+    asserts:
+      - notFailedTemplate: {}
+      - isNull:
+          path: spec.service
+        documentSelector: {path: kind, value: IdentityLifecycle}
+
+  - it: "MARKED (identity-lifecycle), Gateway: no spec.service either (no ClusterIP write)"
+    set:
+      features.identityLifecycle: true
+      features.keycloak: true
+      exposure.type: Gateway
+      bootstrap.coreProvider.enabled: false
+    kubernetesProvider: *idl
+    asserts:
+      - notFailedTemplate: {}
+      - isNull:
+          path: spec.service
+        documentSelector: {path: kind, value: IdentityLifecycle}
+
+  - it: "NON-VACUITY: the marked document does render (a missing document would also read as no spec.service)"
+    set:
+      features.identityLifecycle: true
+      features.keycloak: true
+      bootstrap.coreProvider.enabled: false
+    kubernetesProvider: *idl
+    asserts:
+      - isNotNull:
+          path: metadata.name
+        documentSelector: {path: kind, value: IdentityLifecycle}
+
+  - it: "UNMARKED (authn), LoadBalancer: spec.service.type is written as before"
+    set:
+      features.portal: true
+      bootstrap.coreProvider.enabled: false
+    kubernetesProvider: &authn
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "v1/Secret":
+          gvr: {version: v1, group: "", resource: secrets}
+          namespaced: true
+        "composition.krateo.io/v0-52-0/AuthnCrds":
+          gvr: {group: composition.krateo.io, version: v0-52-0, resource: authncrdses}
+          namespaced: true
+      objects: &authnobjs
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: authns.composition.krateo.io}
+          spec:
+            group: composition.krateo.io
+            names: {kind: Authn}
+            versions: [{name: v0-100-0, served: true}]
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: authncrdses.composition.krateo.io}
+          spec:
+            group: composition.krateo.io
+            names: {kind: AuthnCrds}
+            versions: [{name: v0-52-0, served: true}]
+        - apiVersion: composition.krateo.io/v0-52-0
+          kind: AuthnCrds
+          metadata: {name: authn-crd, namespace: krateo-system}
+          status:
+            conditions:
+              - {type: Ready, status: "True"}
+              - {type: Synced, status: "True"}
+        # all three generations' Secrets exist, so a case that omits one is omitting it for a
+        # reason the template decided, not because the fixture lacked it
+        - apiVersion: v1
+          kind: Secret
+          metadata: {name: authn-jwt-signing-key, namespace: krateo-system}
+          data: {private.pem: Zm9v}
+        - apiVersion: v1
+          kind: Secret
+          metadata: {name: authn-jwt-signing-key-2, namespace: krateo-system}
+          data: {private.pem: Zm9v}
+        - apiVersion: v1
+          kind: Secret
+          metadata: {name: authn-jwt-signing-key-3, namespace: krateo-system}
+          data: {private.pem: Zm9v}
+    asserts:
+      - notFailedTemplate: {}
+      - equal:
+          path: spec.service.type
+          value: LoadBalancer
+        documentSelector: {path: kind, value: Authn}
+
+  - it: "UNMARKED (authn), Gateway: spec.service.type is ClusterIP as before"
+    set:
+      features.portal: true
+      exposure.type: Gateway
+      bootstrap.coreProvider.enabled: false
+    kubernetesProvider: *authn
+    asserts:
+      - notFailedTemplate: {}
+      - equal:
+          path: spec.service.type
+          value: ClusterIP
+        documentSelector: {path: kind, value: Authn}
+
+  - it: "UNMARKED (authn), NodePort: the pinned nodePort is still written"
+    set:
+      features.portal: true
+      exposure.type: NodePort
+      bootstrap.coreProvider.enabled: false
+    kubernetesProvider: *authn
+    asserts:
+      - notFailedTemplate: {}
+      - equal:
+          path: spec.service
+          value:
+            type: NodePort
+            nodePort: 31001
+        documentSelector: {path: kind, value: Authn}
+
+  - it: "UNMARKED (frontend), LoadBalancer: the full spec.service block is written as before"
+    set:
+      features.portal: true
+      bootstrap.coreProvider.enabled: false
+    kubernetesProvider: &fe
+      objects:
+      - apiVersion: apiextensions.k8s.io/v1
+        kind: CustomResourceDefinition
+        metadata:
+          name: frontends.composition.krateo.io
+        spec:
+          group: composition.krateo.io
+          names:
+            kind: Frontend
+          versions:
+          - name: v1-8-241
+            served: true
+      - apiVersion: apiextensions.k8s.io/v1
+        kind: CustomResourceDefinition
+        metadata:
+          name: frontendcrdss.composition.krateo.io
+        spec:
+          group: composition.krateo.io
+          names:
+            kind: FrontendCrds
+          versions:
+          - name: v1-8-241
+            served: true
+      - apiVersion: composition.krateo.io/v1-8-241
+        kind: FrontendCrds
+        metadata:
+          name: frontend-crd
+          namespace: krateo-system
+        status:
+          conditions:
+          - status: 'True'
+            type: Ready
+          - status: 'True'
+            type: Synced
+      - apiVersion: apiextensions.k8s.io/v1
+        kind: CustomResourceDefinition
+        metadata:
+          name: authns.composition.krateo.io
+        spec:
+          group: composition.krateo.io
+          names:
+            kind: Authn
+          versions:
+          - name: v0-100-0
+            served: true
+      - apiVersion: composition.krateo.io/v0-100-0
+        kind: Authn
+        metadata:
+          name: authn
+          namespace: krateo-system
+        status:
+          conditions:
+          - status: 'True'
+            type: Ready
+          - status: 'True'
+            type: Synced
+      - apiVersion: apiextensions.k8s.io/v1
+        kind: CustomResourceDefinition
+        metadata:
+          name: authncrdss.composition.krateo.io
+        spec:
+          group: composition.krateo.io
+          names:
+            kind: AuthnCrds
+          versions:
+          - name: v0-100-0
+            served: true
+      - apiVersion: composition.krateo.io/v0-100-0
+        kind: AuthnCrds
+        metadata:
+          name: authn-crd
+          namespace: krateo-system
+        status:
+          conditions:
+          - status: 'True'
+            type: Ready
+          - status: 'True'
+            type: Synced
+      - apiVersion: apiextensions.k8s.io/v1
+        kind: CustomResourceDefinition
+        metadata:
+          name: snowplows.composition.krateo.io
+        spec:
+          group: composition.krateo.io
+          names:
+            kind: Snowplow
+          versions:
+          - name: v1-12-97
+            served: true
+      - apiVersion: composition.krateo.io/v1-12-97
+        kind: Snowplow
+        metadata:
+          name: snowplow
+          namespace: krateo-system
+        status:
+          conditions:
+          - status: 'True'
+            type: Ready
+          - status: 'True'
+            type: Synced
+      - apiVersion: apiextensions.k8s.io/v1
+        kind: CustomResourceDefinition
+        metadata:
+          name: snowplowcrdss.composition.krateo.io
+        spec:
+          group: composition.krateo.io
+          names:
+            kind: SnowplowCrds
+          versions:
+          - name: v1-12-97
+            served: true
+      - apiVersion: composition.krateo.io/v1-12-97
+        kind: SnowplowCrds
+        metadata:
+          name: snowplow-crd
+          namespace: krateo-system
+        status:
+          conditions:
+          - status: 'True'
+            type: Ready
+          - status: 'True'
+            type: Synced
+      - apiVersion: v1
+        kind: Service
+        metadata:
+          name: unrelated
+          namespace: krateo-system
+        spec:
+          type: ClusterIP
+      scheme:
+        apiextensions.k8s.io/v1/CustomResourceDefinition:
+          gvr:
+            group: apiextensions.k8s.io
+            resource: customresourcedefinitions
+            version: v1
+        "v1/Service":
+          gvr:
+            version: v1
+            resource: services
+          namespaced: true
+        composition.krateo.io/v1-8-241/Frontend:
+          gvr:
+            group: composition.krateo.io
+            resource: frontends
+            version: v1-8-241
+          namespaced: true
+        composition.krateo.io/v1-8-241/FrontendCrds:
+          gvr:
+            group: composition.krateo.io
+            resource: frontendcrdses
+            version: v1-8-241
+          namespaced: true
+        composition.krateo.io/v0-100-0/Authn:
+          gvr:
+            group: composition.krateo.io
+            resource: authns
+            version: v0-100-0
+          namespaced: true
+        composition.krateo.io/v0-100-0/AuthnCrds:
+          gvr:
+            group: composition.krateo.io
+            resource: authncrdses
+            version: v0-100-0
+          namespaced: true
+        composition.krateo.io/v1-12-97/Snowplow:
+          gvr:
+            group: composition.krateo.io
+            resource: snowplows
+            version: v1-12-97
+          namespaced: true
+        composition.krateo.io/v1-12-97/SnowplowCrds:
+          gvr:
+            group: composition.krateo.io
+            resource: snowplowcrdses
+            version: v1-12-97
+          namespaced: true
+    asserts:
+      - notFailedTemplate: {}
+      - equal:
+          path: spec.service
+          value:
+            type: LoadBalancer
+        documentSelector: {path: kind, value: Frontend}
+
+  - it: "UNMARKED (frontend), NodePort: the full spec.service block, with the pinned nodePort"
+    set:
+      features.portal: true
+      exposure.type: NodePort
+      bootstrap.coreProvider.enabled: false
+    kubernetesProvider: *fe
+    asserts:
+      - notFailedTemplate: {}
+      - equal:
+          path: spec.service
+          value:
+            type: NodePort
+            nodePort: 31000
+        documentSelector: {path: kind, value: Frontend}
+
