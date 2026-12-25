@@ -720,6 +720,24 @@
 {{- end }}
 {{- $custom := default dict (index ($top.Values.componentValues | default dict) $c.name) }}
 {{- $spec = merge $spec (deepCopy $custom) }}
+{{/* cert-manager: the Gateway API switch follows what this installation HAS. The chart ships config.gatewayAPI.enabled TRUE and the
+     controller exits at start when the Gateway API CRDs are not there (cert-manager is installed for features.cnpgBackups and
+     internalTls with no gateway at all). So when the installation has no Gateway API types and none on the way (inst.gatewayTypes), the
+     switch is written FALSE; with the types it writes NOTHING (the chart default applies), so every installation that has them renders
+     byte for byte as before. fillPath AFTER the componentValues merge, and only when the operator left the key out: a value set in
+     componentValues.cert-manager.cert-manager.config.gatewayAPI.enabled always wins.
+     The controller reads its configuration once, at start, and the chart puts no checksum on the pod. So a switch that flips LATER
+     (a gateway feature turned on after the installation) would leave the running controller on the old setting, silently, the failure
+     the chart's own comment warns of (a Gateway is ignored, no Certificate, HTTP only). The same OFF case therefore writes one controller
+     pod annotation: it exists only while the shim is off, so turning the types on removes it, the pod template changes and the
+     controller restarts onto the new configuration (and back). */}}
+{{- if eq $c.name "cert-manager" }}
+{{- $gwCfg := (include "inst.digSafe" (dict "from" $spec "path" (list "cert-manager" "config" "gatewayAPI") "default" dict) | fromJson).v }}
+{{- if and (ne (include "inst.gatewayTypes" (list $top $components $allCRDs)) "true") (not (and (kindIs "map" $gwCfg) (hasKey $gwCfg "enabled"))) }}
+{{- include "inst.fillPath" (dict "target" $spec "path" (list "cert-manager" "config" "gatewayAPI" "enabled") "value" false) }}
+{{- include "inst.fillPath" (dict "target" $spec "path" (list "cert-manager" "podAnnotations" "krateo.io/gateway-api-support") "value" "off") }}
+{{- end }}
+{{- end }}
 {{/* krateo-certificate-probe: the chart's own `enabled` is false and the chart then renders NOTHING. The component is emitted only
      when features.certificateProbe is on, so the switch is filled true here. fillPath AFTER the componentValues merge (the merge
      destination wins, so a value written before it would beat the operator's): an explicit componentValues enabled=false still wins and

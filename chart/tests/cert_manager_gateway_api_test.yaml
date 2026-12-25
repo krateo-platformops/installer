@@ -1,0 +1,158 @@
+# cert-manager's Gateway API switch follows what the installation HAS (inst.gatewayTypes; compositions.yaml, cert-manager block).
+#
+# cert-manager 0.10.0 ships config.gatewayAPI.enabled TRUE. With no Gateway API CRDs in the cluster the controller exits at start
+# ("the Gateway API CRDs do not seem to be present, but ExperimentalGatewayAPISupport is set to true") and crash-loops: under
+# features.cnpgBackups (cert-manager as a fallback, no gateway) the barman-cloud plugin then stays withheld, Keycloak is not created and
+# nobody signs in. The installer therefore writes the switch FALSE when this installation has no Gateway API types and none on the way
+# (neither features.ingress, nor a feature named in gateway-api-crds' unlessFeatures, i.e. agentGateway, nor a served gateway.networking.k8s.io
+# CRD), plus one controller pod annotation that exists only while the shim is off (the controller reads its configuration once, at start, and
+# the chart puts no checksum on the pod: without the annotation a gateway feature turned on LATER would leave the running controller on the
+# old setting). With the types there NOTHING is written: the chart default applies and the render is byte for byte what it was.
+# A value in componentValues.cert-manager.cert-manager.config.gatewayAPI.enabled always wins.
+#
+# FIXTURE: the CertManager composition CRD only. What is asserted is the cert-manager document of the render.
+suite: cert-manager's Gateway API switch follows the installation
+templates:
+  - templates/compositions.yaml
+set:
+  bootstrap.coreProvider.enabled: false
+  features.ingress: false
+  features.internalTls: false
+  features.cnpgBackups: false
+  features.keycloak: false
+  features.cloudnativePg: false
+tests:
+  - it: "cnpgBackups alone (no gateway anywhere): the switch is written FALSE and the controller pod carries the annotation"
+    set:
+      features.cnpgBackups: true
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v0-10-0/CertManager":
+          gvr: {group: composition.krateo.io, version: v0-10-0, resource: certmanagers}
+          namespaced: true
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: certmanagers.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: CertManager}, versions: [{name: v0-10-0, served: true}]}}
+    asserts:
+      - equal: {path: 'spec["cert-manager"].config.gatewayAPI.enabled', value: false}
+        documentSelector: {path: kind, value: CertManager}
+      - equal: {path: 'spec["cert-manager"].podAnnotations["krateo.io/gateway-api-support"]', value: "off"}
+        documentSelector: {path: kind, value: CertManager}
+  - it: "internalTls alone (no ingress): the same, FALSE"
+    set:
+      features.internalTls: true
+      internalTls.certManagerNamespace: cert-manager
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v0-10-0/CertManager":
+          gvr: {group: composition.krateo.io, version: v0-10-0, resource: certmanagers}
+          namespaced: true
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: certmanagers.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: CertManager}, versions: [{name: v0-10-0, served: true}]}}
+    asserts:
+      - equal: {path: 'spec["cert-manager"].config.gatewayAPI.enabled', value: false}
+        documentSelector: {path: kind, value: CertManager}
+      - equal: {path: 'spec["cert-manager"].podAnnotations["krateo.io/gateway-api-support"]', value: "off"}
+        documentSelector: {path: kind, value: CertManager}
+  - it: "features.ingress brings the types (gateway-api-crds): nothing is written, the render is as before"
+    set:
+      features.ingress: true
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v0-10-0/CertManager":
+          gvr: {group: composition.krateo.io, version: v0-10-0, resource: certmanagers}
+          namespaced: true
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: certmanagers.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: CertManager}, versions: [{name: v0-10-0, served: true}]}}
+    asserts:
+      - notExists: {path: 'spec["cert-manager"].config'}
+        documentSelector: {path: kind, value: CertManager}
+      - notExists: {path: 'spec["cert-manager"].podAnnotations'}
+        documentSelector: {path: kind, value: CertManager}
+  - it: "features.agentGateway brings the types (gateway-api-crds steps aside for it): nothing is written"
+    set:
+      features.cnpgBackups: true
+      features.agentGateway: true
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v0-10-0/CertManager":
+          gvr: {group: composition.krateo.io, version: v0-10-0, resource: certmanagers}
+          namespaced: true
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: certmanagers.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: CertManager}, versions: [{name: v0-10-0, served: true}]}}
+    asserts:
+      - notExists: {path: 'spec["cert-manager"].config'}
+        documentSelector: {path: kind, value: CertManager}
+      - notExists: {path: 'spec["cert-manager"].podAnnotations'}
+        documentSelector: {path: kind, value: CertManager}
+  - it: "cnpgBackups, and the Gateway API types are served by something else already: nothing is written"
+    set:
+      features.cnpgBackups: true
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v0-10-0/CertManager":
+          gvr: {group: composition.krateo.io, version: v0-10-0, resource: certmanagers}
+          namespaced: true
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: certmanagers.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: CertManager}, versions: [{name: v0-10-0, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: gateways.gateway.networking.k8s.io}, spec: {group: gateway.networking.k8s.io, names: {kind: Gateway}, versions: [{name: v1, served: true}]}}
+    asserts:
+      - notExists: {path: 'spec["cert-manager"].config'}
+        documentSelector: {path: kind, value: CertManager}
+      - notExists: {path: 'spec["cert-manager"].podAnnotations'}
+        documentSelector: {path: kind, value: CertManager}
+  - it: "cnpgBackups with the operator's own true: the operator wins, nothing else is written"
+    set:
+      features.cnpgBackups: true
+      componentValues:
+        cert-manager:
+          cert-manager:
+            config:
+              gatewayAPI:
+                enabled: true
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v0-10-0/CertManager":
+          gvr: {group: composition.krateo.io, version: v0-10-0, resource: certmanagers}
+          namespaced: true
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: certmanagers.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: CertManager}, versions: [{name: v0-10-0, served: true}]}}
+    asserts:
+      - equal: {path: 'spec["cert-manager"].config.gatewayAPI.enabled', value: true}
+        documentSelector: {path: kind, value: CertManager}
+      - notExists: {path: 'spec["cert-manager"].podAnnotations'}
+        documentSelector: {path: kind, value: CertManager}
+  - it: "features.ingress with the operator's own false: the operator wins (written as set, no annotation)"
+    set:
+      features.ingress: true
+      componentValues:
+        cert-manager:
+          cert-manager:
+            config:
+              gatewayAPI:
+                enabled: false
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v0-10-0/CertManager":
+          gvr: {group: composition.krateo.io, version: v0-10-0, resource: certmanagers}
+          namespaced: true
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: certmanagers.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: CertManager}, versions: [{name: v0-10-0, served: true}]}}
+    asserts:
+      - equal: {path: 'spec["cert-manager"].config.gatewayAPI.enabled', value: false}
+        documentSelector: {path: kind, value: CertManager}
+      - notExists: {path: 'spec["cert-manager"].podAnnotations'}
+        documentSelector: {path: kind, value: CertManager}
