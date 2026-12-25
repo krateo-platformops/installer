@@ -90,7 +90,7 @@
      installer must not delete a namespace other things may have been put into; core-provider
      removes the definition's own controller objects when the definition goes.
 
-     THIS LOOKUP IS THE ONLY THING PREVENTING ADOPTION, and this comment used to say the opposite.
+     THE LOOKUP IN inst.namespaceEmittable (_helpers.tpl) IS THE ONLY THING PREVENTING ADOPTION, and this comment used to say the opposite.
      It read "helm cannot adopt it", which is FALSE under the cdc: core-provider applies the
      umbrella with TakeOwnership: true (cdc internal/composition/composition.go:683, 1045, 1306),
      so an emitted Namespace TAKES OVER an existing unannotated one at the same uid instead of
@@ -111,8 +111,7 @@
      map, and ANY other error -- Forbidden included -- fails the whole render rather than returning
      empty. So this cannot silently mis-fire on RBAC, and 057's chart-inspector SA does hold
      namespaces get/list (measured). Why the kc-roll057 render saw NotFound is still open. */}}
-{{- $existingNs := lookup "v1" "Namespace" "" $cdNamespace }}
-{{- if and (not (hasKey $nsDone $cdNamespace)) (or (not $existingNs) (eq (dig "metadata" "annotations" "meta.helm.sh/release-name" "" $existingNs) $.Release.Name)) }}
+{{- if eq (include "inst.namespaceEmittable" (list $ $cdNamespace $nsDone)) "true" }}
 {{- $_ := set $nsDone $cdNamespace true }}
 ---
 apiVersion: v1
@@ -432,6 +431,26 @@ spec:
     scaleToZero: {{ $c.scaleToZero }}
     {{- end }}
   {{- end }}
+{{- end }}
+{{- end }}
+{{/* Namespace openstack-system, exactly while features.openstack is on. openstack-capabilities renders a Role and a
+     RoleBinding into it (portalVisibility) and is not ready while the namespace is missing; it becomes ready by itself
+     once the namespace exists. It is emitted here, in the release that also carries the component's CompositionDefinition
+     and Composition, and Helm applies a Namespace before the namespaced objects of a release, so it exists before the
+     chart is installed. Same guard as a blueprint's namespace (inst.namespaceEmittable), and after the loop above so a
+     component that names this namespace itself keeps its own document ($nsDone). helm.sh/resource-policy: keep: switching
+     the feature off, or going back to an installer version that does not know it, leaves the namespace and everything in
+     it where it is. A namespace made by hand (kubectl create namespace openstack-system) is left alone. */}}
+{{- if eq (include "inst.featureEnabled" (list $ "openstack")) "true" }}
+{{- if eq (include "inst.namespaceEmittable" (list $ "openstack-system" $nsDone)) "true" }}
+{{- $_ := set $nsDone "openstack-system" true }}
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: openstack-system
+  annotations:
+    helm.sh/resource-policy: keep
 {{- end }}
 {{- end }}
 {{- end }}

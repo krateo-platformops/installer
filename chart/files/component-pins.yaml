@@ -12532,11 +12532,10 @@ components:
   # non-admin create one, and the compute-tier guard matches CREATE, so a guard installed by that
   # create's own release never sees the create that mattered.
   #
-  # KNOWN GAP, flagged to openstack-as-a-service: a pinned component cannot carry a `namespace`
-  # (that aborts the umbrella render), so this installs into the installer's namespace, not
-  # openstack-system. The six objects are cluster-scoped so that is cosmetic for them -- but the
-  # blueprint's handoff check compares meta.helm.sh/release-NAMESPACE as well as release-name, so
-  # on a cluster where the umbrella ran, confirm the handoff still matches before enabling.
+  # The release is installed into the installer's namespace (the pin carries no `namespace`). The six
+  # objects are cluster-scoped so that is cosmetic for them -- but the blueprint's handoff check
+  # compares meta.helm.sh/release-NAMESPACE as well as release-name, so on a cluster where the
+  # umbrella ran, confirm the handoff still matches before enabling.
   #
   # VAP: failurePolicy Fail, one validation, no matchConditions. 0.3.47 -> 0.3.48 added a
   # has(object.metadata.annotations) guard; the ADMITTED SET is identical, so no object 0.3.47
@@ -12549,9 +12548,20 @@ components:
   # renders with no values at all. The values key was renamed serviceContract -> blueprintContract
   # (chart defaults are still authoritative, so the "no componentValues" decision above stands; read
   # its serviceContract wording as blueprintContract from 0.3.76). 0.3.76 also renders a Role and
-  # RoleBinding (portalVisibility, enabled by default) into namespace openstack-system.
+  # RoleBinding (portalVisibility, enabled by default) into namespace openstack-system, and the chart is
+  # not ready while that namespace is missing. So while features.openstack is on this installer emits
+  # Namespace openstack-system itself (definitions.yaml, with helm.sh/resource-policy: keep, and not
+  # when a namespace of that name exists that this release does not own).
+  # 0.3.76 -> 0.3.83. PROBES oci://ghcr.io/krateo-blueprints/charts/openstack-capabilities: 0.3.83 and
+  # 0.3.76 resolve, 9.9.9 does not. Both charts pulled and compared: values.schema.json declares the same
+  # properties (no key added, removed or changed; the root has no `required`), values.yaml adds one
+  # capability, approve-compute-tier, and the chart now renders a fifth ClusterRole for it,
+  # openstack-approve-compute-tier (aggregated to org-admin; verb update on computetiers of the group
+  # approvals.openstack.krateo.io). The compute-tier guard (ValidatingAdmissionPolicy) is stricter: setting or
+  # changing the annotation openstack.krateo.io/compute-approved now needs that right as well. No componentValues
+  # are needed, the chart's defaults stay in force.
   kind: OpenstackCapabilities
-  version: 0.3.76
+  version: 0.3.83
   repo: oci://ghcr.io/krateo-blueprints/charts
   tier: platform
   feature: openstack

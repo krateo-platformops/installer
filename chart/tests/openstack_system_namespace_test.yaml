@@ -1,0 +1,85 @@
+# features.openstack makes the installer emit Namespace openstack-system: openstack-capabilities renders a Role and a
+# RoleBinding into it and is not ready while it is missing. Same guard as a blueprint's namespace (inst.namespaceEmittable).
+# Cases: (a) feature off: no such Namespace; (b) on, fresh: one, with the keep annotation; (c) on, made by hand: left alone;
+# (d) on, already this release's: still one; belonging to another release: left alone; (e) a component naming the same
+# namespace itself: still exactly one document.
+suite: Namespace openstack-system while features.openstack is on
+templates:
+  - templates/definitions.yaml
+set:
+  bootstrap.coreProvider.enabled: false
+  installDefinitions: true
+release: {name: inst}
+tests:
+  - it: "(a) feature off: no Namespace openstack-system"
+    set:
+      features.openstack: false
+    asserts:
+      - containsDocument: {kind: Namespace, apiVersion: v1, name: openstack-system, any: true}
+        not: true
+
+  - it: "(b) feature on, fresh cluster: the Namespace is emitted, with helm.sh/resource-policy keep and no blueprint label"
+    set:
+      features.openstack: true
+    kubernetesProvider:
+      scheme: &scheme
+        "v1/Namespace":
+          gvr: {version: v1, resource: namespaces}
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+      objects: &crd
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: unrelated.example.invalid}, spec: {group: example.invalid, names: {kind: Unrelated, plural: unrelateds}, scope: Namespaced, versions: []}}
+    asserts:
+      - containsDocument: {kind: Namespace, apiVersion: v1, name: openstack-system, any: true}
+      - equal: {path: 'metadata.annotations["helm.sh/resource-policy"]', value: keep}
+        documentSelector: {path: metadata.name, value: openstack-system}
+      - notExists: {path: 'metadata.labels["krateo.io/blueprint"]'}
+        documentSelector: {path: metadata.name, value: openstack-system}
+
+  - it: "(c) feature on, the namespace was made by hand (no release annotation): left alone, the render does not fail"
+    set:
+      features.openstack: true
+    kubernetesProvider:
+      scheme: *scheme
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: unrelated.example.invalid}, spec: {group: example.invalid, names: {kind: Unrelated, plural: unrelateds}, scope: Namespaced, versions: []}}
+        - {apiVersion: v1, kind: Namespace, metadata: {name: openstack-system}}
+    asserts:
+      - containsDocument: {kind: Namespace, apiVersion: v1, name: openstack-system, any: true}
+        not: true
+
+  - it: "the namespace belongs to another release: left alone"
+    set:
+      features.openstack: true
+    kubernetesProvider:
+      scheme: *scheme
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: unrelated.example.invalid}, spec: {group: example.invalid, names: {kind: Unrelated, plural: unrelateds}, scope: Namespaced, versions: []}}
+        - {apiVersion: v1, kind: Namespace, metadata: {name: openstack-system, annotations: {meta.helm.sh/release-name: somebody-else}}}
+    asserts:
+      - containsDocument: {kind: Namespace, apiVersion: v1, name: openstack-system, any: true}
+        not: true
+
+  - it: "the namespace already belongs to this release: still emitted, so it stays in the release"
+    set:
+      features.openstack: true
+    kubernetesProvider:
+      scheme: *scheme
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: unrelated.example.invalid}, spec: {group: example.invalid, names: {kind: Unrelated, plural: unrelateds}, scope: Namespaced, versions: []}}
+        - {apiVersion: v1, kind: Namespace, metadata: {name: openstack-system, annotations: {meta.helm.sh/release-name: inst}}}
+    asserts:
+      - containsDocument: {kind: Namespace, apiVersion: v1, name: openstack-system, any: true}
+
+  - it: "(e) a component that names openstack-system itself: exactly one Namespace document"
+    set:
+      features.openstack: true
+      components:
+        - {name: bp-os, kind: BpOs, version: 0.1.0, registerOnly: true, tier: catalog, repo: "oci://example.invalid/charts", namespace: openstack-system}
+    kubernetesProvider:
+      scheme: *scheme
+      objects: *crd
+    asserts:
+      # no matchMany: two documents of that name would make helm-unittest refuse the selector
+      - isKind: {of: Namespace}
+        documentSelector: {path: metadata.name, value: openstack-system}
