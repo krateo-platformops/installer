@@ -907,8 +907,19 @@ component renders none of that group's kinds.
 {{- if $ns -}}{{- $ns -}}{{- else -}}{{- $top.Values.namespaces.krateo -}}{{- end -}}
 {{- end -}}
 
+{{/* inst.compositionNamespace -- the namespace a component's COMPOSITION lives in. args: (list $top "<component>" $pinNamespace).
+     Usually the same as inst.compNamespace. The one exception: with namespaces.assistants set, kagent's composition is in that
+     namespace while its CompositionDefinition, registry secret and reader roles stay where the pin puts them. EVERY reader of a
+     composition's namespace goes through here: the composition and its extra instances, inst.ready,
+     inst.compositionExistsAny and inst.emitTag. */}}
+{{- define "inst.compositionNamespace" -}}
+{{- $top := index . 0 -}}{{- $name := toString (index . 1) -}}{{- $ns := index . 2 -}}
+{{- $a := "" -}}{{- if eq $name "kagent" -}}{{- $a = include "inst.assistantsNamespace" $top -}}{{- end -}}
+{{- if $a -}}{{- $a -}}{{- else -}}{{- include "inst.compNamespace" (list $top $ns) -}}{{- end -}}
+{{- end -}}
+
 {{- define "inst.ready" -}}
-{{- $top := index . 0 -}}{{- $kind := index . 1 -}}{{- $name := index . 2 -}}{{- $ver := index . 3 -}}{{- $allCRDs := index . 4 -}}{{- $nsArg := "" -}}{{- if gt (len .) 5 -}}{{- $nsArg = index . 5 -}}{{- end -}}{{- $ns := include "inst.compNamespace" (list $top $nsArg) -}}
+{{- $top := index . 0 -}}{{- $kind := index . 1 -}}{{- $name := index . 2 -}}{{- $ver := index . 3 -}}{{- $allCRDs := index . 4 -}}{{- $nsArg := "" -}}{{- if gt (len .) 5 -}}{{- $nsArg = index . 5 -}}{{- end -}}{{- $ns := include "inst.compositionNamespace" (list $top $name $nsArg) -}}
 {{- $r := "" -}}
 {{/* Ask at ANY SERVED tag, not at $ver (#477, the last pinned-version site). A dep may
      legitimately live at an older served tag across a bump -- inst.emitDecision keeps it there on
@@ -1557,12 +1568,6 @@ overridable; all other pin fields (kind/chart/deps/tier/feature/exposure) remain
 {{- end -}}
 {{- end -}}
 {{- end -}}
-{{/* namespaces.assistants moves ONE component's release: kagent. Set after the override loop, so no .Values.components entry decides it
-     (`namespace` is never taken from there, see above). Every other component keeps what the pins file says. */}}
-{{- $assistantsNs := include "inst.assistantsNamespace" . -}}
-{{- if $assistantsNs -}}
-{{- range $c := $components -}}{{- if eq (toString $c.name) "kagent" -}}{{- $_ := set $c "namespace" $assistantsNs -}}{{- end -}}{{- end -}}
-{{- end -}}
 {{ dict "components" (concat $components $extra) | toYaml }}
 {{- end -}}
 
@@ -2008,8 +2013,7 @@ overridable; all other pin fields (kind/chart/deps/tier/feature/exposure) remain
 {{- if not (has $want (splitList " " $servedStr)) -}}
 {{- range $t := splitList " " $servedStr -}}
 {{- if and (not $existing) $t -}}
-{{- $ns := $top.Values.namespaces.krateo -}}
-{{- if eq $name "kagent" -}}{{- $ns = include "inst.assistantsNamespace" $top | default $ns -}}{{- end -}}
+{{- $ns := include "inst.compositionNamespace" (list $top $name "") -}}
 {{- if lookup (printf "composition.krateo.io/%s" $t) $kind $ns $name -}}
 {{- $existing = $t -}}
 {{- end -}}
@@ -2163,7 +2167,7 @@ overridable; all other pin fields (kind/chart/deps/tier/feature/exposure) remain
      assert the CompositionDefinition is still registered and its CRDs still present. That is
      precisely the step keycloak-provider-kog is holding in its Arm A rehearsal, and it is the only
      place this can be measured. Do not record this as verified until that step reports. */}}
-{{- $ns := include "inst.compNamespace" (list $top (index . 4)) -}}
+{{- $ns := include "inst.compositionNamespace" (list $top $name (index . 4)) -}}
 {{- $found := "" -}}
 {{- range $t := splitList " " (include "inst.servedTags" (list $kind $allCRDs)) -}}
 {{- if and (not $found) $t -}}

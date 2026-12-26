@@ -930,6 +930,45 @@
 {{- include "inst.fillPath" (dict "target" $spec "path" (list "announcements" "apiRef" "namespace") "value" $annd.namespace) }}
 {{- end }}
 {{- end }}
+{{- /* namespaces.assistants: tell each chart where the assistants are. Fill-if-absent, AFTER the componentValues merge, and only
+       when the setting is on and differs from namespaces.krateo: a chart that does not know these keys refuses them. Tool servers
+       stay in namespaces.krateo; only their RemoteMCPServer object moves, addressed at the gateway's front
+       (<server>-front.<assistants>), so the gateway's tool rules apply. <server> is the name in the mcpServersEnabled table. */ -}}
+{{- $assistantsNs := include "inst.assistantsNamespace" $top }}
+{{- if $assistantsNs }}
+{{- $home := $top.Values.namespaces.krateo }}
+{{- $front := printf "http://%%s-front.%s:8080/mcp" $assistantsNs }}
+{{- if has $c.name (list "model-configs" "installer-agent" "agentiko" "incident-agent" "authn-agent" "snowplow-agent" "frontend-agent" "clickstack-agent" "core-provider-agent") }}
+{{- include "inst.fillPath" (dict "target" $spec "path" (list "namespace") "value" $assistantsNs) }}
+{{- end }}
+{{- if or (eq $c.name "agentiko") (eq $c.name "agentiko-portal-mcp-server") }}
+{{- include "inst.fillPath" (dict "target" $spec "path" (list "prompts" "guidesNamespace") "value" $home) }}
+{{- include "inst.fillPath" (dict "target" $spec "path" (list "guides" "configMapName") "value" "agentiko-builder-guides") }}
+{{- end }}
+{{- if eq $c.name "core-provider-agent" }}
+{{- include "inst.fillPath" (dict "target" $spec "path" (list "mcpServers" "chartGate" "namespace") "value" $home) }}
+{{- include "inst.fillPath" (dict "target" $spec "path" (list "mcpServers" "chartGate" "url") "value" (printf $front "core-provider-chart-gate-mcp-server")) }}
+{{- end }}
+{{- if eq $c.name "kagent" }}
+{{- include "inst.fillPath" (dict "target" $spec "path" (list "kagentapp" "rbac" "namespaces") "value" (list $assistantsNs)) }}
+{{- include "inst.fillPath" (dict "target" $spec "path" (list "perUserRbac" "namespace") "value" $home) }}
+{{- include "inst.fillPath" (dict "target" $spec "path" (list "perUserRbac" "remoteMCPServerUrl") "value" (printf $front "kagent-tools")) }}
+{{- end }}
+{{- if eq $c.name "agentgateway-policies" }}
+{{- include "inst.fillPath" (dict "target" $spec "path" (list "kagent" "agentNamespace") "value" $assistantsNs) }}
+{{- end }}
+{{- $toolServers := dict
+      "repo-mcp-server" (list "remoteMCPServer" "repo-mcp-server")
+      "structure-graph-mcp-server" (list "remoteMCPServer" "structure-graph-mcp-server")
+      "clickhouse-mcp-server" (list "remoteMCPServer" "clickhouse-mcp-server")
+      "config-refs-mcp-server" (list "mcpServer" "config-refs")
+      "agentiko-portal-mcp-server" (list "mcpServer" "agentiko-portal")
+      "web-search-mcp-server" (list "mcpServer" "web-search-mcp-server") }}
+{{- with get $toolServers $c.name }}
+{{- include "inst.fillPath" (dict "target" $spec "path" (list (index . 0) "namespace") "value" $assistantsNs) }}
+{{- include "inst.fillPath" (dict "target" $spec "path" (list (index . 0) "url") "value" (printf $front (index . 1))) }}
+{{- end }}
+{{- end }}
 {{- /* agentgateway-policies: the builder-gate MCP entries (extraMcpServers) and their containment overrides
        (networkPolicy.mcpServers.overrides) are DERIVED from the same `instances` list the installer passes
        to builder-gate (componentValues.builder-gate.instances), so the two cannot disagree. builder-gate
@@ -1681,7 +1720,7 @@ metadata:
        installing a second one in krateo-system. definitions.yaml places the CD, Role and
        RoleBinding at the same namespace already, and creates it with resource-policy: keep when
        absent while leaving an existing one untouched. */}}
-  namespace: {{ $c.namespace | default $top.Values.namespaces.krateo }}
+  namespace: {{ include "inst.compositionNamespace" (list $top $c.name $c.namespace) }}
   labels:
     # NB: app.kubernetes.io/managed-by is intentionally NOT set — helm forces it to
     # "Helm" on every release resource, so a chart-set value never converges and makes
@@ -1709,7 +1748,7 @@ apiVersion: composition.krateo.io/{{ $emit }}
 kind: {{ $c.kind }}
 metadata:
   name: {{ $row.name }}
-  namespace: {{ $c.namespace | default $top.Values.namespaces.krateo }}
+  namespace: {{ include "inst.compositionNamespace" (list $top $c.name $c.namespace) }}
   labels:
     krateo.io/tier: {{ $c.tier }}
     # Same pre-set release name as the primary (see above): the cdc adopts the existing release on a delete+recreate.

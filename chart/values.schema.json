@@ -10451,6 +10451,16 @@
           "additionalProperties": false,
           "description": "Values for the `agentiko` component, chart `agentiko` (krateo-agentiko). The side-by-side successor to krateo-autopilot during the rename: both are pinned, both are orchestrators, and they share no object name. VERIFIED 2026-11-08: `helm show values` for agentiko 0.8.0 and krateo-autopilot 0.7.3 have IDENTICAL top-level keys, so this entry is autopilot's shape unchanged. The delta is inside `agents`: the orchestrator key is `agentiko` (not `autopilot` — the chart FAILS the render if agents.autopilot is set, proven against the published chart), and agents.k8s/.helm take `owned`. `mcpServers.clickhouse` is no longer read by this chart. `knowledge` has no `enabled`: krateo-knowledge is skipped whenever agents.k8s.owned is false.",
           "properties": {
+            "guides": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "configMapName": {
+                  "type": "string",
+                  "description": "Name of the ConfigMap with the builder guides."
+                }
+              }
+            },
             "agentgateway": {
               "additionalProperties": false,
               "description": "Re-attach the caller's JWT to this agent's own outbound MCP/A2A calls (KAGENT_PROPAGATE_TOKEN) — what lets per-user tool and delegation RBAC be enforced at the gateway. Set for you on every agent when features.agentGateway is on.",
@@ -10753,6 +10763,10 @@
               "additionalProperties": false,
               "description": "Prompts configuration.",
               "properties": {
+                "guidesNamespace": {
+                  "type": "string",
+                  "description": "Namespace that holds the builder guides. With namespaces.assistants set, namespaces.krateo."
+                },
                 "language": {
                   "type": "string"
                 },
@@ -16415,6 +16429,10 @@
               "additionalProperties": false,
               "description": "The RemoteMCPServer this chart ships for its own Service.",
               "properties": {
+                "namespace": {
+                  "type": "string",
+                  "description": "Namespace of the tool server's RemoteMCPServer object. Unset means the release's own; with namespaces.assistants set, that namespace."
+                },
                 "enabled": {
                   "type": "boolean",
                   "description": "Render the RemoteMCPServer; requires transport: http."
@@ -17893,6 +17911,10 @@
               "additionalProperties": false,
               "description": "The server itself: a Deployment + Service registered with kagent as a RemoteMCPServer (STREAMABLE_HTTP) that the agents name. NOT a kagent-managed MCPServer — kagent 0.9.12 does not materialize a pod from spec.deployment, it only tries to connect, so nothing would run (issue #3). Installed ahead of its consumers so the fleet converges in one pass. Ordering is a convergence concern, not a correctness one: an agent reconciled before this server's RemoteMCPServer CR exists fails its compile visibly (Accepted=False, ReconcileFailed) and self-heals when the kagent Agent controller re-reconciles it on the CR's creation. Set create:false on a cluster with no kagent CRDs.",
               "properties": {
+                "namespace": {
+                  "type": "string",
+                  "description": "Namespace of the tool server's RemoteMCPServer object. Unset means the release's own; with namespaces.assistants set, that namespace."
+                },
                 "create": {
                   "description": "Turn off on a cluster with no kagent CRDs.",
                   "type": "boolean"
@@ -18014,6 +18036,16 @@
           "additionalProperties": false,
           "description": "The agentiko-portal MCP server (krateo-agentiko/agentiko-portal-mcp-server): the Krateo portal rail's verbs as MCP tools for Agentiko, validated and acknowledged by the server and run by the portal in the browser, plus readBuilderGuide, which serves the builder guides from Agentiko's prompts ConfigMap. Served over streamable-HTTP as a Deployment+Service+RemoteMCPServer named agentiko-portal (like config-refs-mcp-server); gated by coreAgents.",
           "properties": {
+            "prompts": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "guidesNamespace": {
+                  "type": "string",
+                  "description": "Namespace that holds the builder guides. With namespaces.assistants set, namespaces.krateo."
+                }
+              }
+            },
             "global": {
               "type": "object",
               "additionalProperties": {
@@ -18069,6 +18101,14 @@
               "additionalProperties": false,
               "description": "The server itself: a Deployment + Service registered with kagent as a RemoteMCPServer (STREAMABLE_HTTP) that the agentiko chart's Agent binds. Set create:false on a cluster with no kagent CRDs; the server still runs.",
               "properties": {
+                "url": {
+                  "type": "string",
+                  "description": "Address written into the tool server's RemoteMCPServer object."
+                },
+                "namespace": {
+                  "type": "string",
+                  "description": "Namespace of the tool server's RemoteMCPServer object. Unset means the release's own; with namespaces.assistants set, that namespace."
+                },
                 "create": {
                   "description": "Render the RemoteMCPServer. The Deployment and Service always render.",
                   "type": "boolean"
@@ -18208,6 +18248,10 @@
                   "additionalProperties": false,
                   "description": "The render-and-validate gate the agent chart deploys (Deployment + Service + RemoteMCPServer): helm lint --strict, flux schema validate with CEL, kube-linter. A blueprint is finished only when it returns ok=true.",
                   "properties": {
+                    "namespace": {
+                      "type": "string",
+                      "description": "Namespace the chart gate server runs in."
+                    },
                     "cacheSizeLimit": {
                       "type": "string"
                     },
@@ -22650,6 +22694,19 @@
               "additionalProperties": false,
               "description": "Values forwarded to the upstream kagent subchart (providers, per-agent enabled flags, tool server, etc.).",
               "properties": {
+                "rbac": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "namespaces": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      },
+                      "description": "Namespaces kagent's controller is bound to. With namespaces.assistants set, that namespace."
+                    }
+                  }
+                },
                 "controller": {
                   "additionalProperties": false,
                   "properties": {
@@ -23077,6 +23134,10 @@
               },
               "description": "When enabled, kagent-tools runs under the CALLING USER's Kubernetes RBAC via the agentgateway cert-replay hop instead of a cluster-admin service account. MUST be paired with kagentapp.kagent-tools.enabled=false (the kagent chart hard-fails at template time if only one is set). Declared WITH a default so the installer's componentValues schema-default expansion keeps the key — an undeclared nested key is dropped from the expansion and the override never reaches the release.",
               "properties": {
+                "namespace": {
+                  "type": "string",
+                  "description": "Namespace the tool server runs in. With namespaces.assistants set, namespaces.krateo."
+                },
                 "enabled": {
                   "description": "Turn on per-user RBAC. Pair with kagentapp.kagent-tools.enabled=false.",
                   "type": "boolean"
@@ -33015,6 +33076,28 @@
           "additionalProperties": false,
           "description": "The chart that OWNS the fleet's kagent ModelConfigs (one per `models` slot). Every agent references a slot by name, so a model pin, a provider switch or the gateway LLM route is set here once for the whole fleet. Renders no pods.",
           "properties": {
+            "readers": {
+              "type": "array",
+              "description": "Service accounts that may read one ModelConfig.",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "serviceAccount": {
+                    "type": "string",
+                    "description": "Name of the ServiceAccount."
+                  },
+                  "namespace": {
+                    "type": "string",
+                    "description": "Namespace of the ServiceAccount."
+                  },
+                  "modelConfig": {
+                    "type": "string",
+                    "description": "Name of the ModelConfig it may read."
+                  }
+                }
+              }
+            },
             "agentgateway": {
               "additionalProperties": false,
               "description": "The agentgateway in front of the fleet, as it concerns the fleet's models.",
@@ -38393,6 +38476,10 @@
               "additionalProperties": false,
               "description": "The kagent RemoteMCPServer CR the fleet discovers this server by.",
               "properties": {
+                "namespace": {
+                  "type": "string",
+                  "description": "Namespace of the tool server's RemoteMCPServer object. Unset means the release's own; with namespaces.assistants set, that namespace."
+                },
                 "create": {
                   "description": "Turn off only on a cluster with no kagent CRDs.",
                   "type": "boolean"
@@ -41593,6 +41680,10 @@
               "additionalProperties": false,
               "description": "The kagent RemoteMCPServer CR the fleet discovers this server by.",
               "properties": {
+                "namespace": {
+                  "type": "string",
+                  "description": "Namespace of the tool server's RemoteMCPServer object. Unset means the release's own; with namespaces.assistants set, that namespace."
+                },
                 "create": {
                   "description": "Turn off only on a cluster with no kagent CRDs.",
                   "type": "boolean"
@@ -44554,6 +44645,10 @@
               "description": "The RemoteMCPServer agents name. Its name is also the Service name.",
               "additionalProperties": false,
               "properties": {
+                "namespace": {
+                  "type": "string",
+                  "description": "Namespace of the tool server's RemoteMCPServer object. Unset means the release's own; with namespaces.assistants set, that namespace."
+                },
                 "create": {
                   "type": "boolean"
                 },
@@ -46464,7 +46559,7 @@
           "type": "string",
           "maxLength": 63,
           "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?)?$",
-          "description": "Optional. The assistants can run in a namespace of their own: name it here. Unset or equal to namespaces.krateo, nothing changes. For new installations only: moving an existing installation is not supported. Not with nightly-review on."
+          "description": "Optional. The assistants can run in a namespace of their own: name it here. Unset or equal to namespaces.krateo, nothing changes. For new installations only: moving an existing installation is not supported. Not with nightly-review or alert-provider on."
         },
         "krateo": {
           "default": "krateo-system",
