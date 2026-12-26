@@ -1,0 +1,1034 @@
+# Keycloak's route name follows Keycloak's own hostname (inst.hostname). The Certificate's dnsNames and
+# the Gateway listeners come from the same helper as the HTTPRoute and the DNS record, so asserting
+# them here covers the whole edge. Neutral names only. Four cases plus a control:
+#   1 exposure.hosts.keycloak only        -> that host (the shape a live platform sets itself)
+#   2 componentValues hostname only       -> its host; a full URL gives only the host
+#   3 neither                             -> keycloak-service.<baseDomain>, as before
+#   4 both set and different              -> as before (hosts.keycloak); krateo-withheld-report says so
+#   control: both set to the same host    -> identical to case 1
+suite: keycloak route follows keycloak's own hostname
+templates:
+  - templates/edge.yaml
+  - templates/httproutes.yaml
+tests:
+  - it: "hosts.keycloak only: the route name is that host and keycloak-service is absent"
+    set:
+      exposure.type: Gateway
+      exposure.baseDomain: example.test
+      exposure.hosts.frontend: portal.example.test
+      exposure.gatewayRef.name: gw
+      exposure.gatewayRef.namespace: krateo-system
+      exposure.edge.enabled: true
+      exposure.edge.gatewayClassName: agentgateway
+      exposure.edge.certificate.issuerRef.name: issuer
+      features.keycloak: true
+      bootstrap.coreProvider.enabled: false
+      exposure.hosts.keycloak: id.example.test
+    template: templates/edge.yaml
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr:
+            version: v1
+            group: apiextensions.k8s.io
+            resource: customresourcedefinitions
+        "v1/Service":
+          gvr:
+            version: v1
+            resource: services
+          namespaced: true
+      objects:
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: gateways.gateway.networking.k8s.io
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: httproutes.gateway.networking.k8s.io
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: certificates.cert-manager.io
+        - apiVersion: v1
+          kind: Service
+          metadata:
+            name: keycloak-service
+            namespace: krateo-system
+    asserts:
+      - documentIndex: 1
+        contains:
+          path: spec.dnsNames
+          content: id.example.test
+      - documentIndex: 1
+        notContains:
+          path: spec.dnsNames
+          content: keycloak-service.example.test
+      - documentIndex: 0
+        contains:
+          path: spec.listeners
+          any: true
+          content:
+            name: https-keycloak
+            hostname: id.example.test
+            port: 443
+            protocol: HTTPS
+            tls:
+              mode: Terminate
+              certificateRefs:
+                - kind: Secret
+                  name: krateo-edge-tls
+            allowedRoutes:
+              namespaces:
+                from: Same
+      - documentIndex: 0
+        notContains:
+          path: spec.listeners
+          any: true
+          content:
+            name: https-keycloak
+            hostname: keycloak-service.example.test
+            port: 443
+            protocol: HTTPS
+            tls:
+              mode: Terminate
+              certificateRefs:
+                - kind: Secret
+                  name: krateo-edge-tls
+            allowedRoutes:
+              namespaces:
+                from: Same
+
+  - it: "componentValues hostname only, as a full URL: the route name is only its host"
+    set:
+      exposure.type: Gateway
+      exposure.baseDomain: example.test
+      exposure.hosts.frontend: portal.example.test
+      exposure.gatewayRef.name: gw
+      exposure.gatewayRef.namespace: krateo-system
+      exposure.edge.enabled: true
+      exposure.edge.gatewayClassName: agentgateway
+      exposure.edge.certificate.issuerRef.name: issuer
+      features.keycloak: true
+      bootstrap.coreProvider.enabled: false
+      componentValues.keycloak.keycloak.hostname: https://id.example.test/auth
+    template: templates/edge.yaml
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr:
+            version: v1
+            group: apiextensions.k8s.io
+            resource: customresourcedefinitions
+        "v1/Service":
+          gvr:
+            version: v1
+            resource: services
+          namespaced: true
+      objects:
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: gateways.gateway.networking.k8s.io
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: httproutes.gateway.networking.k8s.io
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: certificates.cert-manager.io
+        - apiVersion: v1
+          kind: Service
+          metadata:
+            name: keycloak-service
+            namespace: krateo-system
+    asserts:
+      - documentIndex: 1
+        contains:
+          path: spec.dnsNames
+          content: id.example.test
+      - documentIndex: 1
+        notContains:
+          path: spec.dnsNames
+          content: keycloak-service.example.test
+      - documentIndex: 1
+        notContains:
+          path: spec.dnsNames
+          content: https://id.example.test/auth
+      - documentIndex: 0
+        contains:
+          path: spec.listeners
+          any: true
+          content:
+            name: https-keycloak
+            hostname: id.example.test
+            port: 443
+            protocol: HTTPS
+            tls:
+              mode: Terminate
+              certificateRefs:
+                - kind: Secret
+                  name: krateo-edge-tls
+            allowedRoutes:
+              namespaces:
+                from: Same
+      - documentIndex: 0
+        notContains:
+          path: spec.listeners
+          any: true
+          content:
+            name: https-keycloak
+            hostname: keycloak-service.example.test
+            port: 443
+            protocol: HTTPS
+            tls:
+              mode: Terminate
+              certificateRefs:
+                - kind: Secret
+                  name: krateo-edge-tls
+            allowedRoutes:
+              namespaces:
+                from: Same
+
+  - it: "componentValues hostname only, with a port: the port is dropped"
+    set:
+      exposure.type: Gateway
+      exposure.baseDomain: example.test
+      exposure.hosts.frontend: portal.example.test
+      exposure.gatewayRef.name: gw
+      exposure.gatewayRef.namespace: krateo-system
+      exposure.edge.enabled: true
+      exposure.edge.gatewayClassName: agentgateway
+      exposure.edge.certificate.issuerRef.name: issuer
+      features.keycloak: true
+      bootstrap.coreProvider.enabled: false
+      componentValues.keycloak.keycloak.hostname: https://id.example.test:8443
+    template: templates/edge.yaml
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr:
+            version: v1
+            group: apiextensions.k8s.io
+            resource: customresourcedefinitions
+        "v1/Service":
+          gvr:
+            version: v1
+            resource: services
+          namespaced: true
+      objects:
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: gateways.gateway.networking.k8s.io
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: httproutes.gateway.networking.k8s.io
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: certificates.cert-manager.io
+        - apiVersion: v1
+          kind: Service
+          metadata:
+            name: keycloak-service
+            namespace: krateo-system
+    asserts:
+      - documentIndex: 1
+        contains:
+          path: spec.dnsNames
+          content: id.example.test
+      - documentIndex: 1
+        notContains:
+          path: spec.dnsNames
+          content: keycloak-service.example.test
+      - documentIndex: 0
+        contains:
+          path: spec.listeners
+          any: true
+          content:
+            name: https-keycloak
+            hostname: id.example.test
+            port: 443
+            protocol: HTTPS
+            tls:
+              mode: Terminate
+              certificateRefs:
+                - kind: Secret
+                  name: krateo-edge-tls
+            allowedRoutes:
+              namespaces:
+                from: Same
+      - documentIndex: 0
+        notContains:
+          path: spec.listeners
+          any: true
+          content:
+            name: https-keycloak
+            hostname: keycloak-service.example.test
+            port: 443
+            protocol: HTTPS
+            tls:
+              mode: Terminate
+              certificateRefs:
+                - kind: Secret
+                  name: krateo-edge-tls
+            allowedRoutes:
+              namespaces:
+                from: Same
+
+  - it: "neither set: keycloak-service.<baseDomain> as before"
+    set:
+      exposure.type: Gateway
+      exposure.baseDomain: example.test
+      exposure.hosts.frontend: portal.example.test
+      exposure.gatewayRef.name: gw
+      exposure.gatewayRef.namespace: krateo-system
+      exposure.edge.enabled: true
+      exposure.edge.gatewayClassName: agentgateway
+      exposure.edge.certificate.issuerRef.name: issuer
+      features.keycloak: true
+      bootstrap.coreProvider.enabled: false
+    template: templates/edge.yaml
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr:
+            version: v1
+            group: apiextensions.k8s.io
+            resource: customresourcedefinitions
+        "v1/Service":
+          gvr:
+            version: v1
+            resource: services
+          namespaced: true
+      objects:
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: gateways.gateway.networking.k8s.io
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: httproutes.gateway.networking.k8s.io
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: certificates.cert-manager.io
+        - apiVersion: v1
+          kind: Service
+          metadata:
+            name: keycloak-service
+            namespace: krateo-system
+    asserts:
+      - documentIndex: 1
+        contains:
+          path: spec.dnsNames
+          content: keycloak-service.example.test
+      - documentIndex: 0
+        contains:
+          path: spec.listeners
+          any: true
+          content:
+            name: https-keycloak
+            hostname: keycloak-service.example.test
+            port: 443
+            protocol: HTTPS
+            tls:
+              mode: Terminate
+              certificateRefs:
+                - kind: Secret
+                  name: krateo-edge-tls
+            allowedRoutes:
+              namespaces:
+                from: Same
+
+  - it: "both set and different: the edge keeps hosts.keycloak, as before"
+    set:
+      exposure.type: Gateway
+      exposure.baseDomain: example.test
+      exposure.hosts.frontend: portal.example.test
+      exposure.gatewayRef.name: gw
+      exposure.gatewayRef.namespace: krateo-system
+      exposure.edge.enabled: true
+      exposure.edge.gatewayClassName: agentgateway
+      exposure.edge.certificate.issuerRef.name: issuer
+      features.keycloak: true
+      bootstrap.coreProvider.enabled: false
+      exposure.hosts.keycloak: id.example.test
+      componentValues.keycloak.keycloak.hostname: https://other.example.test
+    template: templates/edge.yaml
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr:
+            version: v1
+            group: apiextensions.k8s.io
+            resource: customresourcedefinitions
+        "v1/Service":
+          gvr:
+            version: v1
+            resource: services
+          namespaced: true
+      objects:
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: gateways.gateway.networking.k8s.io
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: httproutes.gateway.networking.k8s.io
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: certificates.cert-manager.io
+        - apiVersion: v1
+          kind: Service
+          metadata:
+            name: keycloak-service
+            namespace: krateo-system
+    asserts:
+      - documentIndex: 1
+        contains:
+          path: spec.dnsNames
+          content: id.example.test
+      - documentIndex: 1
+        notContains:
+          path: spec.dnsNames
+          content: keycloak-service.example.test
+      - documentIndex: 0
+        contains:
+          path: spec.listeners
+          any: true
+          content:
+            name: https-keycloak
+            hostname: id.example.test
+            port: 443
+            protocol: HTTPS
+            tls:
+              mode: Terminate
+              certificateRefs:
+                - kind: Secret
+                  name: krateo-edge-tls
+            allowedRoutes:
+              namespaces:
+                from: Same
+      - documentIndex: 0
+        notContains:
+          path: spec.listeners
+          any: true
+          content:
+            name: https-keycloak
+            hostname: keycloak-service.example.test
+            port: 443
+            protocol: HTTPS
+            tls:
+              mode: Terminate
+              certificateRefs:
+                - kind: Secret
+                  name: krateo-edge-tls
+            allowedRoutes:
+              namespaces:
+                from: Same
+      - documentIndex: 1
+        notContains:
+          path: spec.dnsNames
+          content: other.example.test
+
+  - it: "CONTROL both set to the same host (URL form): same result as hosts only"
+    set:
+      exposure.type: Gateway
+      exposure.baseDomain: example.test
+      exposure.hosts.frontend: portal.example.test
+      exposure.gatewayRef.name: gw
+      exposure.gatewayRef.namespace: krateo-system
+      exposure.edge.enabled: true
+      exposure.edge.gatewayClassName: agentgateway
+      exposure.edge.certificate.issuerRef.name: issuer
+      features.keycloak: true
+      bootstrap.coreProvider.enabled: false
+      exposure.hosts.keycloak: id.example.test
+      componentValues.keycloak.keycloak.hostname: https://id.example.test
+    template: templates/edge.yaml
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr:
+            version: v1
+            group: apiextensions.k8s.io
+            resource: customresourcedefinitions
+        "v1/Service":
+          gvr:
+            version: v1
+            resource: services
+          namespaced: true
+      objects:
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: gateways.gateway.networking.k8s.io
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: httproutes.gateway.networking.k8s.io
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: certificates.cert-manager.io
+        - apiVersion: v1
+          kind: Service
+          metadata:
+            name: keycloak-service
+            namespace: krateo-system
+    asserts:
+      - documentIndex: 1
+        contains:
+          path: spec.dnsNames
+          content: id.example.test
+      - documentIndex: 1
+        notContains:
+          path: spec.dnsNames
+          content: keycloak-service.example.test
+      - documentIndex: 0
+        contains:
+          path: spec.listeners
+          any: true
+          content:
+            name: https-keycloak
+            hostname: id.example.test
+            port: 443
+            protocol: HTTPS
+            tls:
+              mode: Terminate
+              certificateRefs:
+                - kind: Secret
+                  name: krateo-edge-tls
+            allowedRoutes:
+              namespaces:
+                from: Same
+      - documentIndex: 0
+        notContains:
+          path: spec.listeners
+          any: true
+          content:
+            name: https-keycloak
+            hostname: keycloak-service.example.test
+            port: 443
+            protocol: HTTPS
+            tls:
+              mode: Terminate
+              certificateRefs:
+                - kind: Secret
+                  name: krateo-edge-tls
+            allowedRoutes:
+              namespaces:
+                from: Same
+
+  - it: "HTTPRoute: hosts.keycloak only"
+    set:
+      exposure.type: Gateway
+      exposure.baseDomain: example.test
+      exposure.hosts.frontend: portal.example.test
+      exposure.gatewayRef.name: gw
+      exposure.gatewayRef.namespace: krateo-system
+      features.keycloak: true
+      bootstrap.coreProvider.enabled: false
+      exposure.hosts.keycloak: id.example.test
+    template: templates/httproutes.yaml
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr:
+            version: v1
+            group: apiextensions.k8s.io
+            resource: customresourcedefinitions
+        "v1/Service":
+          gvr:
+            version: v1
+            resource: services
+          namespaced: true
+      objects:
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: gateways.gateway.networking.k8s.io
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: httproutes.gateway.networking.k8s.io
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: certificates.cert-manager.io
+        - apiVersion: v1
+          kind: Service
+          metadata:
+            name: keycloak-service
+            namespace: krateo-system
+    asserts:
+      - documentSelector:
+          path: metadata.name
+          value: keycloak
+        equal:
+          path: spec.hostnames
+          value:
+            - id.example.test
+
+  - it: "HTTPRoute: componentValues hostname only, full URL"
+    set:
+      exposure.type: Gateway
+      exposure.baseDomain: example.test
+      exposure.hosts.frontend: portal.example.test
+      exposure.gatewayRef.name: gw
+      exposure.gatewayRef.namespace: krateo-system
+      features.keycloak: true
+      bootstrap.coreProvider.enabled: false
+      componentValues.keycloak.keycloak.hostname: https://id.example.test/auth
+    template: templates/httproutes.yaml
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr:
+            version: v1
+            group: apiextensions.k8s.io
+            resource: customresourcedefinitions
+        "v1/Service":
+          gvr:
+            version: v1
+            resource: services
+          namespaced: true
+      objects:
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: gateways.gateway.networking.k8s.io
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: httproutes.gateway.networking.k8s.io
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: certificates.cert-manager.io
+        - apiVersion: v1
+          kind: Service
+          metadata:
+            name: keycloak-service
+            namespace: krateo-system
+    asserts:
+      - documentSelector:
+          path: metadata.name
+          value: keycloak
+        equal:
+          path: spec.hostnames
+          value:
+            - id.example.test
+
+  - it: "HTTPRoute: neither set, as before"
+    set:
+      exposure.type: Gateway
+      exposure.baseDomain: example.test
+      exposure.hosts.frontend: portal.example.test
+      exposure.gatewayRef.name: gw
+      exposure.gatewayRef.namespace: krateo-system
+      features.keycloak: true
+      bootstrap.coreProvider.enabled: false
+    template: templates/httproutes.yaml
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr:
+            version: v1
+            group: apiextensions.k8s.io
+            resource: customresourcedefinitions
+        "v1/Service":
+          gvr:
+            version: v1
+            resource: services
+          namespaced: true
+      objects:
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: gateways.gateway.networking.k8s.io
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: httproutes.gateway.networking.k8s.io
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: certificates.cert-manager.io
+        - apiVersion: v1
+          kind: Service
+          metadata:
+            name: keycloak-service
+            namespace: krateo-system
+    asserts:
+      - documentSelector:
+          path: metadata.name
+          value: keycloak
+        equal:
+          path: spec.hostnames
+          value:
+            - keycloak-service.example.test
+
+  - it: "HTTPRoute: CONTROL both set to the same host"
+    set:
+      exposure.type: Gateway
+      exposure.baseDomain: example.test
+      exposure.hosts.frontend: portal.example.test
+      exposure.gatewayRef.name: gw
+      exposure.gatewayRef.namespace: krateo-system
+      features.keycloak: true
+      bootstrap.coreProvider.enabled: false
+      exposure.hosts.keycloak: id.example.test
+      componentValues.keycloak.keycloak.hostname: https://id.example.test
+    template: templates/httproutes.yaml
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr:
+            version: v1
+            group: apiextensions.k8s.io
+            resource: customresourcedefinitions
+        "v1/Service":
+          gvr:
+            version: v1
+            resource: services
+          namespaced: true
+      objects:
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: gateways.gateway.networking.k8s.io
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: httproutes.gateway.networking.k8s.io
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: certificates.cert-manager.io
+        - apiVersion: v1
+          kind: Service
+          metadata:
+            name: keycloak-service
+            namespace: krateo-system
+    asserts:
+      - documentSelector:
+          path: metadata.name
+          value: keycloak
+        equal:
+          path: spec.hostnames
+          value:
+            - id.example.test
+
+  - it: "HTTPRoute: both set and different, the route keeps hosts.keycloak"
+    set:
+      exposure.type: Gateway
+      exposure.baseDomain: example.test
+      exposure.gatewayRef.name: gw
+      features.keycloak: true
+      exposure.hosts.keycloak: id.example.test
+      componentValues.keycloak.keycloak.hostname: https://other.example.test
+      bootstrap.coreProvider.enabled: false
+    template: templates/httproutes.yaml
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr:
+            version: v1
+            group: apiextensions.k8s.io
+            resource: customresourcedefinitions
+        "v1/Service":
+          gvr:
+            version: v1
+            resource: services
+          namespaced: true
+      objects:
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: gateways.gateway.networking.k8s.io
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: httproutes.gateway.networking.k8s.io
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: certificates.cert-manager.io
+        - apiVersion: v1
+          kind: Service
+          metadata:
+            name: keycloak-service
+            namespace: krateo-system
+    asserts:
+      - documentSelector:
+          path: metadata.name
+          value: keycloak
+        template: templates/httproutes.yaml
+        equal:
+          path: spec.hostnames
+          value:
+            - id.example.test
+
+  - it: "HTTPRoute: path mode, the announced host does not move the route"
+    set:
+      exposure.type: Gateway
+      exposure.baseDomain: example.test
+      exposure.hosts.frontend: portal.example.test
+      exposure.gatewayRef.name: gw
+      exposure.gatewayRef.namespace: krateo-system
+      features.keycloak: true
+      bootstrap.coreProvider.enabled: false
+      exposure.gatewayMode: path
+      componentValues.keycloak.keycloak.hostname: https://portal.example.test/keycloak
+    template: templates/httproutes.yaml
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr:
+            version: v1
+            group: apiextensions.k8s.io
+            resource: customresourcedefinitions
+        "v1/Service":
+          gvr:
+            version: v1
+            resource: services
+          namespaced: true
+      objects:
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: gateways.gateway.networking.k8s.io
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: httproutes.gateway.networking.k8s.io
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: certificates.cert-manager.io
+        - apiVersion: v1
+          kind: Service
+          metadata:
+            name: keycloak-service
+            namespace: krateo-system
+    asserts:
+      - documentSelector:
+          path: metadata.name
+          value: keycloak
+        template: templates/httproutes.yaml
+        equal:
+          path: spec.hostnames
+          value:
+            - keycloak-service.example.test
+
+  - it: "HTTPRoute: the announced host is the portal's, the route does not move there"
+    set:
+      exposure.type: Gateway
+      exposure.baseDomain: example.test
+      exposure.hosts.frontend: portal.example.test
+      exposure.gatewayRef.name: gw
+      exposure.gatewayRef.namespace: krateo-system
+      features.keycloak: true
+      bootstrap.coreProvider.enabled: false
+      componentValues.keycloak.keycloak.hostname: https://portal.example.test/keycloak
+    template: templates/httproutes.yaml
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr:
+            version: v1
+            group: apiextensions.k8s.io
+            resource: customresourcedefinitions
+        "v1/Service":
+          gvr:
+            version: v1
+            resource: services
+          namespaced: true
+      objects:
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: gateways.gateway.networking.k8s.io
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: httproutes.gateway.networking.k8s.io
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: certificates.cert-manager.io
+        - apiVersion: v1
+          kind: Service
+          metadata:
+            name: keycloak-service
+            namespace: krateo-system
+    asserts:
+      - documentSelector:
+          path: metadata.name
+          value: keycloak
+        template: templates/httproutes.yaml
+        equal:
+          path: spec.hostnames
+          value:
+            - keycloak-service.example.test
+
+  - it: "HTTPRoute: an IP address is not a route hostname"
+    set:
+      exposure.type: Gateway
+      exposure.baseDomain: example.test
+      exposure.hosts.frontend: portal.example.test
+      exposure.gatewayRef.name: gw
+      exposure.gatewayRef.namespace: krateo-system
+      features.keycloak: true
+      bootstrap.coreProvider.enabled: false
+      componentValues.keycloak.keycloak.hostname: https://192.0.2.10:8443
+    template: templates/httproutes.yaml
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr:
+            version: v1
+            group: apiextensions.k8s.io
+            resource: customresourcedefinitions
+        "v1/Service":
+          gvr:
+            version: v1
+            resource: services
+          namespaced: true
+      objects:
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: gateways.gateway.networking.k8s.io
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: httproutes.gateway.networking.k8s.io
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: certificates.cert-manager.io
+        - apiVersion: v1
+          kind: Service
+          metadata:
+            name: keycloak-service
+            namespace: krateo-system
+    asserts:
+      - documentSelector:
+          path: metadata.name
+          value: keycloak
+        template: templates/httproutes.yaml
+        equal:
+          path: spec.hostnames
+          value:
+            - keycloak-service.example.test
+
+  - it: "HTTPRoute: the announced host is another component's, the route does not move there"
+    set:
+      exposure.type: Gateway
+      exposure.baseDomain: example.test
+      exposure.hosts.frontend: portal.example.test
+      exposure.gatewayRef.name: gw
+      exposure.gatewayRef.namespace: krateo-system
+      features.keycloak: true
+      bootstrap.coreProvider.enabled: false
+      componentValues.keycloak.keycloak.hostname: https://authn.example.test
+    template: templates/httproutes.yaml
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr:
+            version: v1
+            group: apiextensions.k8s.io
+            resource: customresourcedefinitions
+        "v1/Service":
+          gvr:
+            version: v1
+            resource: services
+          namespaced: true
+      objects:
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: gateways.gateway.networking.k8s.io
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: httproutes.gateway.networking.k8s.io
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: certificates.cert-manager.io
+        - apiVersion: v1
+          kind: Service
+          metadata:
+            name: keycloak-service
+            namespace: krateo-system
+    asserts:
+      - documentSelector:
+          path: metadata.name
+          value: keycloak
+        template: templates/httproutes.yaml
+        equal:
+          path: spec.hostnames
+          value:
+            - keycloak-service.example.test
+
+  - it: "HTTPRoute: a single word is not a route hostname"
+    set:
+      exposure.type: Gateway
+      exposure.baseDomain: example.test
+      exposure.hosts.frontend: portal.example.test
+      exposure.gatewayRef.name: gw
+      exposure.gatewayRef.namespace: krateo-system
+      features.keycloak: true
+      bootstrap.coreProvider.enabled: false
+      componentValues.keycloak.keycloak.hostname: https://keycloak:8443
+    template: templates/httproutes.yaml
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr:
+            version: v1
+            group: apiextensions.k8s.io
+            resource: customresourcedefinitions
+        "v1/Service":
+          gvr:
+            version: v1
+            resource: services
+          namespaced: true
+      objects:
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: gateways.gateway.networking.k8s.io
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: httproutes.gateway.networking.k8s.io
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: certificates.cert-manager.io
+        - apiVersion: v1
+          kind: Service
+          metadata:
+            name: keycloak-service
+            namespace: krateo-system
+    asserts:
+      - documentSelector:
+          path: metadata.name
+          value: keycloak
+        template: templates/httproutes.yaml
+        equal:
+          path: spec.hostnames
+          value:
+            - keycloak-service.example.test

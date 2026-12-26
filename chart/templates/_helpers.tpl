@@ -1166,13 +1166,71 @@ covers the two auto-exposed modes. */}}
 {{- $url -}}
 {{- end -}}
 
+{{/* inst.keycloakAnnouncedHost -- the host of componentValues.keycloak.keycloak.hostname, lower case, without
+     scheme, port or path; "" when unset. args: $top. */}}
+{{- define "inst.keycloakAnnouncedHost" -}}
+{{- $raw := toString (dig "keycloak" "hostname" "" (index (.Values.componentValues | default dict) "keycloak" | default dict)) -}}
+{{- regexReplaceAll ":[0-9]+$" (regexReplaceAll "[/?#].*$" (regexReplaceAll "^[A-Za-z][A-Za-z0-9+.-]*://" (trim $raw) "") "") "" | lower -}}
+{{- end -}}
+
+{{/* inst.keycloakFollowedHost -- the announced host when the Keycloak route may take it, else "". args: $top.
+     Only exposure.type=Gateway in host mode. In path mode Keycloak lives under a path of the platform host, and a
+     route for that host without a path would take the portal's traffic. The same holds in host mode for a host
+     another component is routed on. An IP address or a bare label is not a valid HTTPRoute hostname and would
+     fail the whole apply. */}}
+{{- define "inst.keycloakFollowedHost" -}}
+{{- $top := . -}}
+{{- $x := $top.Values.exposure -}}
+{{- $host := include "inst.keycloakAnnouncedHost" $top -}}
+{{- if and (eq (toString $x.type) "Gateway") (ne (toString ($x.gatewayMode | default "host")) "path") (regexMatch "^([a-z0-9]([-a-z0-9]*[a-z0-9])?\\.)+[a-z]([-a-z0-9]*[a-z0-9])?$" $host) -}}
+{{- $shared := false -}}
+{{- range $c := (include "inst.componentsYaml" $top | fromYaml).components -}}
+{{- if and (ne $c.name "keycloak") (eq (include "inst.isExposed" (list $top $c)) "true") -}}
+{{- $other := index ($x.hosts | default dict) $c.name -}}
+{{- if and (not $other) $x.baseDomain -}}{{- $other = printf "%s.%s" ($c.svcMatch | default $c.name) $x.baseDomain -}}{{- end -}}
+{{- if eq (lower (toString ($other | default ""))) $host -}}{{- $shared = true -}}{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- if not $shared -}}{{- $host -}}{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/* inst.keycloakRouteNote -- the krateo-withheld-report line when Keycloak's route and the address it announces
+     differ, else "". No address in the text. args: (list $top $components). */}}
+{{- define "inst.keycloakRouteNote" -}}
+{{- $top := index . 0 -}}{{- $x := $top.Values.exposure -}}
+{{- if and (eq (toString $x.type) "Gateway") (ne (toString ($x.gatewayMode | default "host")) "path") -}}
+{{- $announced := include "inst.keycloakAnnouncedHost" $top -}}
+{{- range $c := index . 1 -}}
+{{- if and $announced (eq $c.name "keycloak") (eq (include "inst.isExposed" (list $top $c)) "true") -}}
+{{- $route := include "inst.hostname" (list $top $c) -}}
+{{- if and $route (ne (lower $route) $announced) -}}
+{{- if index ($x.hosts | default dict) "keycloak" -}}
+exposure.hosts.keycloak and componentValues.keycloak.keycloak.hostname name different hosts: Keycloak's route and the address Keycloak announces differ, and sign-in only works if something in front of the platform connects the two
+{{- else -}}
+the route was not moved to the host of componentValues.keycloak.keycloak.hostname (another component is routed there, or it is not a DNS name), so Keycloak's route and the address Keycloak announces differ, and sign-in only works if something in front of the platform connects the two; exposure.hosts.keycloak sets the route's host
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
 {{/* inst.hostname — the external hostname for an exposed component under exposure.type=Gateway.
      args: (list $top $component). Returns exposure.hosts[<component-name>] if set, else the
-     derived <svcMatch>.<baseDomain> when baseDomain is set, else "" (route/URL omitted). */}}
+     derived <svcMatch>.<baseDomain> when baseDomain is set, else "" (route/URL omitted).
+     KEYCLOAK ONLY: with no exposure.hosts.keycloak, the route follows the host Keycloak announces
+     (componentValues.keycloak.keycloak.hostname), see inst.keycloakFollowedHost. An explicit
+     exposure.hosts.keycloak always wins; a disagreement is REPORTED (inst.keycloakRouteNote), never a
+     `fail`: a fail in a composition render freezes the whole platform, and a proxy in front can make
+     the two names intended. */}}
 {{- define "inst.hostname" -}}
 {{- $top := index . 0 -}}{{- $c := index . 1 -}}
 {{- $override := index ($top.Values.exposure.hosts | default dict) $c.name -}}
+{{- $followed := "" -}}
+{{- if and (not $override) (eq (toString $c.name) "keycloak") -}}{{- $followed = include "inst.keycloakFollowedHost" $top -}}{{- end -}}
 {{- if $override -}}{{- $override -}}
+{{- else if $followed -}}{{- $followed -}}
 {{- else if $top.Values.exposure.baseDomain -}}{{- printf "%s.%s" ($c.svcMatch | default $c.name) $top.Values.exposure.baseDomain -}}
 {{- end -}}
 {{- end -}}
