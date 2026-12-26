@@ -76,7 +76,7 @@ An extra instance is emitted **inside the component's own emit block** in `compo
 | `componentValues.<component>` | merged | **no** (see above) |
 | Derivations after the merge (fill-if-absent wiring, registryAuth image-pull injection, the agentgateway and kagent blocks) | yes | **no** |
 
-Honest limit: git-provider-token, the only opted-in component, has no pre-merge derivation, so the unit tests can show the negative rows (nothing from `componentValues` or from a post-merge block reaches an extra instance, case 14) but not a forced leaf reaching one. The snapshot is structural, taken at one point, so the rule is a property of the code and does not depend on which component opts in. A component whose chart needs a post-merge derivation (for example private-image pull secrets) must not opt in until that derivation is extended to instances in its own PR.
+Honest limit: git-provider-token, the component the unit tests use here, has no pre-merge derivation, so the unit tests can show the negative rows (nothing from `componentValues` or from a post-merge block reaches an extra instance, case 14) but not a forced leaf reaching one. The snapshot is structural, taken at one point, so the rule is a property of the code and does not depend on which component opts in. A component whose chart needs a post-merge derivation (for example private-image pull secrets) must not opt in until that derivation is extended to instances in its own PR.
 
 ## Removal
 
