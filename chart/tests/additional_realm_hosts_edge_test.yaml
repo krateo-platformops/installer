@@ -1,4 +1,4 @@
-# exposure.additionalRealmHosts, edge half: one HTTPS listener and one certificate SAN per extra
+# exposure.additionalRealmHosts, edge half: one HTTPS listener and one Certificate of its own per extra
 # realm host, from the same inst.realmHosts set the HTTPRoute suite uses. Hostnames are placeholders.
 # The listener set with NO entries must be exactly what it is today (edge_test.yaml covers the full
 # shape; here the count and the SAN list are pinned so an entry-less render cannot grow).
@@ -52,14 +52,16 @@ tests:
           path: spec.dnsNames
           content: customer-idp.example.com
 
-  - it: one entry - exactly one extra HTTPS listener and one extra SAN
-    set:
+  - it: one entry - a listener with its own Secret, a Certificate with exactly that name, nothing added to the shared one
+    set: &one
       <<: *base
       exposure.additionalRealmHosts:
         - host: customer-idp.example.com
           realm: customer-idp
     kubernetesProvider: *fixture
     asserts:
+      - hasDocuments:
+          count: 3
       - documentIndex: 0
         contains:
           path: spec.listeners
@@ -72,14 +74,161 @@ tests:
               mode: Terminate
               certificateRefs:
                 - kind: Secret
-                  name: krateo-edge-tls
+                  name: realm-tls-customer-idp.example.com
             allowedRoutes:
               namespaces:
                 from: Same
       - documentIndex: 1
+        notContains:
+          path: spec.dnsNames
+          content: customer-idp.example.com
+      - documentIndex: 2
+        equal:
+          path: metadata.name
+          value: realm-tls-customer-idp.example.com
+      - documentIndex: 2
+        equal:
+          path: spec
+          value:
+            secretName: realm-tls-customer-idp.example.com
+            issuerRef:
+              name: letsencrypt
+              kind: ClusterIssuer
+              group: cert-manager.io
+            dnsNames:
+              - customer-idp.example.com
+      - documentIndex: 2
+        notExists:
+          path: metadata.annotations
+
+  - it: the shared certificate already names the host and the own one is not Ready - the shared one keeps serving it
+    set: *one
+    kubernetesProvider: &carried
+      scheme: &certScheme
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr:
+            version: v1
+            group: apiextensions.k8s.io
+            resource: customresourcedefinitions
+        "cert-manager.io/v1/Certificate":
+          gvr:
+            version: v1
+            group: cert-manager.io
+            resource: certificates
+          namespaced: true
+      objects:
+        - &gwcrd
+          apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: gateways.gateway.networking.k8s.io
+        - &certcrd
+          apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: certificates.cert-manager.io
+        - &sharedCert
+          apiVersion: cert-manager.io/v1
+          kind: Certificate
+          metadata:
+            name: krateo-edge-tls
+            namespace: krateo-system
+          spec:
+            secretName: krateo-edge-tls
+            dnsNames:
+              - customer-idp.example.com
+        - apiVersion: cert-manager.io/v1
+          kind: Certificate
+          metadata:
+            name: realm-tls-customer-idp.example.com
+            namespace: krateo-system
+          status:
+            conditions:
+              - type: Ready
+                status: "False"
+    asserts:
+      - documentIndex: 0
+        contains:
+          path: spec.listeners
+          content:
+            hostname: customer-idp.example.com
+            tls:
+              mode: Terminate
+              certificateRefs:
+                - kind: Secret
+                  name: krateo-edge-tls
+          any: true
+      - documentIndex: 1
         contains:
           path: spec.dnsNames
           content: customer-idp.example.com
+      - documentIndex: 2
+        equal:
+          path: metadata.name
+          value: realm-tls-customer-idp.example.com
+
+  - it: the own certificate is Ready - the listener moves to it and the shared certificate drops the name
+    set: *one
+    kubernetesProvider:
+      scheme: *certScheme
+      objects:
+        - *gwcrd
+        - *certcrd
+        - *sharedCert
+        - apiVersion: cert-manager.io/v1
+          kind: Certificate
+          metadata:
+            name: realm-tls-customer-idp.example.com
+            namespace: krateo-system
+          status:
+            conditions:
+              - type: Ready
+                status: "True"
+    asserts:
+      - documentIndex: 0
+        contains:
+          path: spec.listeners
+          content:
+            hostname: customer-idp.example.com
+            tls:
+              mode: Terminate
+              certificateRefs:
+                - kind: Secret
+                  name: realm-tls-customer-idp.example.com
+          any: true
+      - documentIndex: 1
+        notContains:
+          path: spec.dnsNames
+          content: customer-idp.example.com
+
+  - it: a wildcard in the shared certificate carries the host too
+    set: *one
+    kubernetesProvider:
+      scheme: *certScheme
+      objects:
+        - *gwcrd
+        - *certcrd
+        - apiVersion: cert-manager.io/v1
+          kind: Certificate
+          metadata:
+            name: krateo-edge-tls
+            namespace: krateo-system
+          spec:
+            secretName: krateo-edge-tls
+            dnsNames:
+              - "*.example.com"
+    asserts:
+      - documentIndex: 0
+        contains:
+          path: spec.listeners
+          content:
+            hostname: customer-idp.example.com
+            tls:
+              mode: Terminate
+              certificateRefs:
+                - kind: Secret
+                  name: krateo-edge-tls
+          any: true
 
   - it: features.keycloak false - no realm listener and no SAN
     set:
