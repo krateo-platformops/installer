@@ -82,6 +82,15 @@ Honest limit: git-provider-token, the only opted-in component, has no pre-merge 
 
 Removing an instance from the values removes it from the CR (below), the composition is no longer rendered, the cdc deletes that CR and core-provider uninstalls that one Helm release. Nothing else is touched: the primary, the other instances and the CompositionDefinition stay. This is deliberate and it deletes whatever that release owns, so remove an instance only when its objects (Secrets, ExternalSecrets, ...) are meant to go.
 
+## Going back to a release without componentInstances
+
+An older chart's schema has no `componentInstances`, and core-provider writes the Installer object through that version's
+schema, so the apiserver **drops the key without an error**. The older release renders, the extra composition objects are no
+longer in it, and each extra instance's Helm release is **uninstalled** with what it owns. The primary instances stay. Going up
+again does not bring the instances back by itself: the values have to declare them again. So before going back, either set each
+list to `[]` and see the releases go (the same result, at a moment you choose), or accept that going back removes them.
+Measured on kind with core-provider 2.13.194, from this change to the release before it and back.
+
 ## Self-bootstrap
 
 `components-patch.json` is applied as an RFC-7386 merge patch, so an omitted key is preserved, an object is merged key by key and an **array is replaced wholesale**.
