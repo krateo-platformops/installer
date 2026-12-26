@@ -1,0 +1,345 @@
+# mcpServerSubjects.clickhouse-mcp-server: access to the gateway's ClickHouse server must be granted to named groups. The installer names the
+# administrators (adminsGroups as written, the subjects of the audit binding) and alert-provider's login, only when nothing is written for that server.
+suite: agentgateway-policies clickhouse-mcp-server subjects
+templates:
+  - templates/compositions.yaml
+  - templates/admins-read-auditrecords.yaml
+tests:
+  - it: "nothing written: the administrators and the analysis login"
+    set: {"bootstrap.coreProvider.enabled": false, "features.agentGateway": true, "features.coreAgents": true, "features.specialistAgents": true, "componentValues": {"agentgateway-policies": {"llm": {"provider": "gemini"}}}}
+    kubernetesProvider: &kp
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v0-8-34/AgentgatewayPolicies":
+          gvr: {group: composition.krateo.io, version: v0-8-34, resource: agentgatewaypolicieses}
+          namespaced: true
+        "composition.krateo.io/v0-8-34/AgentgatewayController":
+          gvr: {group: composition.krateo.io, version: v0-8-34, resource: agentgatewaycontrollers}
+          namespaced: true
+        "v1/Service":
+          gvr: {version: v1, resource: services}
+          namespaced: true
+      objects:
+        - {apiVersion: v1, kind: Service, metadata: {name: example-unrelated, namespace: krateo-system}, spec: {clusterIP: 192.0.2.1}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: agentgatewaypolicieses.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: AgentgatewayPolicies}, versions: [{name: v0-8-34, served: true}]}}
+        - {apiVersion: composition.krateo.io/v0-8-34, kind: AgentgatewayPolicies, metadata: {name: agentgateway-policies, namespace: krateo-system}, status: {conditions: [{type: Ready, status: "True"}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: agentgatewaycontrollers.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: AgentgatewayController}, versions: [{name: v0-8-34, served: true}]}}
+        - {apiVersion: composition.krateo.io/v0-8-34, kind: AgentgatewayController, metadata: {name: agentgateway-controller, namespace: krateo-system}, status: {conditions: [{type: Ready, status: "True"}, {type: Synced, status: "True"}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: agentgatewaybackends.agentgateway.dev}, spec: {group: agentgateway.dev, names: {kind: AgentgatewayBackend}, versions: [{name: v1alpha1, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: serviceaccounts.serviceaccount.authn.krateo.io}, spec: {group: serviceaccount.authn.krateo.io, names: {kind: ServiceAccount}, versions: [{name: v1alpha1, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: alerts.observability.krateo.io}, spec: {group: observability.krateo.io, names: {kind: Alert}, versions: [{name: v1alpha1, served: true}]}}
+    template: templates/compositions.yaml
+    asserts:
+      - notFailedTemplate: {}
+      - equal: {path: spec.mcpServerSubjects, value: {"clickhouse-mcp-server": {"groups": ["admins", "krateo:alert-provider"]}}}
+        documentSelector: {path: metadata.name, value: agentgateway-policies}
+
+  - it: "full-path groups with the default adminsGroups: no path is made up"
+    set: {"bootstrap.coreProvider.enabled": false, "features.agentGateway": true, "features.coreAgents": true, "features.specialistAgents": true, "componentValues": {"agentgateway-policies": {"llm": {"provider": "gemini"}}}, "groupsFullPath": true}
+    kubernetesProvider: *kp
+    template: templates/compositions.yaml
+    asserts:
+      - notFailedTemplate: {}
+      - equal: {path: spec.mcpServerSubjects, value: {"clickhouse-mcp-server": {"groups": ["admins", "krateo:alert-provider"]}}}
+        documentSelector: {path: metadata.name, value: agentgateway-policies}
+
+  - it: "a path is never shortened"
+    set: {"bootstrap.coreProvider.enabled": false, "features.agentGateway": true, "features.coreAgents": true, "features.specialistAgents": true, "componentValues": {"agentgateway-policies": {"llm": {"provider": "gemini"}}}, "adminsGroups": ["/customer/admins"], "groupsFullPath": true, "groupsFullPathTransition": true}
+    kubernetesProvider: *kp
+    template: templates/compositions.yaml
+    asserts:
+      - notFailedTemplate: {}
+      - equal: {path: spec.mcpServerSubjects, value: {"clickhouse-mcp-server": {"groups": ["/customer/admins", "krateo:alert-provider"]}}}
+        documentSelector: {path: metadata.name, value: agentgateway-policies}
+
+  - it: "a name written with a slash stays as it is, also with bare names"
+    set: {"bootstrap.coreProvider.enabled": false, "features.agentGateway": true, "features.coreAgents": true, "features.specialistAgents": true, "componentValues": {"agentgateway-policies": {"llm": {"provider": "gemini"}}}, "adminsGroups": ["/admins"]}
+    kubernetesProvider: *kp
+    template: templates/compositions.yaml
+    asserts:
+      - notFailedTemplate: {}
+      - equal: {path: spec.mcpServerSubjects, value: {"clickhouse-mcp-server": {"groups": ["/admins", "krateo:alert-provider"]}}}
+        documentSelector: {path: metadata.name, value: agentgateway-policies}
+
+  - it: "no doubles, the written order"
+    set: {"bootstrap.coreProvider.enabled": false, "features.agentGateway": true, "features.coreAgents": true, "features.specialistAgents": true, "componentValues": {"agentgateway-policies": {"llm": {"provider": "gemini"}}}, "adminsGroups": ["/admins", "admins", "/admins"]}
+    kubernetesProvider: *kp
+    template: templates/compositions.yaml
+    asserts:
+      - notFailedTemplate: {}
+      - equal: {path: spec.mcpServerSubjects, value: {"clickhouse-mcp-server": {"groups": ["/admins", "admins", "krateo:alert-provider"]}}}
+        documentSelector: {path: metadata.name, value: agentgateway-policies}
+
+  - it: "an empty adminsGroups means admins, as for the audit binding"
+    set: {"bootstrap.coreProvider.enabled": false, "features.agentGateway": true, "features.coreAgents": true, "features.specialistAgents": true, "componentValues": {"agentgateway-policies": {"llm": {"provider": "gemini"}}}, "adminsGroups": []}
+    kubernetesProvider: *kp
+    template: templates/compositions.yaml
+    asserts:
+      - notFailedTemplate: {}
+      - equal: {path: spec.mcpServerSubjects, value: {"clickhouse-mcp-server": {"groups": ["admins", "krateo:alert-provider"]}}}
+        documentSelector: {path: metadata.name, value: agentgateway-policies}
+
+  - it: "alert-provider not installed (portal off): the administrators only"
+    set: {"bootstrap.coreProvider.enabled": false, "features.agentGateway": true, "features.coreAgents": true, "features.specialistAgents": true, "componentValues": {"agentgateway-policies": {"llm": {"provider": "gemini"}}}, "features.portal": false}
+    kubernetesProvider: *kp
+    template: templates/compositions.yaml
+    asserts:
+      - notFailedTemplate: {}
+      - equal: {path: spec.mcpServerSubjects, value: {"clickhouse-mcp-server": {"groups": ["admins"]}}}
+        documentSelector: {path: metadata.name, value: agentgateway-policies}
+
+  - it: "a written entry wins whole: nothing is added"
+    set: {"bootstrap.coreProvider.enabled": false, "features.agentGateway": true, "features.coreAgents": true, "features.specialistAgents": true, "componentValues": {"agentgateway-policies": {"llm": {"provider": "gemini"}, "mcpServerSubjects": {"clickhouse-mcp-server": {"groups": ["sre"]}}}}}
+    kubernetesProvider: *kp
+    template: templates/compositions.yaml
+    asserts:
+      - notFailedTemplate: {}
+      - equal: {path: spec.mcpServerSubjects, value: {"clickhouse-mcp-server": {"groups": ["sre"]}}}
+        documentSelector: {path: metadata.name, value: agentgateway-policies}
+
+  - it: "a written empty list is left as written (the chart refuses it)"
+    set: {"bootstrap.coreProvider.enabled": false, "features.agentGateway": true, "features.coreAgents": true, "features.specialistAgents": true, "componentValues": {"agentgateway-policies": {"llm": {"provider": "gemini"}, "mcpServerSubjects": {"clickhouse-mcp-server": {"groups": []}}}}}
+    kubernetesProvider: *kp
+    template: templates/compositions.yaml
+    asserts:
+      - notFailedTemplate: {}
+      - equal: {path: spec.mcpServerSubjects, value: {"clickhouse-mcp-server": {"groups": []}}}
+        documentSelector: {path: metadata.name, value: agentgateway-policies}
+
+  - it: "a written entry with users only wins whole"
+    set: {"bootstrap.coreProvider.enabled": false, "features.agentGateway": true, "features.coreAgents": true, "features.specialistAgents": true, "componentValues": {"agentgateway-policies": {"llm": {"provider": "gemini"}, "mcpServerSubjects": {"clickhouse-mcp-server": {"users": ["alice"]}}}}}
+    kubernetesProvider: *kp
+    template: templates/compositions.yaml
+    asserts:
+      - notFailedTemplate: {}
+      - equal: {path: spec.mcpServerSubjects, value: {"clickhouse-mcp-server": {"users": ["alice"]}}}
+        documentSelector: {path: metadata.name, value: agentgateway-policies}
+
+  - it: "an entry for another server stays and ours is added"
+    set: {"bootstrap.coreProvider.enabled": false, "features.agentGateway": true, "features.coreAgents": true, "features.specialistAgents": true, "componentValues": {"agentgateway-policies": {"llm": {"provider": "gemini"}, "mcpServerSubjects": {"repo-mcp-server": {"groups": ["devs"]}}}}}
+    kubernetesProvider: *kp
+    template: templates/compositions.yaml
+    asserts:
+      - notFailedTemplate: {}
+      - equal: {path: spec.mcpServerSubjects, value: {"repo-mcp-server": {"groups": ["devs"]}, "clickhouse-mcp-server": {"groups": ["admins", "krateo:alert-provider"]}}}
+        documentSelector: {path: metadata.name, value: agentgateway-policies}
+
+  - it: "the server not installed (specialistAgents off): nothing"
+    set: {"bootstrap.coreProvider.enabled": false, "features.agentGateway": true, "features.coreAgents": true, "features.specialistAgents": false, "componentValues": {"agentgateway-policies": {"llm": {"provider": "gemini"}}}}
+    kubernetesProvider: *kp
+    template: templates/compositions.yaml
+    asserts:
+      - notFailedTemplate: {}
+      - notExists: {path: spec.mcpServerSubjects}
+        documentSelector: {path: metadata.name, value: agentgateway-policies}
+
+  - it: "the server left out of a written mcpServersEnabled: nothing"
+    set: {"bootstrap.coreProvider.enabled": false, "features.agentGateway": true, "features.coreAgents": true, "features.specialistAgents": true, "componentValues": {"agentgateway-policies": {"llm": {"provider": "gemini"}, "mcpServersEnabled": ["kagent-tools"]}}}
+    kubernetesProvider: *kp
+    template: templates/compositions.yaml
+    asserts:
+      - notFailedTemplate: {}
+      - notExists: {path: spec.mcpServerSubjects}
+        documentSelector: {path: metadata.name, value: agentgateway-policies}
+
+  - it: "a written mcpServers list without the server: nothing (the chart refuses a key that names no server)"
+    set: {"bootstrap.coreProvider.enabled": false, "features.agentGateway": true, "features.coreAgents": true, "features.specialistAgents": true, "componentValues": {"agentgateway-policies": {"llm": {"provider": "gemini"}, "mcpServers": [{"name": "repo-mcp-server", "port": 8080, "path": "/mcp", "protocol": "StreamableHTTP"}]}}}
+    kubernetesProvider: *kp
+    template: templates/compositions.yaml
+    asserts:
+      - notFailedTemplate: {}
+      - notExists: {path: spec.mcpServerSubjects}
+        documentSelector: {path: metadata.name, value: agentgateway-policies}
+
+  - it: "a written mcpServers list with the server: written"
+    set: {"bootstrap.coreProvider.enabled": false, "features.agentGateway": true, "features.coreAgents": true, "features.specialistAgents": true, "componentValues": {"agentgateway-policies": {"llm": {"provider": "gemini"}, "mcpServers": [{"name": "clickhouse-mcp-server", "port": 8000, "path": "/mcp", "protocol": "StreamableHTTP"}]}}}
+    kubernetesProvider: *kp
+    template: templates/compositions.yaml
+    asserts:
+      - notFailedTemplate: {}
+      - equal: {path: spec.mcpServerSubjects, value: {"clickhouse-mcp-server": {"groups": ["admins", "krateo:alert-provider"]}}}
+        documentSelector: {path: metadata.name, value: agentgateway-policies}
+
+  - it: "the gateway not reading tokens: nothing"
+    set: {"bootstrap.coreProvider.enabled": false, "features.agentGateway": true, "features.coreAgents": true, "features.specialistAgents": true, "componentValues": {"agentgateway-policies": {"llm": {"provider": "gemini"}, "jwt": {"enabled": false}}}}
+    kubernetesProvider: *kp
+    template: templates/compositions.yaml
+    asserts:
+      - notFailedTemplate: {}
+      - notExists: {path: spec.mcpServerSubjects}
+        documentSelector: {path: metadata.name, value: agentgateway-policies}
+
+  - it: "no group can be named: nothing, and the render does not fail"
+    set: {"bootstrap.coreProvider.enabled": false, "features.agentGateway": true, "features.coreAgents": true, "features.specialistAgents": true, "componentValues": {"agentgateway-policies": {"llm": {"provider": "gemini"}}}, "adminsGroups": ["/"]}
+    kubernetesProvider: *kp
+    template: templates/compositions.yaml
+    asserts:
+      - notFailedTemplate: {}
+      - notExists: {path: spec.mcpServerSubjects}
+        documentSelector: {path: metadata.name, value: agentgateway-policies}
+
+  - it: "same subjects: fullPath False, transition False, ['admins']"
+    set: {"bootstrap.coreProvider.enabled": false, "features.agentGateway": true, "features.coreAgents": true, "features.specialistAgents": true, "componentValues": {"agentgateway-policies": {"llm": {"provider": "gemini"}}}, "adminsGroups": ["admins"], "groupsFullPath": false, "groupsFullPathTransition": false, "features.adminAuditRead": true}
+    kubernetesProvider: *kp
+    asserts:
+      - equal: {path: subjects, value: [{"apiGroup": "rbac.authorization.k8s.io", "kind": "Group", "name": "admins"}]}
+        template: templates/admins-read-auditrecords.yaml
+        documentSelector: {path: kind, value: ClusterRoleBinding}
+      - equal: {path: spec.mcpServerSubjects.clickhouse-mcp-server.groups, value: ["admins", "krateo:alert-provider"]}
+        template: templates/compositions.yaml
+        documentSelector: {path: metadata.name, value: agentgateway-policies}
+
+  - it: "same subjects: fullPath False, transition False, ['admins', '/admins']"
+    set: {"bootstrap.coreProvider.enabled": false, "features.agentGateway": true, "features.coreAgents": true, "features.specialistAgents": true, "componentValues": {"agentgateway-policies": {"llm": {"provider": "gemini"}}}, "adminsGroups": ["admins", "/admins"], "groupsFullPath": false, "groupsFullPathTransition": false, "features.adminAuditRead": true}
+    kubernetesProvider: *kp
+    asserts:
+      - equal: {path: subjects, value: [{"apiGroup": "rbac.authorization.k8s.io", "kind": "Group", "name": "admins"}, {"apiGroup": "rbac.authorization.k8s.io", "kind": "Group", "name": "/admins"}]}
+        template: templates/admins-read-auditrecords.yaml
+        documentSelector: {path: kind, value: ClusterRoleBinding}
+      - equal: {path: spec.mcpServerSubjects.clickhouse-mcp-server.groups, value: ["admins", "/admins", "krateo:alert-provider"]}
+        template: templates/compositions.yaml
+        documentSelector: {path: metadata.name, value: agentgateway-policies}
+
+  - it: "same subjects: fullPath False, transition False, ['/admins']"
+    set: {"bootstrap.coreProvider.enabled": false, "features.agentGateway": true, "features.coreAgents": true, "features.specialistAgents": true, "componentValues": {"agentgateway-policies": {"llm": {"provider": "gemini"}}}, "adminsGroups": ["/admins"], "groupsFullPath": false, "groupsFullPathTransition": false, "features.adminAuditRead": true}
+    kubernetesProvider: *kp
+    asserts:
+      - equal: {path: subjects, value: [{"apiGroup": "rbac.authorization.k8s.io", "kind": "Group", "name": "/admins"}]}
+        template: templates/admins-read-auditrecords.yaml
+        documentSelector: {path: kind, value: ClusterRoleBinding}
+      - equal: {path: spec.mcpServerSubjects.clickhouse-mcp-server.groups, value: ["/admins", "krateo:alert-provider"]}
+        template: templates/compositions.yaml
+        documentSelector: {path: metadata.name, value: agentgateway-policies}
+
+  - it: "same subjects: fullPath False, transition False, ['/customer/admins']"
+    set: {"bootstrap.coreProvider.enabled": false, "features.agentGateway": true, "features.coreAgents": true, "features.specialistAgents": true, "componentValues": {"agentgateway-policies": {"llm": {"provider": "gemini"}}}, "adminsGroups": ["/customer/admins"], "groupsFullPath": false, "groupsFullPathTransition": false, "features.adminAuditRead": true}
+    kubernetesProvider: *kp
+    asserts:
+      - equal: {path: subjects, value: [{"apiGroup": "rbac.authorization.k8s.io", "kind": "Group", "name": "/customer/admins"}]}
+        template: templates/admins-read-auditrecords.yaml
+        documentSelector: {path: kind, value: ClusterRoleBinding}
+      - equal: {path: spec.mcpServerSubjects.clickhouse-mcp-server.groups, value: ["/customer/admins", "krateo:alert-provider"]}
+        template: templates/compositions.yaml
+        documentSelector: {path: metadata.name, value: agentgateway-policies}
+
+  - it: "same subjects: fullPath False, transition False, ['platform-admins', 'sre']"
+    set: {"bootstrap.coreProvider.enabled": false, "features.agentGateway": true, "features.coreAgents": true, "features.specialistAgents": true, "componentValues": {"agentgateway-policies": {"llm": {"provider": "gemini"}}}, "adminsGroups": ["platform-admins", "sre"], "groupsFullPath": false, "groupsFullPathTransition": false, "features.adminAuditRead": true}
+    kubernetesProvider: *kp
+    asserts:
+      - equal: {path: subjects, value: [{"apiGroup": "rbac.authorization.k8s.io", "kind": "Group", "name": "platform-admins"}, {"apiGroup": "rbac.authorization.k8s.io", "kind": "Group", "name": "sre"}]}
+        template: templates/admins-read-auditrecords.yaml
+        documentSelector: {path: kind, value: ClusterRoleBinding}
+      - equal: {path: spec.mcpServerSubjects.clickhouse-mcp-server.groups, value: ["platform-admins", "sre", "krateo:alert-provider"]}
+        template: templates/compositions.yaml
+        documentSelector: {path: metadata.name, value: agentgateway-policies}
+
+  - it: "same subjects: fullPath True, transition False, ['admins']"
+    set: {"bootstrap.coreProvider.enabled": false, "features.agentGateway": true, "features.coreAgents": true, "features.specialistAgents": true, "componentValues": {"agentgateway-policies": {"llm": {"provider": "gemini"}}}, "adminsGroups": ["admins"], "groupsFullPath": true, "groupsFullPathTransition": false, "features.adminAuditRead": true}
+    kubernetesProvider: *kp
+    asserts:
+      - equal: {path: subjects, value: [{"apiGroup": "rbac.authorization.k8s.io", "kind": "Group", "name": "admins"}]}
+        template: templates/admins-read-auditrecords.yaml
+        documentSelector: {path: kind, value: ClusterRoleBinding}
+      - equal: {path: spec.mcpServerSubjects.clickhouse-mcp-server.groups, value: ["admins", "krateo:alert-provider"]}
+        template: templates/compositions.yaml
+        documentSelector: {path: metadata.name, value: agentgateway-policies}
+
+  - it: "same subjects: fullPath True, transition False, ['admins', '/admins']"
+    set: {"bootstrap.coreProvider.enabled": false, "features.agentGateway": true, "features.coreAgents": true, "features.specialistAgents": true, "componentValues": {"agentgateway-policies": {"llm": {"provider": "gemini"}}}, "adminsGroups": ["admins", "/admins"], "groupsFullPath": true, "groupsFullPathTransition": false, "features.adminAuditRead": true}
+    kubernetesProvider: *kp
+    asserts:
+      - equal: {path: subjects, value: [{"apiGroup": "rbac.authorization.k8s.io", "kind": "Group", "name": "admins"}, {"apiGroup": "rbac.authorization.k8s.io", "kind": "Group", "name": "/admins"}]}
+        template: templates/admins-read-auditrecords.yaml
+        documentSelector: {path: kind, value: ClusterRoleBinding}
+      - equal: {path: spec.mcpServerSubjects.clickhouse-mcp-server.groups, value: ["admins", "/admins", "krateo:alert-provider"]}
+        template: templates/compositions.yaml
+        documentSelector: {path: metadata.name, value: agentgateway-policies}
+
+  - it: "same subjects: fullPath True, transition False, ['/admins']"
+    set: {"bootstrap.coreProvider.enabled": false, "features.agentGateway": true, "features.coreAgents": true, "features.specialistAgents": true, "componentValues": {"agentgateway-policies": {"llm": {"provider": "gemini"}}}, "adminsGroups": ["/admins"], "groupsFullPath": true, "groupsFullPathTransition": false, "features.adminAuditRead": true}
+    kubernetesProvider: *kp
+    asserts:
+      - equal: {path: subjects, value: [{"apiGroup": "rbac.authorization.k8s.io", "kind": "Group", "name": "/admins"}]}
+        template: templates/admins-read-auditrecords.yaml
+        documentSelector: {path: kind, value: ClusterRoleBinding}
+      - equal: {path: spec.mcpServerSubjects.clickhouse-mcp-server.groups, value: ["/admins", "krateo:alert-provider"]}
+        template: templates/compositions.yaml
+        documentSelector: {path: metadata.name, value: agentgateway-policies}
+
+  - it: "same subjects: fullPath True, transition False, ['/customer/admins']"
+    set: {"bootstrap.coreProvider.enabled": false, "features.agentGateway": true, "features.coreAgents": true, "features.specialistAgents": true, "componentValues": {"agentgateway-policies": {"llm": {"provider": "gemini"}}}, "adminsGroups": ["/customer/admins"], "groupsFullPath": true, "groupsFullPathTransition": false, "features.adminAuditRead": true}
+    kubernetesProvider: *kp
+    asserts:
+      - equal: {path: subjects, value: [{"apiGroup": "rbac.authorization.k8s.io", "kind": "Group", "name": "/customer/admins"}]}
+        template: templates/admins-read-auditrecords.yaml
+        documentSelector: {path: kind, value: ClusterRoleBinding}
+      - equal: {path: spec.mcpServerSubjects.clickhouse-mcp-server.groups, value: ["/customer/admins", "krateo:alert-provider"]}
+        template: templates/compositions.yaml
+        documentSelector: {path: metadata.name, value: agentgateway-policies}
+
+  - it: "same subjects: fullPath True, transition False, ['platform-admins', 'sre']"
+    set: {"bootstrap.coreProvider.enabled": false, "features.agentGateway": true, "features.coreAgents": true, "features.specialistAgents": true, "componentValues": {"agentgateway-policies": {"llm": {"provider": "gemini"}}}, "adminsGroups": ["platform-admins", "sre"], "groupsFullPath": true, "groupsFullPathTransition": false, "features.adminAuditRead": true}
+    kubernetesProvider: *kp
+    asserts:
+      - equal: {path: subjects, value: [{"apiGroup": "rbac.authorization.k8s.io", "kind": "Group", "name": "platform-admins"}, {"apiGroup": "rbac.authorization.k8s.io", "kind": "Group", "name": "sre"}]}
+        template: templates/admins-read-auditrecords.yaml
+        documentSelector: {path: kind, value: ClusterRoleBinding}
+      - equal: {path: spec.mcpServerSubjects.clickhouse-mcp-server.groups, value: ["platform-admins", "sre", "krateo:alert-provider"]}
+        template: templates/compositions.yaml
+        documentSelector: {path: metadata.name, value: agentgateway-policies}
+
+  - it: "same subjects: fullPath True, transition True, ['admins']"
+    set: {"bootstrap.coreProvider.enabled": false, "features.agentGateway": true, "features.coreAgents": true, "features.specialistAgents": true, "componentValues": {"agentgateway-policies": {"llm": {"provider": "gemini"}}}, "adminsGroups": ["admins"], "groupsFullPath": true, "groupsFullPathTransition": true, "features.adminAuditRead": true}
+    kubernetesProvider: *kp
+    asserts:
+      - equal: {path: subjects, value: [{"apiGroup": "rbac.authorization.k8s.io", "kind": "Group", "name": "admins"}]}
+        template: templates/admins-read-auditrecords.yaml
+        documentSelector: {path: kind, value: ClusterRoleBinding}
+      - equal: {path: spec.mcpServerSubjects.clickhouse-mcp-server.groups, value: ["admins", "krateo:alert-provider"]}
+        template: templates/compositions.yaml
+        documentSelector: {path: metadata.name, value: agentgateway-policies}
+
+  - it: "same subjects: fullPath True, transition True, ['admins', '/admins']"
+    set: {"bootstrap.coreProvider.enabled": false, "features.agentGateway": true, "features.coreAgents": true, "features.specialistAgents": true, "componentValues": {"agentgateway-policies": {"llm": {"provider": "gemini"}}}, "adminsGroups": ["admins", "/admins"], "groupsFullPath": true, "groupsFullPathTransition": true, "features.adminAuditRead": true}
+    kubernetesProvider: *kp
+    asserts:
+      - equal: {path: subjects, value: [{"apiGroup": "rbac.authorization.k8s.io", "kind": "Group", "name": "admins"}, {"apiGroup": "rbac.authorization.k8s.io", "kind": "Group", "name": "/admins"}]}
+        template: templates/admins-read-auditrecords.yaml
+        documentSelector: {path: kind, value: ClusterRoleBinding}
+      - equal: {path: spec.mcpServerSubjects.clickhouse-mcp-server.groups, value: ["admins", "/admins", "krateo:alert-provider"]}
+        template: templates/compositions.yaml
+        documentSelector: {path: metadata.name, value: agentgateway-policies}
+
+  - it: "same subjects: fullPath True, transition True, ['/admins']"
+    set: {"bootstrap.coreProvider.enabled": false, "features.agentGateway": true, "features.coreAgents": true, "features.specialistAgents": true, "componentValues": {"agentgateway-policies": {"llm": {"provider": "gemini"}}}, "adminsGroups": ["/admins"], "groupsFullPath": true, "groupsFullPathTransition": true, "features.adminAuditRead": true}
+    kubernetesProvider: *kp
+    asserts:
+      - equal: {path: subjects, value: [{"apiGroup": "rbac.authorization.k8s.io", "kind": "Group", "name": "/admins"}]}
+        template: templates/admins-read-auditrecords.yaml
+        documentSelector: {path: kind, value: ClusterRoleBinding}
+      - equal: {path: spec.mcpServerSubjects.clickhouse-mcp-server.groups, value: ["/admins", "krateo:alert-provider"]}
+        template: templates/compositions.yaml
+        documentSelector: {path: metadata.name, value: agentgateway-policies}
+
+  - it: "same subjects: fullPath True, transition True, ['/customer/admins']"
+    set: {"bootstrap.coreProvider.enabled": false, "features.agentGateway": true, "features.coreAgents": true, "features.specialistAgents": true, "componentValues": {"agentgateway-policies": {"llm": {"provider": "gemini"}}}, "adminsGroups": ["/customer/admins"], "groupsFullPath": true, "groupsFullPathTransition": true, "features.adminAuditRead": true}
+    kubernetesProvider: *kp
+    asserts:
+      - equal: {path: subjects, value: [{"apiGroup": "rbac.authorization.k8s.io", "kind": "Group", "name": "/customer/admins"}]}
+        template: templates/admins-read-auditrecords.yaml
+        documentSelector: {path: kind, value: ClusterRoleBinding}
+      - equal: {path: spec.mcpServerSubjects.clickhouse-mcp-server.groups, value: ["/customer/admins", "krateo:alert-provider"]}
+        template: templates/compositions.yaml
+        documentSelector: {path: metadata.name, value: agentgateway-policies}
+
+  - it: "same subjects: fullPath True, transition True, ['platform-admins', 'sre']"
+    set: {"bootstrap.coreProvider.enabled": false, "features.agentGateway": true, "features.coreAgents": true, "features.specialistAgents": true, "componentValues": {"agentgateway-policies": {"llm": {"provider": "gemini"}}}, "adminsGroups": ["platform-admins", "sre"], "groupsFullPath": true, "groupsFullPathTransition": true, "features.adminAuditRead": true}
+    kubernetesProvider: *kp
+    asserts:
+      - equal: {path: subjects, value: [{"apiGroup": "rbac.authorization.k8s.io", "kind": "Group", "name": "platform-admins"}, {"apiGroup": "rbac.authorization.k8s.io", "kind": "Group", "name": "sre"}]}
+        template: templates/admins-read-auditrecords.yaml
+        documentSelector: {path: kind, value: ClusterRoleBinding}
+      - equal: {path: spec.mcpServerSubjects.clickhouse-mcp-server.groups, value: ["platform-admins", "sre", "krateo:alert-provider"]}
+        template: templates/compositions.yaml
+        documentSelector: {path: metadata.name, value: agentgateway-policies}

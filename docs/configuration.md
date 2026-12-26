@@ -875,6 +875,30 @@ once no Vertex project is present — it is pinned above for clarity. Pair it wi
 `gen_ai.*` token/cost spans to ClickStack. Full profile:
 [`examples/agent-gateway-apikey`](../examples/agent-gateway-apikey/README.md).
 
+## Who may use the ClickHouse tool (`mcpServerSubjects.clickhouse-mcp-server`)
+
+Access to the gateway's `clickhouse-mcp-server` must be granted to named groups. When the server is installed and you wrote nothing for
+it, the installer names the administrators, exactly as `adminsGroups` lists them (the same subjects as the audit-read binding), and,
+when `alert-provider` is installed, `krateo:alert-provider`, the login of the automatic incident analysis. To give others
+telemetry from the agents that use this tool, `clickstack-agent` and `incident-agent` among them, add their group.
+
+The installer adds no other form of a name. With full-path group claims, list the paths in `adminsGroups` (`/admins`; during the
+transition both), as *Group names have two forms* below describes; otherwise the Keycloak administrators are not let in.
+
+To add a group, write the whole entry. What you write replaces the installer's, so keep the administrators and, if you have it,
+`krateo:alert-provider` in it:
+
+```yaml
+componentValues:
+  agentgateway-policies:
+    mcpServerSubjects:
+      clickhouse-mcp-server:
+        groups: [admins, sre, "krateo:alert-provider"]   # with full-path groups: /admins, /sre
+```
+
+An entry that names nobody (`{}`, `null` or `groups: []`) is refused by the chart. If the installer can name nobody, it writes
+nothing and `krateo-withheld-report` says why under `not-derived/agentgateway-policies`.
+
 ## `features.agentGateway` — JWT auth, per-user RBAC and guardrails for the agent fleet
 
 Opt-in, `false`. Without it a kagent agent sees one static identity for every caller, and
