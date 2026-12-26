@@ -298,6 +298,31 @@ componentValues:
 > the pinned `public-pages` version first: the chart that reads the maps ships in the portal release
 > after frontend 1.8.206.
 
+### Where the access-request mail lands (`identity-lifecycle.accessRequest.email`)
+
+The mail that lets an invited or approved person set a password can end on the portal's sign-in page. That needs
+`accessRequest.email.clientId` and `.redirectUri`. **When access requests are on and you wrote neither, the installer writes both**:
+the realm's client `krateo-email-actions` and `https://<portal host>/login`. It does so only when Keycloak is certain to accept the address:
+
+- the installer installs the platform realm, `krateo-keycloak-realm` 0.10.0 or later, with `emailActionsClient` on and without its own
+  `redirectUris`, and with `parentClient` on;
+- the portal's https address is known from `exposure` (Gateway: the frontend's host name, or `exposure.tls.host` in path mode with TLS);
+- that address is an origin of `componentValues.krateo-keycloak-realm.parentClient.redirectUris`.
+
+Otherwise nothing is written and the mail is sent without a landing page. `krateo-withheld-report` then says why under
+`not-derived/identity-lifecycle`. If you write either key yourself, the installer adds nothing.
+
+**To keep the mail without a landing page**, write both as empty strings:
+
+```yaml
+componentValues:
+  identity-lifecycle:
+    accessRequest:
+      email:
+        clientId: ""
+        redirectUri: ""
+```
+
 ## The alert and incident pipeline
 
 Three components under `features.specialistAgents` turn a firing Alert into Incidents and close

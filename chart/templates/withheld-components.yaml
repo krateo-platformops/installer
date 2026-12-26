@@ -105,6 +105,12 @@
        and is omitted from the summary text when none are declared, so a cluster with no instances renders the same summary as before. */}}
 {{- $instParts := list }}
 {{- range $cn, $n := $instAll.declared }}{{- $instParts = append $instParts (printf "%s=%d" $cn (int $n)) }}{{- end }}
+{{- /* NOT DERIVED: a setting the installer would have filled and could not, keyed `not-derived/<component>` inside withheld.yaml.
+       Nothing is withheld, so it does NOT count in `withheld`; the summary names it in a trailing ` not-derived=<component>`,
+       present only when there is one. */}}
+{{- $notes := dict }}
+{{- $iea := include "inst.idlEmailActions" (list $top $components) | fromJson }}
+{{- if $iea.reason }}{{- $_ := set $notes "not-derived/identity-lifecycle" $iea.reason }}{{- end }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -114,6 +120,7 @@ data:
 {{- $ignoredOv := (include "inst.ignoredPinOwnedOverrides" $top) | fromJson }}
 {{- $summary := printf "declared=%d emitted=%d withheld=%d ignored-pin-owned-overrides=%d" $declared $emitted (len $withheld) (len $ignoredOv) }}
 {{- if $instParts }}{{- $summary = printf "%s instances=%s" $summary (join "," $instParts) }}{{- end }}
+{{- if $notes }}{{- $summary = printf "%s not-derived=identity-lifecycle" $summary }}{{- end }}
   summary: {{ $summary | quote }}
 {{- /* IGNORED PIN-OWNED OVERRIDES. A pinned component's `namespace`/`readerGroups` are decided by
        the pins file, so a DISAGREEING value in .Values.components does not take effect. It is not
@@ -133,5 +140,5 @@ data:
   note: "withheld components are listed, with reasons, under withheld.yaml"
   {{- end }}
   withheld.yaml: |-
-    {{- $withheld | toPrettyJson | nindent 4 }}
+    {{- merge (dict) $withheld $notes | toPrettyJson | nindent 4 }}
 {{- end }}
