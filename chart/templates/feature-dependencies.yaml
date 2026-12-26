@@ -47,7 +47,7 @@
      Same reasoning as the certificate probe: the check reads the Cluster objects from the Kubernetes API server, which is not a pod, and
      its network policy can name it only through the address list; the chart's own default is empty and it refuses an empty list while
      its policy is on, but late, inside core-provider. Arms ONLY when features.postgresBackupCheck is true and networkPolicy.enabled is
-     not explicitly false, and fails, naming the leaf, when apiServerCidrs is absent, null or an empty list. No fallback address.
+     not explicitly false and apiServerEgress is unset or address, and fails, naming the leaf, when apiServerCidrs is absent, null or an empty list. No fallback address.
      ---- vertexAI.enabled -> an explicit credential: vertexAI.secretName or vertexAI.ambient ----
      Vertex with no Secret rides the identity the cluster gives the pods (the metadata server): an ambient
      credential. Enabling Vertex therefore needs a deliberate choice between a JSON credential file mounted
@@ -100,8 +100,8 @@
 {{- end }}
 {{- if eq (toString .Values.features.postgresBackupCheck) "true" }}
 {{- $pbNp := dig "krateo-postgres-backup-check" "networkPolicy" dict $cv }}
-{{- if and (ne (toString (get $pbNp "enabled")) "false") (not (get $pbNp "apiServerCidrs")) }}
-{{- fail "installer: features.postgresBackupCheck is true, but componentValues['krateo-postgres-backup-check'].networkPolicy.apiServerCidrs is empty or unset. The check's network policy has to let it reach the Kubernetes API server, which is not a pod, so it needs the address: the endpoint of the Service `kubernetes` (kubectl get endpoints kubernetes, a list such as [\"203.0.113.10/32\"]), not its cluster address; also set networkPolicy.apiServerPort when the API server does not listen on 443. There is no default: the address differs per cluster. Without it the check would run blind or not at all, so the installer refuses first, here, naming the leaf. To bring your own network policy instead, set componentValues['krateo-postgres-backup-check'].networkPolicy.enabled to false." }}
+{{- if and (ne (toString (get $pbNp "enabled")) "false") (eq (toString (get $pbNp "apiServerEgress" | default "address")) "address") (not (get $pbNp "apiServerCidrs")) }}
+{{- fail "installer: features.postgresBackupCheck is true, but componentValues['krateo-postgres-backup-check'].networkPolicy.apiServerCidrs is empty or unset. The check's network policy has to let it reach the Kubernetes API server, which is not a pod, so it needs the address: the endpoint of the Service `kubernetes` (kubectl get endpoints kubernetes, a list such as [\"203.0.113.10/32\"]), not its cluster address; also set networkPolicy.apiServerPort when the API server does not listen on 443. There is no default: the address differs per cluster. Without it the check would run blind or not at all, so the installer refuses first, here, naming the leaf. To name no address, set networkPolicy.apiServerEgress to port or cilium. To bring your own network policy instead, set componentValues['krateo-postgres-backup-check'].networkPolicy.enabled to false." }}
 {{- end }}
 {{- end }}
 {{- $vx := .Values.vertexAI | default dict }}
