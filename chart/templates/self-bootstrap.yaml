@@ -327,93 +327,25 @@ data:
   components-patch.json: {{ dict "spec" $patchSpec | toJson | quote }}
 ---
 {{- /*
-  The bootstrap is FOUR ordered, bounded, idempotent hook WAVES (helm hook-weights) instead of one
-  monolithic Job. All reuse the installer-self-bootstrap SA + installer-self-cr ConfigMap above.
-  Every wave is post-install,post-upgrade (so a real `helm upgrade` re-drives them and keeps the
-  helm-declared chart version == the running Installer CR version — no split-brain), and every wave
-  is activeDeadlineSeconds-bounded so a genuinely stuck bootstrap FAILS VISIBLY at the exact stage
-  instead of hanging in a silent multi-minute limbo:
-    w0  register  — apply the Installer CompositionDefinition (idempotent)
-    w5  await     — block until crdgen SERVES this chart's Installer CRD (the one real wait, isolated)
-    w10 instance  — CREATE the Installer CR (install) or surgical merge-patch pins (upgrade)
-    w20 finalize  — wait until the Installer CR is Synced, so helm marks the release `deployed` only
-                    once the platform actually converged (honest `deployed`).
-  TRADEOFF (w20): waiting for Synced re-adds a long block that the previous design deliberately
-  avoided (to decouple the helm-hook timeout from reconcile duration) — so it WIDENS the
-  client-interruption window in exchange for an honest `deployed`. It is bounded; the fully
-  decoupled fix (promote-on-Synced without blocking the client) is a finalizer that lives OUTSIDE
-  the helm hook, not a hook wave. Gate w20 off if the fast-return default matters more than honesty.
+  The bootstrap is ONE post-install,post-upgrade hook Job (plus the optional waitForSynced wait). It registers the
+  Installer CompositionDefinition, waits until this chart's Installer CRD is served, and creates the Installer CR
+  (install) or merge-patches it (upgrade).
+
+  ONE JOB, NOT ONE PER STEP. helm creates hooks one by one and stops creating them when its --timeout runs out. With
+  three Jobs, a timeout during the CRD wait left the definition moved and the patch Job never created: the Installer CR
+  kept the OLD spec.components, the new chart read them as version overrides, and everything reported Ready on the old
+  versions. A Job that exists runs to its end in the cluster without the helm client, so the definition never moves
+  without the patch following it. Do not split it again.
+
+  A write the API server REFUSES is not retried: the note then says which field and why (never a value), and so does
+  the last line of the Job's log (files/update-refusal.sh).
+
+  Every step is repeatable from the start (a deleted pod, a lost node, a second helm upgrade that replaces the Job).
+  restartPolicy Never keeps the failed pods and their logs, so a refused patch can still be read.
+
+  THE NOTE. Before the definition moves, the Job annotates an existing Installer CR with
+  krateo.io/update-unfinished, and removes it after the patch: if the Job itself fails, the object says so.
 */}}
-apiVersion: batch/v1
-kind: Job
-metadata:
-  name: installer-self-register
-  namespace: {{ .Values.namespaces.krateo }}
-  annotations:
-    "helm.sh/hook": post-install,post-upgrade
-    "helm.sh/hook-weight": "0"
-    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
-spec:
-  backoffLimit: 20
-  activeDeadlineSeconds: 300
-  template:
-    spec:
-      serviceAccountName: installer-self-bootstrap
-      restartPolicy: OnFailure
-      volumes:
-        - name: cr
-          configMap:
-            name: installer-self-cr
-      containers:
-        - name: register
-          image: {{ include "inst.hookImage" . }}
-          volumeMounts:
-            - name: cr
-              mountPath: /cr
-          command: ["/bin/sh", "-c"]
-          args:
-            - |
-              set -e
-              # Register the installer CompositionDefinition. It can't be a build-time helm template
-              # (a CR of a CRD this same release installs is unmappable at build), so apply it once the
-              # engine CRD is present. kubectl apply is idempotent — safe on post-upgrade too.
-              echo "waiting for the compositiondefinitions CRD (krateo-core-provider-crd dep)..."
-              until kubectl get crd compositiondefinitions.core.krateo.io >/dev/null 2>&1; do sleep 5; done
-              CD=/cr/compositiondefinition.yaml
-              echo "registering the installer CompositionDefinition from $CD"
-              kubectl apply -f "$CD"
----
-apiVersion: batch/v1
-kind: Job
-metadata:
-  name: installer-self-await-crd
-  namespace: {{ .Values.namespaces.krateo }}
-  annotations:
-    "helm.sh/hook": post-install,post-upgrade
-    "helm.sh/hook-weight": "5"
-    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
-spec:
-  backoffLimit: 1
-  activeDeadlineSeconds: 600
-  template:
-    spec:
-      serviceAccountName: installer-self-bootstrap
-      restartPolicy: Never
-      containers:
-        - name: await
-          image: {{ include "inst.hookImage" . }}
-          command: ["/bin/sh", "-c"]
-          args:
-            - |
-              # Block until the apiserver SERVES this chart's version of the Installer CRD — via a
-              # RAW discovery GET, deliberately NOT `kubectl get installers...`: the plain get
-              # (a) passes on ANY served version (e.g. the stale pre-upgrade one, defeating the
-              # wait's purpose), and (b) resolves through kubectl's on-disk discovery cache, which
-              # goes stale mid-migration when the engine prunes the old served version. `get --raw`
-              # asks the apiserver directly, cache-proof. activeDeadlineSeconds bounds a stuck engine.
-              echo "waiting for the Installer CRD to serve {{ $crVer }}..."
-              until kubectl get --raw "/apis/composition.krateo.io/{{ $crVer }}" 2>/dev/null | grep -q '"installers"'; do sleep 5; done
----
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -421,15 +353,20 @@ metadata:
   namespace: {{ .Values.namespaces.krateo }}
   annotations:
     "helm.sh/hook": post-install,post-upgrade
-    "helm.sh/hook-weight": "10"
+    "helm.sh/hook-weight": "0"
     "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
 spec:
-  backoffLimit: 20
-  activeDeadlineSeconds: 300
+  backoffLimit: 6
+  activeDeadlineSeconds: 1200
+  # A refused write ends the Job at once (files/update-refusal.sh exits 42); everything else is retried.
+  podFailurePolicy:
+    rules:
+      - action: FailJob
+        onExitCodes: {containerName: instance, operator: In, values: [42]}
   template:
     spec:
       serviceAccountName: installer-self-bootstrap
-      restartPolicy: OnFailure
+      restartPolicy: Never
       volumes:
         - name: cr
           configMap:
@@ -445,8 +382,13 @@ spec:
             - |
               set -e
               NS={{ .Values.namespaces.krateo }}
+              VER={{ .Chart.Version }}
+              NOTE=krateo.io/update-unfinished
+              say() { echo "installer $VER: $*"; }
+              {{- .Files.Get "files/update-refusal.sh" | nindent 14 }}
+              trap 'rc=$?; [ $rc = 0 ] || [ $rc = $REFUSED_EXIT ] || say "this step failed and is tried again; if the Job fails, run the same helm upgrade again with --timeout 30m"' EXIT
               # Address the CR through the fully-qualified resource.version.group so kubectl pins
-              # THIS chart's (now confirmed-served, by w5) version, not a cached preferred version.
+              # THIS chart's (confirmed served in step 3) version, not a cached preferred version.
               # ABSENT AND UNREADABLE ARE DIFFERENT, AND `kubectl get` EXITS 1 FOR BOTH.
               # This was `if kubectl get ... >/dev/null 2>&1; then patch; else apply; fi`, which takes
               # the apply branch on ANY get failure -- an RBAC denial, an API timeout, a transient 500
@@ -461,22 +403,41 @@ spec:
               # stdout, empty stderr; unknown resource type -> exit 1 with the error on stderr.
               # FAILING CLOSED IS THE POINT. A hook that cannot read the CR must not guess which
               # branch it is in: a failed upgrade is recoverable, a clobbered CR is not.
+              say "step 1/5: note on an existing Installer object that the update is under way"
+              CRD=$(kubectl get crd installers.composition.krateo.io --ignore-not-found -o name)
+              if [ -n "$CRD" ]; then
+                BEFORE=$(kubectl get installers.composition.krateo.io installer -n "$NS" --ignore-not-found -o name)
+                if [ -n "$BEFORE" ]; then
+                  kubectl annotate installers.composition.krateo.io installer -n "$NS" --overwrite \
+                    "$NOTE={{ .Chart.Version }}: run the same helm upgrade again with --timeout 30m"
+                fi
+              fi
+              say "step 2/5: register the installer CompositionDefinition"
+              until kubectl get crd compositiondefinitions.core.krateo.io >/dev/null 2>&1; do sleep 5; done
+              write kubectl apply -f /cr/compositiondefinition.yaml
+              # A RAW discovery GET, deliberately NOT `kubectl get installers...`: the plain get passes on ANY served
+              # version (e.g. the old one) and resolves through kubectl's on-disk discovery cache, which goes stale
+              # mid-migration. activeDeadlineSeconds bounds a stuck engine.
+              say "step 3/5: wait for the Installer CRD to serve {{ $crVer }}"
+              until kubectl get --raw "/apis/composition.krateo.io/{{ $crVer }}" 2>/dev/null | grep -q '"installers"'; do sleep 5; done
+              say "step 4/5: write this chart's versions and values into the Installer object"
               EXISTING=$(kubectl get installers.{{ $crVer }}.composition.krateo.io installer \
                 -n "$NS" --ignore-not-found -o name)
               if [ -n "$EXISTING" ]; then
                 # UPGRADE: the CR is the source of truth for runtime state (spec.features the
                 # installer-agent toggles, user overrides). Re-applying the whole CR would clobber
                 # that, so merge-patch ONLY the chart-managed components + componentValues (+ exposure).
-                echo "Installer CR exists — surgical upgrade: patching chart-managed components + componentValues"
-                kubectl patch installers.{{ $crVer }}.composition.krateo.io installer -n "$NS" \
+                say "Installer CR exists: patching chart-managed components and componentValues"
+                write kubectl patch installers.{{ $crVer }}.composition.krateo.io installer -n "$NS" \
                   --type merge --patch-file /cr/components-patch.json
               else
-                echo "applying Installer CR — core-provider's cdc self-reconciles the rollout"
-                kubectl apply -f /cr/installer.yaml
+                say "applying the Installer CR; core-provider's cdc reconciles the rollout"
+                write kubectl apply -f /cr/installer.yaml
               fi
-              # NO Synced-wait here (that is w20's job, and it is optional): the cdc owns convergence
-              # on its resync loop; cdc >= 2.12.4 (#67) makes Observe side-effect-free so the runtime
-              # self-completes without any external-create annotation surgery.
+              say "step 5/5: remove the note"
+              kubectl annotate installers.{{ $crVer }}.composition.krateo.io installer -n "$NS" "$NOTE-"
+              say "done"
+              # NO Synced-wait here (that is the optional finalize hook): the cdc owns convergence on its resync loop.
 {{- if .Values.bootstrap.waitForSynced }}
 ---
 apiVersion: batch/v1
