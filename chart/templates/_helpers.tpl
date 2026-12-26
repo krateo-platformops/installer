@@ -1253,6 +1253,33 @@ the route was not moved to the host of componentValues.keycloak.keycloak.hostnam
 {{- end -}}
 {{- end -}}
 
+{{/* inst.serviceDeskAddressNote -- the krateo-withheld-report line when the service desk is on and an address it
+     needs is not set, else "". The installer has no preset Zendesk address. Never a failed render: zendesk-kog
+     refuses its own render, and this says which key to set. args: (list $top $components). */}}
+{{- define "inst.serviceDeskAddressNote" -}}
+{{- $top := index . 0 -}}
+{{- $on := false -}}
+{{- range $c := index . 1 -}}
+{{- if and (eq $c.name "zendesk-kog") (eq (include "inst.compEnabled" (list $top $c)) "true") -}}{{- $on = true -}}{{- end -}}
+{{- end -}}
+{{- if $on -}}
+{{- $cv := $top.Values.componentValues | default dict -}}
+{{- $missing := list -}}
+{{- if not (((get $cv "zendesk-kog" | default dict).zendesk | default dict).baseUrl) -}}
+{{- $missing = append $missing "componentValues.zendesk-kog.zendesk.baseUrl" -}}
+{{- end -}}
+{{- $orgs := get $cv "zendesk-organisations" | default dict -}}
+{{- $rotating := false -}}
+{{- range $o := $orgs.organisations -}}{{- if $o.tokenRotation -}}{{- $rotating = true -}}{{- end -}}{{- end -}}
+{{- if and $rotating (not ($orgs.zendesk | default dict).baseUrl) -}}
+{{- $missing = append $missing "componentValues.zendesk-organisations.zendesk.baseUrl" -}}
+{{- end -}}
+{{- if $missing -}}
+the service desk is on and has no Zendesk address, so it cannot work: set {{ join " and " $missing }} to your own instance, e.g. https://your-company.zendesk.com
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
 {{/* inst.hostname — the external hostname for an exposed component under exposure.type=Gateway.
      args: (list $top $component). Returns exposure.hosts[<component-name>] if set, else the
      derived <svcMatch>.<baseDomain> when baseDomain is set, else "" (route/URL omitted).
