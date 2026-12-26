@@ -5,8 +5,9 @@ collection above the rule and refuses the WHOLE generated CRD.
 
 WHY THIS EXISTS, measured rather than imagined. installer 0.3.507 and 0.3.508 CANNOT INSTALL on a
 fresh cluster. snowplow measured 0.3.508 on 2 of 2 fresh GKE 1.36 clusters, 2026-11-05 11:41Z:
-`helm install` ends with `job installer-self-await-crd failed: DeadlineExceeded`, because the
-generated Installer CRD is refused:
+`helm install` ends with a failed hook Job, `DeadlineExceeded` (the Job that waited for the CRD, today step 3 of
+installer-self-instance),
+because the generated Installer CRD is refused:
 
     componentValues.identity-lifecycle.identityResources.items.resources.items
       .x-kubernetes-validations[0].rule: Forbidden: estimated rule cost exceeds
