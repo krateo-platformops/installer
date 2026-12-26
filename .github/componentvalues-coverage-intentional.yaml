@@ -888,3 +888,91 @@ families:
       krateo-observability:
         - "clickstack/hyperdx/deployment/volumeMounts"
         - "clickstack/hyperdx/deployment/volumes"
+
+  - id: collectors-clickhouse-connection-option
+    verdict: INTENTIONAL
+    reason: >-
+      This option of the collectors' ClickHouse connection ships off and the installer does not offer it; see the release of the chart.
+    evidence: >-
+      otel-collector-deployment 0.3.38, daemonset 0.1.69 and tailsampling 0.1.31 values.yaml: opentelemetry-collector.config.clickhouseTls.enabled false; with it false the collector config is unchanged by the key.
+    keys:
+      otel-collector-deployment:
+        - "opentelemetry-collector/config/clickhouseTls"
+      otel-collector-daemonset:
+        - "opentelemetry-collector/config/clickhouseTls"
+      otel-collector-tailsampling:
+        - "opentelemetry-collector/config/clickhouseTls"
+
+  - id: collectors-ca-volume-lists
+    verdict: INTENTIONAL
+    reason: >-
+      The pod volume lists of these collectors come from the chart and carry an optional CA. A list set from outside replaces the chart's list as a whole, and the installer adds no volume to a collector.
+    evidence: >-
+      values.yaml of deployment 0.3.38, daemonset 0.1.69, gateway 0.1.10 and tailsampling 0.1.31: opentelemetry-collector.extraVolumes and extraVolumeMounts have one entry each, from an optional ConfigMap, so the pod starts while it is absent.
+    keys:
+      otel-collector-deployment:
+        - "opentelemetry-collector/extraVolumeMounts"
+        - "opentelemetry-collector/extraVolumes"
+      otel-collector-daemonset:
+        - "opentelemetry-collector/extraVolumeMounts"
+        - "opentelemetry-collector/extraVolumes"
+      otel-collector-gateway:
+        - "opentelemetry-collector/extraVolumeMounts"
+        - "opentelemetry-collector/extraVolumes"
+      otel-collector-tailsampling:
+        - "opentelemetry-collector/extraVolumeMounts"
+        - "opentelemetry-collector/extraVolumes"
+
+  - id: collectors-exporter-queue-sizes
+    verdict: INTENTIONAL
+    reason: >-
+      The size of each exporter's sending queue is set by the chart together with the pod's memory limit, one figure per signal. Changing one without the other either loses records or gets the pod killed, so the sizes are the chart's.
+    evidence: >-
+      values.yaml of deployment 0.3.38 and daemonset 0.1.69: exporters.clickhouse*.sending_queue, one queue per signal next to the chart's memory_limiter and resources.
+    keys:
+      otel-collector-deployment:
+        - "opentelemetry-collector/config/exporters/clickhouse/sending_queue"
+        - "opentelemetry-collector/config/exporters/clickhouse/metrics/sending_queue"
+      otel-collector-daemonset:
+        - "opentelemetry-collector/config/exporters/clickhouse/sending_queue"
+        - "opentelemetry-collector/config/exporters/clickhouse/metrics/sending_queue"
+        - "opentelemetry-collector/config/exporters/clickhouse/audit/sending_queue"
+
+  - id: node-agent-builtin-pipeline-parts
+    verdict: INTENTIONAL
+    reason: >-
+      New built-in parts of the node agent's pipelines: the event name, the fixed label lists of the gateway's refusal counter, the file reader's retry and the size limits of the OTLP receiver. They are how the agent behaves, not a setting of an installation.
+    evidence: >-
+      otel-collector-daemonset 0.1.69 values.yaml: processors transform/event-name and transform/gateway-excluded-labels, receivers.filelog.retry_on_failure and receivers.otlp protocols' request limits, all with defaults the chart's own tests hold.
+    keys:
+      otel-collector-daemonset:
+        - "opentelemetry-collector/config/processors/transform/event-name"
+        - "opentelemetry-collector/config/processors/transform/gateway-excluded-labels"
+        - "opentelemetry-collector/config/receivers/filelog/retry_on_failure"
+        - "opentelemetry-collector/config/receivers/otlp"
+
+  - id: audit-collector-disk-queue
+    verdict: INTENTIONAL
+    reason: >-
+      The audit collector's queue on disk turns the Deployment into a StatefulSet with a volume per copy. It ships off, needs volume and memory sizes chosen for the cluster, and switching it off again drops what the volume holds, so the installer does not offer it yet.
+    evidence: >-
+      otel-collector-daemonset 0.1.69 values.yaml: auditCollector.queue.disk.enabled false, size 20Gi, storageClassName empty; with it off the render is a Deployment as before.
+    keys:
+      otel-collector-daemonset:
+        - "auditCollector/queue"
+
+  - id: tail-sampler-networkpolicy-peer-set
+    verdict: INTENTIONAL
+    reason: >-
+      Who may send spans to the tail sampler is a trust decision owned by the component. Its default peer set is the
+      collectors of its own namespace, and peers, additionalPeers and extraIngress are lists of raw NetworkPolicy rules
+      appended as written, so offering them would let an install-wide value open that port to anything unchecked. The
+      installer offers the switch networkPolicy.enabled only.
+    evidence: >-
+      otel-collector-tailsampling 0.1.31 values.yaml: networkPolicy.enabled false, peers with one podSelector on
+      app.kubernetes.io/name=opentelemetry-collector, additionalPeers [] and extraIngress [].
+    keys:
+      otel-collector-tailsampling:
+        - "networkPolicy/peers"
+        - "networkPolicy/additionalPeers"
+        - "networkPolicy/extraIngress"
