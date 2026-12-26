@@ -673,8 +673,7 @@ kubectl -n krateo-system create secret generic git-provider-credentials \
   --from-literal=token='<a GitHub PAT with repo push scope>'
 ```
 
-To use a bearer token instead, set `componentValues.portal` so that `builder-publish` receives
-`credentials.authMethod: bearer`; then only `token` is read and `username` is unnecessary.
+The portal registers `builder-publish` without values, so the method can't be changed through the installer today.
 
 **The two install-level Configurations.** Builder publishing also needs a `RepositoryConfiguration`
 and a `PullRequestConfiguration` in the release namespace — without them the publish has no
