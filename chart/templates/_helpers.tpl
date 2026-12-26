@@ -1014,6 +1014,43 @@ component renders none of that group's kinds.
 {{- if include "inst.unmetKinds" (list $kinds $allCRDs) -}}{{- else -}}true{{- end -}}
 {{- end -}}
 
+{{/* inst.heldForValue -- is this component held back because a value it cannot work without is not set? args: (list $top $c $allCRDs)
+     Returns the reason in words, or "" (not held). One component today: demo-pricing.
+
+     demo-pricing shares features.showback with showback and needs two settings of its own:
+       - `demo-pricing.priceSet` or `demo-pricing.priceList`: its chart is private and REFUSES to render without one, so
+         emitted without either it needs a private pull and can never render;
+       - `showback.compositionShowback.enabled`: showback installs the PriceList kind only then, and demo-pricing renders a PriceList.
+     Either way the Installer would never report Ready. The installer does not switch compositionShowback on itself: it brings
+     controllers, rights and admission policies, which is the user's decision.
+
+     IT PREVENTS CREATION AND REMOVES NOTHING THAT EXISTS: while a demo-pricing composition exists, at any served version and
+     Ready or not, it is not held, whatever the two settings say. So a running demo-pricing is never lost to this condition, and
+     taking a value away keeps the composition and what it installed. A CompositionDefinition that never had a composition is no
+     longer rendered. registerOnly entries are never held. */}}
+{{- define "inst.heldForValue" -}}
+{{- $top := index . 0 -}}{{- $c := index . 1 -}}{{- $allCRDs := index . 2 -}}
+{{- if and (eq (toString $c.name) "demo-pricing") (not $c.registerOnly) -}}
+{{- $values := default dict $top.Values.componentValues -}}
+{{- $v := default dict (index $values "demo-pricing") -}}
+{{- $priced := or (index $v "priceSet") (index $v "priceList") -}}
+{{- $cs := default dict (index (default dict (index $values "showback")) "compositionShowback") -}}
+{{- $kind := eq (toString (index $cs "enabled")) "true" -}}
+{{- if not (and $priced $kind) -}}
+{{- if ne (include "inst.compositionExistsAny" (list $top $c.kind $c.name $allCRDs $c.namespace)) "true" -}}
+{{- if not $priced -}}
+{{- print "withheld: componentValues.demo-pricing.priceSet is not set (nor componentValues.demo-pricing.priceList), and the chart refuses to render without one of them. Set priceSet to the name of one of the chart's price sets; pulling the chart also needs a registryAuth entry for its private repository. showback itself does not need this component." -}}
+{{- if not $kind -}}
+{{- print " componentValues.showback.compositionShowback.enabled must be true as well: without it the cluster has no PriceList kind." -}}
+{{- end -}}
+{{- else -}}
+{{- print "withheld: componentValues.showback.compositionShowback.enabled is not true, so the cluster has no PriceList kind. demo-pricing renders a PriceList; set it to true to install the component. The installer does not switch it on itself, because it also brings controllers, rights and admission policies. showback itself does not need this component." -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
 {{/* THE EMISSION DECISION, in ONE place. args: (list $ $component $components $allCRDs)
      Returns the apiVersion TAG to emit the component at, or "" to withhold it. Callers render iff
      the result is non-empty and MUST use the returned tag as the emitted apiVersion.
@@ -1036,7 +1073,7 @@ component renders none of that group's kinds.
 {{/* HARD API-group requirements are ANDed OUTSIDE the $exists escape on purpose: that escape rides
      out a momentary depsReady flap without pruning a live workload, but a missing API GROUP is not a
      flap -- chart-inspector cannot render the chart at all, so emitting anyway buys an endless 500. */}}
-{{- if and (eq (include "inst.requiresApiGroups" (list $c.requiresApiGroups $allCRDs)) "true") (eq (include "inst.requiresKinds" (list $c.requiresKinds $allCRDs)) "true") (ne (include "inst.steppedAside" (list $top $c $allCRDs)) "true") -}}
+{{- if and (eq (include "inst.requiresApiGroups" (list $c.requiresApiGroups $allCRDs)) "true") (eq (include "inst.requiresKinds" (list $c.requiresKinds $allCRDs)) "true") (ne (include "inst.steppedAside" (list $top $c $allCRDs)) "true") (not (include "inst.heldForValue" (list $top $c $allCRDs))) -}}
 {{- $deps := include "inst.depsReady" (list $top $c.deps $comps $allCRDs) -}}
 {{- $exists := include "inst.compositionExistsAny" (list $top $c.kind $c.name $allCRDs $c.namespace) -}}
 {{- if or (eq $deps "true") (eq $exists "true") -}}{{- $emit -}}{{- end -}}
@@ -1686,7 +1723,10 @@ overridable; all other pin fields (kind/chart/deps/tier/feature/exposure) remain
 {{- $top := index . 0 -}}{{- $c := index . 1 -}}{{- $components := index . 2 -}}{{- $allCRDs := index . 3 -}}
 {{- $own := include "inst.unmetApiGroups" (list $c.requiresApiGroups $allCRDs) -}}
 {{- $ownK := include "inst.unmetKinds" (list $c.requiresKinds $allCRDs) -}}
-{{- if eq (include "inst.steppedAside" (list $top $c $allCRDs)) "true" -}}
+{{- $held := include "inst.heldForValue" (list $top $c $allCRDs) -}}
+{{- if $held -}}
+{{- $held -}}
+{{- else if eq (include "inst.steppedAside" (list $top $c $allCRDs)) "true" -}}
 {{- printf "withheld: only features.%s asks for this component, and the cluster already serves API group(s) %s from an installation that is not managed by this release; a second one is not installed, and the existing one is left as it is" ((default dict $c.fallbackFor).features | join ", ") ((default dict $c.fallbackFor).apiGroups | join ", ") -}}
 {{- else if or $own $ownK -}}
 {{- $parts := list -}}

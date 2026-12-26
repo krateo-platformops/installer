@@ -1,0 +1,210 @@
+# features.showback brings demo-pricing. Its chart refuses to render without priceSet or priceList, and it renders a PriceList, a
+# kind showback installs only with compositionShowback.enabled. Unless both hold, and no demo-pricing composition exists yet, the
+# installer renders neither its CompositionDefinition nor its composition, and krateo-withheld-report says which setting is
+# missing (inst.heldForValue). Set names are the chart's: the fixtures use a placeholder.
+#
+# NOT COVERED HERE: "a composition exists, so nothing is removed". The definitions.yaml arm that depends on a composition lookup
+# cannot be exercised by this harness (see inst.compositionExistsAny); the composition and report side is, below.
+suite: demo-pricing is installed only with a price set or list and compositionShowback
+templates:
+  - templates/definitions.yaml
+  - templates/compositions.yaml
+  - templates/withheld-components.yaml
+set:
+  bootstrap.coreProvider.enabled: false
+  installDefinitions: true
+  features.showback: true
+tests:
+  - it: "neither set: no demo-pricing CompositionDefinition"
+    template: templates/definitions.yaml
+    asserts:
+      - notEqual: {path: metadata.name, value: demo-pricing}
+      - notEqual: {path: kind, value: DemoPricing}
+
+  - it: "neither set: showback's CompositionDefinition is still there"
+    template: templates/definitions.yaml
+    asserts:
+      - equal:
+          path: kind
+          value: CompositionDefinition
+        documentSelector: {path: metadata.name, value: showback}
+
+  - it: "neither set: the report names the setting"
+    template: templates/withheld-components.yaml
+    asserts:
+      - matchRegex:
+          path: data["withheld.yaml"]
+          pattern: '"demo-pricing": "withheld: componentValues\.demo-pricing\.priceSet is not set \(nor componentValues\.demo-pricing\.priceList\)'
+
+  - it: "an empty priceSet and an empty priceList count as not set"
+    set:
+      componentValues:
+        demo-pricing:
+          priceSet: ""
+          priceList: {}
+    template: templates/definitions.yaml
+    asserts:
+      - notEqual: {path: metadata.name, value: demo-pricing}
+
+  - it: "priceSet set: the CompositionDefinition is rendered"
+    set:
+      componentValues:
+        showback: {compositionShowback: {enabled: true}}
+        demo-pricing:
+          priceSet: example-set
+    template: templates/definitions.yaml
+    asserts:
+      - equal:
+          path: kind
+          value: CompositionDefinition
+        documentSelector: {path: metadata.name, value: demo-pricing}
+
+  - it: "priceSet set: the report does not give the price reason"
+    set:
+      componentValues:
+        showback: {compositionShowback: {enabled: true}}
+        demo-pricing:
+          priceSet: example-set
+    template: templates/withheld-components.yaml
+    asserts:
+      - notMatchRegex:
+          path: data["withheld.yaml"]
+          pattern: 'priceSet is not set'
+
+  - it: "priceList alone: the CompositionDefinition is rendered"
+    set:
+      componentValues:
+        showback: {compositionShowback: {enabled: true}}
+        demo-pricing:
+          priceList:
+            name: example
+    template: templates/definitions.yaml
+    asserts:
+      - equal:
+          path: kind
+          value: CompositionDefinition
+        documentSelector: {path: metadata.name, value: demo-pricing}
+
+  - it: "feature off: nothing of demo-pricing, and the report does not mention it"
+    set:
+      features.showback: false
+    template: templates/withheld-components.yaml
+    asserts:
+      - notMatchRegex:
+          path: data["withheld.yaml"]
+          pattern: 'demo-pricing'
+
+  - it: "neither set, but a composition exists: it is still rendered and nothing is reported as withheld for the price"
+    template: templates/compositions.yaml
+    kubernetesProvider: &existing
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v0-2-1/DemoPricing":
+          gvr: {group: composition.krateo.io, version: v0-2-1, resource: demopricings}
+          namespaced: true
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: demopricings.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: DemoPricing}, versions: [{name: v0-2-1, served: true}]}}
+        - {apiVersion: composition.krateo.io/v0-2-1, kind: DemoPricing, metadata: {name: demo-pricing, namespace: krateo-system}}
+    asserts:
+      - equal:
+          path: kind
+          value: DemoPricing
+        documentSelector: {path: metadata.name, value: demo-pricing}
+
+  - it: "neither set, but a composition exists: the report is silent about it"
+    template: templates/withheld-components.yaml
+    kubernetesProvider: *existing
+    asserts:
+      - notMatchRegex:
+          path: data["withheld.yaml"]
+          pattern: 'priceSet is not set'
+
+  - it: "both missing: the report mentions the second setting too"
+    template: templates/withheld-components.yaml
+    asserts:
+      - matchRegex:
+          path: data["withheld.yaml"]
+          pattern: 'priceSet is not set.*compositionShowback\.enabled must be true as well'
+
+  - it: "priceSet without compositionShowback: no demo-pricing CompositionDefinition"
+    set:
+      componentValues:
+        demo-pricing:
+          priceSet: example-set
+    template: templates/definitions.yaml
+    asserts:
+      - notEqual: {path: metadata.name, value: demo-pricing}
+
+  - it: "priceList with compositionShowback false: no demo-pricing CompositionDefinition"
+    set:
+      componentValues:
+        showback: {compositionShowback: {enabled: false}}
+        demo-pricing:
+          priceList: {name: example}
+    template: templates/definitions.yaml
+    asserts:
+      - notEqual: {path: metadata.name, value: demo-pricing}
+
+  - it: "only compositionShowback missing: the report gives that reason and not the price one"
+    set:
+      componentValues:
+        demo-pricing:
+          priceSet: example-set
+    template: templates/withheld-components.yaml
+    asserts:
+      - matchRegex:
+          path: data["withheld.yaml"]
+          pattern: '"demo-pricing": "withheld: componentValues\.showback\.compositionShowback\.enabled is not true, so the cluster has no PriceList kind'
+      - notMatchRegex:
+          path: data["withheld.yaml"]
+          pattern: 'priceSet is not set'
+
+  - it: "only compositionShowback set: the price reason, without the second sentence"
+    set:
+      componentValues:
+        showback: {compositionShowback: {enabled: true}}
+    template: templates/withheld-components.yaml
+    asserts:
+      - matchRegex:
+          path: data["withheld.yaml"]
+          pattern: 'priceSet is not set'
+      - notMatchRegex:
+          path: data["withheld.yaml"]
+          pattern: 'compositionShowback'
+
+  - it: "compositionShowback off with a running demo-pricing and PriceList served: it stays"
+    set:
+      componentValues:
+        showback: {compositionShowback: {enabled: false}}
+        demo-pricing:
+          priceSet: example-set
+    template: templates/compositions.yaml
+    kubernetesProvider: &served
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v0-2-1/DemoPricing":
+          gvr: {group: composition.krateo.io, version: v0-2-1, resource: demopricings}
+          namespaced: true
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: demopricings.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: DemoPricing}, versions: [{name: v0-2-1, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: pricelists.showback.krateo.io}, spec: {group: showback.krateo.io, names: {kind: PriceList}, versions: [{name: v1alpha1, served: true}]}}
+        - {apiVersion: composition.krateo.io/v0-2-1, kind: DemoPricing, metadata: {name: demo-pricing, namespace: krateo-system}}
+    asserts:
+      - equal:
+          path: kind
+          value: DemoPricing
+        documentSelector: {path: metadata.name, value: demo-pricing}
+
+  - it: "compositionShowback off with a running demo-pricing: the report is silent about it"
+    set:
+      componentValues:
+        demo-pricing:
+          priceSet: example-set
+    template: templates/withheld-components.yaml
+    kubernetesProvider: *served
+    asserts:
+      - notMatchRegex:
+          path: data["withheld.yaml"]
+          pattern: 'demo-pricing'
