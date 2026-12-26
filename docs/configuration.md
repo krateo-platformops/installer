@@ -97,6 +97,19 @@ later on the CR.
 >   values set, whether or not it currently differs from the default**, and a values file is
 >   immune to that.
 > - The fresh-install CR still applies all of `features`; only the upgrade patch is selective.
+>
+> Switching showback on is such a case: it is off by default, so list it (add it to the list you
+> already have), or the render fails.
+>
+> ```yaml
+> valuesOwnedFeatures: [showback]
+> features:
+>   showback: true
+> ```
+>
+> No ClickHouse login is needed with the platform's own ClickHouse: the installer sets showback's
+> user and Secret. With another `componentValues.showback.clickhouse.address`, set its
+> `username`, `existingSecret` and `existingSecretKey` yourself.
 
 `features.openstack` also creates the namespace `openstack-system` (the openstack-capabilities chart renders a Role and a RoleBinding into it and is not ready while it is missing). The namespace is kept when the feature is switched off, and one that already exists and is not this release's, such as one made with `kubectl create namespace openstack-system`, is left alone.
 
