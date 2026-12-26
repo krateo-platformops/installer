@@ -370,16 +370,6 @@ component renders none of that group's kinds.
 {{- if and $ok (not (kindIs "invalid" $cur)) -}}{{- dict "v" $cur | toJson -}}{{- else -}}{{- dict "v" .default | toJson -}}{{- end -}}
 {{- end -}}
 
-{{/* inst.featureEnabled -- is this FEATURE on? args: (list $top "<feature>").
-
-     ONE NAME IS EFFECTIVE, NOT LITERAL: "accessRequests". features.accessRequests is only one way of
-     switching access requests on; the other is componentValues.identity-lifecycle.accessRequest.enabled=true
-     (how live clusters have it), and the identity-lifecycle chart reads THAT LEAF, so the leaf is the source of
-     truth. Answering from the feature alone would make access-requests-page (requiresFeatures:
-     [identityLifecycle, accessRequests]) vanish from a cluster that has access requests on through the leaf,
-     and requiresFeatures on a pinned component DELETES it. So here the name is true when either way is on.
-     The leaf that features.accessRequests itself writes (compositions.yaml, forceOrClear) reads the RAW
-     feature, never this answer, so the two cannot feed each other. No other name is derived. */}}
 {{/* inst.namespaceEmittable -- "true" when this release may emit Namespace <ns>, "" otherwise. args: (list $top "<ns>" $nsDone).
      THE ONE GUARD for every Namespace this chart emits (definitions.yaml: a blueprint's namespace and openstack-system):
        - the dict $nsDone is the set of namespaces whose document was already emitted in this render, so one name is
@@ -396,6 +386,16 @@ component renders none of that group's kinds.
 {{- if and (not (hasKey $done $ns)) (or (not $existing) (eq (dig "metadata" "annotations" "meta.helm.sh/release-name" "" $existing) $top.Release.Name)) -}}true{{- end -}}
 {{- end -}}
 
+{{/* inst.featureEnabled -- is this FEATURE on? args: (list $top "<feature>").
+
+     ONE NAME IS EFFECTIVE, NOT LITERAL: "accessRequests". features.accessRequests is only one way of
+     switching access requests on; the other is componentValues.identity-lifecycle.accessRequest.enabled=true
+     (how live clusters have it), and the identity-lifecycle chart reads THAT LEAF, so the leaf is the source of
+     truth. Answering from the feature alone would make access-requests-page (requiresFeatures:
+     [identityLifecycle, accessRequests]) vanish from a cluster that has access requests on through the leaf,
+     and requiresFeatures on a pinned component DELETES it. So here the name is true when either way is on.
+     The leaf that features.accessRequests itself writes (compositions.yaml, forceOrClear) reads the RAW
+     feature, never this answer, so the two cannot feed each other. No other name is derived. */}}
 {{- define "inst.featureEnabled" -}}
 {{- $top := index . 0 -}}{{- $feat := index . 1 -}}
 {{- if not $feat -}}true

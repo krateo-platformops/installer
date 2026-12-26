@@ -43,6 +43,9 @@ COMPANIONS = {
     ("Secret", "hyperdx-admin-creds"): "alert-provider",
     ("Secret", "authn-jwt-signing-key"): "authn",
     ("ConfigMap", "krateo-installed-versions"): "repo-mcp-server",
+    # definitions.yaml emits it with features.openstack: the chart puts a Role and a RoleBinding into it. It carries
+    # helm.sh/resource-policy: keep, so on a cluster it stays when the feature goes off; only the render drops it.
+    ("Namespace", "openstack-system"): "openstack-capabilities",
 }
 
 # Objects that belong to the umbrella itself rather than to any component, so no feature gates them.
