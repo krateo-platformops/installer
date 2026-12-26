@@ -110,6 +110,33 @@ later on the CR.
 > No ClickHouse login is needed with the platform's own ClickHouse: the installer sets showback's
 > user and Secret. With another `componentValues.showback.clickhouse.address`, set its
 > `username`, `existingSecret` and `existingSecretKey` yourself.
+>
+> **Prices (`demo-pricing`).**
+>
+> With `features.showback` on, showback runs without prices. The price list and the meter catalog come from the `demo-pricing`
+> component, which is installed only when both of these are set:
+>
+> - `componentValues.demo-pricing.priceSet` (the name of one of its chart's price sets) or `componentValues.demo-pricing.priceList`;
+> - `componentValues.showback.compositionShowback.enabled: true`, because showback installs the `PriceList` kind only then.
+>   It also brings controllers, rights and admission policies, so the installer does not switch it on for you.
+>
+> When one is missing, `krateo-withheld-report` says which. A `demo-pricing` that is already installed is never removed by
+> this condition.
+>
+> ```yaml
+> componentValues:
+>   showback:
+>     compositionShowback:
+>       enabled: true
+>   demo-pricing:
+>     priceSet: <name of a price set>
+> ```
+>
+> The `demo-pricing` chart is private. With both settings in place and no `registryAuth` entry for its repository, its
+> CompositionDefinition cannot pull it and the Installer does not become Ready.
+>
+> Taking the price set away again (`componentValuesUnset: [demo-pricing.priceSet]`) removes nothing: the component and its
+> price data stay. It reports that it cannot render, and the Installer is not Ready, until the value is back.
 
 `features.openstack` also creates the namespace `openstack-system` (the openstack-capabilities chart renders a Role and a RoleBinding into it and is not ready while it is missing). The namespace is kept when the feature is switched off, and one that already exists and is not this release's, such as one made with `kubectl create namespace openstack-system`, is left alone.
 
