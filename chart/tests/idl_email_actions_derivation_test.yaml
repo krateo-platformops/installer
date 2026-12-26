@@ -1,0 +1,261 @@
+# identity-lifecycle accessRequest.email.clientId / redirectUri are DERIVED by inst.idlEmailActions when access requests are effectively on, the installer
+# renders the platform realm with its email client switched on, and the portal's address is known (exposure.tls.host in path mode with TLS, else the
+# frontend's hostname under exposure.type Gateway). clientId is krateo-email-actions (or the realm's own emailActionsClient.clientId); redirectUri is
+# https://<portal host>/login, never the callback address /auth. An explicit value always wins, an explicit empty string too (fillPath after the merge).
+# Both or neither: nothing is written when a person wrote either leaf. Nothing either when Keycloak could refuse the address: it must be an origin
+# of the realm's parentClient.redirectUris and the realm version must create the client (>= 0.10.0). Hosts are invented (example.test).
+#
+# FIXTURE: as idl_access_request_keycloak_derivation_test.yaml (identity-lifecycle served at its pinned tag and already a Composition).
+suite: identity-lifecycle accessRequest.email is derived from the portal address
+templates:
+  - templates/compositions.yaml
+tests:
+  - it: "both unset and the address is one the portal client lists: client and landing page are derived"
+    set: {"bootstrap.coreProvider.enabled": false, "features.identityLifecycle": true, "features.keycloak": true, "features.accessRequests": true, "exposure.type": "Gateway", "exposure.hosts.frontend": "portal.example.test", "componentValues": {"krateo-keycloak-realm": {"parentClient": {"redirectUris": ["https://portal.example.test/auth?kind=oidc"]}}}}
+    kubernetesProvider: &fixture
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v0-26-0/IdentityLifecycle":
+          gvr: {group: composition.krateo.io, version: v0-26-0, resource: identitylifecycles}
+          namespaced: true
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: identitylifecycles.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: IdentityLifecycle}, versions: [{name: v0-26-0, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: clusterpolicies.policies.kyverno.io}, spec: {group: policies.kyverno.io, names: {kind: ClusterPolicy}, versions: [{name: v1, served: true}]}}
+        - {apiVersion: composition.krateo.io/v0-26-0, kind: IdentityLifecycle, metadata: {name: identity-lifecycle, namespace: krateo-system}}
+    asserts:
+      - notFailedTemplate: {}
+      - equal: {path: spec.accessRequest.email.clientId, value: krateo-email-actions}
+        documentSelector: {path: kind, value: IdentityLifecycle}
+      - equal: {path: spec.accessRequest.email.redirectUri, value: "https://portal.example.test/login"}
+        documentSelector: {path: kind, value: IdentityLifecycle}
+
+  - it: "a second portal address: the list holds another one first, ours second -> derived for ours"
+    set: {"bootstrap.coreProvider.enabled": false, "features.identityLifecycle": true, "features.keycloak": true, "features.accessRequests": true, "exposure.type": "Gateway", "exposure.hosts.frontend": "portal.example.test", "componentValues": {"krateo-keycloak-realm": {"parentClient": {"redirectUris": ["https://other.example.test/auth?kind=oidc", "https://portal.example.test/auth?kind=oidc"]}}}}
+    kubernetesProvider: *fixture
+    asserts:
+      - notFailedTemplate: {}
+      - equal: {path: spec.accessRequest.email.clientId, value: krateo-email-actions}
+        documentSelector: {path: kind, value: IdentityLifecycle}
+      - equal: {path: spec.accessRequest.email.redirectUri, value: "https://portal.example.test/login"}
+        documentSelector: {path: kind, value: IdentityLifecycle}
+
+  - it: "base domain: the frontend hostname is <name>.<baseDomain>"
+    set: {"bootstrap.coreProvider.enabled": false, "features.identityLifecycle": true, "features.keycloak": true, "features.accessRequests": true, "exposure.type": "Gateway", "componentValues": {"krateo-keycloak-realm": {"parentClient": {"redirectUris": ["https://frontend.example.test/auth"]}}}, "exposure.baseDomain": "example.test"}
+    kubernetesProvider: *fixture
+    asserts:
+      - notFailedTemplate: {}
+      - equal: {path: spec.accessRequest.email.clientId, value: krateo-email-actions}
+        documentSelector: {path: kind, value: IdentityLifecycle}
+      - equal: {path: spec.accessRequest.email.redirectUri, value: "https://frontend.example.test/login"}
+        documentSelector: {path: kind, value: IdentityLifecycle}
+
+  - it: "path mode with TLS: the landing page is on exposure.tls.host"
+    set: {"bootstrap.coreProvider.enabled": false, "features.identityLifecycle": true, "features.keycloak": true, "features.accessRequests": true, "exposure.type": "Gateway", "componentValues": {"krateo-keycloak-realm": {"parentClient": {"redirectUris": ["https://portal.example.test/auth?kind=oidc"]}}}, "exposure.gatewayMode": "path", "exposure.tls.enabled": true, "exposure.tls.host": "portal.example.test"}
+    kubernetesProvider: *fixture
+    asserts:
+      - notFailedTemplate: {}
+      - equal: {path: spec.accessRequest.email.clientId, value: krateo-email-actions}
+        documentSelector: {path: kind, value: IdentityLifecycle}
+      - equal: {path: spec.accessRequest.email.redirectUri, value: "https://portal.example.test/login"}
+        documentSelector: {path: kind, value: IdentityLifecycle}
+
+  - it: "the realm names its client differently: that name is used"
+    set: {"bootstrap.coreProvider.enabled": false, "features.identityLifecycle": true, "features.keycloak": true, "features.accessRequests": true, "exposure.type": "Gateway", "exposure.hosts.frontend": "portal.example.test", "componentValues": {"krateo-keycloak-realm": {"parentClient": {"redirectUris": ["https://portal.example.test/auth?kind=oidc"]}, "emailActionsClient": {"clientId": "mail-landing"}}}}
+    kubernetesProvider: *fixture
+    asserts:
+      - notFailedTemplate: {}
+      - equal: {path: spec.accessRequest.email.clientId, value: mail-landing}
+        documentSelector: {path: kind, value: IdentityLifecycle}
+      - equal: {path: spec.accessRequest.email.redirectUri, value: "https://portal.example.test/login"}
+        documentSelector: {path: kind, value: IdentityLifecycle}
+
+  - it: "an empty list of landing pages counts as unset: derived"
+    set: {"bootstrap.coreProvider.enabled": false, "features.identityLifecycle": true, "features.keycloak": true, "features.accessRequests": true, "exposure.type": "Gateway", "exposure.hosts.frontend": "portal.example.test", "componentValues": {"krateo-keycloak-realm": {"parentClient": {"redirectUris": ["https://portal.example.test/auth?kind=oidc"]}, "emailActionsClient": {"redirectUris": []}}}}
+    kubernetesProvider: *fixture
+    asserts:
+      - notFailedTemplate: {}
+      - equal: {path: spec.accessRequest.email.clientId, value: krateo-email-actions}
+        documentSelector: {path: kind, value: IdentityLifecycle}
+      - equal: {path: spec.accessRequest.email.redirectUri, value: "https://portal.example.test/login"}
+        documentSelector: {path: kind, value: IdentityLifecycle}
+
+  - it: "realm 0.10.0, the first version with the client: derived"
+    set: {"bootstrap.coreProvider.enabled": false, "features.identityLifecycle": true, "features.keycloak": true, "features.accessRequests": true, "exposure.type": "Gateway", "exposure.hosts.frontend": "portal.example.test", "componentValues": {"krateo-keycloak-realm": {"parentClient": {"redirectUris": ["https://portal.example.test/auth?kind=oidc"]}}}, "components": [{"name": "krateo-keycloak-realm", "version": "0.10.0"}]}
+    kubernetesProvider: *fixture
+    asserts:
+      - notFailedTemplate: {}
+      - equal: {path: spec.accessRequest.email.clientId, value: krateo-email-actions}
+        documentSelector: {path: kind, value: IdentityLifecycle}
+      - equal: {path: spec.accessRequest.email.redirectUri, value: "https://portal.example.test/login"}
+        documentSelector: {path: kind, value: IdentityLifecycle}
+
+  - it: "only clientId written: unchanged, no redirectUri is added"
+    set: {"bootstrap.coreProvider.enabled": false, "features.identityLifecycle": true, "features.keycloak": true, "features.accessRequests": true, "exposure.type": "Gateway", "exposure.hosts.frontend": "portal.example.test", "componentValues": {"krateo-keycloak-realm": {"parentClient": {"redirectUris": ["https://portal.example.test/auth?kind=oidc"]}}, "identity-lifecycle": {"accessRequest": {"email": {"clientId": "own-client"}}}}}
+    kubernetesProvider: *fixture
+    asserts:
+      - notFailedTemplate: {}
+      - equal: {path: spec.accessRequest.email, value: {"clientId": "own-client"}}
+        documentSelector: {path: kind, value: IdentityLifecycle}
+
+  - it: "only redirectUri written: unchanged, no clientId is added"
+    set: {"bootstrap.coreProvider.enabled": false, "features.identityLifecycle": true, "features.keycloak": true, "features.accessRequests": true, "exposure.type": "Gateway", "exposure.hosts.frontend": "portal.example.test", "componentValues": {"krateo-keycloak-realm": {"parentClient": {"redirectUris": ["https://portal.example.test/auth?kind=oidc"]}}, "identity-lifecycle": {"accessRequest": {"email": {"redirectUri": "https://own.example.test/done"}}}}}
+    kubernetesProvider: *fixture
+    asserts:
+      - notFailedTemplate: {}
+      - equal: {path: spec.accessRequest.email, value: {"redirectUri": "https://own.example.test/done"}}
+        documentSelector: {path: kind, value: IdentityLifecycle}
+
+  - it: "only clientId written as an empty string: that is written, nothing is added"
+    set: {"bootstrap.coreProvider.enabled": false, "features.identityLifecycle": true, "features.keycloak": true, "features.accessRequests": true, "exposure.type": "Gateway", "exposure.hosts.frontend": "portal.example.test", "componentValues": {"krateo-keycloak-realm": {"parentClient": {"redirectUris": ["https://portal.example.test/auth?kind=oidc"]}}, "identity-lifecycle": {"accessRequest": {"email": {"clientId": ""}}}}}
+    kubernetesProvider: *fixture
+    asserts:
+      - notFailedTemplate: {}
+      - equal: {path: spec.accessRequest.email, value: {"clientId": ""}}
+        documentSelector: {path: kind, value: IdentityLifecycle}
+
+  - it: "both written: exactly what was written"
+    set: {"bootstrap.coreProvider.enabled": false, "features.identityLifecycle": true, "features.keycloak": true, "features.accessRequests": true, "exposure.type": "Gateway", "exposure.hosts.frontend": "portal.example.test", "componentValues": {"krateo-keycloak-realm": {"parentClient": {"redirectUris": ["https://portal.example.test/auth?kind=oidc"]}}, "identity-lifecycle": {"accessRequest": {"email": {"clientId": "own-client", "redirectUri": "https://own.example.test/done"}}}}}
+    kubernetesProvider: *fixture
+    asserts:
+      - notFailedTemplate: {}
+      - equal: {path: spec.accessRequest.email, value: {"clientId": "own-client", "redirectUri": "https://own.example.test/done"}}
+        documentSelector: {path: kind, value: IdentityLifecycle}
+
+  - it: "both written empty (how to keep the mail without a landing page): exactly that"
+    set: {"bootstrap.coreProvider.enabled": false, "features.identityLifecycle": true, "features.keycloak": true, "features.accessRequests": true, "exposure.type": "Gateway", "exposure.hosts.frontend": "portal.example.test", "componentValues": {"krateo-keycloak-realm": {"parentClient": {"redirectUris": ["https://portal.example.test/auth?kind=oidc"]}}, "identity-lifecycle": {"accessRequest": {"email": {"clientId": "", "redirectUri": ""}}}}}
+    kubernetesProvider: *fixture
+    asserts:
+      - notFailedTemplate: {}
+      - equal: {path: spec.accessRequest.email, value: {"clientId": "", "redirectUri": ""}}
+        documentSelector: {path: kind, value: IdentityLifecycle}
+
+  - it: "the portal address is not an origin of the portal client's list (another address only): nothing"
+    set: {"bootstrap.coreProvider.enabled": false, "features.identityLifecycle": true, "features.keycloak": true, "features.accessRequests": true, "exposure.type": "Gateway", "exposure.hosts.frontend": "portal.example.test", "componentValues": {"krateo-keycloak-realm": {"parentClient": {"redirectUris": ["https://other.example.test/auth"]}}}}
+    kubernetesProvider: *fixture
+    asserts:
+      - notFailedTemplate: {}
+      - notExists: {path: spec.accessRequest.email.clientId}
+        documentSelector: {path: kind, value: IdentityLifecycle}
+      - notExists: {path: spec.accessRequest.email.redirectUri}
+        documentSelector: {path: kind, value: IdentityLifecycle}
+
+  - it: "same host over http only: not the same origin, nothing"
+    set: {"bootstrap.coreProvider.enabled": false, "features.identityLifecycle": true, "features.keycloak": true, "features.accessRequests": true, "exposure.type": "Gateway", "exposure.hosts.frontend": "portal.example.test", "componentValues": {"krateo-keycloak-realm": {"parentClient": {"redirectUris": ["http://portal.example.test/auth"]}}}}
+    kubernetesProvider: *fixture
+    asserts:
+      - notFailedTemplate: {}
+      - notExists: {path: spec.accessRequest.email.clientId}
+        documentSelector: {path: kind, value: IdentityLifecycle}
+      - notExists: {path: spec.accessRequest.email.redirectUri}
+        documentSelector: {path: kind, value: IdentityLifecycle}
+
+  - it: "same host on another port: not the same origin, nothing"
+    set: {"bootstrap.coreProvider.enabled": false, "features.identityLifecycle": true, "features.keycloak": true, "features.accessRequests": true, "exposure.type": "Gateway", "exposure.hosts.frontend": "portal.example.test", "componentValues": {"krateo-keycloak-realm": {"parentClient": {"redirectUris": ["https://portal.example.test:8443/auth"]}}}}
+    kubernetesProvider: *fixture
+    asserts:
+      - notFailedTemplate: {}
+      - notExists: {path: spec.accessRequest.email.clientId}
+        documentSelector: {path: kind, value: IdentityLifecycle}
+      - notExists: {path: spec.accessRequest.email.redirectUri}
+        documentSelector: {path: kind, value: IdentityLifecycle}
+
+  - it: "no portal client list at all: nothing"
+    set: {"bootstrap.coreProvider.enabled": false, "features.identityLifecycle": true, "features.keycloak": true, "features.accessRequests": true, "exposure.type": "Gateway", "exposure.hosts.frontend": "portal.example.test", "componentValues": {"krateo-keycloak-realm": {}}}
+    kubernetesProvider: *fixture
+    asserts:
+      - notFailedTemplate: {}
+      - notExists: {path: spec.accessRequest.email.clientId}
+        documentSelector: {path: kind, value: IdentityLifecycle}
+      - notExists: {path: spec.accessRequest.email.redirectUri}
+        documentSelector: {path: kind, value: IdentityLifecycle}
+
+  - it: "an entry without a derivable origin (the realm's render refuses it): nothing"
+    set: {"bootstrap.coreProvider.enabled": false, "features.identityLifecycle": true, "features.keycloak": true, "features.accessRequests": true, "exposure.type": "Gateway", "exposure.hosts.frontend": "portal.example.test", "componentValues": {"krateo-keycloak-realm": {"parentClient": {"redirectUris": ["https://portal.example.test/auth?kind=oidc", "https://*.example.test/auth"]}}}}
+    kubernetesProvider: *fixture
+    asserts:
+      - notFailedTemplate: {}
+      - notExists: {path: spec.accessRequest.email.clientId}
+        documentSelector: {path: kind, value: IdentityLifecycle}
+      - notExists: {path: spec.accessRequest.email.redirectUri}
+        documentSelector: {path: kind, value: IdentityLifecycle}
+
+  - it: "realm 0.9.0 has no such client: nothing"
+    set: {"bootstrap.coreProvider.enabled": false, "features.identityLifecycle": true, "features.keycloak": true, "features.accessRequests": true, "exposure.type": "Gateway", "exposure.hosts.frontend": "portal.example.test", "componentValues": {"krateo-keycloak-realm": {"parentClient": {"redirectUris": ["https://portal.example.test/auth?kind=oidc"]}}}, "components": [{"name": "krateo-keycloak-realm", "version": "0.9.0"}]}
+    kubernetesProvider: *fixture
+    asserts:
+      - notFailedTemplate: {}
+      - notExists: {path: spec.accessRequest.email.clientId}
+        documentSelector: {path: kind, value: IdentityLifecycle}
+      - notExists: {path: spec.accessRequest.email.redirectUri}
+        documentSelector: {path: kind, value: IdentityLifecycle}
+
+  - it: "no portal address known (LoadBalancer): nothing"
+    set: {"bootstrap.coreProvider.enabled": false, "features.identityLifecycle": true, "features.keycloak": true, "features.accessRequests": true, "componentValues": {"krateo-keycloak-realm": {"parentClient": {"redirectUris": ["https://portal.example.test/auth?kind=oidc"]}}}}
+    kubernetesProvider: *fixture
+    asserts:
+      - notFailedTemplate: {}
+      - notExists: {path: spec.accessRequest.email.clientId}
+        documentSelector: {path: kind, value: IdentityLifecycle}
+      - notExists: {path: spec.accessRequest.email.redirectUri}
+        documentSelector: {path: kind, value: IdentityLifecycle}
+
+  - it: "path mode without TLS: no https address, nothing"
+    set: {"bootstrap.coreProvider.enabled": false, "features.identityLifecycle": true, "features.keycloak": true, "features.accessRequests": true, "exposure.type": "Gateway", "exposure.hosts.frontend": "portal.example.test", "componentValues": {"krateo-keycloak-realm": {"parentClient": {"redirectUris": ["https://portal.example.test/auth?kind=oidc"]}}}, "exposure.gatewayMode": "path", "exposure.tls.host": "portal.example.test"}
+    kubernetesProvider: *fixture
+    asserts:
+      - notFailedTemplate: {}
+      - notExists: {path: spec.accessRequest.email.clientId}
+        documentSelector: {path: kind, value: IdentityLifecycle}
+      - notExists: {path: spec.accessRequest.email.redirectUri}
+        documentSelector: {path: kind, value: IdentityLifecycle}
+
+  - it: "access requests off: nothing"
+    set: {"bootstrap.coreProvider.enabled": false, "features.identityLifecycle": true, "features.keycloak": true, "features.accessRequests": false, "exposure.type": "Gateway", "exposure.hosts.frontend": "portal.example.test", "componentValues": {"krateo-keycloak-realm": {"parentClient": {"redirectUris": ["https://portal.example.test/auth?kind=oidc"]}}}}
+    kubernetesProvider: *fixture
+    asserts:
+      - notFailedTemplate: {}
+      - notExists: {path: spec.accessRequest.email.clientId}
+        documentSelector: {path: kind, value: IdentityLifecycle}
+      - notExists: {path: spec.accessRequest.email.redirectUri}
+        documentSelector: {path: kind, value: IdentityLifecycle}
+
+  - it: "the realm email client switched off: nothing"
+    set: {"bootstrap.coreProvider.enabled": false, "features.identityLifecycle": true, "features.keycloak": true, "features.accessRequests": true, "exposure.type": "Gateway", "exposure.hosts.frontend": "portal.example.test", "componentValues": {"krateo-keycloak-realm": {"parentClient": {"redirectUris": ["https://portal.example.test/auth?kind=oidc"]}, "emailActionsClient": {"enabled": false}}}}
+    kubernetesProvider: *fixture
+    asserts:
+      - notFailedTemplate: {}
+      - notExists: {path: spec.accessRequest.email.clientId}
+        documentSelector: {path: kind, value: IdentityLifecycle}
+      - notExists: {path: spec.accessRequest.email.redirectUri}
+        documentSelector: {path: kind, value: IdentityLifecycle}
+
+  - it: "external Keycloak (features.keycloak off): nothing"
+    set: {"bootstrap.coreProvider.enabled": false, "features.identityLifecycle": true, "features.keycloak": false, "features.accessRequests": true, "exposure.type": "Gateway", "exposure.hosts.frontend": "portal.example.test", "componentValues": {"krateo-keycloak-realm": {"parentClient": {"redirectUris": ["https://portal.example.test/auth?kind=oidc"]}}, "identity-lifecycle": {"groupMemberships": {"kog": {"configurationRef": {"name": "external-keycloak", "namespace": "krateo-system"}}}}}}
+    kubernetesProvider: *fixture
+    asserts:
+      - notFailedTemplate: {}
+      - notExists: {path: spec.accessRequest.email.clientId}
+        documentSelector: {path: kind, value: IdentityLifecycle}
+      - notExists: {path: spec.accessRequest.email.redirectUri}
+        documentSelector: {path: kind, value: IdentityLifecycle}
+
+  - it: "the realm's email client has its own list of landing pages: nothing"
+    set: {"bootstrap.coreProvider.enabled": false, "features.identityLifecycle": true, "features.keycloak": true, "features.accessRequests": true, "exposure.type": "Gateway", "exposure.hosts.frontend": "portal.example.test", "componentValues": {"krateo-keycloak-realm": {"parentClient": {"redirectUris": ["https://portal.example.test/auth?kind=oidc"]}, "emailActionsClient": {"redirectUris": ["https://own.example.test/done"]}}}}
+    kubernetesProvider: *fixture
+    asserts:
+      - notFailedTemplate: {}
+      - notExists: {path: spec.accessRequest.email.clientId}
+        documentSelector: {path: kind, value: IdentityLifecycle}
+      - notExists: {path: spec.accessRequest.email.redirectUri}
+        documentSelector: {path: kind, value: IdentityLifecycle}
+
+  - it: "the realm's portal client switched off: nothing"
+    set: {"bootstrap.coreProvider.enabled": false, "features.identityLifecycle": true, "features.keycloak": true, "features.accessRequests": true, "exposure.type": "Gateway", "exposure.hosts.frontend": "portal.example.test", "componentValues": {"krateo-keycloak-realm": {"parentClient": {"enabled": false, "redirectUris": ["https://portal.example.test/auth?kind=oidc"]}}}}
+    kubernetesProvider: *fixture
+    asserts:
+      - notFailedTemplate: {}
+      - notExists: {path: spec.accessRequest.email.clientId}
+        documentSelector: {path: kind, value: IdentityLifecycle}
+      - notExists: {path: spec.accessRequest.email.redirectUri}
+        documentSelector: {path: kind, value: IdentityLifecycle}

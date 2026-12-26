@@ -2243,6 +2243,93 @@ the surgical upgrade patch — so the two paths cannot drift.
 {{- toJson $out -}}
 {{- end -}}
 
+{{/* inst.idlEmailActions -- the client and the landing page of identity-lifecycle's emailed account-action links
+     (accessRequest.email.clientId and .redirectUri), from what the installer KNOWS. args: (list $top $components).
+     Returns JSON {derive: bool, clientId, redirectUri, reason}. reason is non-empty only when access requests are on,
+     identity-lifecycle is enabled, NEITHER leaf is written and nothing can be derived; withheld-components.yaml reports it.
+     It names keys, never an address.
+
+     Keycloak refuses a redirect_uri that is not one of the client's own, and the mail then fails. So derive is true only when the
+     client is certain to hold exactly the URL written here:
+       - access requests are effectively on (inst.featureEnabled "accessRequests": the feature or the leaf);
+       - NEITHER accessRequest.email.clientId nor .redirectUri is written in componentValues (an empty string is written). One
+         written leaf is a person's own setting: filling the other one could make a mail that works today fail;
+       - the platform realm component is rendered here (not registerOnly, inst.compEnabled), at a version that creates the client:
+         krateo-keycloak-realm >= 0.10.0 (the version in effect, an override included; 0.9.0 and earlier have no such client);
+       - that realm renders the client with the landing pages it derives itself: emailActionsClient.enabled is not false,
+         emailActionsClient.redirectUris is empty (a list there replaces the derived one), parentClient.enabled is not false;
+       - the portal's address is known: exposure.tls.host in path mode with TLS, else the `frontend` pin's inst.hostname under
+         exposure.type=Gateway in host mode (the two sources of the consumer URLs in compositions.yaml);
+       - https://<portal host> is an ORIGIN of componentValues['krateo-keycloak-realm'].parentClient.redirectUris, compared exactly:
+         the realm chart gives the client <origin>/login for each of those origins (kr.originsOf), and an entry without a
+         derivable origin fails the realm's render.
+     clientId    <- emailActionsClient.clientId of the realm when a non-empty string, else krateo-email-actions (the realm
+                    chart's own default, the same from 0.10.0 on).
+     redirectUri <- https://<portal host>/login. NEVER the callback address /auth: the realm's portal client must not hold the
+                    landing page, and this client holds it instead.
+     No fail: an incomplete accessRequest stops identity-lifecycle only. */}}
+{{- define "inst.idlEmailActions" -}}
+{{- $top := index . 0 -}}
+{{- $components := index . 1 -}}
+{{- $out := dict "derive" false "clientId" "" "redirectUri" "" "reason" "" -}}
+{{- $idl := false -}}{{- $realm := dict -}}{{- $fe := dict -}}
+{{- range $m := $components -}}
+{{- if and (not $m.registerOnly) (eq (include "inst.compEnabled" (list $top $m)) "true") -}}
+{{- if eq $m.name "identity-lifecycle" -}}{{- $idl = true -}}{{- end -}}
+{{- if eq $m.name "krateo-keycloak-realm" -}}{{- $realm = $m -}}{{- end -}}
+{{- end -}}
+{{- if eq $m.name "frontend" -}}{{- $fe = $m -}}{{- end -}}
+{{- end -}}
+{{- $cvs := default dict $top.Values.componentValues -}}
+{{- $mine := dig "accessRequest" "email" dict (index $cvs "identity-lifecycle" | default dict) | default dict -}}
+{{- $written := or (hasKey $mine "clientId") (hasKey $mine "redirectUri") -}}
+{{- if and $idl (not $written) (eq (include "inst.featureEnabled" (list $top "accessRequests")) "true") -}}
+{{- $rcv := (index $cvs "krateo-keycloak-realm" | default dict) -}}
+{{- $eac := (index $rcv "emailActionsClient" | default dict) -}}
+{{- $pc := (index $rcv "parentClient" | default dict) -}}
+{{- $eList := index $eac "redirectUris" -}}
+{{- $host := "" -}}
+{{- $ex := default dict $top.Values.exposure -}}
+{{- if eq (toString $ex.type) "Gateway" -}}
+{{- if eq (toString ($ex.gatewayMode | default "host")) "path" -}}
+{{- if dig "tls" "enabled" false $ex -}}{{- $host = toString (dig "tls" "host" "" $ex) -}}{{- end -}}
+{{- else if $fe -}}
+{{- $host = include "inst.hostname" (list $top $fe) -}}
+{{- end -}}
+{{- end -}}
+{{- $origins := list -}}{{- $badEntry := false -}}
+{{- range $u := (index $pc "redirectUris" | default list) -}}
+{{- $o := regexFind "^[A-Za-z][A-Za-z0-9+.-]*://[^/?#]+" (toString $u) -}}
+{{- if or (not $o) (contains "*" $o) -}}{{- $badEntry = true -}}{{- else -}}{{- $origins = append $origins $o -}}{{- end -}}
+{{- end -}}
+{{- $why := "" -}}
+{{- if not $realm -}}
+{{- $why = "the installer does not install the platform realm (krateo-keycloak-realm) here" -}}
+{{- else if not (semverCompare ">=0.10.0" (toString $realm.version)) -}}
+{{- $why = "the krateo-keycloak-realm version in effect is older than 0.10.0 and creates no client for these links" -}}
+{{- else if and (hasKey $eac "enabled") (eq (toString (index $eac "enabled")) "false") -}}
+{{- $why = "the realm's emailActionsClient.enabled is false" -}}
+{{- else if and (kindIs "slice" $eList) (gt (len $eList) 0) -}}
+{{- $why = "the realm's emailActionsClient.redirectUris names the landing pages itself" -}}
+{{- else if and (hasKey $pc "enabled") (eq (toString (index $pc "enabled")) "false") -}}
+{{- $why = "the realm's parentClient.enabled is false" -}}
+{{- else if not $host -}}
+{{- $why = "the installer does not know the portal's https address from exposure" -}}
+{{- else if or $badEntry (not (has (printf "https://%s" $host) $origins)) -}}
+{{- $why = "the portal's https address is not an origin of componentValues.krateo-keycloak-realm.parentClient.redirectUris, so Keycloak would refuse the landing page" -}}
+{{- end -}}
+{{- if $why -}}
+{{- $_ := set $out "reason" (printf "accessRequest.email.clientId and accessRequest.email.redirectUri are not derived: %s. The mail is sent without a landing page." $why) -}}
+{{- else -}}
+{{- $cid := "krateo-email-actions" -}}
+{{- $cv := index $eac "clientId" -}}
+{{- if and (kindIs "string" $cv) (ne $cv "") -}}{{- $cid = $cv -}}{{- end -}}
+{{- $_ := set $out "derive" true -}}{{- $_ := set $out "clientId" $cid -}}{{- $_ := set $out "redirectUri" (printf "https://%s/login" $host) -}}
+{{- end -}}
+{{- end -}}
+{{- toJson $out -}}
+{{- end -}}
+
 {{/* inst.idlConfigRefs -- the KEYCLOAK CONFIGURATION identity-lifecycle's GroupMemberships (and, when on, its
      AgentClientRequests) must reference, DERIVED from the realm component rather than copied.
        args: (list $top $components)
