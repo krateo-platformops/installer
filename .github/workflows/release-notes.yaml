@@ -20,6 +20,10 @@ on:
       tag:
         description: "Tag to describe. Default: the ref that triggered this run."
         required: false
+      add_tag_text:
+        description: "Also put the tag's two paragraphs on top of this release (changes a published text). Tick it when re-running to replace a factual fallback body: that rewrite drops them."
+        type: boolean
+        default: false
 
 jobs:
   release-notes:
@@ -30,3 +34,41 @@ jobs:
     secrets: inherit  # CLAUDE_CODE_OAUTH_TOKEN, and the optional Slack/feed credentials
     with:
       tag: ${{ github.event.inputs.tag || '' }}
+
+  # The shared workflow has no input for text of our own, and people who update read the release page,
+  # not the tag: put the tag's "For whoever updates:" and "Way back:" above the generated notes. The
+  # shared workflow writes a release once (it leaves a body with its marker alone; only a factual
+  # fallback body is rewritten by a later run, and this job then runs again after it).
+  # Red when the tag does not carry both paragraphs, or when there is no release to write to.
+  tag-text:
+    needs: release-notes
+    # !cancelled(): the shared job ends red when it could only write a factual body; that release
+    # needs the paragraphs as much as any. By hand only on request: it edits a published text.
+    if: ${{ !cancelled() && (github.event_name == 'push' || inputs.add_tag_text) }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # the release body
+    concurrency:
+      group: release-tag-text-${{ github.event.inputs.tag || github.ref_name }}
+      cancel-in-progress: false
+    steps:
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: The script's own rules hold
+        run: python3 .github/scripts/release-tag-text.py --self-test
+      - name: Put the tag's paragraphs on top of the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          # checkout leaves a tag as a lightweight ref to its commit; the message is on the tag object.
+          git fetch --force --depth=1 origin "refs/tags/${TAG}:refs/tags/${TAG}"
+          if [ "$(git cat-file -t "refs/tags/${TAG}")" != "tag" ]; then
+            echo "::error title=Release text without the tag's paragraphs::${TAG} is not an annotated tag"
+            exit 1
+          fi
+          git cat-file tag "refs/tags/${TAG}" | sed '1,/^$/d' > "$RUNNER_TEMP/tag.txt"
+          gh release view "$TAG" --json body -q .body > "$RUNNER_TEMP/body.md"
+          python3 .github/scripts/release-tag-text.py "$RUNNER_TEMP/tag.txt" "$RUNNER_TEMP/body.md" "$RUNNER_TEMP/new.md"
+          gh release edit "$TAG" --notes-file "$RUNNER_TEMP/new.md"
