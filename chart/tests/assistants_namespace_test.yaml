@@ -275,3 +275,52 @@ tests:
         not: true
       - containsDocument: {kind: Role, apiVersion: rbac.authorization.k8s.io/v1, name: installers-teardown-assistants, namespace: krateo-assistants, any: true}
         not: true
+
+  # A platform namespace that is not the default, together with the setting: everything has to land right.
+  - it: "other platform namespace: kagent in the assistants' namespace, its CRDs component in the platform's"
+    set: &other
+      features.coreAgents: true
+      bootstrap.coreProvider.enabled: false
+      namespaces.krateo: platform-x
+      namespaces.assistants: krateo-assistants
+    kubernetesProvider:
+      scheme: *scheme
+      objects:
+        - *agentcrd
+        - *crdscrd
+        - *kagentcrd
+        - apiVersion: composition.krateo.io/v0-1-7
+          kind: KagentCrds
+          metadata: {name: kagent-crds, namespace: platform-x}
+          status:
+            conditions: [{type: Ready, status: "True"}, {type: Synced, status: "True"}]
+    asserts:
+      - equal: {path: metadata.namespace, value: krateo-assistants}
+        template: templates/compositions.yaml
+        documentSelector: {path: kind, value: Kagent}
+      - equal: {path: metadata.namespace, value: platform-x}
+        template: templates/compositions.yaml
+        documentSelector: {path: kind, value: KagentCrds}
+
+  - it: "other platform namespace: uninstall looks there, and in the assistants' namespace for kagent"
+    templates: [templates/ordered-teardown.yaml]
+    set: *other
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: 'NS=platform-x\n'
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: 'case "\$kind" in Kagent\) ns=krateo-assistants;; esac'
+
+  - it: "other platform namespace, first install: the uninstall job's account is the one there"
+    templates: [templates/self-bootstrap.yaml]
+    set:
+      bootstrap.coreProvider.enabled: true
+      namespaces.krateo: platform-x
+      namespaces.assistants: krateo-assistants
+    asserts:
+      - contains:
+          path: subjects
+          content: {kind: ServiceAccount, name: installers-v0-0-0, namespace: platform-x}
+        documentSelector: {path: roleRef.name, value: installers-teardown-assistants}
