@@ -1,0 +1,32 @@
+name: check-component-instances
+
+# componentInstances.<component>[].values is the SAME closed node as componentValues.<component>, inlined a second time because the
+# Installer CRD cannot hold $ref. Two hand-kept copies drift, and drift is silent in one direction: a key declared under componentValues and
+# missing from the instance node is pruned by the apiserver on the way into the Installer CR while the write reports success.
+# hack/component-instances-schema.py GENERATES the node from the pins (every pin with `multiInstance: true`) and --check fails when
+# chart/values.schema.json is not exactly what it would write. See docs/design/component-instances.md.
+#
+# NO `paths:` filter and no `branches:` filter on pull_request: a path-filtered workflow never starts on a PR that misses its paths, and a
+# required context then waits forever on "Expected".
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  component-instances:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: Install PyYAML
+        run: pip install --quiet pyyaml
+      - name: This gate detects a drifted copy, a dropped key and an opt-in without a node
+        run: python3 hack/component-instances-schema.py --self-test
+      - name: The inlined instance node is what the generator writes for the pins
+        run: python3 hack/component-instances-schema.py --check

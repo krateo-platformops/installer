@@ -135,6 +135,7 @@ its `external-dns` subchart-passthrough key** (0.3.x; a top-level curated field 
 by the CRD but never reaches the workload):
 
 ```yaml
+valuesOwnedFeatures: [ingress]   # an upgrade only carries the flags listed here
 features:
   ingress: true
 componentValues:
@@ -617,6 +618,7 @@ Since installer 0.3.516 they ship as the `github-provider-kog-config` component,
 `features.githubProviderKogConfig`, **off by default**:
 
 ```yaml
+valuesOwnedFeatures: [githubProviderKogConfig]   # an upgrade only carries the flags listed here
 features:
   githubProviderKogConfig: true
 ```
@@ -641,6 +643,7 @@ defines the organization's GitHub custom properties for the platform's tags. It 
 Without a GitHub organization (the tag list only):
 
 ```yaml
+valuesOwnedFeatures: [githubPropertyDefinitions]   # add it to the list you already have
 features:
   githubPropertyDefinitions: true
 componentValues:
@@ -656,6 +659,50 @@ With `githubDefinitions: true` (the chart's own default) the chart also renders 
 render until `org` and `configurationName` are set; the installer defaults neither. The provider has to serve the `CustomProperty` kind
 (`componentValues.github-provider-kog.kinds`, when it is set at all, must list it) and the Configuration named by `configurationName`
 has to exist. Until the kind is served the chart cannot be rendered and the component retries by itself.
+
+That Configuration, and a token that may write definitions, are **extra instances** of two components
+(`componentInstances`, see [component instances](design/component-instances.md)):
+
+```yaml
+valuesOwnedFeatures: [gitProviderToken, githubProviderKogConfig, githubPropertyDefinitions]   # keep the flags you already list
+features:
+  gitProviderToken: true
+  githubProviderKogConfig: true
+  githubPropertyDefinitions: true
+componentValues:
+  github-provider-kog:                 # only if `kinds` is set at all: CustomProperty must be in it (unset = every kind)
+    kinds: [Repository, PullRequest, CustomProperty]
+  github-property-definitions:
+    org: <github-organization>
+    configurationName: github-property-definitions
+    publishToChildren: false           # true last, see the order below
+componentInstances:
+  git-provider-token:                  # the token that may write DEFINITIONS: its own Secret, no tenant door
+    - name: definitions
+      values:
+        tokenSecretName: github-property-definitions-token
+        tenantStore: {enabled: false}
+        permissions: {metadata: read, organization_custom_properties: admin}   # never administration: write
+        # plus the same `github` and `privateKeyStore` values as the primary: an instance starts from nothing
+  github-provider-kog-config:          # the Configuration the definitions use
+    - name: definitions
+      values:
+        kinds: [CustomProperty]
+        configurationName: github-property-definitions
+        secretName: github-property-definitions-token
+        secretKey: token
+```
+
+- `valuesOwnedFeatures` **replaces** the list the platform already has, it does not add to it.
+- With `tenantStore.enabled: false` the token gets **no** default permission, so it holds exactly what is named. The primary
+  token, which tenants read, never gets `organization_custom_properties: admin`.
+- Order on a cluster: (1) the `definitions` token instance; (2) the `definitions` github-provider-kog-config instance; (3)
+  `github-property-definitions` with `publishToChildren: false`; (4) add `repository_custom_properties: write` to the **primary**
+  token's `permissions`; (5) only then `publishToChildren: true`. Doing 5 before 4 makes tag writes be refused with 403 until the
+  new token arrives.
+- The definitions are orphaned on removal: turning the component off leaves them on GitHub.
+- An extra instance is emitted only with its primary, so `features.githubProviderKogConfig` also renders the primary's two
+  Configurations (`github-blueprints-config`). On a cluster that applied those by hand, read the warning above first.
 
 On `helm upgrade` a feature that differs from its default must be listed in `valuesOwnedFeatures` (see above).
 

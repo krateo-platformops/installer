@@ -1,0 +1,176 @@
+# componentInstances in the REPORTING and BOOTSTRAP templates (installer#1932); the emitting templates are in component_instances_test.yaml. Kept in a
+# separate suite because helm-unittest attributes a render error to whichever listed template it meets first, so a refusal asserted
+# against compositions.yaml is only reliable when it is the only template the suite lists.
+#
+# CASES 4-5: krateo-withheld-report reports an extra instance WITH its component (the same emission decision). CASES 15-17: the new
+# values reach the Installer CR (fresh install) and the upgrade patch, and removal works through the merge patch.
+suite: component instances (withheld reporting, self-bootstrap)
+templates:
+  - templates/withheld-components.yaml
+  - templates/self-bootstrap.yaml
+tests:
+  - it: "CASE 4 -- same emission gate: a missing requiresApiGroups withholds the extra instance WITH the primary, and krateo-withheld-report reports both"
+    template: templates/withheld-components.yaml
+    set: &base
+      bootstrap.coreProvider.enabled: false
+      features.gitProviderToken: true
+      components: [{"name": "git-provider-token", "version": "0.2.172"}]
+      componentValues.git-provider-token: {tokenSecretName: primary-token, tokenStoreName: primary-store}
+      componentInstances: &inst
+        git-provider-token:
+          - name: definitions
+            values: {tokenSecretName: definitions-token, tokenStoreName: definitions-store, permissions: {metadata: read}}
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: gitprovidertokens.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: GitProviderToken}, versions: [{name: v0-2-172, served: true}]}}
+    asserts:
+      - matchRegex: {path: 'data["withheld.yaml"]', pattern: '"git-provider-token": ".*external-secrets.io'}
+      - matchRegex: {path: 'data["withheld.yaml"]', pattern: '"git-provider-token-definitions": "extra instance of git-provider-token, withheld with it: .*external-secrets.io'}
+      - matchRegex: {path: data.summary, pattern: "emitted=0 "}
+
+  - it: "CASE 5 -- krateo-withheld-report counts an emitted extra instance as declared and emitted, and withholds nothing"
+    template: templates/withheld-components.yaml
+    set: *base
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: gitprovidertokens.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: GitProviderToken}, versions: [{name: v0-2-172, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: externalsecrets.external-secrets.io}, spec: {group: external-secrets.io, names: {kind: ExternalSecret}, versions: [{name: v1, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: githubaccesstokens.generators.external-secrets.io}, spec: {group: generators.external-secrets.io, names: {kind: GithubAccessToken}, versions: [{name: v1alpha1, served: true}]}}
+    asserts:
+      # only git-provider-token's CRD is served in this fixture, so exactly the primary and its extra instance are emitted
+      - matchRegex: {path: data.summary, pattern: "emitted=2 "}
+      - notExists: {path: 'data["git-provider-token-definitions"]'}
+      - notExists: {path: 'data["git-provider-token"]'}
+
+  - it: "CASE 15 SELF-BOOTSTRAP -- the fresh-install CR carries componentInstances, and the upgrade patch carries it ONLY when the values declare it"
+    template: templates/self-bootstrap.yaml
+    set:
+      bootstrap.coreProvider.enabled: true
+      componentInstances: *inst
+    asserts:
+      - matchRegex: {path: 'data["installer.yaml"]', pattern: "\n  componentInstances:\n    git-provider-token:\n    - name: definitions\n"}
+        documentSelector: {path: metadata.name, value: installer-self-cr}
+      - matchRegex: {path: 'data["components-patch.json"]', pattern: '"componentInstances":\{"git-provider-token":\[\{"name":"definitions"'}
+        documentSelector: {path: metadata.name, value: installer-self-cr}
+
+  - it: "CASE 16 SELF-BOOTSTRAP -- removal: the list the values hold REPLACES the CR's list, and `[]` removes the last instance"
+    template: templates/self-bootstrap.yaml
+    set:
+      bootstrap.coreProvider.enabled: true
+      componentInstances: {git-provider-token: []}
+    asserts:
+      - matchRegex: {path: 'data["components-patch.json"]', pattern: '"componentInstances":\{"git-provider-token":\[\]\}'}
+        documentSelector: {path: metadata.name, value: installer-self-cr}
+
+  - it: "CASE 17 SELF-BOOTSTRAP ZERO CHANGE -- no componentInstances in the values: neither the CR nor the patch mentions it"
+    template: templates/self-bootstrap.yaml
+    set:
+      bootstrap.coreProvider.enabled: true
+    asserts:
+      - notMatchRegex: {path: 'data["installer.yaml"]', pattern: "componentInstances"}
+        documentSelector: {path: metadata.name, value: installer-self-cr}
+      - notMatchRegex: {path: 'data["components-patch.json"]', pattern: "componentInstances"}
+        documentSelector: {path: metadata.name, value: installer-self-cr}
+
+  - it: "CASE 18 -- a registerOnly component: the render SUCCEEDS, nothing is emitted for its instances, and the withheld ConfigMap names the reason and counts it"
+    template: templates/withheld-components.yaml
+    set:
+      <<: *base
+      components: [{"name": "git-provider-token", "version": "0.2.172", "registerOnly": true}]
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+      objects: []
+    asserts:
+      - notFailedTemplate: {}
+      - matchRegex: {path: 'data["withheld.yaml"]', pattern: '(?m)^  "instances/git-provider-token": "1 instance\(s\) not emitted: the component is registerOnly'}
+      - matchRegex: {path: data.summary, pattern: "withheld=[1-9]"}
+      - matchRegex: {path: data.summary, pattern: " instances=git-provider-token=1$"}
+
+  - it: "CASE 19 -- a name collision with another component: the render succeeds and the withheld ConfigMap says which name collided"
+    template: templates/withheld-components.yaml
+    set:
+      <<: *base
+      components:
+        - {"name": "git-provider-token", "version": "0.2.172"}
+        - {"name": "git-provider-token-definitions", "kind": "Other", "version": "1.0.0", "registerOnly": true}
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+      objects: []
+    asserts:
+      - notFailedTemplate: {}
+      - matchRegex: {path: 'data["withheld.yaml"]', pattern: "instances/git-provider-token.*is already the name of a component"}
+
+  - it: "CASE 20 -- feature off: the extra instance is reported as withheld with reason feature off, and counted"
+    template: templates/withheld-components.yaml
+    set:
+      <<: *base
+      features.gitProviderToken: false
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+      objects: []
+    asserts:
+      - matchRegex: {path: 'data["withheld.yaml"]', pattern: '(?m)^  "instances/git-provider-token": "1 instance\(s\) not emitted: feature off'}
+      - matchRegex: {path: data.summary, pattern: "withheld=[1-9]"}
+
+  - it: "CASE 21 -- the effective instance count per component is visible; nothing is added when none are declared"
+    template: templates/withheld-components.yaml
+    set:
+      <<: *base
+      componentInstances: {git-provider-token: [{name: a}, {name: b}]}
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+      objects: []
+    asserts:
+      - matchRegex: {path: data.summary, pattern: " instances=git-provider-token=2$"}
+
+  - it: "CASE 22 -- no instances declared: no `instances` key and no instances-* entry"
+    template: templates/withheld-components.yaml
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.gitProviderToken: true
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+      objects: []
+    asserts:
+      - notMatchRegex: {path: data.summary, pattern: "instances="}
+      - notMatchRegex: {path: 'data["withheld.yaml"]', pattern: "instances/"}
+      - equal: {path: 'data["ignored-overrides.yaml"]', value: "{}"}
+
+  - it: "CASE 23 -- a duplicate name: the render succeeds and the withheld ConfigMap reports 'duplicate instance name'; the effective count still shows both entries"
+    template: templates/withheld-components.yaml
+    set:
+      <<: *base
+      componentInstances: {git-provider-token: [{name: dup}, {name: dup}]}
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+      objects: []
+    asserts:
+      - notFailedTemplate: {}
+      - matchRegex: {path: 'data["withheld.yaml"]', pattern: 'instances/git-provider-token.*duplicate instance name \\"dup\\"'}
+      - matchRegex: {path: data.summary, pattern: " instances=git-provider-token=2$"}
+
+  - it: "CASE 24 -- the values-file door: self-bootstrap (STRICT, never fed from the CR) refuses a duplicate"
+    template: templates/self-bootstrap.yaml
+    set:
+      bootstrap.coreProvider.enabled: true
+      componentInstances: {git-provider-token: [{name: dup}, {name: dup}]}
+    asserts:
+      - failedTemplate: {errorPattern: 'duplicate instance name "dup"'}

@@ -1,0 +1,56 @@
+# Snapshot scenarios for hack/prove-render-identical.py: the lookup-gated emission path. The base chart WRITES the snapshot, this checkout
+# VERIFIES it. Every scenario serves a CRD fixture so compositions.yaml emits real documents, and none declares componentInstances.
+suite: identity snapshots (written by the base, verified by the head)
+templates:
+  - templates/compositions.yaml
+  - templates/withheld-components.yaml
+  - templates/self-bootstrap.yaml
+  - templates/definitions.yaml
+tests:
+  - it: "git-provider-token primary instance, served"
+    template: templates/compositions.yaml
+    set: &gpt
+      bootstrap.coreProvider.enabled: false
+      features.gitProviderToken: true
+      components: [{"name": "git-provider-token", "version": "0.2.144"}]
+      componentValues.git-provider-token: {tokenSecretName: primary-token, tokenStoreName: primary-store}
+    kubernetesProvider: &fx
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: gitprovidertokens.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: GitProviderToken}, versions: [{name: v0-2-144, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: externalsecrets.external-secrets.io}, spec: {group: external-secrets.io, names: {kind: ExternalSecret}, versions: [{name: v1, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: githubaccesstokens.generators.external-secrets.io}, spec: {group: generators.external-secrets.io, names: {kind: GithubAccessToken}, versions: [{name: v1alpha1, served: true}]}}
+    asserts:
+      - matchSnapshot: {}
+  - it: "krateo-withheld-components, one component served"
+    template: templates/withheld-components.yaml
+    set: *gpt
+    kubernetesProvider: *fx
+    asserts:
+      - matchSnapshot: {}
+  - it: "krateo-withheld-components, nothing served"
+    template: templates/withheld-components.yaml
+    set: *gpt
+    asserts:
+      - matchSnapshot: {}
+  - it: "fresh-install CR and upgrade patch"
+    template: templates/self-bootstrap.yaml
+    set:
+      bootstrap.coreProvider.enabled: true
+      features.gitProviderToken: true
+      valuesOwnedFeatures: [gitProviderToken]
+      componentValues.git-provider-token: {tokenSecretName: primary-token}
+    asserts:
+      - matchSnapshot: {}
+  - it: "compositions render, nothing served"
+    template: templates/compositions.yaml
+    set: *gpt
+    asserts:
+      - matchSnapshot: {}
+  - it: "definitions"
+    template: templates/definitions.yaml
+    set: *gpt
+    asserts:
+      - matchSnapshot: {}

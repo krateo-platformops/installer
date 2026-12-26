@@ -71,6 +71,7 @@ file only sets kind-specific exposure and the frontend's browser-facing peer URL
 bootstrap:
   coreProvider:
     enabled: true          # required on a bare cluster
+valuesOwnedFeatures: [portal, oasgenProvider, coreAgents, specialistAgents]   # list every flag you set
 features:
   portal: true             # authn -> snowplow -> frontend -> portal + observability
   oasgenProvider: true
