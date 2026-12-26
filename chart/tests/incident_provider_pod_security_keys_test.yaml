@@ -1,0 +1,81 @@
+# incident-provider 0.22.1: apply.recordsNamespacePodSecurity and checks.namespacePodSecurity are declared with no default.
+# "" means "the platform labels the namespace itself" and must ARRIVE; unset must send nothing (the chart then writes "restricted").
+# FIXTURE: incident-provider is served at its pinned tag and already exists, so the deps gate takes its `$exists` escape.
+suite: incident-provider 0.22.1 pod-security keys arrive, "" included
+templates:
+  - templates/compositions.yaml
+  - templates/self-bootstrap.yaml
+kubernetesProvider:
+  scheme:
+    "apiextensions.k8s.io/v1/CustomResourceDefinition":
+      gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+    "composition.krateo.io/v0-22-1/IncidentProvider":
+      gvr: {group: composition.krateo.io, version: v0-22-1, resource: incidentproviders}
+      namespaced: true
+  objects:
+    - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: incidentproviders.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: IncidentProvider}, versions: [{name: v0-22-1, served: true}]}}
+    - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: incidents.observability.krateo.io}, spec: {group: observability.krateo.io, names: {kind: Incident}, versions: [{name: v1alpha1, served: true}]}}
+    - {apiVersion: composition.krateo.io/v0-22-1, kind: IncidentProvider, metadata: {name: incident-provider, namespace: krateo-system}}
+tests:
+  - it: "both set to \"\": both arrive in the rendered values as empty strings"
+    template: templates/compositions.yaml
+    set:
+      bootstrap.coreProvider.enabled: false
+      componentValues.incident-provider.apply.recordsNamespacePodSecurity: ""
+      componentValues.incident-provider.checks.namespacePodSecurity: ""
+    documentSelector: {path: kind, value: IncidentProvider}
+    asserts:
+      - equal: {path: spec.apply.recordsNamespacePodSecurity, value: ""}
+      - equal: {path: spec.checks.namespacePodSecurity, value: ""}
+
+  - it: "\"\" also arrives next to another key of the same node"
+    template: templates/compositions.yaml
+    set:
+      bootstrap.coreProvider.enabled: false
+      componentValues.incident-provider.apply.recordsNamespacePodSecurity: ""
+      componentValues.incident-provider.apply.ttl: 720h
+    documentSelector: {path: kind, value: IncidentProvider}
+    asserts:
+      - equal: {path: spec.apply.recordsNamespacePodSecurity, value: ""}
+      - equal: {path: spec.apply.ttl, value: 720h}
+      - notExists: {path: spec.checks.namespacePodSecurity}
+
+  - it: "CONTROL unset: neither key arrives"
+    template: templates/compositions.yaml
+    set:
+      bootstrap.coreProvider.enabled: false
+    documentSelector: {path: kind, value: IncidentProvider}
+    asserts:
+      - notExists: {path: spec.apply.recordsNamespacePodSecurity}
+      - notExists: {path: spec.checks.namespacePodSecurity}
+
+  - it: "both set to \"\": the patch of the next upgrade carries them"
+    template: templates/self-bootstrap.yaml
+    set:
+      bootstrap.coreProvider.enabled: true
+      componentValues.incident-provider.apply.recordsNamespacePodSecurity: ""
+      componentValues.incident-provider.checks.namespacePodSecurity: ""
+    documentSelector: {path: metadata.name, value: installer-self-cr}
+    asserts:
+      - matchRegex:
+          path: data["components-patch.json"]
+          pattern: '"incident-provider":\{"apply":\{"recordsNamespacePodSecurity":""\},"checks":\{"namespacePodSecurity":""\}\}'
+
+  - it: "CONTROL unset: the patch names neither key"
+    template: templates/self-bootstrap.yaml
+    set:
+      bootstrap.coreProvider.enabled: true
+    documentSelector: {path: metadata.name, value: installer-self-cr}
+    asserts:
+      - notMatchRegex:
+          path: data["components-patch.json"]
+          pattern: 'NamespacePodSecurity|namespacePodSecurity'
+
+  - it: "a level Kubernetes does not have is refused"
+    template: templates/compositions.yaml
+    set:
+      bootstrap.coreProvider.enabled: false
+      componentValues.incident-provider.checks.namespacePodSecurity: strict
+    asserts:
+      - failedTemplate:
+          errorPattern: "namespacePodSecurity"
