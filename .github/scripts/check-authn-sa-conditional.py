@@ -252,6 +252,17 @@ EXPECTED_PASSTHROUGH = [
     "componentValues.model-configs.models.additionalProperties.route.auth",
     # features   agents require the agent gateway
     "features",
+    # componentValues.keycloak.keycloak, .truststores, .update   ADDED 2026-12-26 (keycloak 0.19.0)
+    #   The same refusals the keycloak chart makes when it renders, made when the object is written: a serving
+    #   certificate with fewer than two instances needs http.certificate.allowSingleInstance; a truststore exactly
+    #   one of configMap or secret, with unique names and sources; update.revision only with strategy Explicit.
+    #   Each can only fire on a key that no object could hold before (http.certificate, truststores and update were
+    #   not declared, so they were pruned). additionalOptions has NO rule here on purpose: it could be written
+    #   before with any entry, and a rule would refuse the whole Installer object when it migrates. The keycloak
+    #   chart refuses a bad entry itself.
+    "componentValues.keycloak.keycloak",
+    "componentValues.keycloak.keycloak.truststores",
+    "componentValues.keycloak.keycloak.update",
 ]
 
 

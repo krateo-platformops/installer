@@ -23133,6 +23133,29 @@
           "additionalProperties": false,
           "description": "Values for the keycloak component. Deliberately minimal: the realm's own configuration (identity provider, authentication flows, required actions, group mappers) is NOT set here -- it is reconciled from keycloak-config-kog CRs, so there is nothing to declare for it. The database comes from the blueprint's defaults plus CloudNativePG. Only values the installer must set per cluster belong here, and an undeclared key is pruned silently with every CI check green.",
           "properties": {
+            "bootstrapAdmin": {
+              "additionalProperties": false,
+              "description": "Initial administrator account of the Keycloak server. Only the flag, whether the chart creates the Secret and the Secret's name are set here; the account's username, its password and the service account stay at the chart defaults.",
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                },
+                "secret": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "create": {
+                      "type": "boolean"
+                    },
+                    "name": {
+                      "maxLength": 253,
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                }
+              },
+              "type": "object"
+            },
             "db": {
               "additionalProperties": false,
               "description": "REQUIRED ON THE COMPOSITION CR. keycloak 0.2.3's values.schema.json carries a root-level `required: [keycloak, db]`, which crdgen turns into mandatory fields on the Keycloak Composition CR. The umbrella emits that CR carrying only what componentValues supplies -- the chart's own values.yaml defaults do NOT populate it -- so omitting `db` makes the apiserver reject the object with `spec.db: Required value`, and because that rejection happens inside the Installer composition's own helm reconcile it stalls EVERY component, not just Keycloak. Measured on krateo-demo 2026-11-11 at 0.3.582: Installer went Synced=False/ReconcileError with 108 managed children frozen. The proper fix is for the keycloak chart to drop the root `required` (its values.yaml already carries full defaults); this node exists so the installer is not wedged while that lands, and remains useful afterwards for overriding the database wiring.",
@@ -23140,6 +23163,45 @@
                 "cloudnativepg": {
                   "additionalProperties": false,
                   "properties": {
+                    "resources": {
+                      "additionalProperties": false,
+                      "description": "Resource requests and limits of the database pods (strings such as 500m, 1Gi). No default; there is no CPU limit on purpose.",
+                      "properties": {
+                        "limits": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "cpu": {
+                              "maxLength": 32,
+                              "pattern": "^[0-9]+(\\.[0-9]+)?m?$",
+                              "type": "string"
+                            },
+                            "memory": {
+                              "maxLength": 32,
+                              "pattern": "^[0-9]+(\\.[0-9]+)?(Ki|Mi|Gi|Ti|k|M|G|T)?$",
+                              "type": "string"
+                            }
+                          },
+                          "type": "object"
+                        },
+                        "requests": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "cpu": {
+                              "maxLength": 32,
+                              "pattern": "^[0-9]+(\\.[0-9]+)?m?$",
+                              "type": "string"
+                            },
+                            "memory": {
+                              "maxLength": 32,
+                              "pattern": "^[0-9]+(\\.[0-9]+)?(Ki|Mi|Gi|Ti|k|M|G|T)?$",
+                              "type": "string"
+                            }
+                          },
+                          "type": "object"
+                        }
+                      },
+                      "type": "object"
+                    },
                     "walStorage": {
                       "type": "object",
                       "additionalProperties": false,
@@ -23898,6 +23960,46 @@
                 "http": {
                   "additionalProperties": false,
                   "properties": {
+                    "certificate": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "allowSingleInstance": {
+                          "type": "boolean"
+                        },
+                        "duration": {
+                          "pattern": "^([0-9]+h)?$",
+                          "type": "string"
+                        },
+                        "enabled": {
+                          "type": "boolean"
+                        },
+                        "extraDnsNames": {
+                          "items": {
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "issuerRef": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "kind": {
+                              "enum": [
+                                "ClusterIssuer",
+                                "Issuer"
+                              ],
+                              "type": "string"
+                            },
+                            "name": {
+                              "minLength": 1,
+                              "type": "string"
+                            }
+                          },
+                          "type": "object"
+                        }
+                      },
+                      "type": "object"
+                    },
                     "httpEnabled": {
                       "type": "boolean"
                     },
@@ -24349,6 +24451,276 @@
                     }
                   }
                 },
+                "podDisruptionBudget": {
+                  "additionalProperties": false,
+                  "description": "A PodDisruptionBudget for the Keycloak pods: maxUnavailable 1, unhealthyPodEvictionPolicy AlwaysAllow (Kubernetes 1.27 and later). Off by default.",
+                  "properties": {
+                    "enabled": {
+                      "type": "boolean"
+                    }
+                  },
+                  "type": "object"
+                },
+                "resources": {
+                  "additionalProperties": false,
+                  "description": "Resource requests and limits of the Keycloak pods (strings such as 500m, 1Gi). No default; there is no CPU limit on purpose.",
+                  "properties": {
+                    "limits": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "cpu": {
+                          "maxLength": 32,
+                          "pattern": "^[0-9]+(\\.[0-9]+)?m?$",
+                          "type": "string"
+                        },
+                        "memory": {
+                          "maxLength": 32,
+                          "pattern": "^[0-9]+(\\.[0-9]+)?(Ki|Mi|Gi|Ti|k|M|G|T)?$",
+                          "type": "string"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "requests": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "cpu": {
+                          "maxLength": 32,
+                          "pattern": "^[0-9]+(\\.[0-9]+)?m?$",
+                          "type": "string"
+                        },
+                        "memory": {
+                          "maxLength": 32,
+                          "pattern": "^[0-9]+(\\.[0-9]+)?(Ki|Mi|Gi|Ti|k|M|G|T)?$",
+                          "type": "string"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  },
+                  "type": "object"
+                },
+                "scheduling": {
+                  "additionalProperties": false,
+                  "description": "Where the Keycloak pods run (spec.scheduling of the Keycloak CR), passed through as given. Default {}: nothing rendered and the operator's soft spread over zones and nodes stays; your own topologySpreadConstraints replace both of its defaults.",
+                  "properties": {
+                    "affinity": {
+                      "type": "object"
+                    },
+                    "priorityClassName": {
+                      "maxLength": 253,
+                      "type": "string"
+                    },
+                    "tolerations": {
+                      "items": {
+                        "type": "object"
+                      },
+                      "maxItems": 64,
+                      "type": "array"
+                    },
+                    "topologySpreadConstraints": {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "labelSelector": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "matchExpressions": {
+                                "items": {
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "key": {
+                                      "type": "string"
+                                    },
+                                    "operator": {
+                                      "enum": [
+                                        "In",
+                                        "NotIn",
+                                        "Exists",
+                                        "DoesNotExist"
+                                      ],
+                                      "type": "string"
+                                    },
+                                    "values": {
+                                      "items": {
+                                        "type": "string"
+                                      },
+                                      "type": "array"
+                                    }
+                                  },
+                                  "required": [
+                                    "key",
+                                    "operator"
+                                  ],
+                                  "type": "object"
+                                },
+                                "type": "array"
+                              },
+                              "matchLabels": {
+                                "additionalProperties": {
+                                  "type": "string"
+                                },
+                                "type": "object"
+                              }
+                            },
+                            "type": "object"
+                          },
+                          "matchLabelKeys": {
+                            "items": {
+                              "type": "string"
+                            },
+                            "type": "array"
+                          },
+                          "maxSkew": {
+                            "minimum": 1,
+                            "type": "integer"
+                          },
+                          "minDomains": {
+                            "minimum": 1,
+                            "type": "integer"
+                          },
+                          "nodeAffinityPolicy": {
+                            "enum": [
+                              "Honor",
+                              "Ignore"
+                            ],
+                            "type": "string"
+                          },
+                          "nodeTaintsPolicy": {
+                            "enum": [
+                              "Honor",
+                              "Ignore"
+                            ],
+                            "type": "string"
+                          },
+                          "topologyKey": {
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          "whenUnsatisfiable": {
+                            "enum": [
+                              "DoNotSchedule",
+                              "ScheduleAnyway"
+                            ],
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "maxSkew",
+                          "topologyKey",
+                          "whenUnsatisfiable"
+                        ],
+                        "type": "object"
+                      },
+                      "maxItems": 16,
+                      "type": "array"
+                    }
+                  },
+                  "type": "object"
+                },
+                "truststores": {
+                  "description": "Private certificate authorities Keycloak trusts for its outgoing connections, in addition to the public ones. Each entry: name plus exactly one of configMap or secret (the chart refuses both, neither, or a name or source used twice).",
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "configMap": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "name": {
+                            "maxLength": 253,
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          "optional": {
+                            "type": "boolean"
+                          }
+                        },
+                        "required": [
+                          "name"
+                        ],
+                        "type": "object"
+                      },
+                      "name": {
+                        "maxLength": 63,
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "secret": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "name": {
+                            "maxLength": 253,
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          "optional": {
+                            "type": "boolean"
+                          }
+                        },
+                        "required": [
+                          "name"
+                        ],
+                        "type": "object"
+                      }
+                    },
+                    "required": [
+                      "name"
+                    ],
+                    "type": "object",
+                    "x-kubernetes-validations": [
+                      {
+                        "message": "set exactly one of configMap or secret",
+                        "rule": "has(self.configMap) != has(self.secret)"
+                      },
+                      {
+                        "message": "secret name: at most 45 characters, no dot",
+                        "rule": "!has(self.secret) || (size(self.secret.name) <= 45 && !self.secret.name.contains('.'))"
+                      },
+                      {
+                        "message": "configMap name: at most 42 characters, no dot",
+                        "rule": "!has(self.configMap) || (size(self.configMap.name) <= 42 && !self.configMap.name.contains('.'))"
+                      }
+                    ]
+                  },
+                  "maxItems": 16,
+                  "type": "array",
+                  "x-kubernetes-validations": [
+                    {
+                      "message": "a name is used twice",
+                      "rule": "self.all(a, self.filter(b, b.name == a.name).size() == 1)"
+                    },
+                    {
+                      "message": "a Secret or ConfigMap is named twice",
+                      "rule": "self.all(a, self.filter(b, (has(a.secret) && has(b.secret) && a.secret.name == b.secret.name) || (has(a.configMap) && has(b.configMap) && a.configMap.name == b.configMap.name)).size() == 1)"
+                    }
+                  ]
+                },
+                "update": {
+                  "additionalProperties": false,
+                  "description": "How the operator applies a change to the running pods (spec.update). Empty strategy: nothing rendered, the operator's default RecreateOnImageChange applies. revision is required with Explicit and refused with any other strategy.",
+                  "properties": {
+                    "revision": {
+                      "maxLength": 253,
+                      "type": "string"
+                    },
+                    "strategy": {
+                      "enum": [
+                        "",
+                        "RecreateOnImageChange",
+                        "Auto",
+                        "Explicit"
+                      ],
+                      "type": "string"
+                    }
+                  },
+                  "type": "object",
+                  "x-kubernetes-validations": [
+                    {
+                      "message": "update.revision is required with strategy Explicit and refused with any other",
+                      "rule": "has(self.strategy) && self.strategy == 'Explicit' ? has(self.revision) && self.revision != '' : !has(self.revision) || self.revision == ''"
+                    }
+                  ]
+                },
                 "startOptimized": {
                   "description": "Keycloak spec.startOptimized. Leave the key ABSENT to let the chart decide (true for the Krateo image at the root path, false under http.relativePath, unset otherwise); a null is not valid. true together with http.relativePath is refused by the chart.",
                   "type": "boolean"
@@ -24369,7 +24741,13 @@
                   "type": "object"
                 }
               },
-              "type": "object"
+              "type": "object",
+              "x-kubernetes-validations": [
+                {
+                  "message": "http.certificate.enabled needs instances >= 2 or http.certificate.allowSingleInstance true",
+                  "rule": "!(has(self.http) && has(self.http.certificate) && has(self.http.certificate.enabled) && self.http.certificate.enabled) || (has(self.instances) ? self.instances : 1) >= 2 || (has(self.http.certificate.allowSingleInstance) && self.http.certificate.allowSingleInstance)"
+                }
+              ]
             }
           },
           "type": "object"
