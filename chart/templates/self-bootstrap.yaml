@@ -116,6 +116,46 @@ subjects:
   - kind: ServiceAccount
     name: {{ $cdcSA }}
     namespace: {{ .Values.namespaces.krateo }}
+{{- with include "inst.assistantsNamespace" . }}
+{{- /* namespaces.assistants: the ORDERED-TEARDOWN job deletes kagent's composition there, so the cdc SA gets in that namespace the
+       composition verbs it has in namespaces.krateo, and nothing else. The Role needs the namespace at install time, so this release
+       creates it when nobody has (definitions.yaml then leaves it alone); keep: uninstalling leaves the namespace. */}}
+{{- if eq (include "inst.namespaceEmittable" (list $ . (dict))) "true" }}
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ . }}
+  labels:
+    krateo.io/blueprint: kagent
+  annotations:
+    helm.sh/resource-policy: keep
+{{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: installers-teardown-assistants
+  namespace: {{ . }}
+rules:
+  - apiGroups: ["composition.krateo.io"]
+    resources: ["*"]
+    verbs: ["get", "list", "watch", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: installers-teardown-assistants
+  namespace: {{ . }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: installers-teardown-assistants
+subjects:
+  - kind: ServiceAccount
+    name: {{ $cdcSA }}
+    namespace: {{ $.Values.namespaces.krateo }}
+{{- end }}
 ---
 {{- /* Cluster-scoped CRD read for the cdc SA. The pre-delete ORDERED-TEARDOWN hook (HOOK 1,
        ordered-teardown.yaml) resolves each component Kind to its live CRD plural by listing

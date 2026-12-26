@@ -1399,6 +1399,12 @@ skew). When the CR does not set a component's version, the baked file version is
 bump still propagates its pins and the set stays immune to `--reuse-values`. Only `version` is
 overridable; all other pin fields (kind/chart/deps/tier/feature/exposure) remain chart content.
 */}}
+{{/* inst.assistantsNamespace -- namespaces.assistants when it is set AND differs from namespaces.krateo, else "". args: the top context. */}}
+{{- define "inst.assistantsNamespace" -}}
+{{- $a := .Values.namespaces.assistants | default "" -}}
+{{- if and $a (ne $a .Values.namespaces.krateo) -}}{{- $a -}}{{- end -}}
+{{- end -}}
+
 {{- define "inst.componentsYaml" -}}
 {{/* READS THE GENERATED DATA-ONLY COPY, NOT THE ANNOTATED ONE. files/component-pins.yaml is
      97.6% comment prose (722,800 of 740,859 bytes) and is .helmignore'd, because helm embeds the
@@ -1550,6 +1556,12 @@ overridable; all other pin fields (kind/chart/deps/tier/feature/exposure) remain
 {{- end -}}
 {{- end -}}
 {{- end -}}
+{{- end -}}
+{{/* namespaces.assistants moves ONE component's release: kagent. Set after the override loop, so no .Values.components entry decides it
+     (`namespace` is never taken from there, see above). Every other component keeps what the pins file says. */}}
+{{- $assistantsNs := include "inst.assistantsNamespace" . -}}
+{{- if $assistantsNs -}}
+{{- range $c := $components -}}{{- if eq (toString $c.name) "kagent" -}}{{- $_ := set $c "namespace" $assistantsNs -}}{{- end -}}{{- end -}}
 {{- end -}}
 {{ dict "components" (concat $components $extra) | toYaml }}
 {{- end -}}
@@ -1996,7 +2008,9 @@ overridable; all other pin fields (kind/chart/deps/tier/feature/exposure) remain
 {{- if not (has $want (splitList " " $servedStr)) -}}
 {{- range $t := splitList " " $servedStr -}}
 {{- if and (not $existing) $t -}}
-{{- if lookup (printf "composition.krateo.io/%s" $t) $kind $top.Values.namespaces.krateo $name -}}
+{{- $ns := $top.Values.namespaces.krateo -}}
+{{- if eq $name "kagent" -}}{{- $ns = include "inst.assistantsNamespace" $top | default $ns -}}{{- end -}}
+{{- if lookup (printf "composition.krateo.io/%s" $t) $kind $ns $name -}}
 {{- $existing = $t -}}
 {{- end -}}
 {{- end -}}
