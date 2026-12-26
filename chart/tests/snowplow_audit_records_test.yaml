@@ -1,11 +1,11 @@
-# snowplow env.OTEL_LOGS_ENABLED follows the Audit page: "true" when audit-page and otel-collector-daemonset (>= 0.1.13) are both
-# installed and nobody set it. The fixture is the one of snowplow_seedauthn_test.yaml (same pin coupling: on a snowplow bump change
-# the snowplows CRD tag). Without features.portal there is no snowplow and no page, so that case has no document to assert on.
+# snowplow env.OTEL_LOGS_ENABLED and its logs address are filled where snowplow, the Audit page, the store and the node collector are
+# all installed and new enough, and nobody set them. The fixture is the one of snowplow_seedauthn_test.yaml (same pin coupling: on a
+# snowplow bump change the snowplows CRD tag, and keep the floor cases). Without features.portal there is no snowplow to assert on.
 suite: snowplow records changes where the Audit page is installed
 templates:
   - templates/compositions.yaml
 tests:
-  - it: Audit page and collector, nothing set -> "true"
+  - it: nothing set -> "true", addressed to the node-local collector Service
     set:
       features.portal: true
       bootstrap.coreProvider.enabled: false
@@ -72,8 +72,14 @@ tests:
         documentSelector:
           path: kind
           value: Snowplow
+      - equal:
+          path: spec.env.OTEL_EXPORTER_OTLP_LOGS_ENDPOINT
+          value: "http://otel-collector-daemonset-local.krateo-system.svc:4318/v1/logs"
+        documentSelector:
+          path: kind
+          value: Snowplow
 
-  - it: an explicit "false" stays
+  - it: an explicit "false" stays and no address is written
     set:
       features.portal: true
       bootstrap.coreProvider.enabled: false
@@ -141,8 +147,13 @@ tests:
         documentSelector:
           path: kind
           value: Snowplow
+      - notExists:
+          path: spec.env.OTEL_EXPORTER_OTLP_LOGS_ENDPOINT
+        documentSelector:
+          path: kind
+          value: Snowplow
 
-  - it: an explicit "true" stays
+  - it: an explicit "true" stays and no address is written
     set:
       features.portal: true
       bootstrap.coreProvider.enabled: false
@@ -210,8 +221,88 @@ tests:
         documentSelector:
           path: kind
           value: Snowplow
+      - notExists:
+          path: spec.env.OTEL_EXPORTER_OTLP_LOGS_ENDPOINT
+        documentSelector:
+          path: kind
+          value: Snowplow
 
-  - it: OTEL_ENABLED "false" set by somebody -> nothing written
+  - it: false as a YAML boolean counts as set by a person
+    skipSchemaValidation: true
+    set:
+      features.portal: true
+      bootstrap.coreProvider.enabled: false
+      componentValues.snowplow.env.OTEL_LOGS_ENABLED: false
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr:
+            version: v1
+            group: apiextensions.k8s.io
+            resource: customresourcedefinitions
+        "composition.krateo.io/v1-12-67/SnowplowCrds":
+          gvr:
+            group: composition.krateo.io
+            version: v1-12-67
+            resource: snowplowcrdses
+          namespaced: true
+        "composition.krateo.io/v0-46-0/Authn":
+          gvr:
+            group: composition.krateo.io
+            version: v0-46-0
+            resource: authns
+          namespaced: true
+      objects:
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: snowplows.composition.krateo.io}
+          spec:
+            group: composition.krateo.io
+            names: {kind: Snowplow}
+            versions: [{name: v1-12-99, served: true}]
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: snowplowcrdses.composition.krateo.io}
+          spec:
+            group: composition.krateo.io
+            names: {kind: SnowplowCrds}
+            versions: [{name: v1-12-67, served: true}]
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: authns.composition.krateo.io}
+          spec:
+            group: composition.krateo.io
+            names: {kind: Authn}
+            versions: [{name: v0-46-0, served: true}]
+        - apiVersion: composition.krateo.io/v1-12-67
+          kind: SnowplowCrds
+          metadata: {name: snowplow-crd, namespace: krateo-system}
+          status:
+            conditions:
+              - {type: Ready, status: "True"}
+              - {type: Synced, status: "True"}
+        - apiVersion: composition.krateo.io/v0-46-0
+          kind: Authn
+          metadata: {name: authn, namespace: krateo-system}
+          status:
+            conditions:
+              - {type: Ready, status: "True"}
+              - {type: Synced, status: "True"}
+    asserts:
+      - notFailedTemplate: {}
+      - equal:
+          path: spec.env.OTEL_LOGS_ENABLED
+          value: false
+        documentSelector:
+          path: kind
+          value: Snowplow
+      - notExists:
+          path: spec.env.OTEL_EXPORTER_OTLP_LOGS_ENDPOINT
+        documentSelector:
+          path: kind
+          value: Snowplow
+
+  - it: OTEL_ENABLED "false" and nothing else set -> nothing written
     set:
       features.portal: true
       bootstrap.coreProvider.enabled: false
@@ -275,6 +366,160 @@ tests:
       - notFailedTemplate: {}
       - notExists:
           path: spec.env.OTEL_LOGS_ENABLED
+        documentSelector:
+          path: kind
+          value: Snowplow
+      - notExists:
+          path: spec.env.OTEL_EXPORTER_OTLP_LOGS_ENDPOINT
+        documentSelector:
+          path: kind
+          value: Snowplow
+
+  - it: a person's general address wins: no logs address
+    set:
+      features.portal: true
+      bootstrap.coreProvider.enabled: false
+      componentValues.snowplow.env.OTEL_EXPORTER_OTLP_ENDPOINT: "http://mine:4318"
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr:
+            version: v1
+            group: apiextensions.k8s.io
+            resource: customresourcedefinitions
+        "composition.krateo.io/v1-12-67/SnowplowCrds":
+          gvr:
+            group: composition.krateo.io
+            version: v1-12-67
+            resource: snowplowcrdses
+          namespaced: true
+        "composition.krateo.io/v0-46-0/Authn":
+          gvr:
+            group: composition.krateo.io
+            version: v0-46-0
+            resource: authns
+          namespaced: true
+      objects:
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: snowplows.composition.krateo.io}
+          spec:
+            group: composition.krateo.io
+            names: {kind: Snowplow}
+            versions: [{name: v1-12-99, served: true}]
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: snowplowcrdses.composition.krateo.io}
+          spec:
+            group: composition.krateo.io
+            names: {kind: SnowplowCrds}
+            versions: [{name: v1-12-67, served: true}]
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: authns.composition.krateo.io}
+          spec:
+            group: composition.krateo.io
+            names: {kind: Authn}
+            versions: [{name: v0-46-0, served: true}]
+        - apiVersion: composition.krateo.io/v1-12-67
+          kind: SnowplowCrds
+          metadata: {name: snowplow-crd, namespace: krateo-system}
+          status:
+            conditions:
+              - {type: Ready, status: "True"}
+              - {type: Synced, status: "True"}
+        - apiVersion: composition.krateo.io/v0-46-0
+          kind: Authn
+          metadata: {name: authn, namespace: krateo-system}
+          status:
+            conditions:
+              - {type: Ready, status: "True"}
+              - {type: Synced, status: "True"}
+    asserts:
+      - notFailedTemplate: {}
+      - equal:
+          path: spec.env.OTEL_LOGS_ENABLED
+          value: "true"
+        documentSelector:
+          path: kind
+          value: Snowplow
+      - notExists:
+          path: spec.env.OTEL_EXPORTER_OTLP_LOGS_ENDPOINT
+        documentSelector:
+          path: kind
+          value: Snowplow
+
+  - it: a person's logs address wins
+    set:
+      features.portal: true
+      bootstrap.coreProvider.enabled: false
+      componentValues.snowplow.env.OTEL_EXPORTER_OTLP_LOGS_ENDPOINT: "http://mine:4318/v1/logs"
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr:
+            version: v1
+            group: apiextensions.k8s.io
+            resource: customresourcedefinitions
+        "composition.krateo.io/v1-12-67/SnowplowCrds":
+          gvr:
+            group: composition.krateo.io
+            version: v1-12-67
+            resource: snowplowcrdses
+          namespaced: true
+        "composition.krateo.io/v0-46-0/Authn":
+          gvr:
+            group: composition.krateo.io
+            version: v0-46-0
+            resource: authns
+          namespaced: true
+      objects:
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: snowplows.composition.krateo.io}
+          spec:
+            group: composition.krateo.io
+            names: {kind: Snowplow}
+            versions: [{name: v1-12-99, served: true}]
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: snowplowcrdses.composition.krateo.io}
+          spec:
+            group: composition.krateo.io
+            names: {kind: SnowplowCrds}
+            versions: [{name: v1-12-67, served: true}]
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: authns.composition.krateo.io}
+          spec:
+            group: composition.krateo.io
+            names: {kind: Authn}
+            versions: [{name: v0-46-0, served: true}]
+        - apiVersion: composition.krateo.io/v1-12-67
+          kind: SnowplowCrds
+          metadata: {name: snowplow-crd, namespace: krateo-system}
+          status:
+            conditions:
+              - {type: Ready, status: "True"}
+              - {type: Synced, status: "True"}
+        - apiVersion: composition.krateo.io/v0-46-0
+          kind: Authn
+          metadata: {name: authn, namespace: krateo-system}
+          status:
+            conditions:
+              - {type: Ready, status: "True"}
+              - {type: Synced, status: "True"}
+    asserts:
+      - notFailedTemplate: {}
+      - equal:
+          path: spec.env.OTEL_LOGS_ENABLED
+          value: "true"
+        documentSelector:
+          path: kind
+          value: Snowplow
+      - equal:
+          path: spec.env.OTEL_EXPORTER_OTLP_LOGS_ENDPOINT
+          value: "http://mine:4318/v1/logs"
         documentSelector:
           path: kind
           value: Snowplow
@@ -347,8 +592,87 @@ tests:
         documentSelector:
           path: kind
           value: Snowplow
+      - notExists:
+          path: spec.env.OTEL_EXPORTER_OTLP_LOGS_ENDPOINT
+        documentSelector:
+          path: kind
+          value: Snowplow
 
-  - it: collector registerOnly (child install) -> nothing written
+  - it: store (krateo-observability) registerOnly -> nothing written
+    set:
+      features.portal: true
+      bootstrap.coreProvider.enabled: false
+      components:
+        - {name: krateo-observability, registerOnly: true}
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr:
+            version: v1
+            group: apiextensions.k8s.io
+            resource: customresourcedefinitions
+        "composition.krateo.io/v1-12-67/SnowplowCrds":
+          gvr:
+            group: composition.krateo.io
+            version: v1-12-67
+            resource: snowplowcrdses
+          namespaced: true
+        "composition.krateo.io/v0-46-0/Authn":
+          gvr:
+            group: composition.krateo.io
+            version: v0-46-0
+            resource: authns
+          namespaced: true
+      objects:
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: snowplows.composition.krateo.io}
+          spec:
+            group: composition.krateo.io
+            names: {kind: Snowplow}
+            versions: [{name: v1-12-99, served: true}]
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: snowplowcrdses.composition.krateo.io}
+          spec:
+            group: composition.krateo.io
+            names: {kind: SnowplowCrds}
+            versions: [{name: v1-12-67, served: true}]
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: authns.composition.krateo.io}
+          spec:
+            group: composition.krateo.io
+            names: {kind: Authn}
+            versions: [{name: v0-46-0, served: true}]
+        - apiVersion: composition.krateo.io/v1-12-67
+          kind: SnowplowCrds
+          metadata: {name: snowplow-crd, namespace: krateo-system}
+          status:
+            conditions:
+              - {type: Ready, status: "True"}
+              - {type: Synced, status: "True"}
+        - apiVersion: composition.krateo.io/v0-46-0
+          kind: Authn
+          metadata: {name: authn, namespace: krateo-system}
+          status:
+            conditions:
+              - {type: Ready, status: "True"}
+              - {type: Synced, status: "True"}
+    asserts:
+      - notFailedTemplate: {}
+      - notExists:
+          path: spec.env.OTEL_LOGS_ENABLED
+        documentSelector:
+          path: kind
+          value: Snowplow
+      - notExists:
+          path: spec.env.OTEL_EXPORTER_OTLP_LOGS_ENDPOINT
+        documentSelector:
+          path: kind
+          value: Snowplow
+
+  - it: collector registerOnly, as in a customer platform -> nothing written
     set:
       features.portal: true
       bootstrap.coreProvider.enabled: false
@@ -416,13 +740,18 @@ tests:
         documentSelector:
           path: kind
           value: Snowplow
+      - notExists:
+          path: spec.env.OTEL_EXPORTER_OTLP_LOGS_ENDPOINT
+        documentSelector:
+          path: kind
+          value: Snowplow
 
-  - it: collector older than 0.1.13 -> nothing written
+  - it: collector 0.1.9 is older than 0.1.13 -> nothing written
     set:
       features.portal: true
       bootstrap.coreProvider.enabled: false
       components:
-        - {name: otel-collector-daemonset, version: 0.1.12}
+        - {name: otel-collector-daemonset, version: 0.1.9}
     kubernetesProvider:
       scheme:
         "apiextensions.k8s.io/v1/CustomResourceDefinition":
@@ -485,8 +814,161 @@ tests:
         documentSelector:
           path: kind
           value: Snowplow
+      - notExists:
+          path: spec.env.OTEL_EXPORTER_OTLP_LOGS_ENDPOINT
+        documentSelector:
+          path: kind
+          value: Snowplow
 
-  - it: collector at 0.1.13 -> "true"
+  - it: collector version unreadable -> nothing written
+    set:
+      features.portal: true
+      bootstrap.coreProvider.enabled: false
+      components:
+        - {name: otel-collector-daemonset, version: latest}
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr:
+            version: v1
+            group: apiextensions.k8s.io
+            resource: customresourcedefinitions
+        "composition.krateo.io/v1-12-67/SnowplowCrds":
+          gvr:
+            group: composition.krateo.io
+            version: v1-12-67
+            resource: snowplowcrdses
+          namespaced: true
+        "composition.krateo.io/v0-46-0/Authn":
+          gvr:
+            group: composition.krateo.io
+            version: v0-46-0
+            resource: authns
+          namespaced: true
+      objects:
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: snowplows.composition.krateo.io}
+          spec:
+            group: composition.krateo.io
+            names: {kind: Snowplow}
+            versions: [{name: v1-12-99, served: true}]
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: snowplowcrdses.composition.krateo.io}
+          spec:
+            group: composition.krateo.io
+            names: {kind: SnowplowCrds}
+            versions: [{name: v1-12-67, served: true}]
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: authns.composition.krateo.io}
+          spec:
+            group: composition.krateo.io
+            names: {kind: Authn}
+            versions: [{name: v0-46-0, served: true}]
+        - apiVersion: composition.krateo.io/v1-12-67
+          kind: SnowplowCrds
+          metadata: {name: snowplow-crd, namespace: krateo-system}
+          status:
+            conditions:
+              - {type: Ready, status: "True"}
+              - {type: Synced, status: "True"}
+        - apiVersion: composition.krateo.io/v0-46-0
+          kind: Authn
+          metadata: {name: authn, namespace: krateo-system}
+          status:
+            conditions:
+              - {type: Ready, status: "True"}
+              - {type: Synced, status: "True"}
+    asserts:
+      - notFailedTemplate: {}
+      - notExists:
+          path: spec.env.OTEL_LOGS_ENABLED
+        documentSelector:
+          path: kind
+          value: Snowplow
+      - notExists:
+          path: spec.env.OTEL_EXPORTER_OTLP_LOGS_ENDPOINT
+        documentSelector:
+          path: kind
+          value: Snowplow
+
+  - it: collector version empty -> nothing written
+    set:
+      features.portal: true
+      bootstrap.coreProvider.enabled: false
+      components:
+        - {name: otel-collector-daemonset, version: ""}
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr:
+            version: v1
+            group: apiextensions.k8s.io
+            resource: customresourcedefinitions
+        "composition.krateo.io/v1-12-67/SnowplowCrds":
+          gvr:
+            group: composition.krateo.io
+            version: v1-12-67
+            resource: snowplowcrdses
+          namespaced: true
+        "composition.krateo.io/v0-46-0/Authn":
+          gvr:
+            group: composition.krateo.io
+            version: v0-46-0
+            resource: authns
+          namespaced: true
+      objects:
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: snowplows.composition.krateo.io}
+          spec:
+            group: composition.krateo.io
+            names: {kind: Snowplow}
+            versions: [{name: v1-12-99, served: true}]
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: snowplowcrdses.composition.krateo.io}
+          spec:
+            group: composition.krateo.io
+            names: {kind: SnowplowCrds}
+            versions: [{name: v1-12-67, served: true}]
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: authns.composition.krateo.io}
+          spec:
+            group: composition.krateo.io
+            names: {kind: Authn}
+            versions: [{name: v0-46-0, served: true}]
+        - apiVersion: composition.krateo.io/v1-12-67
+          kind: SnowplowCrds
+          metadata: {name: snowplow-crd, namespace: krateo-system}
+          status:
+            conditions:
+              - {type: Ready, status: "True"}
+              - {type: Synced, status: "True"}
+        - apiVersion: composition.krateo.io/v0-46-0
+          kind: Authn
+          metadata: {name: authn, namespace: krateo-system}
+          status:
+            conditions:
+              - {type: Ready, status: "True"}
+              - {type: Synced, status: "True"}
+    asserts:
+      - notFailedTemplate: {}
+      - notExists:
+          path: spec.env.OTEL_LOGS_ENABLED
+        documentSelector:
+          path: kind
+          value: Snowplow
+      - notExists:
+          path: spec.env.OTEL_EXPORTER_OTLP_LOGS_ENDPOINT
+        documentSelector:
+          path: kind
+          value: Snowplow
+
+  - it: collector 0.1.13 -> "true", no node-local Service yet so no address
     set:
       features.portal: true
       bootstrap.coreProvider.enabled: false
@@ -552,6 +1034,237 @@ tests:
       - equal:
           path: spec.env.OTEL_LOGS_ENABLED
           value: "true"
+        documentSelector:
+          path: kind
+          value: Snowplow
+      - notExists:
+          path: spec.env.OTEL_EXPORTER_OTLP_LOGS_ENDPOINT
+        documentSelector:
+          path: kind
+          value: Snowplow
+
+  - it: collector 0.1.21 -> "true" and the address
+    set:
+      features.portal: true
+      bootstrap.coreProvider.enabled: false
+      components:
+        - {name: otel-collector-daemonset, version: 0.1.21}
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr:
+            version: v1
+            group: apiextensions.k8s.io
+            resource: customresourcedefinitions
+        "composition.krateo.io/v1-12-67/SnowplowCrds":
+          gvr:
+            group: composition.krateo.io
+            version: v1-12-67
+            resource: snowplowcrdses
+          namespaced: true
+        "composition.krateo.io/v0-46-0/Authn":
+          gvr:
+            group: composition.krateo.io
+            version: v0-46-0
+            resource: authns
+          namespaced: true
+      objects:
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: snowplows.composition.krateo.io}
+          spec:
+            group: composition.krateo.io
+            names: {kind: Snowplow}
+            versions: [{name: v1-12-99, served: true}]
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: snowplowcrdses.composition.krateo.io}
+          spec:
+            group: composition.krateo.io
+            names: {kind: SnowplowCrds}
+            versions: [{name: v1-12-67, served: true}]
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: authns.composition.krateo.io}
+          spec:
+            group: composition.krateo.io
+            names: {kind: Authn}
+            versions: [{name: v0-46-0, served: true}]
+        - apiVersion: composition.krateo.io/v1-12-67
+          kind: SnowplowCrds
+          metadata: {name: snowplow-crd, namespace: krateo-system}
+          status:
+            conditions:
+              - {type: Ready, status: "True"}
+              - {type: Synced, status: "True"}
+        - apiVersion: composition.krateo.io/v0-46-0
+          kind: Authn
+          metadata: {name: authn, namespace: krateo-system}
+          status:
+            conditions:
+              - {type: Ready, status: "True"}
+              - {type: Synced, status: "True"}
+    asserts:
+      - notFailedTemplate: {}
+      - equal:
+          path: spec.env.OTEL_LOGS_ENABLED
+          value: "true"
+        documentSelector:
+          path: kind
+          value: Snowplow
+      - equal:
+          path: spec.env.OTEL_EXPORTER_OTLP_LOGS_ENDPOINT
+          value: "http://otel-collector-daemonset-local.krateo-system.svc:4318/v1/logs"
+        documentSelector:
+          path: kind
+          value: Snowplow
+
+  - it: snowplow older than 1.12.99 (own components entry) -> nothing written
+    set:
+      features.portal: true
+      bootstrap.coreProvider.enabled: false
+      components:
+        - {name: snowplow, version: 1.12.98}
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr:
+            version: v1
+            group: apiextensions.k8s.io
+            resource: customresourcedefinitions
+        "composition.krateo.io/v1-12-67/SnowplowCrds":
+          gvr:
+            group: composition.krateo.io
+            version: v1-12-67
+            resource: snowplowcrdses
+          namespaced: true
+        "composition.krateo.io/v0-46-0/Authn":
+          gvr:
+            group: composition.krateo.io
+            version: v0-46-0
+            resource: authns
+          namespaced: true
+      objects:
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: snowplows.composition.krateo.io}
+          spec:
+            group: composition.krateo.io
+            names: {kind: Snowplow}
+            versions: [{name: v1-12-98, served: true}]
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: snowplowcrdses.composition.krateo.io}
+          spec:
+            group: composition.krateo.io
+            names: {kind: SnowplowCrds}
+            versions: [{name: v1-12-67, served: true}]
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: authns.composition.krateo.io}
+          spec:
+            group: composition.krateo.io
+            names: {kind: Authn}
+            versions: [{name: v0-46-0, served: true}]
+        - apiVersion: composition.krateo.io/v1-12-67
+          kind: SnowplowCrds
+          metadata: {name: snowplow-crd, namespace: krateo-system}
+          status:
+            conditions:
+              - {type: Ready, status: "True"}
+              - {type: Synced, status: "True"}
+        - apiVersion: composition.krateo.io/v0-46-0
+          kind: Authn
+          metadata: {name: authn, namespace: krateo-system}
+          status:
+            conditions:
+              - {type: Ready, status: "True"}
+              - {type: Synced, status: "True"}
+    asserts:
+      - notFailedTemplate: {}
+      - notExists:
+          path: spec.env.OTEL_LOGS_ENABLED
+        documentSelector:
+          path: kind
+          value: Snowplow
+      - notExists:
+          path: spec.env.OTEL_EXPORTER_OTLP_LOGS_ENDPOINT
+        documentSelector:
+          path: kind
+          value: Snowplow
+
+  - it: snowplow 1.12.100 counts as newer than 1.12.99
+    set:
+      features.portal: true
+      bootstrap.coreProvider.enabled: false
+      components:
+        - {name: snowplow, version: 1.12.100}
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr:
+            version: v1
+            group: apiextensions.k8s.io
+            resource: customresourcedefinitions
+        "composition.krateo.io/v1-12-67/SnowplowCrds":
+          gvr:
+            group: composition.krateo.io
+            version: v1-12-67
+            resource: snowplowcrdses
+          namespaced: true
+        "composition.krateo.io/v0-46-0/Authn":
+          gvr:
+            group: composition.krateo.io
+            version: v0-46-0
+            resource: authns
+          namespaced: true
+      objects:
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: snowplows.composition.krateo.io}
+          spec:
+            group: composition.krateo.io
+            names: {kind: Snowplow}
+            versions: [{name: v1-12-100, served: true}]
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: snowplowcrdses.composition.krateo.io}
+          spec:
+            group: composition.krateo.io
+            names: {kind: SnowplowCrds}
+            versions: [{name: v1-12-67, served: true}]
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: authns.composition.krateo.io}
+          spec:
+            group: composition.krateo.io
+            names: {kind: Authn}
+            versions: [{name: v0-46-0, served: true}]
+        - apiVersion: composition.krateo.io/v1-12-67
+          kind: SnowplowCrds
+          metadata: {name: snowplow-crd, namespace: krateo-system}
+          status:
+            conditions:
+              - {type: Ready, status: "True"}
+              - {type: Synced, status: "True"}
+        - apiVersion: composition.krateo.io/v0-46-0
+          kind: Authn
+          metadata: {name: authn, namespace: krateo-system}
+          status:
+            conditions:
+              - {type: Ready, status: "True"}
+              - {type: Synced, status: "True"}
+    asserts:
+      - notFailedTemplate: {}
+      - equal:
+          path: spec.env.OTEL_LOGS_ENABLED
+          value: "true"
+        documentSelector:
+          path: kind
+          value: Snowplow
+      - equal:
+          path: spec.env.OTEL_EXPORTER_OTLP_LOGS_ENDPOINT
+          value: "http://otel-collector-daemonset-local.krateo-system.svc:4318/v1/logs"
         documentSelector:
           path: kind
           value: Snowplow

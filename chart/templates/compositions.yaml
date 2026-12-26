@@ -751,23 +751,30 @@
 {{- $derived := deepCopy $spec }}
 {{- $custom := default dict (index ($top.Values.componentValues | default dict) $c.name) }}
 {{- $spec = merge $spec (deepCopy $custom) }}
-{{- /* snowplow records who changed what (OTLP audit records, snowplow env.OTEL_LOGS_ENABLED) on an installation that shows them: the
-       Audit page (component audit-page) and the node collector that stores them (otel-collector-daemonset, from 0.1.13 on) are both
-       installed here, i.e. enabled and not registerOnly. fillPath AFTER the componentValues merge: a value set in
-       componentValues.snowplow.env.OTEL_LOGS_ENABLED, "true" or "false", always wins. Nothing is written when snowplow's master
-       switch env.OTEL_ENABLED is set to false (a per-signal "true" would override it and export again), nor when one of the two
-       components is missing, so those renders keep their bytes. Computed here and never in the Installer CR. */ -}}
-{{- if eq $c.name "snowplow" -}}
-{{- $auditPage := false }}{{- $auditCollector := false }}
+{{- /* snowplow records who changed what (OTLP audit records, env.OTEL_LOGS_ENABLED) by default where the whole path is installed:
+       snowplow 1.12.99 or later, the Audit page (audit-page), the store (krateo-observability) and the node collector
+       (otel-collector-daemonset 0.1.13 or later), each enabled and not registerOnly. fillPath AFTER the componentValues merge: a
+       value set in componentValues.snowplow.env.OTEL_LOGS_ENABLED, "true", "false" or false, always wins. Nothing at all is
+       written when that key is set, when snowplow's master switch env.OTEL_ENABLED is set to false (a per-signal "true" would
+       override it and export again), or when a condition is missing or a version cannot be read, so those renders keep their
+       bytes. When the switch is filled, the records are also addressed to the collector's node-local Service (otel-collector-daemonset
+       0.1.21 or later): sent to the node's address they can arrive without a verified sender. Only the logs address is written, so
+       traces and metrics stay where they were, and an address set by a person (of the logs or of everything) wins. Computed here
+       and never in the Installer CR. */ -}}
+{{- if and (eq $c.name "snowplow") (include "inst.versionAtLeast" (list $c.version "1.12.99")) }}
+{{- $have := dict }}
 {{- range $m := $components }}
-{{- if and (not $m.registerOnly) (eq (include "inst.compEnabled" (list $top $m)) "true") }}
-{{- if eq $m.name "audit-page" }}{{- $auditPage = true }}{{- end }}
-{{- if and (eq $m.name "otel-collector-daemonset") (semverCompare ">=0.1.13-0" (toString $m.version)) }}{{- $auditCollector = true }}{{- end }}
+{{- if and (not $m.registerOnly) (eq (include "inst.compEnabled" (list $top $m)) "true") }}{{- $_ := set $have (toString $m.name) (toString $m.version) }}{{- end }}
 {{- end }}
+{{- $collector := get $have "otel-collector-daemonset" }}
+{{- $env := dig "env" (dict) $spec }}
+{{- $otelOff := has (lower (toString (dig "OTEL_ENABLED" "" $env))) (list "false" "f" "0") }}
+{{- if and (hasKey $have "audit-page") (hasKey $have "krateo-observability") (include "inst.versionAtLeast" (list $collector "0.1.13")) (not $otelOff) (not (hasKey $env "OTEL_LOGS_ENABLED")) }}
+{{- include "inst.fillPath" (dict "target" $spec "path" (list "env" "OTEL_LOGS_ENABLED") "value" "true") }}
+{{- $localOff := eq (toString (dig "otel-collector-daemonset" "localService" "enabled" true (default dict $top.Values.componentValues))) "false" }}
+{{- if and (include "inst.versionAtLeast" (list $collector "0.1.21")) (not $localOff) (not (hasKey $env "OTEL_EXPORTER_OTLP_ENDPOINT")) }}
+{{- include "inst.fillPath" (dict "target" $spec "path" (list "env" "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT") "value" (printf "http://otel-collector-daemonset-local.%s.svc:4318/v1/logs" $top.Values.namespaces.krateo)) }}
 {{- end }}
-{{- $otelOff := has (lower (toString (dig "env" "OTEL_ENABLED" "" $spec))) (list "false" "f" "0") }}
-{{- if and $auditPage $auditCollector (not $otelOff) }}
-{{- $_ := include "inst.fillPath" (dict "target" $spec "path" (list "env" "OTEL_LOGS_ENABLED") "value" "true") }}
 {{- end }}
 {{- end }}
 {{/* cert-manager: the Gateway API switch follows what this installation HAS. The chart ships config.gatewayAPI.enabled TRUE and the

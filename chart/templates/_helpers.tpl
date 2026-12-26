@@ -3440,3 +3440,12 @@ routes:
 {{- end -}}
 {{- dict "rows" $rows "skipped" $skipped "declared" $declared | toJson -}}
 {{- end -}}
+
+{{/* inst.versionAtLeast -- "true" when `version` is a plain X.Y.Z (an optional leading v) at or above `floor`, compared as numbers;
+     "" otherwise, also for a version that is missing or cannot be read, never an error. args: (list version floor). */}}
+{{- define "inst.versionAtLeast" -}}
+{{- $v := toString (index . 0) -}}
+{{- if regexMatch "^v?[0-9]+\\.[0-9]+\\.[0-9]+$" $v -}}
+{{- if semverCompare (printf ">=%s" (index . 1)) $v -}}true{{- end -}}
+{{- end -}}
+{{- end -}}
