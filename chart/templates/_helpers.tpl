@@ -2301,6 +2301,64 @@ the surgical upgrade patch — so the two paths cannot drift.
 {{- toJson $out -}}
 {{- end -}}
 
+{{/* inst.clickhouseSubjects -- who may use the gateway's clickhouse-mcp-server, when nobody wrote it: access must be granted to
+     named groups. args: (list $top $components). Returns JSON {derive: bool, groups: [..], reason}.
+     derive is true when the server is served (componentValues.agentgateway-policies.mcpServersEnabled when written, else the
+     clickhouse-mcp-server component is installed; and not left out of a written mcpServers list, or the chart refuses the key),
+     nothing is written for it under mcpServerSubjects (an explicit entry, also null, wins WHOLE: nothing is merged into it), and a
+     group can be named. reason is non-empty only when the server is served, nothing is written and nothing can be derived;
+     withheld-components.yaml reports it.
+     groups = EXACTLY the subjects of the administrators' audit binding (admins-read-auditrecords.yaml): each adminsGroups entry as
+     written (empty means admins), once, in order. No other form is added, whatever groupsFullPath and its transition say: a name
+     that is not an administrator there must not become one here, so a path is never shortened and never prefixed. A platform
+     that moves to full paths lists them in adminsGroups, as for that binding. An entry the gateway's expression cannot quote is
+     left out. krateo:alert-provider follows, the login of alert-provider's analysis calls, only when alert-provider is enabled. */}}
+{{- define "inst.clickhouseSubjects" -}}
+{{- $top := index . 0 -}}
+{{- $components := index . 1 -}}
+{{- $server := "clickhouse-mcp-server" -}}
+{{- $out := dict "derive" false "groups" (list) "reason" "" -}}
+{{- $agpVersion := "" -}}{{- $installed := false -}}{{- $alerts := false -}}
+{{- range $m := $components -}}
+{{- if and (not $m.registerOnly) (eq (include "inst.compEnabled" (list $top $m)) "true") -}}
+{{- if eq $m.name "agentgateway-policies" -}}{{- $agpVersion = toString $m.version -}}{{- end -}}
+{{- if eq $m.name $server -}}{{- $installed = true -}}{{- end -}}
+{{- if eq $m.name "alert-provider" -}}{{- $alerts = true -}}{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- $cv := index (default dict $top.Values.componentValues) "agentgateway-policies" | default dict -}}
+{{- $served := $installed -}}
+{{- if kindIs "slice" (index $cv "mcpServersEnabled") -}}{{- $served = has $server (index $cv "mcpServersEnabled") -}}{{- end -}}
+{{- if and $served (kindIs "slice" (index $cv "mcpServers")) -}}
+{{- $listed := false -}}
+{{- range $s := concat (index $cv "mcpServers") (index $cv "extraMcpServers" | default list) -}}
+{{- if eq (toString (dig "name" "" $s)) $server -}}{{- $listed = true -}}{{- end -}}
+{{- end -}}
+{{- $served = $listed -}}
+{{- end -}}
+{{- $written := hasKey (index $cv "mcpServerSubjects" | default dict) $server -}}
+{{- if and $agpVersion $served (not $written) (semverCompare ">=0.6.0" $agpVersion) -}}
+{{- $groups := list -}}
+{{- range $g := ($top.Values.adminsGroups | default (list "admins")) -}}
+{{- $s := toString $g -}}
+{{- /* a quote or a backslash would break the gateway's expression; a bare "/" names nobody */ -}}
+{{- if and (trim $s) (ne (trim $s) "/") (not (contains "'" $s)) (not (contains "\\" $s)) -}}
+{{- $groups = append $groups $s -}}
+{{- end -}}
+{{- end -}}
+{{- if eq (toString (dig "jwt" "enabled" true $cv)) "false" -}}
+{{- $_ := set $out "reason" "componentValues.agentgateway-policies.mcpServerSubjects.clickhouse-mcp-server is not derived: jwt.enabled is false, so the gateway reads no groups from a caller." -}}
+{{- else if not $groups -}}
+{{- $_ := set $out "reason" "componentValues.agentgateway-policies.mcpServerSubjects.clickhouse-mcp-server is not derived: adminsGroups names no group that can be used." -}}
+{{- else -}}
+{{- $_ := set $out "derive" true -}}
+{{- if $alerts -}}{{- $groups = append $groups "krateo:alert-provider" -}}{{- end -}}
+{{- $_ := set $out "groups" (uniq $groups) -}}
+{{- end -}}
+{{- end -}}
+{{- toJson $out -}}
+{{- end -}}
+
 {{/* inst.idlEmailActions -- the client and the landing page of identity-lifecycle's emailed account-action links
      (accessRequest.email.clientId and .redirectUri), from what the installer KNOWS. args: (list $top $components).
      Returns JSON {derive: bool, clientId, redirectUri, reason}. reason is non-empty only when access requests are on,
