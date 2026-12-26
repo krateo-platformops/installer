@@ -111,7 +111,47 @@ def versions_from(pins_text, chart_text):
     return merged, origin, collisions
 
 
-def evaluate(pins, lines, origin=None):
+def comments_from(text):
+    """name -> the comment lines of that pin's entry. YAML drops comments, and a leader that is ahead must say so in one."""
+    out, name = {}, None
+    for line in text.split("\n"):
+        if line.startswith("- name:"):
+            name = line.split(":", 1)[1].strip()
+        elif name and line.lstrip().startswith("#"):
+            out.setdefault(name, []).append(line)
+    return out
+
+
+def _order(version):
+    """1.8.322 -> (1, 8, 322); anything else -> None, so it is refused rather than compared as text."""
+    parts = str(version).split(".")
+    return tuple(int(x) for x in parts) if len(parts) == 3 and all(x.isdigit() for x in parts) else None
+
+
+def evaluate_leader(line, seen, comments):
+    """A line with `leader:`: every OTHER member carries one version, and the leader carries that one or a newer one."""
+    name, leader = line.get("name", "<unnamed>"), line["leader"]
+    if leader not in seen:
+        return [f"line {name!r}: leader {leader!r} is not one of its members"]
+    followers = {m: v for m, v in seen.items() if m != leader}
+    if len(set(followers.values())) > 1:
+        return [f"line {name!r}: members disagree -- " + ", ".join(f"{m}={v}" for m, v in followers.items()) +
+                f". Every member but {leader} must carry one version."]
+    follow = next(iter(followers.values()))
+    lead = seen[leader]
+    if lead == follow:
+        return []
+    if _order(lead) is None or _order(follow) is None or _order(lead) < _order(follow):
+        return [f"line {name!r}: leader {leader}={lead} is older than (or not comparable with) the rest at {follow}. "
+                f"The leader may be the same or newer, never older."]
+    says = f"{lead}: page charts follow"
+    if not any(says in c for c in comments.get(leader, [])):
+        return [f"line {name!r}: {leader}={lead} is ahead of the rest at {follow}; its pin comment must hold the "
+                f"line \"{says}\"."]
+    return []
+
+
+def evaluate(pins, lines, origin=None, comments=None):
     """Pure function of (name->version, declared lines) so the self-test can feed it history."""
     findings = []
     for line in lines:
@@ -131,6 +171,9 @@ def evaluate(pins, lines, origin=None):
             )
             continue
         seen = {m: pins[m] for m in members}
+        if line.get("leader"):
+            findings.extend(evaluate_leader(line, seen, comments or {}))
+            continue
         if len(set(seen.values())) > 1:
             where = ""
             if origin:
@@ -215,7 +258,7 @@ components:
         unresolved = sorted({m for m in members if m not in wt_pins})
         from_chart = sorted({m for m in members if wt_origin.get(m) == CHART})
         from_pins = sorted({m for m in members if wt_origin.get(m) == PINS})
-        f = evaluate(wt_pins, decl, wt_origin)
+        f = evaluate(wt_pins, decl, wt_origin, comments_from(open(PINS, encoding="utf-8").read()))
         print(f"{'ok  ' if not f else 'FAIL'}  worktree: {len(f)} finding(s) -> "
               f"{'accepted' if not f else f}")
         if f:
@@ -294,6 +337,31 @@ dependencies:
     print(f"{'ok  ' if len(typo)==1 else 'FAIL'}  typo'd member refused: {len(typo)} (want 1)")
     if len(bad) != 1 or good or len(typo) != 1:
         ok = False
+    # 5. a line with a leader. The leader may be ahead (and says so), never behind; the others move as one.
+    led = [{"name": "t", "leader": "a", "members": ["a", "b", "c"], "reason": "synthetic"}]
+    said = {"a": ["  # 1.0.1: page charts follow"]}
+    cases = [
+        ("all equal accepted", {"a": "1.0.0", "b": "1.0.0", "c": "1.0.0"}, led, {}, 0),
+        ("leader newer and named accepted", {"a": "1.0.1", "b": "1.0.0", "c": "1.0.0"}, led, said, 0),
+        ("leader newer, not named, refused", {"a": "1.0.1", "b": "1.0.0", "c": "1.0.0"}, led, {}, 1),
+        ("leader newer, an older version named, refused", {"a": "1.0.2", "b": "1.0.0", "c": "1.0.0"}, led, said, 1),
+        ("leader older refused", {"a": "1.0.0", "b": "1.0.1", "c": "1.0.1"}, led, said, 1),
+        ("leader compared as numbers", {"a": "1.0.9", "b": "1.0.10", "c": "1.0.10"}, led, said, 1),
+        ("the others mixed refused", {"a": "1.0.1", "b": "1.0.0", "c": "1.0.1"}, led, said, 1),
+        ("leader not a member refused", {"a": "1.0.0", "b": "1.0.0"},
+         [{"name": "t", "leader": "z", "members": ["a", "b"]}], {}, 1),
+        ("no leader field: newer first member refused as before", {"a": "1.0.1", "b": "1.0.0", "c": "1.0.0"},
+         [{"name": "t", "members": ["a", "b", "c"]}], said, 1),
+    ]
+    for label, pinned, decl_, comments, want in cases:
+        got = len(evaluate(pinned, decl_, None, comments))
+        print(f"{'ok  ' if got == want else 'FAIL'}  leader: {label}: {got} (want {want})")
+        if got != want:
+            ok = False
+    read = comments_from("components:\n- name: a\n  # 1.0.1: page charts follow\n  version: 1.0.1\n- name: b\n  version: 1.0.0\n")
+    print(f"{'ok  ' if read == said else 'FAIL'}  leader: the comment is read from the entry it stands in")
+    if read != said:
+        ok = False
     return 0 if ok else 1
 
 
@@ -327,11 +395,11 @@ def main():
               f"A line member must have ONE source of truth; resolve the duplicate before this "
               f"gate can give a meaningful verdict.", file=sys.stderr)
         return 1
-    findings = evaluate(pins, lines, origin)
+    findings = evaluate(pins, lines, origin, comments_from(open(PINS, encoding="utf-8").read()))
     if not findings:
         n_pins = sum(1 for l in lines for m in (l.get("members") or []) if origin.get(m) == PINS)
         n_deps = sum(1 for l in lines for m in (l.get("members") or []) if origin.get(m) == CHART)
-        print(f"ok: {len(lines)} release line(s), all members in step "
+        print(f"ok: {len(lines)} release line(s), all members in step (a leader may be ahead) "
               f"({n_pins} pins + {n_deps} Chart.yaml dependencies checked)")
         return 0
     print(f"REFUSED: {len(findings)} release line(s) out of step\n")
