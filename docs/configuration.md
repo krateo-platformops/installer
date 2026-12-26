@@ -699,6 +699,25 @@ artifact its own repo, chosen at publish). A **non-github.com host** (GitLab, Gi
 Enterprise) would need a `portal → builder-publish` `git.host` passthrough, which is not present
 today.
 
+### The OpenStack version of the customers' platforms (`child-platform-profile`)
+
+`componentValues.child-platform-profile.childKrateo.openstack.version` is the version of the OpenStack blueprint that every customer's
+platform registers. Left unset, the profile chart's own default applies, and it moves with the chart: 0.3.77 in 0.2.172, 0.3.82 in
+0.2.173. A platform that means to stay on 0.3.77 writes the key **before** it takes the 0.2.173 line:
+
+```yaml
+componentValues:
+  child-platform-profile:
+    childKrateo:
+      openstack:
+        version: "0.3.77"
+```
+
+It is one value for all customers, whether they use OpenStack or not: raising it restarts the control plane of every customer at its next
+pass. The customers' blueprint is approved once for all of them too; to move one customer at a time, pause the others first
+(`krateo.io/paused=true` on their composition) and release them one by one. Keep the value at 0.3.77 while any customer is still on
+0.2.172.
+
 ### The tag list and the organization's tag properties (`features.githubPropertyDefinitions`)
 
 `github-property-definitions` keeps the ConfigMap `cmp-tag-properties` (the tag keys that child platforms receive) and, only when asked,
