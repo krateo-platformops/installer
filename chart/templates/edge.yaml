@@ -57,6 +57,28 @@
 {{- $liveCert = (lookup "cert-manager.io/v1" "Certificate" $gwNs $certName) | default dict }}
 {{- end }}
 {{- $secretName := $cert.secretName | default (dig "spec" "secretName" "" $liveCert) | default $certName }}
+{{- /* Every exposure.additionalRealmHosts host has its OWN Certificate and Secret (realm-tls-<host>), and its
+     name is not in the shared certificate: whoever visits that address sees that one name. A host the shared
+     certificate already carries (an install from before this rule) keeps being served by it until its own
+     Certificate is Ready, so no visitor meets a certificate without the name; the next reconcile then moves the
+     listener and drops the name. Without cert-manager nothing would issue the Secret, so the shared one stays. */}}
+{{- $certsServed := lookup "apiextensions.k8s.io/v1" "CustomResourceDefinition" "" "certificates.cert-manager.io" }}
+{{- $sharedNames := list }}
+{{- range $n := (dig "spec" "dnsNames" (list) $liveCert) }}{{- $sharedNames = append $sharedNames (lower $n) }}{{- end }}
+{{- $anyShared := false }}
+{{- range $r := $realmHosts }}
+{{- $host := lower $r.host }}
+{{- $own := dict }}
+{{- if $certsServed }}{{- $own = (lookup "cert-manager.io/v1" "Certificate" $gwNs (printf "realm-tls-%s" $host)) | default dict }}{{- end }}
+{{- $ready := false }}
+{{- range $c := (dig "status" "conditions" (list) $own) }}{{- if and (eq $c.type "Ready") (eq (toString $c.status) "True") }}{{- $ready = true }}{{- end }}{{- end }}
+{{- $carried := or (has $host $sharedNames) (has (regexReplaceAll "^[^.]+" $host "*") $sharedNames) }}
+{{- $shared := or (not $certsServed) (and $carried (not $ready)) }}
+{{- if $shared }}{{- $anyShared = true }}{{- end }}
+{{- $_ := set $r "certName" (printf "realm-tls-%s" $host) }}
+{{- $_ := set $r "shared" $shared }}
+{{- $_ := set $r "live" $own }}
+{{- end }}
 {{- if lookup "apiextensions.k8s.io/v1" "CustomResourceDefinition" "" "gateways.gateway.networking.k8s.io" }}
 {{- $gw := (lookup "gateway.networking.k8s.io/v1" "Gateway" $gwNs $gwName) | default dict }}
 {{- if not (include "inst.isForeignOwned" (dict "obj" $gw "rel" $.Release.Name)) }}
@@ -112,7 +134,8 @@ spec:
           from: {{ $from }}
 {{- end }}
 {{/* exposure.additionalRealmHosts: one HTTPS listener per extra realm host (inst.realmHosts, the same
-     set httproutes.yaml routes). Renders nothing when the list is empty. */}}
+     set httproutes.yaml routes), terminating with that host's own Secret. Renders nothing when the list
+     is empty. */}}
 {{- range $r := $realmHosts }}
     - name: {{ index $live $r.host | default $r.listener }}
       port: 443
@@ -122,7 +145,7 @@ spec:
         mode: Terminate
         certificateRefs:
           - kind: Secret
-            name: {{ $secretName }}
+            name: {{ ternary $secretName $r.certName $r.shared }}
       allowedRoutes:
         namespaces:
           from: {{ $from }}
@@ -161,11 +184,13 @@ spec:
 {{- end }}
 {{- end }}
 {{- if and (or $hosts $realmHosts $extra) (lookup "apiextensions.k8s.io/v1" "CustomResourceDefinition" "" "certificates.cert-manager.io") }}
-{{- if not (include "inst.isForeignOwned" (dict "obj" $liveCert "rel" $.Release.Name)) }}
+{{- $sharedForeign := include "inst.isForeignOwned" (dict "obj" $liveCert "rel" $.Release.Name) }}
+{{- if or (not $sharedForeign) $realmHosts }}
 {{- $issuer := $cert.issuerRef | default (dig "spec" "issuerRef" dict $liveCert) }}
 {{- if not $issuer.name }}
 {{- fail "exposure.edge.enabled needs a certificate issuer: set exposure.edge.certificate.issuerRef.name (no live Certificate to inherit it from). The installer will not guess one." }}
 {{- end }}
+{{- if and (not $sharedForeign) (or $hosts $anyShared $extra) }}
 ---
 apiVersion: cert-manager.io/v1
 kind: Certificate
@@ -185,13 +210,34 @@ spec:
     - {{ $h.host | quote }}
     {{- end }}
     {{- range $r := $realmHosts }}
+    {{- if $r.shared }}
     - {{ $r.host | quote }}
+    {{- end }}
     {{- end }}
     {{- range $x := $extra }}
     {{- if $x.hostname }}
     - {{ $x.hostname | quote }}
     {{- end }}
     {{- end }}
+{{- end }}
+{{- range $r := $realmHosts }}
+{{- if not (include "inst.isForeignOwned" (dict "obj" $r.live "rel" $.Release.Name)) }}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ $r.certName }}
+  namespace: {{ $gwNs }}
+spec:
+  secretName: {{ $r.certName }}
+  issuerRef:
+    name: {{ $issuer.name }}
+    kind: {{ $issuer.kind | default "ClusterIssuer" }}
+    group: {{ $issuer.group | default "cert-manager.io" }}
+  dnsNames:
+    - {{ $r.host | quote }}
+{{- end }}
+{{- end }}
 {{- end }}
 {{- end }}
 {{- end }}
