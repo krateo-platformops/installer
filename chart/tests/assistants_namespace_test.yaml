@@ -1,6 +1,7 @@
 # namespaces.assistants: the assistants can run in a namespace of their own. Optional, no default; unset nothing changes.
-# Here: kagent's release, the lookup of a running kagent while the pinned version is not served yet, the pull Secret, the
-# refusals with nightly-review and alert-provider, and the uninstall (order, namespace and rights). A LOOKUP suite: compositions.yaml and definitions.yaml list CRDs and instances, which
+# Here: kagent's release, the lookup of a running kagent while the pinned version is not served yet, and the pull Secret.
+# The refusals, the uninstall and the first install each have a suite of their own: helm-unittest renders every template a suite
+# lists, so one that refuses would fail the others. A LOOKUP suite: compositions.yaml and definitions.yaml list CRDs and instances, which
 # `helm template` cannot serve. FIXTURE: Kagent and KagentCrds served at their pinned tags (check-test-fixture-served-tags).
 suite: the assistants can run in a namespace of their own
 templates:
@@ -108,6 +109,7 @@ tests:
 
   # The pinned version is moved past what is served, the instant of a version change: the running kagent has to be found in
   # its namespace and written again at the served version, or it would be left out of the render.
+
   - it: "set, the wanted version not served yet: the running kagent is found and kept at the served version"
     set:
       features.coreAgents: true
@@ -139,7 +141,6 @@ tests:
         documentSelector: {path: kind, value: Kagent}
 
   - it: "set: the pull Secret is created in both namespaces"
-    templates: [templates/imagepull-secret.yaml]
     set: &pull
       features.coreAgents: true
       bootstrap.coreProvider.enabled: false
@@ -151,6 +152,7 @@ tests:
     kubernetesProvider:
       scheme: *scheme
       objects: &token
+        - *agentcrd
         - apiVersion: v1
           kind: Secret
           metadata: {name: example-pull, namespace: krateo-system}
@@ -165,7 +167,6 @@ tests:
         documentIndex: 1
 
   - it: "unset: one pull Secret, as before"
-    templates: [templates/imagepull-secret.yaml]
     set:
       features.coreAgents: true
       bootstrap.coreProvider.enabled: false
@@ -180,103 +181,6 @@ tests:
       - hasDocuments: {count: 1}
       - equal: {path: metadata.namespace, value: krateo-system}
 
-  - it: "nightly-review on together with the setting is refused"
-    templates: [templates/assistants-namespace-guard.yaml]
-    set:
-      features.coreAgents: true
-      features.specialistAgents: true
-      namespaces.assistants: krateo-assistants
-    asserts:
-      - failedTemplate:
-          errorPattern: "namespaces.assistants cannot be set while nightly-review is on"
-
-  - it: "nightly-review registered only: accepted"
-    templates: [templates/assistants-namespace-guard.yaml]
-    set:
-      features.coreAgents: true
-      features.specialistAgents: true
-      namespaces.assistants: krateo-assistants
-      components: [{name: nightly-review, registerOnly: true}, {name: alert-provider, registerOnly: true}]
-    asserts:
-      - hasDocuments: {count: 0}
-
-  - it: "nightly-review on without the setting: nothing"
-    templates: [templates/assistants-namespace-guard.yaml]
-    set:
-      features.coreAgents: true
-      features.specialistAgents: true
-    asserts:
-      - hasDocuments: {count: 0}
-
-  - it: "alert-provider on together with the setting is refused"
-    templates: [templates/assistants-namespace-guard.yaml]
-    set:
-      features.coreAgents: true
-      namespaces.assistants: krateo-assistants
-    asserts:
-      - failedTemplate:
-          errorPattern: "namespaces.assistants cannot be set while alert-provider is on"
-
-  - it: "alert-provider registered only: accepted"
-    templates: [templates/assistants-namespace-guard.yaml]
-    set:
-      features.coreAgents: true
-      namespaces.assistants: krateo-assistants
-      components: [{name: alert-provider, registerOnly: true}]
-    asserts:
-      - hasDocuments: {count: 0}
-
-  - it: "set: uninstalling deletes kagent in its namespace, after its consumers and before its CRDs"
-    templates: [templates/ordered-teardown.yaml]
-    set:
-      features.coreAgents: true
-      bootstrap.coreProvider.enabled: false
-      namespaces.assistants: krateo-assistants
-    asserts:
-      - matchRegex:
-          path: spec.template.spec.containers[0].args[0]
-          pattern: 'KINDS="[^"]*InstallerAgent [^"]* Kagent [^"]*KagentCrds '
-      - matchRegex:
-          path: spec.template.spec.containers[0].args[0]
-          pattern: 'ns="\$NS"; case "\$kind" in Kagent\) ns=krateo-assistants;; esac'
-      - matchRegex:
-          path: spec.template.spec.containers[0].args[0]
-          pattern: 'kubectl delete "\$res" --all -n "\$ns"'
-
-  - it: "unset: uninstalling looks in namespaces.krateo only, as before"
-    templates: [templates/ordered-teardown.yaml]
-    set:
-      features.coreAgents: true
-      bootstrap.coreProvider.enabled: false
-    asserts:
-      - matchRegex:
-          path: spec.template.spec.containers[0].args[0]
-          pattern: 'kubectl delete "\$res" --all -n "\$NS"'
-      - notMatchRegex:
-          path: spec.template.spec.containers[0].args[0]
-          pattern: 'ns='
-
-  - it: "set, first install: the namespace is created and the uninstall job gets its rights there"
-    templates: [templates/self-bootstrap.yaml]
-    set:
-      bootstrap.coreProvider.enabled: true
-      namespaces.assistants: krateo-assistants
-    asserts:
-      - containsDocument: {kind: Namespace, apiVersion: v1, name: krateo-assistants, any: true}
-      - containsDocument: {kind: Role, apiVersion: rbac.authorization.k8s.io/v1, name: installers-teardown-assistants, namespace: krateo-assistants, any: true}
-      - containsDocument: {kind: RoleBinding, apiVersion: rbac.authorization.k8s.io/v1, name: installers-teardown-assistants, namespace: krateo-assistants, any: true}
-
-  - it: "unset, first install: neither"
-    templates: [templates/self-bootstrap.yaml]
-    set:
-      bootstrap.coreProvider.enabled: true
-    asserts:
-      - containsDocument: {kind: Namespace, apiVersion: v1, name: krateo-assistants, any: true}
-        not: true
-      - containsDocument: {kind: Role, apiVersion: rbac.authorization.k8s.io/v1, name: installers-teardown-assistants, namespace: krateo-assistants, any: true}
-        not: true
-
-  # A platform namespace that is not the default, together with the setting: everything has to land right.
   - it: "other platform namespace: kagent in the assistants' namespace, its CRDs component in the platform's"
     set: &other
       features.coreAgents: true
@@ -301,26 +205,3 @@ tests:
       - equal: {path: metadata.namespace, value: platform-x}
         template: templates/compositions.yaml
         documentSelector: {path: kind, value: KagentCrds}
-
-  - it: "other platform namespace: uninstall looks there, and in the assistants' namespace for kagent"
-    templates: [templates/ordered-teardown.yaml]
-    set: *other
-    asserts:
-      - matchRegex:
-          path: spec.template.spec.containers[0].args[0]
-          pattern: 'NS=platform-x\n'
-      - matchRegex:
-          path: spec.template.spec.containers[0].args[0]
-          pattern: 'case "\$kind" in Kagent\) ns=krateo-assistants;; esac'
-
-  - it: "other platform namespace, first install: the uninstall job's account is the one there"
-    templates: [templates/self-bootstrap.yaml]
-    set:
-      bootstrap.coreProvider.enabled: true
-      namespaces.krateo: platform-x
-      namespaces.assistants: krateo-assistants
-    asserts:
-      - contains:
-          path: subjects
-          content: {kind: ServiceAccount, name: installers-v0-0-0, namespace: platform-x}
-        documentSelector: {path: roleRef.name, value: installers-teardown-assistants}
