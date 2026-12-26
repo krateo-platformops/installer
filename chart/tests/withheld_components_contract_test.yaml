@@ -78,6 +78,30 @@ tests:
           path: metadata.name
           value: krateo-withheld-components
 
+  # installer#1932: extra component instances. The contract is still exactly four keys; an instance entry lives INSIDE withheld.yaml
+  # (`instances/<component>`) and the effective instance count rides in `summary`, so nothing here can go stale.
+  - it: "instances (#1932) add no top-level key: a skipped instance is inside withheld.yaml, the count is in summary, and no instances-* or instances key exists"
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.gitProviderToken: true
+      components: [{"name": "git-provider-token", "version": "0.2.144", "registerOnly": true}]
+      componentInstances: {git-provider-token: [{name: a}]}
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+    asserts:
+      - matchRegex: {path: 'data["withheld.yaml"]', pattern: '(?m)^  "instances/git-provider-token": "1 instance'}
+        documentSelector: {path: metadata.name, value: krateo-withheld-report}
+      - matchRegex: {path: data.summary, pattern: ' instances=git-provider-token=1$'}
+        documentSelector: {path: metadata.name, value: krateo-withheld-report}
+      - notExists: {path: 'data["instances-git-provider-token"]'}
+        documentSelector: {path: metadata.name, value: krateo-withheld-report}
+      - notExists: {path: data.instances}
+        documentSelector: {path: metadata.name, value: krateo-withheld-report}
+      - exists: {path: 'data["ignored-overrides.yaml"]'}
+        documentSelector: {path: metadata.name, value: krateo-withheld-report}
+
   - it: "data holds EXACTLY the four contract keys, with and without withheld components"
     set:
       bootstrap.coreProvider.enabled: false

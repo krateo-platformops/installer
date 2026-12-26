@@ -94,6 +94,7 @@ kubectl -n krateo-system create secret generic vertex-sa-key \
 bootstrap:
   coreProvider:
     enabled: true          # required on a bare cluster
+valuesOwnedFeatures: [coreProvider, coreAgents, portal, oasgenProvider, specialistAgents, agentGateway]   # list every flag you set
 features:
   coreProvider: true       # engine-present marker
   coreAgents: true          # kagent + installer-agent + autopilot (ships repo-mcp-server) + core-provider-agent

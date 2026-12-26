@@ -108,6 +108,7 @@ kubectl -n krateo-system create secret generic vertex-sa-key \
 bootstrap:
   coreProvider:
     enabled: true          # required on a bare cluster
+valuesOwnedFeatures: [portal, oasgenProvider, coreAgents, specialistAgents, agentGateway]   # list every flag you set
 features:
   portal: true             # authn -> snowplow -> frontend -> portal + observability
   oasgenProvider: true

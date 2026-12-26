@@ -2588,7 +2588,9 @@ the surgical upgrade patch — so the two paths cannot drift.
 {{- if hasKey $pinned (toString $c.name) -}}
 {{- $clean := dict -}}
 {{- range $k, $v := $c -}}
-{{- if not (or (eq $k "namespace") (eq $k "readerGroups")) -}}{{- $_ := set $clean $k $v -}}{{- end -}}
+{{- /* multiInstance is PIN-OWNED like namespace/readerGroups, and is not written to the CR either: the chart reads it from the pins
+       file, the CR has no use for it, and carrying it would change the CR of every cluster that never uses extra instances. */ -}}
+{{- if not (or (eq $k "namespace") (eq $k "readerGroups") (eq $k "multiInstance")) -}}{{- $_ := set $clean $k $v -}}{{- end -}}
 {{- end -}}
 {{- $out = append $out $clean -}}
 {{- else -}}
@@ -3077,4 +3079,94 @@ routes:
      arg: (the root context). */}}
 {{- define "inst.servedVersion" -}}
 {{- printf "v%s" (.Chart.Version | toString | replace "." "-") -}}
+{{- end -}}
+
+{{/* ---------------------------------------------------------------------------------------
+     inst.componentInstances — the EXTRA named instances of a component, validated.
+     args: (list $top $components [strict])   strict (only self-bootstrap.yaml passes it) refuses a duplicate name instead of skipping it
+     returns JSON {"rows": [ {component, instance, name, values}, ... ],
+                   "skipped": { <component>: [ <reason>, ... ] },
+                   "declared": { <component>: <n> } }
+
+     WHAT AN EXTRA INSTANCE IS. A second (third, ...) composition CR of an already-pinned component, with
+     its own Helm release and its own values, under that component's single CompositionDefinition. The
+     primary instance (componentValues.<component>) is untouched. The CR and its release are named
+     `<component>-<instance>`. Design: docs/design/component-instances.md.
+
+     WHY IT IS ONE HELPER, READ BY THREE FILES. compositions.yaml emits the rows, withheld-components.yaml
+     reports on them and self-bootstrap.yaml calls it so a bad instance refuses the install. A reporter that
+     re-derived the rows would be a second copy of the validation.
+
+     TWO KINDS OF REFUSAL, and the line between them is whether the CR can carry the state in.
+     The upgrade patch writes the Installer CR BEFORE the umbrella renders, and the CR's spec arrives here as
+     .Values on every later render (chart-inspector's included). A `fail` on state the CR can hold therefore
+     freezes the cluster and `helm rollback` cannot clear it (the class documented at the top of
+     inst.componentsYaml). So:
+       SKIPPED, never failed, and reported by krateo-withheld-components: an unknown component, a component
+         that is not (or no longer) opted in, a registerOnly component, a name that collides with another
+         component or another instance, and a DUPLICATE name (the first entry wins). Each can arrive in the CR:
+         the first four appear AFTER it was written, by a later pin or override, and a duplicate is not rejected
+         by the apiserver because list-type=map is a server-side-apply merge hint and not validation (measured
+         on a live apiserver, PR #1239 / 0.3.726).
+       FAILED: an invalid DNS-1123 name and a name over the Helm release-name limit. pattern and maxLength ARE
+         enforced on CR writes (measured on the served CRD), so a CR cannot hold them; they can only come from a
+         values file, where refusing is the point. A duplicate in a values file is refused early too, in STRICT
+         mode from self-bootstrap.yaml, which renders from the operator's values and never from the CR.
+
+     NO `lookup`, so it is a pure function of the values and the pin list and renders under `helm template`.
+     --------------------------------------------------------------------------------------- */}}
+{{- define "inst.componentInstances" -}}
+{{- $top := index . 0 -}}{{- $comps := index . 1 -}}{{- $strict := and (gt (len .) 2) (index . 2) -}}
+{{- $in := default dict $top.Values.componentInstances -}}
+{{- $byName := dict -}}
+{{- range $c := $comps -}}{{- $_ := set $byName (toString $c.name) $c -}}{{- end -}}
+{{- $rows := list -}}
+{{- $skipped := dict -}}
+{{- $declared := dict -}}
+{{- $taken := dict -}}
+{{- range $cname, $list := $in -}}
+{{- $_ := set $declared $cname (len (default list $list)) -}}
+{{- $c := get $byName $cname -}}
+{{- $why := "" -}}
+{{- if not $c -}}{{- $why = "unknown component" -}}
+{{- else if not $c.multiInstance -}}{{- $why = "the component's pin does not declare multiInstance: true (not opted in)" -}}
+{{- else if $c.registerOnly -}}{{- $why = "the component is registerOnly, so it is registered but never emitted" -}}
+{{- end -}}
+{{- if $why -}}
+{{- $_ := set $skipped $cname (append (default list (get $skipped $cname)) $why) -}}
+{{- else -}}
+{{- $mine := dict -}}
+{{- range $i, $inst := $list -}}
+{{- $iname := toString (default "" $inst.name) -}}
+{{- if not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" $iname) -}}
+{{- fail (printf "componentInstances.%s[%d].name %q is not a DNS-1123 label (lowercase alphanumerics and '-', starting and ending alphanumeric)." $cname $i $iname) -}}
+{{- end -}}
+{{- $full := printf "%s-%s" $cname $iname -}}
+{{- if gt (len $full) 53 -}}
+{{- fail (printf "componentInstances.%s[%d].name %q: the Helm release name %q would be %d characters, over Helm's limit of 53. Use a name of at most %d characters." $cname $i $iname $full (len $full) (sub 52 (len $cname))) -}}
+{{- end -}}
+{{- if hasKey $mine $iname -}}
+{{- /* A DUPLICATE can arrive through the CR: list-type=map is a server-side-apply merge hint, not validation (measured on a live apiserver,
+       PR #1239 / 0.3.726: a duplicate was ACCEPTED by both an RFC-7386 merge patch, the self-bootstrap's write path, and a full replace).
+       So it is never a render failure here. The FIRST entry with a name wins and later duplicates are skipped and reported. A values file
+       is refused earlier, by self-bootstrap.yaml (STRICT), which renders from the operator's values and never from the CR. */ -}}
+{{- if $strict -}}
+{{- fail (printf "componentInstances.%s: duplicate instance name %q. Names are unique within a component." $cname $iname) -}}
+{{- end -}}
+{{- $_ := set $skipped $cname (append (default list (get $skipped $cname)) (printf "duplicate instance name %q" $iname)) -}}
+{{- else -}}
+{{- $_ := set $mine $iname true -}}
+{{- if hasKey $byName $full -}}
+{{- $_ := set $skipped $cname (append (default list (get $skipped $cname)) (printf "%q is already the name of a component" $full)) -}}
+{{- else if hasKey $taken $full -}}
+{{- $_ := set $skipped $cname (append (default list (get $skipped $cname)) (printf "%q is already produced by another instance (%s)" $full (get $taken $full))) -}}
+{{- else -}}
+{{- $_ := set $taken $full (printf "%s/%s" $cname $iname) -}}
+{{- $rows = append $rows (dict "component" $cname "instance" $iname "name" $full "values" (default dict $inst.values)) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- dict "rows" $rows "skipped" $skipped "declared" $declared | toJson -}}
 {{- end -}}

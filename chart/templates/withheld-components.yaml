@@ -60,6 +60,10 @@
 {{- $declared := 0 }}
 {{- $emitted := 0 }}
 {{- $withheld := dict }}
+{{- /* componentInstances: an EXTRA instance is emitted exactly when its component is (compositions.yaml emits it inside the
+       component's own emit block), so it is counted and reported with that component. Empty by default => no change. */}}
+{{- $instAll := include "inst.componentInstances" (list $top $components) | fromJson }}
+{{- $instRows := $instAll.rows }}
 {{- range $c := $components }}
 {{- if not $c.registerOnly }}
 {{- if eq (include "inst.compEnabled" (list $top $c)) "true" }}
@@ -69,14 +73,38 @@
      so at the bump instant this reporter would have called "withheld" the component the gate
      emits -- a report that contradicts the thing it reports on. inst.emitDecision is now the only
      place the expression exists. */}}
+{{- $extras := 0 }}
+{{- range $row := $instRows }}{{- if eq $row.component $c.name }}{{- $extras = add1 $extras }}{{- end }}{{- end }}
+{{- $declared = add $declared $extras }}
 {{- if ne (include "inst.emitDecision" (list $top $c $components $allCRDs)) "" }}
-{{- $emitted = add1 $emitted }}
+{{- $emitted = add $emitted (add1 $extras) }}
 {{- else }}
-{{- $_ := set $withheld $c.name (include "inst.withheldReason" (list $top $c $components $allCRDs)) }}
+{{- $reason := include "inst.withheldReason" (list $top $c $components $allCRDs) }}
+{{- $_ := set $withheld $c.name $reason }}
+{{- range $row := $instRows }}{{- if eq $row.component $c.name }}{{- $_ := set $withheld $row.name (printf "extra instance of %s, withheld with it: %s" $c.name $reason) }}{{- end }}{{- end }}
 {{- end }}
 {{- end }}
 {{- end }}
 {{- end }}
+{{- /* SKIPPED instances (unknown component, not opted in, registerOnly, name collision, duplicate) are never a render failure -- the CR can
+       carry them in after the fact -- and extras of a component whose feature is OFF are not reported with the component (it is not
+       declared). Both go INSIDE withheld.yaml, keyed `instances/<component>` (a `/` cannot be a component name), and count in `withheld`.
+       NO new top-level key: the contract is the four keys above, because a key that is sometimes absent goes stale (#1928). */}}
+{{- range $cn, $reasons := $instAll.skipped }}
+{{- $_ := set $withheld (printf "instances/%s" $cn) (printf "%d instance(s) not emitted: %s" (len $reasons) (join "; " (uniq $reasons))) }}
+{{- end }}
+{{- range $cn, $n := $instAll.declared }}
+{{- range $c := $components }}
+{{- if and (eq $c.name $cn) $c.multiInstance (not $c.registerOnly) (ne (include "inst.compEnabled" (list $top $c)) "true") (not (hasKey $instAll.skipped $cn)) }}
+{{- $_ := set $withheld (printf "instances/%s" $cn) (printf "%d instance(s) not emitted: feature off (the component is not enabled)" (int $n)) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- /* How many instances per component the EFFECTIVE spec holds (the CR's, in a composition render): a values file that dropped the key while
+       the CR still holds instances is visible in a read. It rides in the always-present `summary` as a trailing ` instances=<c>=<n>,...`,
+       and is omitted from the summary text when none are declared, so a cluster with no instances renders the same summary as before. */}}
+{{- $instParts := list }}
+{{- range $cn, $n := $instAll.declared }}{{- $instParts = append $instParts (printf "%s=%d" $cn (int $n)) }}{{- end }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -84,7 +112,9 @@ metadata:
   namespace: {{ .Values.namespaces.krateo }}
 data:
 {{- $ignoredOv := (include "inst.ignoredPinOwnedOverrides" $top) | fromJson }}
-  summary: {{ printf "declared=%d emitted=%d withheld=%d ignored-pin-owned-overrides=%d" $declared $emitted (len $withheld) (len $ignoredOv) | quote }}
+{{- $summary := printf "declared=%d emitted=%d withheld=%d ignored-pin-owned-overrides=%d" $declared $emitted (len $withheld) (len $ignoredOv) }}
+{{- if $instParts }}{{- $summary = printf "%s instances=%s" $summary (join "," $instParts) }}{{- end }}
+  summary: {{ $summary | quote }}
 {{- /* IGNORED PIN-OWNED OVERRIDES. A pinned component's `namespace`/`readerGroups` are decided by
        the pins file, so a DISAGREEING value in .Values.components does not take effect. It is not
        refused -- refusing froze 057 -- so it is reported here instead, because an override that
