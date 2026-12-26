@@ -370,6 +370,22 @@ component renders none of that group's kinds.
 {{- if and $ok (not (kindIs "invalid" $cur)) -}}{{- dict "v" $cur | toJson -}}{{- else -}}{{- dict "v" .default | toJson -}}{{- end -}}
 {{- end -}}
 
+{{/* inst.namespaceEmittable -- "true" when this release may emit Namespace <ns>, "" otherwise. args: (list $top "<ns>" $nsDone).
+     THE ONE GUARD for every Namespace this chart emits (definitions.yaml: a blueprint's namespace and openstack-system):
+       - the dict $nsDone is the set of namespaces whose document was already emitted in this render, so one name is
+         never rendered twice (two documents of one name collide); the caller sets the key when it emits;
+       - the Namespace is emitted when it does not exist yet, or when it already carries THIS release's name in
+         meta.helm.sh/release-name (so the next render keeps it in the release). A namespace that exists and is not
+         this release's -- made by hand, or by another release -- is left alone.
+     THIS LOOKUP IS THE ONLY THING PREVENTING ADOPTION: core-provider applies the umbrella with TakeOwnership, so an
+     emitted Namespace would take over an existing unannotated one. It is vacuous only under `helm template`
+     (lookup disabled); any other lookup error fails the render, so it cannot silently mis-fire. */}}
+{{- define "inst.namespaceEmittable" -}}
+{{- $top := index . 0 -}}{{- $ns := index . 1 -}}{{- $done := index . 2 -}}
+{{- $existing := lookup "v1" "Namespace" "" $ns -}}
+{{- if and (not (hasKey $done $ns)) (or (not $existing) (eq (dig "metadata" "annotations" "meta.helm.sh/release-name" "" $existing) $top.Release.Name)) -}}true{{- end -}}
+{{- end -}}
+
 {{/* inst.featureEnabled -- is this FEATURE on? args: (list $top "<feature>").
 
      ONE NAME IS EFFECTIVE, NOT LITERAL: "accessRequests". features.accessRequests is only one way of

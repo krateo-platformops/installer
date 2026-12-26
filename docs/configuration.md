@@ -98,6 +98,8 @@ later on the CR.
 >   immune to that.
 > - The fresh-install CR still applies all of `features`; only the upgrade patch is selective.
 
+`features.openstack` also creates the namespace `openstack-system` (the openstack-capabilities chart renders a Role and a RoleBinding into it and is not ready while it is missing). The namespace is kept when the feature is switched off, and one that already exists and is not this release's, such as one made with `kubectl create namespace openstack-system`, is left alone.
+
 | Flag | Default | Gates |
 |---|---|---|
 | `coreProvider` | `true` | Nothing — an engine-present *marker* (the engine is always-on via bootstrap). |
