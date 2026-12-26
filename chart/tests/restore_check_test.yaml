@@ -10,6 +10,8 @@
 #      is not served (each one is the negative control for the case above).
 #   4. WITHHELD on a dependency that is enabled and not Ready, naming it.
 #   5. The values reach the Composition spec, and the node is CLOSED: an undeclared key is refused.
+#   6. networkPolicy.keycloak.operator.namespace is filled with the namespace of the installer's own cloudnative-pg, only while
+#      that component is ours; an explicit value wins; podLabels is never written.
 # Fake names throughout. Not proven here: that the chart renders anything (it renders nothing until its own
 # `enabled` and a set are on), and that a live cluster restores.
 suite: restore-check is opt-in (features.restoreCheck)
@@ -244,6 +246,111 @@ tests:
       - notExists: {path: spec.enabled}
         documentSelector: {path: kind, value: RestoreCheck}
       - notExists: {path: spec.sets}
+        documentSelector: {path: kind, value: RestoreCheck}
+
+  - it: "cloudnative-pg is ours: the operator namespace is the one it is installed into, and podLabels is left to the chart"
+    template: templates/compositions.yaml
+    set:
+      features.restoreCheck: true
+      features.cloudnativePg: true
+    kubernetesProvider:
+      scheme: *scheme
+      objects:
+        - *crdRc
+        - *crdApc
+        - *apcReady
+        - *crdCnpgComp
+        - *crdCluster
+        - *crdStore
+        - *crdCert
+        - *crdAlert
+        - &cnpgReady
+          apiVersion: composition.krateo.io/v0-29-1
+          kind: CloudnativePg
+          metadata: {name: cloudnative-pg, namespace: krateo-system}
+          status: {conditions: [{type: Ready, status: "True"}, {type: Synced, status: "True"}]}
+    asserts:
+      - equal: {path: spec.networkPolicy.keycloak.operator.namespace, value: krateo-system}
+        documentSelector: {path: kind, value: RestoreCheck}
+      - notExists: {path: spec.networkPolicy.keycloak.operator.podLabels}
+        documentSelector: {path: kind, value: RestoreCheck}
+
+  - it: "another platform namespace: the derived value follows namespaces.krateo"
+    template: templates/compositions.yaml
+    set:
+      features.restoreCheck: true
+      features.cloudnativePg: true
+      namespaces.krateo: example-platform
+    kubernetesProvider:
+      scheme: *scheme
+      objects:
+        - *crdRc
+        - *crdApc
+        - apiVersion: composition.krateo.io/v0-2-114
+          kind: AlertProviderCrds
+          metadata: {name: alert-provider-crd, namespace: example-platform}
+          status: {conditions: [{type: Ready, status: "True"}, {type: Synced, status: "True"}]}
+        - *crdCnpgComp
+        - *crdCluster
+        - *crdStore
+        - *crdCert
+        - *crdAlert
+        - apiVersion: composition.krateo.io/v0-29-1
+          kind: CloudnativePg
+          metadata: {name: cloudnative-pg, namespace: example-platform}
+          status: {conditions: [{type: Ready, status: "True"}, {type: Synced, status: "True"}]}
+    asserts:
+      - equal: {path: spec.networkPolicy.keycloak.operator.namespace, value: example-platform}
+        documentSelector: {path: kind, value: RestoreCheck}
+
+  - it: "an explicit operator namespace wins, and the keys beside it stay as written"
+    template: templates/compositions.yaml
+    set:
+      features.restoreCheck: true
+      features.cloudnativePg: true
+      componentValues:
+        restore-check:
+          networkPolicy:
+            keycloak:
+              operator:
+                namespace: example-operators
+                podLabels: {app: example-operator}
+    kubernetesProvider:
+      scheme: *scheme
+      objects: [*crdRc, *crdApc, *apcReady, *crdCnpgComp, *crdCluster, *crdStore, *crdCert, *crdAlert, *cnpgReady]
+    asserts:
+      - equal: {path: spec.networkPolicy.keycloak.operator.namespace, value: example-operators}
+        documentSelector: {path: kind, value: RestoreCheck}
+      - equal: {path: spec.networkPolicy.keycloak.operator.podLabels, value: {app: example-operator}}
+        documentSelector: {path: kind, value: RestoreCheck}
+
+  - it: "cloudnative-pg not enabled (the operator is someone else's): nothing is derived"
+    template: templates/compositions.yaml
+    set:
+      features.restoreCheck: true
+    kubernetesProvider:
+      scheme: *scheme
+      objects: [*crdRc, *crdApc, *apcReady, *crdCnpgComp, *crdCluster, *crdStore, *crdCert, *crdAlert]
+    asserts:
+      - isKind: {of: RestoreCheck}
+        documentSelector: {path: metadata.name, value: restore-check}
+      - notExists: {path: spec.networkPolicy}
+        documentSelector: {path: kind, value: RestoreCheck}
+
+  - it: "cloudnative-pg registerOnly: nothing is derived"
+    template: templates/compositions.yaml
+    set:
+      features.restoreCheck: true
+      features.cloudnativePg: true
+      components:
+        - {name: cloudnative-pg, registerOnly: true}
+    kubernetesProvider:
+      scheme: *scheme
+      objects: [*crdRc, *crdApc, *apcReady, *crdCnpgComp, *crdCluster, *crdStore, *crdCert, *crdAlert, *cnpgReady]
+    asserts:
+      - isKind: {of: RestoreCheck}
+        documentSelector: {path: metadata.name, value: restore-check}
+      - notExists: {path: spec.networkPolicy}
         documentSelector: {path: kind, value: RestoreCheck}
 
   - it: "an UNKNOWN key is REFUSED (the node is closed)"
