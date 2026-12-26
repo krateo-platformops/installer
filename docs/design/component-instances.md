@@ -51,7 +51,7 @@ Changing `componentValues.<component>` for an opted-in component therefore needs
 
 ## Naming
 
-- Instance name: DNS-1123 label (`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`).
+- Instance name: a DNS-1123 label, so lowercase letters, digits and `-`, starting and ending with a letter or a digit. The exact pattern is in `chart/values.schema.json`.
 - Emitted CR **and** `krateo.io/release-name`: `<component>-<name>`.
 - Helm's release-name limit is 53, so the instance name is at most `53 - len(component) - 1` characters. The generator writes that as the schema `maxLength` per component (34 for `git-provider-token`); the template repeats the check.
 - Two kinds of refusal in `inst.componentInstances` (called from `compositions.yaml`, `withheld-components.yaml` and the fresh-install CR). The upgrade patch writes the Installer CR before the umbrella renders, and the CR's spec arrives as `.Values` on every later render, chart-inspector's included. A `fail` on state the CR can hold would therefore freeze the cluster in a way `helm rollback` cannot clear (the class documented in `inst.componentsYaml`). So:
