@@ -1,0 +1,301 @@
+# features.showback with no login of your own: showback gets the user and Secret krateo-observability provides for it (showback_app,
+# clickhouse-showback-credentials). ClickHouse's `default` user needs a password and is localhost only since krateo-observability
+# 0.1.112, so without this the pod crash-loops. The login is derived ONLY for the ClickHouse this platform installs, and ONLY when
+# componentValues sets none of username, existingSecret, existingSecretKey. Every case compares the WHOLE clickhouse map, so an
+# added key fails a "nothing added" case.
+#
+# FIXTURE: showback is served at its pinned tag and ALREADY EXISTS as a Composition, so the deps gate takes its `$exists`
+# escape; check-test-fixture-served-tags requires the tag to follow the pin.
+suite: showback gets its ClickHouse login when it uses the platform's ClickHouse
+templates:
+  - templates/compositions.yaml
+tests:
+  - it: "feature off: no Showback composition"
+    set:
+      features.showback: false
+      bootstrap.coreProvider.enabled: false
+    asserts:
+      - notEqual: {path: kind, value: Showback}
+
+  - it: "feature on, no componentValues: the platform's address and showback's own login"
+    set:
+      features.showback: true
+      bootstrap.coreProvider.enabled: false
+    kubernetesProvider: &fixture
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v0-13-3/Showback":
+          gvr: {group: composition.krateo.io, version: v0-13-3, resource: showbacks}
+          namespaced: true
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: showbacks.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: Showback}, versions: [{name: v0-13-3, served: true}]}}
+        - {apiVersion: composition.krateo.io/v0-13-3, kind: Showback, metadata: {name: showback, namespace: krateo-system}}
+    asserts:
+      - equal:
+          path: spec.clickhouse
+          value:
+            address: krateo-clickstack-clickhouse-clickhouse-headless:9000
+            username: showback_app
+            existingSecret: clickhouse-showback-credentials
+            existingSecretKey: password
+        documentSelector: {path: kind, value: Showback}
+
+  - it: "own username alone: kept, and nothing of ours is added"
+    set:
+      features.showback: true
+      bootstrap.coreProvider.enabled: false
+      componentValues:
+        showback:
+          clickhouse:
+            username: myuser
+    kubernetesProvider: *fixture
+    asserts:
+      - equal:
+          path: spec.clickhouse
+          value:
+            address: krateo-clickstack-clickhouse-clickhouse-headless:9000
+            username: myuser
+        documentSelector: {path: kind, value: Showback}
+
+  - it: "own Secret alone: kept, and nothing of ours is added"
+    set:
+      features.showback: true
+      bootstrap.coreProvider.enabled: false
+      componentValues:
+        showback:
+          clickhouse:
+            existingSecret: my-secret
+    kubernetesProvider: *fixture
+    asserts:
+      - equal:
+          path: spec.clickhouse
+          value:
+            address: krateo-clickstack-clickhouse-clickhouse-headless:9000
+            existingSecret: my-secret
+        documentSelector: {path: kind, value: Showback}
+
+  - it: "own Secret key alone: kept, and nothing of ours is added"
+    set:
+      features.showback: true
+      bootstrap.coreProvider.enabled: false
+      componentValues:
+        showback:
+          clickhouse:
+            existingSecretKey: pw
+    kubernetesProvider: *fixture
+    asserts:
+      - equal:
+          path: spec.clickhouse
+          value:
+            address: krateo-clickstack-clickhouse-clickhouse-headless:9000
+            existingSecretKey: pw
+        documentSelector: {path: kind, value: Showback}
+
+  - it: "a whole login of your own: rendered exactly as set"
+    set:
+      features.showback: true
+      bootstrap.coreProvider.enabled: false
+      componentValues:
+        showback:
+          clickhouse:
+            username: myuser
+            existingSecret: my-secret
+            existingSecretKey: pw
+    kubernetesProvider: *fixture
+    asserts:
+      - equal:
+          path: spec.clickhouse
+          value:
+            address: krateo-clickstack-clickhouse-clickhouse-headless:9000
+            username: myuser
+            existingSecret: my-secret
+            existingSecretKey: pw
+        documentSelector: {path: kind, value: Showback}
+
+  - it: "showback_app set by hand (the workaround before this): rendered the same as derived"
+    set:
+      features.showback: true
+      bootstrap.coreProvider.enabled: false
+      componentValues:
+        showback:
+          clickhouse:
+            username: showback_app
+            existingSecret: clickhouse-showback-credentials
+            existingSecretKey: password
+    kubernetesProvider: *fixture
+    asserts:
+      - equal:
+          path: spec.clickhouse
+          value:
+            address: krateo-clickstack-clickhouse-clickhouse-headless:9000
+            username: showback_app
+            existingSecret: clickhouse-showback-credentials
+            existingSecretKey: password
+        documentSelector: {path: kind, value: Showback}
+
+  - it: "another ClickHouse: no user name and no Secret of ours"
+    set:
+      features.showback: true
+      bootstrap.coreProvider.enabled: false
+      componentValues:
+        showback:
+          clickhouse:
+            address: clickhouse.example.internal:9000
+    kubernetesProvider: *fixture
+    asserts:
+      - equal:
+          path: spec.clickhouse
+          value:
+            address: clickhouse.example.internal:9000
+        documentSelector: {path: kind, value: Showback}
+
+  - it: "the same Service name in another namespace: no user name and no Secret of ours"
+    set:
+      features.showback: true
+      bootstrap.coreProvider.enabled: false
+      componentValues:
+        showback:
+          clickhouse:
+            address: krateo-clickstack-clickhouse-clickhouse-headless.elsewhere.svc:9000
+    kubernetesProvider: *fixture
+    asserts:
+      - equal:
+          path: spec.clickhouse
+          value:
+            address: krateo-clickstack-clickhouse-clickhouse-headless.elsewhere.svc:9000
+        documentSelector: {path: kind, value: Showback}
+
+  - it: "a longer name that starts like ours: no user name and no Secret of ours"
+    set:
+      features.showback: true
+      bootstrap.coreProvider.enabled: false
+      componentValues:
+        showback:
+          clickhouse:
+            address: krateo-clickstack-clickhouse-clickhouse-headless-copy:9000
+    kubernetesProvider: *fixture
+    asserts:
+      - equal:
+          path: spec.clickhouse
+          value:
+            address: krateo-clickstack-clickhouse-clickhouse-headless-copy:9000
+        documentSelector: {path: kind, value: Showback}
+
+  - it: "a longer name that ends like ours: no user name and no Secret of ours"
+    set:
+      features.showback: true
+      bootstrap.coreProvider.enabled: false
+      componentValues:
+        showback:
+          clickhouse:
+            address: my-krateo-clickstack-clickhouse-clickhouse-headless:9000
+    kubernetesProvider: *fixture
+    asserts:
+      - equal:
+          path: spec.clickhouse
+          value:
+            address: my-krateo-clickstack-clickhouse-clickhouse-headless:9000
+        documentSelector: {path: kind, value: Showback}
+
+  - it: "an outside host that starts like ours: no user name and no Secret of ours"
+    set:
+      features.showback: true
+      bootstrap.coreProvider.enabled: false
+      componentValues:
+        showback:
+          clickhouse:
+            address: krateo-clickstack-clickhouse-clickhouse-headless.krateo-system.example.com:9000
+    kubernetesProvider: *fixture
+    asserts:
+      - equal:
+          path: spec.clickhouse
+          value:
+            address: krateo-clickstack-clickhouse-clickhouse-headless.krateo-system.example.com:9000
+        documentSelector: {path: kind, value: Showback}
+
+  - it: "the platform's ClickHouse written as krateo-system: the login is derived"
+    set:
+      features.showback: true
+      bootstrap.coreProvider.enabled: false
+      componentValues:
+        showback:
+          clickhouse:
+            address: krateo-clickstack-clickhouse-clickhouse-headless.krateo-system:9000
+    kubernetesProvider: *fixture
+    asserts:
+      - equal:
+          path: spec.clickhouse
+          value:
+            address: krateo-clickstack-clickhouse-clickhouse-headless.krateo-system:9000
+            username: showback_app
+            existingSecret: clickhouse-showback-credentials
+            existingSecretKey: password
+        documentSelector: {path: kind, value: Showback}
+
+  - it: "the platform's ClickHouse written as krateo-system.svc: the login is derived"
+    set:
+      features.showback: true
+      bootstrap.coreProvider.enabled: false
+      componentValues:
+        showback:
+          clickhouse:
+            address: krateo-clickstack-clickhouse-clickhouse-headless.krateo-system.svc:9000
+    kubernetesProvider: *fixture
+    asserts:
+      - equal:
+          path: spec.clickhouse
+          value:
+            address: krateo-clickstack-clickhouse-clickhouse-headless.krateo-system.svc:9000
+            username: showback_app
+            existingSecret: clickhouse-showback-credentials
+            existingSecretKey: password
+        documentSelector: {path: kind, value: Showback}
+
+  - it: "the platform's ClickHouse written as krateo-system.svc.cluster.local: the login is derived"
+    set:
+      features.showback: true
+      bootstrap.coreProvider.enabled: false
+      componentValues:
+        showback:
+          clickhouse:
+            address: krateo-clickstack-clickhouse-clickhouse-headless.krateo-system.svc.cluster.local:9000
+    kubernetesProvider: *fixture
+    asserts:
+      - equal:
+          path: spec.clickhouse
+          value:
+            address: krateo-clickstack-clickhouse-clickhouse-headless.krateo-system.svc.cluster.local:9000
+            username: showback_app
+            existingSecret: clickhouse-showback-credentials
+            existingSecretKey: password
+        documentSelector: {path: kind, value: Showback}
+
+  - it: "renamed platform namespace: the qualified name in that namespace is ours"
+    set:
+      features.showback: true
+      bootstrap.coreProvider.enabled: false
+      namespaces.krateo: platform
+      componentValues:
+        showback:
+          clickhouse:
+            address: krateo-clickstack-clickhouse-clickhouse-headless.platform.svc:9000
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v0-13-3/Showback":
+          gvr: {group: composition.krateo.io, version: v0-13-3, resource: showbacks}
+          namespaced: true
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: showbacks.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: Showback}, versions: [{name: v0-13-3, served: true}]}}
+        - {apiVersion: composition.krateo.io/v0-13-3, kind: Showback, metadata: {name: showback, namespace: platform}}
+    asserts:
+      - equal:
+          path: spec.clickhouse
+          value:
+            address: krateo-clickstack-clickhouse-clickhouse-headless.platform.svc:9000
+            username: showback_app
+            existingSecret: clickhouse-showback-credentials
+            existingSecretKey: password
+        documentSelector: {path: kind, value: Showback}

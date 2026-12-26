@@ -781,6 +781,26 @@
 {{- if eq $c.name "krateo-postgres-backup-check" }}
 {{- include "inst.fillPath" (dict "target" $spec "path" (list "enabled") "value" true) }}
 {{- end }}
+{{- /* showback's ClickHouse login, DERIVED. krateo-observability gives showback its own user, showback_app (rights on the
+       showback database), with its password in Secret clickhouse-showback-credentials; the chart's own default user, `default`,
+       needs a password and is localhost only (krateo-observability 0.1.112), so without a login the pod crash-loops.
+       Written only when BOTH hold:
+         - the address is the ClickHouse this platform installs (short name, or qualified with the platform namespace): another
+           ClickHouse is never handed our user name and Secret;
+         - componentValues sets NONE of username, existingSecret, existingSecretKey: the three are one login, so an operator
+           who sets any of them keeps their own, untouched.
+       AFTER the componentValues merge, and not a values.yaml default, for those two conditions. */}}
+{{- if eq $c.name "showback" }}
+{{- $ch := (include "inst.digSafe" (dict "from" $spec "path" (list "clickhouse") "default" dict) | fromJson).v }}
+{{- if kindIs "map" $ch }}
+{{- $ours := printf "^krateo-clickstack-clickhouse-clickhouse-headless(\\.%s(\\.svc(\\.cluster\\.local)?)?)?\\.?(:[0-9]+)?$" $top.Values.namespaces.krateo }}
+{{- if and (regexMatch $ours (toString (index $ch "address"))) (not (or (hasKey $ch "username") (hasKey $ch "existingSecret") (hasKey $ch "existingSecretKey"))) }}
+{{- include "inst.fillPath" (dict "target" $spec "path" (list "clickhouse" "username") "value" "showback_app") }}
+{{- include "inst.fillPath" (dict "target" $spec "path" (list "clickhouse" "existingSecret") "value" "clickhouse-showback-credentials") }}
+{{- include "inst.fillPath" (dict "target" $spec "path" (list "clickhouse" "existingSecretKey") "value" "password") }}
+{{- end }}
+{{- end }}
+{{- end }}
 {{- /* identity-lifecycle accessRequest.keycloak url / realm / issuer, DERIVED by inst.idlAccessRequestKeycloak (see there for
        when, and why the issuer is what tokens carry). fillPath AFTER the componentValues merge: the merge destination wins,
        so a value written before it would beat the operator's. An explicit componentValues value therefore always wins.
