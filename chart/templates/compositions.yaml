@@ -751,6 +751,25 @@
 {{- $derived := deepCopy $spec }}
 {{- $custom := default dict (index ($top.Values.componentValues | default dict) $c.name) }}
 {{- $spec = merge $spec (deepCopy $custom) }}
+{{- /* snowplow records who changed what (OTLP audit records, snowplow env.OTEL_LOGS_ENABLED) on an installation that shows them: the
+       Audit page (component audit-page) and the node collector that stores them (otel-collector-daemonset, from 0.1.13 on) are both
+       installed here, i.e. enabled and not registerOnly. fillPath AFTER the componentValues merge: a value set in
+       componentValues.snowplow.env.OTEL_LOGS_ENABLED, "true" or "false", always wins. Nothing is written when snowplow's master
+       switch env.OTEL_ENABLED is set to false (a per-signal "true" would override it and export again), nor when one of the two
+       components is missing, so those renders keep their bytes. Computed here and never in the Installer CR. */ -}}
+{{- if eq $c.name "snowplow" -}}
+{{- $auditPage := false }}{{- $auditCollector := false }}
+{{- range $m := $components }}
+{{- if and (not $m.registerOnly) (eq (include "inst.compEnabled" (list $top $m)) "true") }}
+{{- if eq $m.name "audit-page" }}{{- $auditPage = true }}{{- end }}
+{{- if and (eq $m.name "otel-collector-daemonset") (semverCompare ">=0.1.13-0" (toString $m.version)) }}{{- $auditCollector = true }}{{- end }}
+{{- end }}
+{{- end }}
+{{- $otelOff := has (lower (toString (dig "env" "OTEL_ENABLED" "" $spec))) (list "false" "f" "0") }}
+{{- if and $auditPage $auditCollector (not $otelOff) }}
+{{- $_ := include "inst.fillPath" (dict "target" $spec "path" (list "env" "OTEL_LOGS_ENABLED") "value" "true") }}
+{{- end }}
+{{- end }}
 {{/* cert-manager: the Gateway API switch follows what this installation HAS. The chart ships config.gatewayAPI.enabled TRUE and the
      controller exits at start when the Gateway API CRDs are not there (cert-manager is installed for features.cnpgBackups and
      internalTls with no gateway at all). So when the installation has no Gateway API types and none on the way (inst.gatewayTypes), the
