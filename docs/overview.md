@@ -33,7 +33,7 @@ A bare-cluster `helm install … --set bootstrap.coreProvider.enabled=true`:
    engine is up before anything depends on it).
 2. **Self-registration.** [`self-bootstrap.yaml`](../chart/templates/self-bootstrap.yaml)
    ships an `installer-self-cr` ConfigMap carrying three documents and a
-   `post-install,post-upgrade` hook Job (`installer-self-bootstrap`) that applies them:
+   `post-install,post-upgrade` hook Job (`installer-self-instance`) that applies them:
    - `compositiondefinition.yaml` — an `installer` **CompositionDefinition pointing at
      this same OCI chart and version**. It cannot be a build-time template (it is a CR
      of a CRD this very release installs, unmappable at render), so the hook waits for

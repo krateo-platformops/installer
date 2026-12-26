@@ -32,7 +32,8 @@ What happens (validated live, 0.3.39 → 0.3.40):
    `composition.krateo.io/v0-3-40`), so an upgrade is a **GVK migration**. The chart
    re-registers the `installer` CompositionDefinition at the new version; core-provider
    regenerates the CRD to serve `v<new>` and prunes the old served version.
-2. The `post-upgrade` self-bootstrap hooks (weights 0/5/10/20) wait for `v<new>` to actually
+2. The `post-upgrade` self-bootstrap hook (one Job; `bootstrap.waitForSynced=true` adds a second one
+   that only waits) registers the definition, waits for `v<new>` to actually
    be served (a raw discovery GET, cache-proof), then **surgically merge-patch** only the
    chart-managed keys — `components`, `componentValues`, `exposure` — onto the live CR. Your
    runtime edits (`spec.features` except keys in `valuesOwnedFeatures`, operator overrides) are preserved.
@@ -64,6 +65,33 @@ What happens (validated live, 0.3.39 → 0.3.40):
 serve `v1-6-3`, and the running `portal` Helm release became `portal-1.6.3` — while a runtime
 annotation stamped on the CR survived. The dependency DAG holds a component back until its
 deps are Ready, so an under-capacity upgrade degrades to *slow*, not *broken*.
+
+### An upgrade that did not finish
+
+If Helm stops waiting (`--timeout`, or Ctrl-C), the update still finishes on its own: the Job in the
+cluster does not need the Helm client. Helm reports the upgrade as failed all the same. Wait until the
+`Installer` is Ready, then run the same command again with `--timeout 30m`, so that Helm records it as
+deployed.
+
+While an update is unfinished, the `Installer` object carries the note `krateo.io/update-unfinished`. It
+goes away when the update completes. To read it:
+
+```sh
+kubectl get installers.composition.krateo.io installer -n krateo-system \
+  -o jsonpath='{.metadata.annotations.krateo\.io/update-unfinished}'
+```
+
+- **The API server refused the change.** The update stops at once. The note, and the last line of the Job's
+  log, name the field and the kind of refusal, never a value. Correct the values and upgrade again.
+- **The Job ran for 20 minutes**, its limit. Helm reports failed and the note stays: run the same command
+  again. `kubectl logs` is empty then, because the Job's pod has been removed. The note says what to do, and
+
+  ```sh
+  kubectl describe job installer-self-instance -n krateo-system
+  ```
+
+  shows `DeadlineExceeded`. If your platform collects pod logs, look for the Job's lines there.
+- **A first install has no `Installer` object yet**, so there is no note: read the Job's log.
 
 ### Preconditions
 
@@ -175,8 +203,8 @@ a `.Values.components` overlay is what lets a stale pin survive a chart bump (in
 `helm rollback` reverts the **rendered chart** (the ConfigMaps that *carry* the CR spec) but
 runs only `post-rollback` hooks — and the self-bootstrap hooks that merge-patch pins onto the
 live CR are annotated `post-install,post-upgrade`, **not** `post-rollback` (verified in
-`self-bootstrap.yaml`: 4 `post-install,post-upgrade` hook annotations at lines
-280/318/349/398, weights 0/5/10/20, and 0 `post-rollback`). It also rolls back the
+`self-bootstrap.yaml`: 2 `post-install,post-upgrade` hook annotations, weights 0 and 20,
+and 0 `post-rollback`). It also rolls back the
 **bootstrap** release, not the CR-driven `installer-platform` release that
 core-provider actually manages. So the live `Installer` CR — the source of truth — is never
 re-patched, and the platform stays on the new versions while the Helm revision *looks* rolled

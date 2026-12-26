@@ -88,7 +88,8 @@ GET, addresses the CR through the fully-qualified
 `installers.v<ver>.composition.krateo.io` resource, and does **not** wait for
 `Synced` — once the patch lands, Pass A/B advance on the cdc resync loop (a full
 umbrella re-render legitimately takes minutes; the hook has nothing left to
-contribute). A version bump is also a GVK migration for the Installer CRD — see
+contribute). If an upgrade stops before it is finished, see
+[the runbook](./runbooks/upgrade-rollback.md#an-upgrade-that-did-not-finish). A version bump is also a GVK migration for the Installer CRD — see
 [release](./release.md#what-a-version-bump-means-downstream).
 
 ## Day-2: edit the Installer CR, not the components

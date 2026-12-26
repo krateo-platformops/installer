@@ -1,0 +1,95 @@
+# helm stops creating hooks when --timeout runs out. With the definition moved by one Job and the Installer object
+# patched by a later one, a timeout left the platform Ready on the OLD component versions. So it is ONE Job: one
+# that exists runs to its end without the client. These cases hold its shape and the order of its steps.
+suite: the post-upgrade hook is one Job
+templates:
+  - templates/self-bootstrap.yaml
+set:
+  bootstrap.coreProvider.enabled: true
+tests:
+  - it: "the two other Jobs are gone"
+    asserts:
+      - containsDocument:
+          apiVersion: batch/v1
+          kind: Job
+          name: installer-self-register
+          any: true
+        not: true
+      - containsDocument:
+          apiVersion: batch/v1
+          kind: Job
+          name: installer-self-await-crd
+          any: true
+        not: true
+      - containsDocument:
+          apiVersion: batch/v1
+          kind: Job
+          name: installer-self-instance
+          namespace: krateo-system
+          any: true
+
+  - it: "note, register, wait, write, remove the note, in this order"
+    documentSelector:
+      path: metadata.name
+      value: installer-self-instance
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: '(?s)krateo\.io/update-unfinished.*--overwrite.*kubectl apply -f /cr/compositiondefinition\.yaml.*kubectl get --raw.*kubectl patch installers\..*--patch-file /cr/components-patch\.json.*"\$NOTE-"'
+
+  - it: "the note is one sentence with the way out"
+    documentSelector:
+      path: metadata.name
+      value: installer-self-instance
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: '"\$NOTE=[^ "]+: run the same helm upgrade again with --timeout 30m"'
+
+  - it: "failed pods are kept and the retries are bounded"
+    documentSelector:
+      path: metadata.name
+      value: installer-self-instance
+    asserts:
+      - equal:
+          path: spec.template.spec.restartPolicy
+          value: Never
+      - equal:
+          path: spec.backoffLimit
+          value: 6
+      - equal:
+          path: spec.activeDeadlineSeconds
+          value: 1200
+      - equal:
+          path: 'metadata.annotations["helm.sh/hook"]'
+          value: "post-install,post-upgrade"
+
+  - it: "a refused write ends the Job at once and goes through the refusal functions"
+    documentSelector:
+      path: metadata.name
+      value: installer-self-instance
+    asserts:
+      - contains:
+          path: spec.podFailurePolicy.rules
+          content:
+            action: FailJob
+            onExitCodes:
+              containerName: instance
+              operator: In
+              values:
+                - 42
+      - equal:
+          path: spec.template.spec.containers[0].name
+          value: instance
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: '(?m)^REFUSED_EXIT=42$'
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: 'write kubectl apply -f /cr/compositiondefinition\.yaml'
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: 'write kubectl patch installers\.'
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: 'write kubectl apply -f /cr/installer\.yaml'
