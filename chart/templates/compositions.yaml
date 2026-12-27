@@ -991,18 +991,28 @@
 {{- $uiRuns := ne (toString (dig "kagentapp" "ui" "replicas" 1 $spec)) "0" }}
 {{- include "inst.fillPath" (dict "target" $spec "path" (list "networkPolicy" "ui" "enabled") "value" (and (not $proxied) $ctlOn $chat $uiRuns)) }}
 {{- end }}
-{{- /* nightly-review calls the controller directly. Without the gateway nothing else lets it in. Its pods carry the label from
-       nightly-review 0.2.14 on. Joined with the entries a person has set, never instead of them. */}}
-{{- if and $ctlOn (not $gwOn) }}
+{{- /* nightly-review reaches its reviewer through the agent gateway by default, so it needs no entry. Only where its
+       config.reviewerA2aUrl (or the older autopilotA2aUrl) names kagent's controller Service is it let in: the plain name from the
+       controller's own namespace, or a name with that namespace. Any other address is not recognised. Its pods carry the label
+       from nightly-review 0.2.14 on. Joined with the entries a person has set, never instead of them. */}}
+{{- if $ctlOn }}
 {{- range $m := $components }}
 {{- if and (eq $m.name "nightly-review") (not $m.registerOnly) (eq (include "inst.compEnabled" (list $top $m)) "true") (semverCompare ">=0.2.14" (toString $m.version)) }}
-{{- $peer := dict "namespaceSelector" (dict "matchLabels" (dict "kubernetes.io/metadata.name" (include "inst.compositionNamespace" (list $top $m.name $m.namespace)))) "podSelector" (dict "matchLabels" (dict "app.kubernetes.io/name" "nightly-review")) }}
+{{- $nrNs := include "inst.compositionNamespace" (list $top $m.name $m.namespace) }}
+{{- $kNs := include "inst.compositionNamespace" (list $top $c.name $c.namespace) }}
+{{- $cfgNr := default dict (dig "nightly-review" "config" dict (default dict $top.Values.componentValues)) }}
+{{- $url := toString (default (dig "autopilotA2aUrl" "" $cfgNr) (dig "reviewerA2aUrl" "" $cfgNr)) }}
+{{- $atCtl := regexMatch (printf "^https?://kagent-controller\\.%s(\\.svc(\\.cluster\\.local)?)?\\.?(:[0-9]+)?(/.*)?$" $kNs) $url }}
+{{- if eq $nrNs $kNs }}{{- $atCtl = or $atCtl (regexMatch "^https?://kagent-controller(:[0-9]+)?(/.*)?$" $url) }}{{- end }}
+{{- if $atCtl }}
+{{- $peer := dict "namespaceSelector" (dict "matchLabels" (dict "kubernetes.io/metadata.name" $nrNs)) "podSelector" (dict "matchLabels" (dict "app.kubernetes.io/name" "nightly-review")) }}
 {{- $peers := default list (dig "networkPolicy" "controller" "extraAllowedFrom" list $spec) }}
 {{- $have := false }}
 {{- range $p := $peers }}{{- if deepEqual $p $peer }}{{- $have = true }}{{- end }}{{- end }}
 {{- if not $have }}
 {{- include "inst.fillPath" (dict "target" $spec "path" (list "networkPolicy" "controller" "enabled") "value" true) }}
 {{- $_ := set $spec.networkPolicy.controller "extraAllowedFrom" (append $peers $peer) }}
+{{- end }}
 {{- end }}
 {{- end }}
 {{- end }}
