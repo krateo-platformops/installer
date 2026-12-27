@@ -3467,3 +3467,32 @@ routes:
 {{- if semverCompare (printf ">=%s" (index . 1)) $v -}}true{{- end -}}
 {{- end -}}
 {{- end -}}
+
+{{/* inst.nightlyReviewClickhouse (list $top $components) -> JSON {url, reason}. The ClickHouse HTTP address nightly-review reads
+     its logs from, DERIVED from the krateo-observability this platform installs (its headless Service, port 8123). The chart's
+     default is empty, and with it no log is read while the run still ends as PartiallyCompleted. url: what to fill, "" for nothing.
+     reason: said in krateo-withheld-report when nightly-review is on and nothing can be derived. A config.clickhouseUrl set in
+     componentValues, "" included, is the platform's own answer: nothing is derived and nothing is said. */}}
+{{- define "inst.nightlyReviewClickhouse" -}}
+{{- $top := index . 0 -}}{{- $components := index . 1 -}}
+{{- $nr := dict -}}{{- $obs := dict -}}
+{{- range $m := $components -}}
+{{- if and (not $m.registerOnly) (eq (include "inst.compEnabled" (list $top $m)) "true") -}}
+{{- if eq $m.name "nightly-review" -}}{{- $nr = $m -}}{{- end -}}
+{{- if eq $m.name "krateo-observability" -}}{{- $obs = $m -}}{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- $out := dict "url" "" "reason" "" -}}
+{{- $cfg := default dict (dig "nightly-review" "config" dict (default dict $top.Values.componentValues)) -}}
+{{- if and $nr (not (hasKey $cfg "clickhouseUrl")) (include "inst.versionAtLeast" (list $nr.version "0.2.16")) -}}
+{{- $tls := toString (dig "clickstack" "clickhouse" "cluster" "spec" "settings" "tls" "required" false (default dict (get (default dict $top.Values.componentValues) "krateo-observability"))) -}}
+{{- if not $obs -}}
+{{- $_ := set $out "reason" "nightly-review reads no logs: krateo-observability is not installed here and componentValues.nightly-review.config.clickhouseUrl is not set" -}}
+{{- else if eq $tls "true" -}}
+{{- $_ := set $out "reason" "nightly-review reads no logs: ClickHouse here requires TLS, so no plain address is derived; set componentValues.nightly-review.config.clickhouseUrl" -}}
+{{- else -}}
+{{- $_ := set $out "url" (printf "http://krateo-clickstack-clickhouse-clickhouse-headless.%s.svc:8123" (include "inst.compNamespace" (list $top $obs.namespace))) -}}
+{{- end -}}
+{{- end -}}
+{{- $out | toJson -}}
+{{- end -}}
