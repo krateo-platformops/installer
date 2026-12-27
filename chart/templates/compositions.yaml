@@ -969,6 +969,50 @@
 {{- include "inst.fillPath" (dict "target" $spec "path" (list (index . 0) "url") "value" (printf $front (index . 1))) }}
 {{- end }}
 {{- end }}
+{{- /* kagent's network policies (chart 0.1.39 and later; the controller's rule is on by default in the chart). AFTER the
+       componentValues merge, so what a person has set is read here and wins; a combination the chart would refuse is refused first,
+       with the installer's own names. Nothing is written for an older kagent. */ -}}
+{{- if and (eq $c.name "kagent") (semverCompare ">=0.1.39" (toString $c.version)) }}
+{{- $gwOn := eq (toString $top.Values.features.agentGateway) "true" }}
+{{- $agentsOn := eq (toString $top.Values.features.coreAgents) "true" }}
+{{- $ctlOn := ne (toString (dig "networkPolicy" "controller" "enabled" true $spec)) "false" }}
+{{- $proxied := or $gwOn (ne (toString (dig "kagentapp" "proxy" "url" "" $spec)) "") }}
+{{- if and $agentsOn (not $gwOn) (not $ctlOn) }}
+{{- fail "installer: componentValues.kagent.networkPolicy.controller.enabled cannot be false while features.coreAgents is on and features.agentGateway is off: nothing else keeps callers away from kagent's controller. Turn features.agentGateway on, or leave the policy enabled" }}
+{{- end }}
+{{- if hasKey (dig "networkPolicy" "ui" dict $spec) "enabled" }}
+{{- if eq (toString $spec.networkPolicy.ui.enabled) "true" }}
+{{- if $proxied }}{{- fail "installer: componentValues.kagent.networkPolicy.ui.enabled cannot be true while kagent goes through the agent gateway (features.agentGateway, or kagentapp.proxy.url set): it is for an installation without the gateway" }}{{- end }}
+{{- if not $ctlOn }}{{- fail "installer: componentValues.kagent.networkPolicy.ui.enabled needs networkPolicy.controller.enabled: the two policies belong together" }}{{- end }}
+{{- end }}
+{{- else }}
+{{- /* true only without the gateway, with the portal's chat in use and kagent-ui running: without it the chat cannot reach kagent. */}}
+{{- $chat := and (eq (include "inst.featureEnabled" (list $top "portal")) "true") $agentsOn (ne (toString (dig "frontend" "config" "AUTOPILOT_AVAILABLE" "" (default dict $top.Values.componentValues))) "false") }}
+{{- $uiRuns := ne (toString (dig "kagentapp" "ui" "replicas" 1 $spec)) "0" }}
+{{- include "inst.fillPath" (dict "target" $spec "path" (list "networkPolicy" "ui" "enabled") "value" (and (not $proxied) $ctlOn $chat $uiRuns)) }}
+{{- end }}
+{{- /* nightly-review calls the controller directly. Without the gateway nothing else lets it in. Its pods carry the label from
+       nightly-review 0.2.14 on. Joined with the entries a person has set, never instead of them. */}}
+{{- if and $ctlOn (not $gwOn) }}
+{{- range $m := $components }}
+{{- if and (eq $m.name "nightly-review") (not $m.registerOnly) (eq (include "inst.compEnabled" (list $top $m)) "true") (semverCompare ">=0.2.14" (toString $m.version)) }}
+{{- $peer := dict "namespaceSelector" (dict "matchLabels" (dict "kubernetes.io/metadata.name" (include "inst.compositionNamespace" (list $top $m.name $m.namespace)))) "podSelector" (dict "matchLabels" (dict "app.kubernetes.io/name" "nightly-review")) }}
+{{- $peers := default list (dig "networkPolicy" "controller" "extraAllowedFrom" list $spec) }}
+{{- $have := false }}
+{{- range $p := $peers }}{{- if deepEqual $p $peer }}{{- $have = true }}{{- end }}{{- end }}
+{{- if not $have }}
+{{- include "inst.fillPath" (dict "target" $spec "path" (list "networkPolicy" "controller" "enabled") "value" true) }}
+{{- $_ := set $spec.networkPolicy.controller "extraAllowedFrom" (append $peers $peer) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- /* kagent in a namespace of its own, the gateway not: an empty namespace means kagent's own, so the gateway's is named. */}}
+{{- if and $ctlOn $gwOn (include "inst.assistantsNamespace" $top) }}
+{{- $name := default "krateo-agent-gateway" (dig "agentgateway-policies" "gateway" "name" "" (default dict $top.Values.componentValues)) }}
+{{- include "inst.fillPath" (dict "target" $spec "path" (list "networkPolicy" "controller" "gateways") "value" (list (dict "namespace" $top.Values.namespaces.krateo "podLabels" (dict "gateway.networking.k8s.io/gateway-name" $name)))) }}
+{{- end }}
+{{- end }}
 {{- /* agentgateway-policies: the builder-gate MCP entries (extraMcpServers) and their containment overrides
        (networkPolicy.mcpServers.overrides) are DERIVED from the same `instances` list the installer passes
        to builder-gate (componentValues.builder-gate.instances), so the two cannot disagree. builder-gate
