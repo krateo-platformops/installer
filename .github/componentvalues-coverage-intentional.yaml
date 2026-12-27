@@ -999,3 +999,76 @@ families:
     keys:
       krateo-audit-worm:
         - "clickhouse/tls"
+
+  - id: keycloak-db-secret-password-must-not-be-cr-settable
+    verdict: INTENTIONAL
+    reason: >-
+      keycloak's `db.secret.password` is deliberately not declarable, so an external database
+      password cannot be written into the Installer CR. That object is read by many sessions, printed
+      by `helm get values`, and its values get copied into roll values files, PR bodies and tag
+      messages; a password there puts the secret in all of them by construction. No password goes
+      into values, ever. The supported path is already declared and unaffected: `db.secret.create:
+      false` with `db.secret.name`, `db.secret.usernameKey` and `db.secret.passwordKey` naming a
+      Secret that already exists. The apiserver pruning an attempt to set `password` is the DESIRED
+      outcome, unlike a silently pruned ordinary key, because nobody should be supplying it through
+      the CR at all. `db.secret.username` is NOT part of this ruling: a username is an identifier,
+      not a secret, and stays declared.
+    evidence: >-
+      keycloak 0.19.0 (helm pull oci://ghcr.io/krateo-blueprints/charts/keycloak
+      --version 0.19.0, read for this entry): values.schema.json
+      `db.secret.password` is a string, default empty, described as the external database password,
+      required when db.provider=external and db.secret.create=true. templates/secrets.yaml renders the
+      Secret from it only when db.provider is not cloudnativepg and db.secret.create is true, and
+      fails the render when it is empty or `change-me`; with db.secret.create false the Keycloak
+      custom resource reads username and password from the Secret named by db.secret.name under
+      usernameKey and passwordKey (templates/keycloak.yaml). With db.provider cloudnativepg (the chart default;
+      see values.yaml) the password is not an input at all: the cluster's own `-app` Secret
+      is used. chart/values.schema.json declares db.secret.{create,name,username,usernameKey,passwordKey}
+      in a closed node.
+    keys:
+      keycloak: ["db/secret/password"]
+
+  - id: keycloak-bootstrapadmin-carries-credentials
+    verdict: INTENTIONAL
+    reason: >-
+      keycloak's `bootstrapAdmin` is declared only for `enabled`, `secret.create` and `secret.name`
+      (a flag, a flag and a Secret's name; nothing secret). Three keys under it carry or lead to
+      credentials and are deliberately not declarable: `secret.password` and
+      `service.secret.clientSecret` (inside `service`) are plain strings, so a value set through the
+      Installer CR would sit in clear text in an object that many sessions read, that `helm get
+      values` prints, and whose values get copied into roll values files, PR bodies and tag messages;
+      the chart generates both on first install (32 characters) and reuses the stored value on every
+      upgrade, so nobody needs to supply them. `secret.username` and the whole `service` node (the
+      service account the configuration controller authenticates as, with its own Secret, flag and
+      client id) stay at the chart defaults: nobody needs to set them. The apiserver pruning an
+      attempt to set any of them is the DESIRED outcome.
+    evidence: >-
+      keycloak 0.19.0 (helm pull oci://ghcr.io/krateo-blueprints/charts/keycloak
+      --version 0.19.0, read for this entry): values.yaml and
+      values.schema.json `bootstrapAdmin` = enabled, secret {create, name, username, password},
+      service {enabled, secret {create, name, clientId, clientSecret}}; password and clientSecret
+      default to empty and are described as "leave empty: generated, reused on upgrade".
+      templates/secrets.yaml renders both Secrets, reusing an existing value (keycloak.reuseOrGenerate),
+      and templates/keycloak.yaml passes only the Secret NAMES to the Keycloak custom resource.
+      Measured with this gate's own keys_for() against the chart's values and schema overlay, before
+      and after declaring the three keys: `<root>/bootstrapAdmin` becomes
+      `bootstrapAdmin/secret/password`, `bootstrapAdmin/secret/username` and `bootstrapAdmin/service`,
+      the same set at 0.16.0 and 0.19.0.
+    keys:
+      keycloak: ["bootstrapAdmin/secret/password", "bootstrapAdmin/secret/username", "bootstrapAdmin/service"]
+
+  - id: keycloak-operator-read-only-for-install-hints
+    verdict: INTENTIONAL
+    reason: >-
+      keycloak's `operator` (install, version) is read only for install hints and is deliberately not
+      declarable: setting it changes no behaviour of the platform. `operator.install` is read by no
+      template, and `operator.version` only appears in the text of templates/NOTES.txt, which prints
+      the commands a person would run to install the Keycloak operator by hand. The platform installs
+      the operator as its own component (keycloak-operator), so these keys describe a path this
+      installer does not use.
+    evidence: >-
+      keycloak 0.19.0 (helm pull ... --version 0.19.0, read for this entry): values.yaml `operator: {install: false, version: "26.0.0"}`;
+      grep of the whole templates/ tree for `.Values.operator` matches only three lines of
+      NOTES.txt (the version inside kubectl apply URLs); no match for `operator.install`.
+    keys:
+      keycloak: ["<root>/operator"]
