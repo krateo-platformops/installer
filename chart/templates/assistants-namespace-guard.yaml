@@ -4,6 +4,14 @@
        alert-provider: the pinned chart has no
        value for the assistants' namespace; this refusal goes away with the pin that has one. Renders nothing. */ -}}
 {{- if include "inst.assistantsNamespace" . }}
+{{- /* For new installations only. Where a Kagent composition is already in the platform's namespace, the upgrade would drop it there
+       and create it in the other one: kagent would be uninstalled, and its database claim carries no keep annotation. */}}
+{{- $allCRDs := (lookup "apiextensions.k8s.io/v1" "CustomResourceDefinition" "" "").items }}
+{{- range $t := splitList " " (include "inst.servedTags" (list "Kagent" $allCRDs)) }}
+{{- if and $t (lookup (printf "composition.krateo.io/%s" $t) "Kagent" $.Values.namespaces.krateo "kagent") }}
+{{- fail (printf "namespaces.assistants is for new installations: kagent is already installed in %s here, and moving it would uninstall it there, with its stored conversations. Leave namespaces.assistants empty" $.Values.namespaces.krateo) }}
+{{- end }}
+{{- end }}
 {{- range $c := (include "inst.componentsYaml" . | fromYaml).components }}
 {{- if and (eq $c.name "kagent") (not $c.registerOnly) (eq (include "inst.compEnabled" (list $ $c)) "true") (semverCompare ">=0.1.40" (toString $c.version)) }}
 {{- if ne $.Values.namespaces.krateo "krateo-system" }}
