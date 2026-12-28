@@ -2,27 +2,37 @@
        brings an assistant of its own and can create it elsewhere only from 0.2.16 on (agentNamespace). kagent 0.1.40 and
        later accept the per-user tool server apart from kagent only in krateo-system, behind the agent gateway.
        alert-provider: the pinned chart has no
-       value for the assistants' namespace; this refusal goes away with the pin that has one. Renders nothing. */ -}}
-{{- /* A Kagent composition that is already installed stays where it is. Adding, removing or changing the setting would drop it in one
-       namespace and create it in the other: kagent would be uninstalled, and its database claim carries no keep annotation. So
-       this runs whether the setting is set or not. Another release's kagent counts only in the platform's namespace. */}}
+       value for the assistants' namespace; this refusal goes away with the pin that has one. Renders the record below and nothing else. */ -}}
+{{- /* A kagent that is installed stays where it is: dropped in one namespace and created in the other, it would be uninstalled, and
+       its database claim carries no keep annotation. While kagent is on, the namespace it is wanted in is recorded in a ConfigMap,
+       and a render that wants another one is refused, with the setting set or not. With kagent off the record goes with it. */}}
 {{- range $c := (include "inst.componentsYaml" . | fromYaml).components }}
 {{- if and (eq $c.name "kagent") (not $c.registerOnly) (eq (include "inst.compEnabled" (list $ $c)) "true") }}
 {{- $want := include "inst.compositionNamespace" (list $ $c.name $c.namespace) }}
-{{- $allCRDs := (lookup "apiextensions.k8s.io/v1" "CustomResourceDefinition" "" "").items }}
-{{- range $t := splitList " " (include "inst.servedTags" (list "Kagent" $allCRDs)) }}
-{{- if $t }}
-{{- range $k := (lookup (printf "composition.krateo.io/%s" $t) "Kagent" "" "").items }}
-{{- $rel := dig "meta.helm.sh/release-name" "" (default dict $k.metadata.annotations) }}
-{{- if and (eq $k.metadata.name "kagent") (ne $k.metadata.namespace $want) (or (eq $rel $.Release.Name) (eq $k.metadata.namespace $.Values.namespaces.krateo)) }}
-{{- fail (printf "kagent is already installed in %s here, and these values would move it to %s: that uninstalls it there, with its stored conversations. Set namespaces.assistants back to what it was when kagent was installed" $k.metadata.namespace $want) }}
+{{- $rec := lookup "v1" "ConfigMap" $.Values.namespaces.krateo "krateo-kagent-namespace" }}
+{{- $was := get (default dict $rec.data) "namespace" }}
+{{- if and $was (ne $was $want) }}
+{{- fail (printf "kagent is already installed in %s here, and these values would move it to %s: that uninstalls it there, with its stored conversations. Set namespaces.assistants back to what it was when kagent was installed, or switch kagent off first" $was $want) }}
 {{- end }}
-{{- end }}
-{{- end }}
-{{- end }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: krateo-kagent-namespace
+  namespace: {{ $.Values.namespaces.krateo }}
+data:
+  namespace: {{ $want | quote }}
 {{- end }}
 {{- end }}
 {{- if include "inst.assistantsNamespace" . }}
+{{- /* For new installations only. Where a Kagent composition is already in the platform's namespace, the upgrade would drop it there
+       and create it in the other one: kagent would be uninstalled, and its database claim carries no keep annotation. */}}
+{{- $allCRDs := (lookup "apiextensions.k8s.io/v1" "CustomResourceDefinition" "" "").items }}
+{{- range $t := splitList " " (include "inst.servedTags" (list "Kagent" $allCRDs)) }}
+{{- if and $t (lookup (printf "composition.krateo.io/%s" $t) "Kagent" $.Values.namespaces.krateo "kagent") }}
+{{- fail (printf "namespaces.assistants is for new installations: kagent is already installed in %s here, and moving it would uninstall it there, with its stored conversations. Leave namespaces.assistants empty" $.Values.namespaces.krateo) }}
+{{- end }}
+{{- end }}
 {{- range $c := (include "inst.componentsYaml" . | fromYaml).components }}
 {{- if and (eq $c.name "kagent") (not $c.registerOnly) (eq (include "inst.compEnabled" (list $ $c)) "true") (semverCompare ">=0.1.40" (toString $c.version)) }}
 {{- if ne $.Values.namespaces.krateo "krateo-system" }}
