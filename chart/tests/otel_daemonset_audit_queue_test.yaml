@@ -1,0 +1,92 @@
+# componentValues.otel-collector-daemonset.auditCollector.queue: the audit collector's queue on disk can be configured. The keys,
+# types, bounds and patterns are the pinned chart's; no default is written, so nothing changes until a value is set.
+suite: otel-collector-daemonset audit collector queue on disk
+templates:
+  - templates/compositions.yaml
+set:
+  bootstrap.coreProvider.enabled: false
+  installDefinitions: true
+kubernetesProvider:
+  scheme:
+    "apiextensions.k8s.io/v1/CustomResourceDefinition":
+      gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+    "composition.krateo.io/v0-1-69/OtelCollectorDaemonset":
+      gvr: {version: v0-1-69, group: composition.krateo.io, resource: otelcollectordaemonsets}
+      namespaced: true
+  objects:
+    - apiVersion: apiextensions.k8s.io/v1
+      kind: CustomResourceDefinition
+      metadata: {name: otelcollectordaemonsets.composition.krateo.io}
+      spec: {group: composition.krateo.io, names: {kind: OtelCollectorDaemonset}, versions: [{name: v0-1-69, served: true}]}
+    # A live instance stands in for the dependency gate: the component is emitted while it already exists
+    # (inst.compositionExistsAny), so the suite does not have to fake the Ready conditions of its dependency.
+    - apiVersion: composition.krateo.io/v0-1-69
+      kind: OtelCollectorDaemonset
+      metadata: {name: otel-collector-daemonset, namespace: krateo-system}
+tests:
+  - it: "every key reaches the Composition spec unchanged"
+    set:
+      componentValues:
+        otel-collector-daemonset:
+          auditCollector:
+            queue: {disk: {enabled: true, size: 30Gi, queueBytes: 536870912, storageClassName: expandable, fsync: false, memory: {limit: 2Gi, goMemLimit: 1600MiB, limiterCheckInterval: 200ms}}}
+    asserts:
+      - equal:
+          path: spec.auditCollector.queue
+          value: {disk: {enabled: true, size: 30Gi, queueBytes: 536870912, storageClassName: expandable, fsync: false, memory: {limit: 2Gi, goMemLimit: 1600MiB, limiterCheckInterval: 200ms}}}
+        documentSelector:
+          path: metadata.name
+          value: otel-collector-daemonset
+
+  - it: "nothing set: the Composition spec has no auditCollector"
+    asserts:
+      - notExists:
+          path: spec.auditCollector
+        documentSelector:
+          path: metadata.name
+          value: otel-collector-daemonset
+
+  - it: "an unknown key under queue is refused"
+    set:
+      componentValues:
+        otel-collector-daemonset:
+          auditCollector:
+            queue: {memory: {}}
+    asserts:
+      - failedTemplate: {}
+
+  - it: "an unknown key under queue.disk is refused"
+    set:
+      componentValues:
+        otel-collector-daemonset:
+          auditCollector:
+            queue: {disk: {sizes: 20Gi}}
+    asserts:
+      - failedTemplate: {}
+
+  - it: "an unknown key under queue.disk.memory is refused"
+    set:
+      componentValues:
+        otel-collector-daemonset:
+          auditCollector:
+            queue: {disk: {memory: {request: 1Gi}}}
+    asserts:
+      - failedTemplate: {}
+
+  - it: "a queue smaller than the chart accepts is refused"
+    set:
+      componentValues:
+        otel-collector-daemonset:
+          auditCollector:
+            queue: {disk: {queueBytes: 1048576}}
+    asserts:
+      - failedTemplate: {}
+
+  - it: "a size without a unit the chart accepts is refused"
+    set:
+      componentValues:
+        otel-collector-daemonset:
+          auditCollector:
+            queue: {disk: {size: 20G}}
+    asserts:
+      - failedTemplate: {}
