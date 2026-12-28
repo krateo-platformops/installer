@@ -3,15 +3,26 @@
        later accept the per-user tool server apart from kagent only in krateo-system, behind the agent gateway.
        alert-provider: the pinned chart has no
        value for the assistants' namespace; this refusal goes away with the pin that has one. Renders nothing. */ -}}
-{{- if include "inst.assistantsNamespace" . }}
-{{- /* For new installations only. Where a Kagent composition is already in the platform's namespace, the upgrade would drop it there
-       and create it in the other one: kagent would be uninstalled, and its database claim carries no keep annotation. */}}
+{{- /* A Kagent composition that is already installed stays where it is. Adding, removing or changing the setting would drop it in one
+       namespace and create it in the other: kagent would be uninstalled, and its database claim carries no keep annotation. So
+       this runs whether the setting is set or not. Another release's kagent counts only in the platform's namespace. */}}
+{{- range $c := (include "inst.componentsYaml" . | fromYaml).components }}
+{{- if and (eq $c.name "kagent") (not $c.registerOnly) (eq (include "inst.compEnabled" (list $ $c)) "true") }}
+{{- $want := include "inst.compositionNamespace" (list $ $c.name $c.namespace) }}
 {{- $allCRDs := (lookup "apiextensions.k8s.io/v1" "CustomResourceDefinition" "" "").items }}
 {{- range $t := splitList " " (include "inst.servedTags" (list "Kagent" $allCRDs)) }}
-{{- if and $t (lookup (printf "composition.krateo.io/%s" $t) "Kagent" $.Values.namespaces.krateo "kagent") }}
-{{- fail (printf "namespaces.assistants is for new installations: kagent is already installed in %s here, and moving it would uninstall it there, with its stored conversations. Leave namespaces.assistants empty" $.Values.namespaces.krateo) }}
+{{- if $t }}
+{{- range $k := (lookup (printf "composition.krateo.io/%s" $t) "Kagent" "" "").items }}
+{{- $rel := dig "meta.helm.sh/release-name" "" (default dict $k.metadata.annotations) }}
+{{- if and (eq $k.metadata.name "kagent") (ne $k.metadata.namespace $want) (or (eq $rel $.Release.Name) (eq $k.metadata.namespace $.Values.namespaces.krateo)) }}
+{{- fail (printf "kagent is already installed in %s here, and these values would move it to %s: that uninstalls it there, with its stored conversations. Set namespaces.assistants back to what it was when kagent was installed" $k.metadata.namespace $want) }}
 {{- end }}
 {{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- if include "inst.assistantsNamespace" . }}
 {{- range $c := (include "inst.componentsYaml" . | fromYaml).components }}
 {{- if and (eq $c.name "kagent") (not $c.registerOnly) (eq (include "inst.compEnabled" (list $ $c)) "true") (semverCompare ">=0.1.40" (toString $c.version)) }}
 {{- if ne $.Values.namespaces.krateo "krateo-system" }}
