@@ -70,17 +70,19 @@ VERIFIED_OPEN: dict[str, str] = {}
 # would vanish silently. Each path must ALSO be in check-no-unknowns's DECLARED_OPEN (the structural
 # gate); this table is the half that reads the published chart. Verified on every run, trusted never.
 OPEN_OVER_CLOSED_CHART: dict[str, str] = {
+    "/properties/componentValues/properties/agentgateway-policies/properties/guardrails/properties/regex/properties/" + c:
+        "guardrails.regex class: the chart validates inside it"
+    for c in ("pii", "secrets", "companyData", "promptInjection", "jailbreak", "systemPromptLeak",
+              "encodingEvasion", "harmfulContent", "selfHarmAndHate")
+}
+OPEN_OVER_CLOSED_CHART.update({
     "/properties/componentValues/properties/agentgateway-policies/properties/pamHop/properties/recording":
         "agentgateway-policies pamHop.recording: the chart validates inside it",
     "/properties/componentValues/properties/agentgateway-policies/properties/externalProviders":
         "agentgateway-policies externalProviders: the chart validates inside it",
     "/properties/componentValues/properties/agentgateway-policies/properties/sessionReplay":
         "agentgateway-policies sessionReplay: the chart validates inside it",
-    "/properties/componentValues/properties/agentgateway-policies/properties/guardrails/properties/regex/properties/" + c:
-        "guardrails.regex class: the chart validates inside it"
-    for c in ("pii", "secrets", "companyData", "promptInjection", "jailbreak", "systemPromptLeak",
-              "encodingEvasion", "harmfulContent", "selfHarmAndHate")
-}
+})
 
 MIN_PINS = 80
 
