@@ -3628,3 +3628,13 @@ clickstack-agent:
 {{- if and (eq $path "withhold") (not (hasKey (include "inst.installed" (list $top) | fromJson) $server)) -}}{{- $server -}}{{- end -}}
 {{- end -}}
 {{- end -}}
+
+{{/* inst.keptWithoutServer -- the note for an assistant that is already there and whose server (`withhold`) is not installed, or "".
+     args: (list $top <component> $allCRDs) */}}
+{{- define "inst.keptWithoutServer" -}}
+{{- $top := index . 0 -}}{{- $c := index . 1 -}}{{- $allCRDs := index . 2 -}}
+{{- $missing := include "inst.missingServer" (list $top $c.name) -}}
+{{- if and $missing (eq (include "inst.compositionExistsAny" (list $top $c.kind $c.name $allCRDs $c.namespace)) "true") -}}
+{{- printf "kept: %s is already installed, and it cannot work without %s, which is not installed here. Install that server, or set registerOnly: true on the %s entry in components and delete its composition" $c.name $missing $c.name -}}
+{{- end -}}
+{{- end -}}
