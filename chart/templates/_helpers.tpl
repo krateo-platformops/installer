@@ -3507,3 +3507,25 @@ routes:
 {{- end -}}
 {{- $out | toJson -}}
 {{- end -}}
+
+{{/* inst.assistantsFloors -- with namespaces.assistants, the first version of each component that can have the assistants in a
+     namespace of their own. An older one, switched on, is refused (assistants-namespace-guard.yaml). A new tool server is one line. */}}
+{{- define "inst.assistantsFloors" -}}
+kagent: "0.1.40"
+agentgateway-controller: "0.8.44"
+agentgateway-policies: "0.8.44"
+repo-mcp-server: "0.2.0"
+structure-graph-mcp-server: "0.2.0"
+clickhouse-mcp-server: "0.1.19"
+config-refs-mcp-server: "0.4.0"
+agentiko-portal-mcp-server: "0.4.0"
+web-search-mcp-server: "0.2.0"
+nightly-review: "0.2.16"
+frontend: "1.8.249"
+builder-gate: "1.8.249"
+{{- end -}}
+
+{{/* inst.agentGatewayPort -- the agent gateway's port, which the fronts beside the assistants listen on too. */}}
+{{- define "inst.agentGatewayPort" -}}
+{{- int (default 8080 (dig "agentgateway-policies" "gateway" "port" 8080 (default dict .Values.componentValues))) -}}
+{{- end -}}

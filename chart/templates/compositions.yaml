@@ -944,7 +944,8 @@
 {{- $assistantsNs := include "inst.assistantsNamespace" $top }}
 {{- if $assistantsNs }}
 {{- $home := $top.Values.namespaces.krateo }}
-{{- $front := printf "http://%%s-front.%s:8080/mcp" $assistantsNs }}
+{{- $front := printf "http://%%s-front.%s:%s/mcp" $assistantsNs (include "inst.agentGatewayPort" $top) }}
+{{- $floors := include "inst.assistantsFloors" $top | fromYaml }}
 {{- if has $c.name (list "model-configs" "installer-agent" "agentiko" "incident-agent" "authn-agent" "snowplow-agent" "frontend-agent" "clickstack-agent" "core-provider-agent") }}
 {{- include "inst.fillPath" (dict "target" $spec "path" (list "namespace") "value" $assistantsNs) }}
 {{- end }}
@@ -965,16 +966,16 @@
 {{- include "inst.fillPath" (dict "target" $spec "path" (list "kagent" "agentNamespace") "value" $assistantsNs) }}
 {{- end }}
 {{- /* nightly-review stays with the platform; its reviewer goes to the assistants, and the database it reads moved with kagent. */}}
-{{- if and (eq $c.name "nightly-review") (semverCompare ">=0.2.16" (toString $c.version)) }}
+{{- if and (eq $c.name "nightly-review") (semverCompare (printf ">=%s" (get $floors "nightly-review")) (toString $c.version)) }}
 {{- include "inst.fillPath" (dict "target" $spec "path" (list "agentNamespace") "value" $assistantsNs) }}
 {{- include "inst.fillPath" (dict "target" $spec "path" (list "config" "kagentDbHost") "value" (printf "kagent-postgresql.%s.svc" $assistantsNs)) }}
 {{- end }}
 {{- /* The portal and the builder gate, from 1.8.249 on. The two go together: the portal calls the assistants where they are, and the
        gate registers its tools there. */}}
-{{- if and (eq $c.name "frontend") (semverCompare ">=1.8.249" (toString $c.version)) }}
+{{- if and (eq $c.name "frontend") (semverCompare (printf ">=%s" (get $floors "frontend")) (toString $c.version)) }}
 {{- include "inst.fillPath" (dict "target" $spec "path" (list "agentNamespace") "value" $assistantsNs) }}
 {{- end }}
-{{- if and (eq $c.name "builder-gate") (semverCompare ">=1.8.249" (toString $c.version)) }}
+{{- if and (eq $c.name "builder-gate") (semverCompare (printf ">=%s" (get $floors "builder-gate")) (toString $c.version)) }}
 {{- include "inst.fillPath" (dict "target" $spec "path" (list "remoteMCPServer" "namespace") "value" $assistantsNs) }}
 {{- /* That moves the object, not its address: each gate is reached at its front beside the assistants, the Service
        agentgateway-policies renders for every builder-gate-<instance> entry. Copies, so componentValues is not touched. */}}
@@ -1141,7 +1142,7 @@
      states the defaults in exactly one place instead of re-spelling them at each site. */ -}}
 {{- $agw := dig "agentgateway-policies" "gateway" dict (default dict $top.Values.componentValues) -}}
 {{- $gwName := default "krateo-agent-gateway" $agw.name -}}
-{{- $gwPort := int (default 8080 $agw.port) -}}
+{{- $gwPort := int (include "inst.agentGatewayPort" $top) -}}
 {{- if $top.Values.features.agentGateway -}}
 {{- $userClaim := dig "agentgateway-policies" "jwt" "userClaim" "sub" (default dict $top.Values.componentValues) -}}
 {{- if eq $c.name "kagent" -}}

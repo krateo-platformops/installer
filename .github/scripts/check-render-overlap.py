@@ -15,6 +15,7 @@ Usage: check-render-overlap.py [--chart DIR] [--list] | --self-test
 import argparse
 import importlib.util
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -37,7 +38,14 @@ def owned(features):
     return ["--set", "valuesOwnedFeatures={%s}" % ",".join(sorted(features))] if features else []
 
 
-def cases(declared):
+def floors(chart):
+    """The setting of the assistants' namespace is refused below these versions, so that case renders at them."""
+    with open(os.path.join(chart, "templates", "_helpers.tpl"), encoding="utf-8") as f:
+        table = re.search(r'define "inst.assistantsFloors" -\}\}(.*?)\{\{- end', f.read(), re.S)
+    return re.findall(r'^([a-z0-9-]+): "([0-9.]+)"$', table.group(1), re.M) if table else []
+
+
+def cases(declared, at_floors):
     every = {f: True for f in declared}
     some = {"coreAgents": True, "agentGateway": True}
     return [
@@ -45,7 +53,9 @@ def cases(declared):
         ("every feature on", every, owned(every)),
         ("assistants namespace", some, owned(some) +
          ["--set", "namespaces.assistants=krateo-assistants",
-          "--set", "components[0].name=alert-provider", "--set", "components[0].registerOnly=true"]),
+          "--set", "components[0].name=alert-provider", "--set", "components[0].registerOnly=true"] +
+         [a for i, (name, version) in enumerate(at_floors, 1)
+          for a in ("--set", "components[%d].name=%s" % (i, name), "--set-string", "components[%d].version=%s" % (i, version))]),
     ]
 
 
@@ -125,7 +135,7 @@ def main():
             print("::error::helm dependency build failed\n" + dep.stderr.strip()[:2000])
             return 1
         pairs = []
-        for case, features, extra in cases(declared):
+        for case, features, extra in cases(declared, floors(args.chart)):
             if case == "assistants namespace" and not has_setting:
                 continue
             a, b = (fr.render(staged, features, ["-n", NAMESPACE, "--set", "bootstrap.coreProvider.enabled=" + mode] + extra)

@@ -1,7 +1,6 @@
-{{- /* namespaces.assistants: refuse the combinations that would install something that cannot reach the assistants. nightly-review
-       brings an assistant of its own and can create it elsewhere only from 0.2.16 on (agentNamespace). kagent 0.1.40 and
-       later accept the per-user tool server apart from kagent only in krateo-system, behind the agent gateway.
-       alert-provider: the pinned chart has no
+{{- /* namespaces.assistants: refuse the combinations that would install something that cannot reach the assistants: a platform
+       kagent cannot run apart from (not in krateo-system, or without the agent gateway), a component older than its first version
+       that can (inst.assistantsFloors), and a value set by hand that moves one part alone. alert-provider: the pinned chart has no
        value for the assistants' namespace; this refusal goes away with the pin that has one. Renders the record below and nothing else. */ -}}
 {{- /* A kagent that is installed stays where it is: dropped in one namespace and created in the other, it would be uninstalled, and
        its database claim carries no keep annotation. While kagent is on, the namespace it is wanted in is recorded in a ConfigMap,
@@ -44,7 +43,7 @@ data:
 {{- if and $assistants (eq $c.name "builder-gate") }}
 {{- range $i := default list (dig "builder-gate" "instances" list (default dict $.Values.componentValues)) }}
 {{- if and (kindIs "map" $i) $i.remoteMCPServerUrl }}
-{{- $url := printf "http://builder-gate-%s-front.%s:8080/mcp" (toString $i.name) $assistants }}
+{{- $url := printf "http://builder-gate-%s-front.%s:%s/mcp" (toString $i.name) $assistants (include "inst.agentGatewayPort" $) }}
 {{- if ne (toString $i.remoteMCPServerUrl) $url }}
 {{- fail (printf "componentValues.builder-gate.instances: %s has remoteMCPServerUrl %s, and with namespaces.assistants the assistants reach it at %s. Remove remoteMCPServerUrl: the installer writes it" (toString $i.name) (toString $i.remoteMCPServerUrl) $url) }}
 {{- end }}
@@ -63,20 +62,55 @@ data:
 {{- fail (printf "namespaces.assistants is for new installations: kagent is already installed in %s here, and moving it would uninstall it there, with its stored conversations. Leave namespaces.assistants empty" $.Values.namespaces.krateo) }}
 {{- end }}
 {{- end }}
+{{- $assistants := include "inst.assistantsNamespace" . }}
+{{- $platform := $.Values.namespaces.krateo }}
+{{- $floors := include "inst.assistantsFloors" . | fromYaml }}
+{{- $on := list }}
 {{- range $c := (include "inst.componentsYaml" . | fromYaml).components }}
-{{- if and (eq $c.name "kagent") (not $c.registerOnly) (eq (include "inst.compEnabled" (list $ $c)) "true") (semverCompare ">=0.1.40" (toString $c.version)) }}
-{{- if ne $.Values.namespaces.krateo "krateo-system" }}
-{{- fail (printf "namespaces.assistants cannot be set while namespaces.krateo is %s: kagent can run apart from the platform only when the platform is in krateo-system. Leave namespaces.assistants empty" $.Values.namespaces.krateo) }}
+{{- if and (not $c.registerOnly) (eq (include "inst.compEnabled" (list $ $c)) "true") }}
+{{- $on = append $on $c }}
+{{- end }}
+{{- end }}
+{{- /* What the platform has to be, whatever the version of kagent. */}}
+{{- range $c := $on }}
+{{- if eq $c.name "kagent" }}
+{{- if ne $platform "krateo-system" }}
+{{- fail (printf "namespaces.assistants cannot be set while namespaces.krateo is %s: kagent can run apart from the platform only when the platform is in krateo-system. Leave namespaces.assistants empty" $platform) }}
 {{- end }}
 {{- if ne (toString $.Values.features.agentGateway) "true" }}
 {{- fail "namespaces.assistants cannot be set while features.agentGateway is off: the assistants reach their tools through the agent gateway. Turn features.agentGateway on, or leave namespaces.assistants empty" }}
 {{- end }}
 {{- end }}
-{{- if and (eq $c.name "nightly-review") (not $c.registerOnly) (eq (include "inst.compEnabled" (list $ $c)) "true") (not (semverCompare ">=0.2.16" (toString $c.version))) }}
-{{- fail (printf "namespaces.assistants cannot be set while nightly-review %s is on: its assistant can run in a namespace of its own from nightly-review 0.2.16 on. Use 0.2.16 or later, leave namespaces.assistants empty, or set registerOnly: true on the nightly-review entry in components" (toString $c.version)) }}
 {{- end }}
-{{- if and (has $c.name (list "frontend" "builder-gate")) (not $c.registerOnly) (eq (include "inst.compEnabled" (list $ $c)) "true") (not (semverCompare ">=1.8.249" (toString $c.version))) }}
-{{- fail (printf "namespaces.assistants cannot be set while %s %s is on: it can be told where the assistants are from 1.8.249 on. Use 1.8.249 or later, leave namespaces.assistants empty, or set registerOnly: true on the %s entry in components" $c.name (toString $c.version) $c.name) }}
+{{- /* A value set by hand wins over what the installer writes, so one that says something else leaves part of the arrangement
+       behind. path -> the only value it may have. */}}
+{{- $hand := dict
+      "agentgateway-policies" (list (list "kagent.agentNamespace" $assistants) (list "mcpServerDefaults.front.enabled" "true"))
+      "kagent" (list (list "perUserRbac.namespace" $platform))
+      "nightly-review" (list (list "agentNamespace" $assistants)) }}
+{{- range $n := list "model-configs" "installer-agent" "agentiko" "incident-agent" "authn-agent" "snowplow-agent" "frontend-agent" "clickstack-agent" "core-provider-agent" }}
+{{- $_ := set $hand $n (list (list "namespace" $assistants)) }}
+{{- end }}
+{{- range $n := list "repo-mcp-server" "structure-graph-mcp-server" "clickhouse-mcp-server" }}
+{{- $_ := set $hand $n (list (list "remoteMCPServer.namespace" $assistants)) }}
+{{- end }}
+{{- range $n := list "config-refs-mcp-server" "agentiko-portal-mcp-server" "web-search-mcp-server" }}
+{{- $_ := set $hand $n (list (list "mcpServer.namespace" $assistants)) }}
+{{- end }}
+{{- range $c := $on }}
+{{- range $row := get $hand $c.name }}
+{{- $path := index $row 0 }}{{- $want := index $row 1 }}
+{{- $set := (include "inst.digSafe" (dict "from" (default dict $.Values.componentValues) "path" (prepend (splitList "." $path) $c.name) "default" "not set") | fromJson).v }}
+{{- if and (ne (toString $set) "not set") (ne (toString $set) $want) }}
+{{- fail (printf "namespaces.assistants cannot be set while componentValues.%s.%s is \"%v\": it has to be %s, or part of the arrangement stays behind. Remove it, or leave namespaces.assistants empty" $c.name $path $set $want) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- range $c := $on }}
+{{- $floor := get $floors $c.name }}
+{{- if and $floor (not (semverCompare (printf ">=%s" $floor) (toString $c.version))) }}
+{{- $also := ternary "" (printf ", or set registerOnly: true on the %s entry in components" $c.name) (has $c.name (list "kagent" "agentgateway-controller" "agentgateway-policies")) }}
+{{- fail (printf "namespaces.assistants cannot be set while %s %s is on: it can run with the assistants apart from the platform from %s on. Use %s or later, leave namespaces.assistants empty%s" $c.name (toString $c.version) $floor $floor $also) }}
 {{- end }}
 {{- if and (eq $c.name "alert-provider") (not $c.registerOnly) (eq (include "inst.compEnabled" (list $ $c)) "true") }}
 {{- fail "namespaces.assistants cannot be set while alert-provider is on: its version here cannot be told where the assistants are yet. Leave namespaces.assistants empty, or set registerOnly: true on the alert-provider entry in components" }}
