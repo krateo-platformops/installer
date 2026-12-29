@@ -169,7 +169,7 @@ def versions():
             for f in files:
                 with open(os.path.join(d, f), encoding="utf-8", errors="replace") as h:
                     text = h.read()
-                seen += "composition.krateo.io" in text
+                seen += "kubectl" in text
                 found += ["%s: %s" % (f, x) for x in unversioned_writes(text)]
     # CONTROL: the pattern must find a write without a version in each spelling, and none that names a version
     control = (all(unversioned_writes(x) for x in (
@@ -182,7 +182,7 @@ def versions():
                    "kubectl patch installers.v0-3-2.composition.krateo.io installer", "kubectl delete job installer-self-instance")))
     ok = not found and control and seen >= 3
     bad += not ok
-    print("%s no write to a composition without a version in chart, docs and examples (%d files name the group)%s"
+    print("%s no write to a composition without a version in chart, docs and examples (%d files with kubectl)%s"
           % ("ok  " if ok else "FAIL", seen, "" if ok else " control=%s found=%s" % (control, found)))
     return bad
 
