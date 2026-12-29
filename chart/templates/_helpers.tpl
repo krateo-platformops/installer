@@ -3470,11 +3470,15 @@ routes:
 {{- end -}}
 {{- $out := dict "url" "" "reason" "" -}}
 {{- $cv := default dict $top.Values.componentValues -}}
-{{- if and $nr (not (hasKey (default dict (dig "nightly-review" "config" dict $cv)) "clickhouseUrl")) (include "inst.versionAtLeast" (list $nr.version "0.2.16")) -}}
-{{- $stack := default dict (dig "krateo-observability" "clickstack" dict $cv) -}}
+{{- /* One level at a time: a level written as null must read as "nothing written", and dig stops the render there. */ -}}
+{{- $nrv := default dict (get $cv "nightly-review") -}}
+{{- if and $nr (not (hasKey (default dict (get $nrv "config")) "clickhouseUrl")) (include "inst.versionAtLeast" (list $nr.version "0.2.16")) -}}
+{{- $stack := default dict (get (default dict (get $cv "krateo-observability")) "clickstack") -}}
 {{- $name := default "krateo-clickstack" (get $stack "fullnameOverride") -}}
-{{- $chOn := toString (dig "clickhouse" "enabled" true $stack) -}}
-{{- $login := toString (dig "nightly-review" "secrets" "clickhouse" "name" "clickhouse-nightly-reader-credentials" $cv) -}}
+{{- $ch := default dict (get $stack "clickhouse") -}}
+{{- $chOn := "true" -}}{{- if hasKey $ch "enabled" -}}{{- $chOn = toString (get $ch "enabled") -}}{{- end -}}
+{{- $sec := default dict (get (default dict (get $nrv "secrets")) "clickhouse") -}}
+{{- $login := "clickhouse-nightly-reader-credentials" -}}{{- if hasKey $sec "name" -}}{{- $login = toString (get $sec "name") -}}{{- end -}}
 {{- $why := "" -}}
 {{- if not $obs -}}{{- $why = "krateo-observability is not installed here" -}}
 {{- else if eq $chOn "false" -}}{{- $why = "the ClickHouse of krateo-observability is switched off" -}}

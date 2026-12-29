@@ -2,8 +2,8 @@
 """Refuse a krateo-installed-versions whose `core-provider` is not the version of the chart's core-provider dependency.
 
 A typed number would be right until the next pin bump. So the chart is rendered twice, as it is and with the dependency moved
-to a version that does not exist, and the key has to follow both times. The template reads Chart.yaml through the link
-files/chart.yaml (helm does not give a chart its own Chart.yaml); a copy in its place would fall behind, so it is refused.
+to a version that does not exist, and the key has to follow both times. The template reads files/chart.yaml (helm does not give a
+chart its own Chart.yaml), which hack/chart-deps-file.py writes from it; check-chart-deps-file.py fails when the two differ.
 Needs helm with the unittest plugin and PyYAML.
 
 Usage: check-installed-engine-version.py [--chart DIR]
@@ -45,6 +45,8 @@ def follows(chart, version, work):
     meta["version"] = "0.0.0"
     with open(path, "w", encoding="utf-8") as f:
         yaml.safe_dump(meta, f)
+    subprocess.run([sys.executable, os.path.join(ROOT, "hack", "chart-deps-file.py"), "--chart", d], check=True,
+                   capture_output=True)
     os.mkdir(os.path.join(d, "tests"))
     with open(os.path.join(d, "tests", "engine_test.yaml"), "w", encoding="utf-8") as f:
         f.write(SUITE % engine[0]["version"])
@@ -58,10 +60,6 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--chart", default=os.path.join(ROOT, "chart"))
     args = ap.parse_args()
-    link = os.path.join(args.chart, "files", "chart.yaml")
-    if not os.path.islink(link) or os.readlink(link) != "../Chart.yaml":
-        print("::error::chart/files/chart.yaml must be a link to ../Chart.yaml; a copy falls behind it")
-        return 1
     work = tempfile.mkdtemp(prefix="engine-version-")
     try:
         for version in (None, MOVED):
