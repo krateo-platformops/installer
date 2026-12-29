@@ -73,7 +73,7 @@ note() {
   fi
   served=$(kubectl get crd installers.composition.krateo.io --ignore-not-found -o jsonpath='{range .spec.versions[?(@.served==true)]}{.name}{"\n"}{end}') || return 1
   if [ -z "$v" ] || ! printf '%s\n' "$served" | grep -qxF "$v"; then
-    say "no note on the Installer object: its definition names no version that is served"
+    say "no note on the Installer object: no version is known that is served"
     return 0
   fi
   kubectl annotate "installers.$v.composition.krateo.io" installer -n "$NS" --overwrite "$1" >/dev/null

@@ -116,7 +116,8 @@ VALUE_FLAGS = {"-n", "--namespace", "--context", "--type", "-p", "--patch", "--p
 
 def unversioned_writes(text):
     """kubectl writes whose resource is a composition named without its version: `installers.composition.krateo.io` or plain
-    `installer`. Reading that way is harmless. A name held in a variable is not seen."""
+    `installer`. Reading that way is harmless. Not seen: a name held in a variable, other plurals
+    without their group, a flag outside VALUE_FLAGS that takes a value."""
     out = []
     for m in re.finditer(r"kubectl\b([^\n|;&`]*)", re.sub(r"\\\n\s*", " ", text)):
         words, verb, skip = m.group(1).split(), None, False
