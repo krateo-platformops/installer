@@ -2201,6 +2201,10 @@
                           "description": "Whole-request timeout, e.g. 60s; \"\" = off."
                         }
                       }
+                    },
+                    "inCluster": {
+                      "description": "externalProviders only: true = this server is inside the cluster.",
+                      "type": "boolean"
                     }
                   }
                 },
@@ -2326,6 +2330,10 @@
                           "description": "Whole-request timeout, e.g. 60s; \"\" = off."
                         }
                       }
+                    },
+                    "inCluster": {
+                      "description": "externalProviders only: true = this server is inside the cluster.",
+                      "type": "boolean"
                     }
                   }
                 },
@@ -3441,6 +3449,10 @@
                       ]
                     },
                     "type": "array"
+                  },
+                  "requireSubjects": {
+                    "description": "true = closed to everybody until mcpServerSubjects has an entry for this server.",
+                    "type": "boolean"
                   }
                 },
                 "required": [
@@ -3879,6 +3891,10 @@
               "additionalProperties": false,
               "description": "Content guardrails on the LLM traffic: PII and secret masking, company-data redaction, prompt-injection blocking, and the external moderation services. An agentgateway prompt guard is a `backend.ai` policy and only runs on a route whose backend declares `spec.ai.provider` — that route is the top-level `llm` block; these policies attach to it. Disabling this removes every guard and leaves the route in place, so the traffic keeps flowing through the gateway, just unguarded.",
               "properties": {
+                "requireOnPublicRoutes": {
+                  "type": "boolean",
+                  "description": "true: the render fails when a public chat route has a model that is not marked inCluster and no request guard covers it. Unset means false. Needs agentgateway-policies 0.8.35; an earlier version refuses the key."
+                },
                 "bedrockGuardrails": {
                   "additionalProperties": false,
                   "description": "Layer 2 — AWS Bedrock Guardrails, usable in front of any provider (not only a Bedrock model). The one external layer that also honours `scope`, so it can inspect tool arguments and tool results as well as the prompt.",
@@ -5503,6 +5519,22 @@
                           "minimum": 0
                         }
                       }
+                    },
+                    "inCluster": {
+                      "description": "externalProviders only: true = this provider is inside the cluster and needs no permission.",
+                      "type": "boolean"
+                    },
+                    "requestHeaders": {
+                      "description": "Headers set on the request to this route's model, {lowercase header: CEL}.",
+                      "type": "object",
+                      "propertyNames": {
+                        "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$"
+                      },
+                      "additionalProperties": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 2048
+                      }
                     }
                     },
                     "required": [
@@ -6206,6 +6238,10 @@
                               }
                             }
                           }
+                        },
+                        "inCluster": {
+                          "description": "externalProviders only: true = this provider is inside the cluster and needs no permission.",
+                          "type": "boolean"
                         }
                       }
                     }
@@ -6224,6 +6260,10 @@
                         },
                         "sectionName": {
                           "description": "The listener on that Gateway. Required in attach mode.",
+                          "type": "string"
+                        },
+                        "logLevel": {
+                          "description": "Log level of that Gateway's proxy (RUST_LOG syntax). Empty = the chart's gateway.parameters.logging.",
                           "type": "string"
                         }
                       },
@@ -6487,6 +6527,23 @@
                               "maxLength": 2048
                             },
                             "description": "Request headers set on the call to the upstream: lowercase header name => CEL expression (traffic.transformation.request.set). Each expression MUST be total (e.g. has(apiKey.plan) ? string(apiKey.plan) : \"\"): one that errors leaves a client-supplied header of the same name untouched. authorization, host and hop-by-hop headers are refused; an apiKey.<field> read needs a has(apiKey.<field>) in the same expression."
+                          },
+                          "inCluster": {
+                            "description": "externalProviders only: true = this provider is inside the cluster and needs no permission.",
+                            "type": "boolean"
+                          },
+                          "carries": {
+                            "description": "externalProviders only: what an outside upstream needs a permission for. Not set = text and speech.",
+                            "type": "array",
+                            "minItems": 1,
+                            "uniqueItems": true,
+                            "items": {
+                              "type": "string",
+                              "enum": [
+                                "text",
+                                "speech"
+                              ]
+                            }
                           }
                         }
                       },
@@ -6546,6 +6603,10 @@
                           "bedrock"
                         ],
                         "type": "string"
+                      },
+                      "inCluster": {
+                        "description": "externalProviders only: true = this provider is inside the cluster and needs no permission.",
+                        "type": "boolean"
                       }
                     },
                     "type": "object"
@@ -6747,6 +6808,10 @@
                       "description": "INERT — setting it FAILS the render. It named the HTTPRoute the budget attached to, which cannot work now the budget renders on the backend, and could not work before either: a backend transformations list replaces a route one. One backend serves every LLM route this chart renders, so per-agent scoping needs a per-agent backend, which this chart does not render."
                     }
                   }
+                },
+                "inCluster": {
+                  "description": "externalProviders only: true = this server is inside the cluster.",
+                  "type": "boolean"
                 }
               },
               "type": "object"
@@ -7114,6 +7179,10 @@
                       ]
                     },
                     "type": "array"
+                  },
+                  "requireSubjects": {
+                    "description": "true = closed to everybody until mcpServerSubjects has an entry for this server.",
+                    "type": "boolean"
                   }
                 },
                 "required": [
@@ -8691,6 +8760,10 @@
                       "description": "Extra ingress from peers, each a full NetworkPolicyPeer, appended verbatim. Item closure does not survive on the CR path: the Installer CRD generator drops additionalProperties:false from array items, so a mistyped item key is not refused there (the chart's own schema refuses it at render)."
                     }
                   }
+                },
+                "recording": {
+                  "description": "Recording of exec and attach sessions through the hop. Off by default. Open node: the gateway chart's own schema checks it.",
+                  "type": "object"
                 }
               }
             },
@@ -9575,6 +9648,10 @@
                           "description": "Refuse a key without a known plan."
                         }
                         }
+                      },
+                      "inCluster": {
+                        "description": "externalProviders only: true = this provider is inside the cluster and needs no permission.",
+                        "type": "boolean"
                       }
                     },
                     "required": [
@@ -10439,6 +10516,14 @@
                 }
               },
               "type": "object"
+            },
+            "externalProviders": {
+              "description": "Who may register and use model servers outside the platform. Open node: the gateway chart's own schema checks it.",
+              "type": "object"
+            },
+            "sessionReplay": {
+              "description": "Replay of recorded sessions for auditors. Off by default. Open node: the gateway chart's own schema checks it.",
+              "type": "object"
             }
           },
           "type": "object"
@@ -10749,6 +10834,10 @@
               "additionalProperties": false,
               "description": "Prompts configuration.",
               "properties": {
+                "guidesNamespace": {
+                  "type": "string",
+                  "description": "Namespace that holds the builder guides. With namespaces.assistants set, namespaces.krateo."
+                },
                 "language": {
                   "type": "string"
                 },
@@ -12289,11 +12378,63 @@
               },
               "type": "object"
             },
+            "signInLimit": {
+              "type": "object",
+              "title": "Sign-ins at a time",
+              "additionalProperties": false,
+              "description": "How many sign-ins one authn pod works on at a time (authn 0.113.0); one more is answered at once with 503 and Retry-After. 0 is no limit. Declared here because componentValues.authn is a closed node: an undeclared key is pruned by the Installer CRD. No schema default, so the chart's own applies.",
+              "properties": {
+                "people": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 100000,
+                  "description": "Sign-ins of people and the step-up, together."
+                },
+                "services": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 100000,
+                  "description": "Sign-ins and token exchanges of services, together."
+                }
+              }
+            },
+            "terminationGracePeriodSeconds": {
+              "type": "integer",
+              "title": "Time to stop",
+              "minimum": 30,
+              "description": "Seconds Kubernetes lets an authn pod stop before it kills it (authn 0.114.0). Declared here because componentValues.authn is a closed node: an undeclared key is pruned by the Installer CRD. No schema default, so the chart's own applies."
+            },
             "tolerations": {
               "items": {
                 "type": "object"
               },
               "type": "array"
+            },
+            "usernames": {
+              "type": "object",
+              "title": "Usernames",
+              "additionalProperties": false,
+              "description": "Usernames given to nobody new (authn 0.107.0). The lists apply to names nobody holds: finish or withdraw open invitations with such names before you set them. Declared here because componentValues.authn is a closed node: an undeclared key is pruned by the Installer CRD. No schema default, so the chart's own applies.",
+              "properties": {
+                "refusedPrefixes": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "maxLength": 56,
+                    "pattern": "^[a-z0-9][a-z0-9-]*$"
+                  },
+                  "description": "Beginnings of usernames that no person is given, such as team-."
+                },
+                "refusedParts": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "maxLength": 56,
+                    "pattern": "^[a-z0-9-]+$"
+                  },
+                  "description": "Parts of usernames that no person is given, such as -ops-."
+                }
+              }
             },
             "volumeMounts": {
               "items": {
@@ -14462,6 +14603,10 @@
                 "enabled": {
                   "type": "boolean"
                 },
+                "namespace": {
+                  "description": "builder-gate 1.8.249 or later. The namespace of the RemoteMCPServer. Written from namespaces.assistants; leave it empty.",
+                  "type": "string"
+                },
                 "timeout": {
                   "description": "Go duration, e.g. 110s. Chart default 110s.",
                   "type": "string"
@@ -16411,6 +16556,10 @@
               "additionalProperties": false,
               "description": "The RemoteMCPServer this chart ships for its own Service.",
               "properties": {
+                "namespace": {
+                  "type": "string",
+                  "description": "Namespace of the tool server's RemoteMCPServer object. Unset means the release's own; with namespaces.assistants set, that namespace."
+                },
                 "enabled": {
                   "type": "boolean",
                   "description": "Render the RemoteMCPServer; requires transport: http."
@@ -17899,6 +18048,10 @@
               "additionalProperties": false,
               "description": "The server itself: a Deployment + Service registered with kagent as a RemoteMCPServer (STREAMABLE_HTTP) that the agents name. NOT a kagent-managed MCPServer — kagent 0.9.12 does not materialize a pod from spec.deployment, it only tries to connect, so nothing would run (issue #3). Installed ahead of its consumers so the fleet converges in one pass. Ordering is a convergence concern, not a correctness one: an agent reconciled before this server's RemoteMCPServer CR exists fails its compile visibly (Accepted=False, ReconcileFailed) and self-heals when the kagent Agent controller re-reconciles it on the CR's creation. Set create:false on a cluster with no kagent CRDs.",
               "properties": {
+                "namespace": {
+                  "type": "string",
+                  "description": "Namespace of the tool server's RemoteMCPServer object. Unset means the release's own; with namespaces.assistants set, that namespace."
+                },
                 "create": {
                   "description": "Turn off on a cluster with no kagent CRDs.",
                   "type": "boolean"
@@ -18075,6 +18228,14 @@
               "additionalProperties": false,
               "description": "The server itself: a Deployment + Service registered with kagent as a RemoteMCPServer (STREAMABLE_HTTP) that the agentiko chart's Agent binds. Set create:false on a cluster with no kagent CRDs; the server still runs.",
               "properties": {
+                "url": {
+                  "type": "string",
+                  "description": "Address written into the tool server's RemoteMCPServer object."
+                },
+                "namespace": {
+                  "type": "string",
+                  "description": "Namespace of the tool server's RemoteMCPServer object. Unset means the release's own; with namespaces.assistants set, that namespace."
+                },
                 "create": {
                   "description": "Render the RemoteMCPServer. The Deployment and Service always render.",
                   "type": "boolean"
@@ -18214,6 +18375,10 @@
                   "additionalProperties": false,
                   "description": "The render-and-validate gate the agent chart deploys (Deployment + Service + RemoteMCPServer): helm lint --strict, flux schema validate with CEL, kube-linter. A blueprint is finished only when it returns ok=true.",
                   "properties": {
+                    "namespace": {
+                      "type": "string",
+                      "description": "Namespace the chart gate server runs in."
+                    },
                     "cacheSizeLimit": {
                       "type": "string"
                     },
@@ -18286,7 +18451,7 @@
                           "additionalProperties": false,
                           "properties": {
                             "create": {
-                              "description": "Render the ClusterRole (`create` on `*`) + binding the dry-run needs. A blueprint can render any kind, so the grant cannot be enumerated, and RBAC has no dry-run-only verb. `false` to bind your own narrower role: a Forbidden is reported as not-checked, never as a chart defect.",
+                              "description": "Has no effect: the chart renders no role for the gate, whatever this says. Accepted so that values which still set it keep validating.",
                               "type": "boolean"
                             }
                           },
@@ -18967,6 +19132,10 @@
               "description": "Free-form extra environment variables for the frontend container.",
               "title": "Environment variables",
               "type": "object"
+            },
+            "agentNamespace": {
+              "description": "frontend 1.8.249 or later. The namespace the portal finds the assistants in. Written from namespaces.assistants; leave it empty.",
+              "type": "string"
             },
             "frameAncestors": {
               "description": "The origins allowed to embed the portal in a frame (the Content-Security-Policy frame-ancestors list). Empty or unset: nobody may, and the portal answers with frame-ancestors 'none' and X-Frame-Options: DENY. With origins listed, X-Frame-Options is left out, because it cannot express a list. Each is an origin: https://host or https://host:port, optionally https://*.host; a value that is not one stops the container at start.",
@@ -19786,6 +19955,35 @@
           "additionalProperties": false,
           "description": "Full-coverage override surface for the identity-lifecycle chart (pinned 0.1.4). Every key of the chart's values.yaml is typed here and nothing is left open: componentValues is additionalProperties:false and CI (check-no-unknowns.py) fails any PR reintroducing additionalProperties:true or x-kubernetes-preserve-unknown-fields. `resources`, `podSecurityContext` and `securityContext` are type:object with NO additionalProperties in the chart's own schema -- neither false nor true, so permissive -- and acmp confirmed neither chart means to accept arbitrary fields, so they are closed here to exactly the keys their values.yaml sets. `extraEnv` items are bare type:object upstream and are closed here to the EnvVar shape.",
           "properties": {
+            "usernames": {
+              "type": "object",
+              "description": "Names no new account may have, for access requests and invitations (0.31.1). Declared here because componentValues.identity-lifecycle is a closed node: an undeclared key is pruned by the Installer CRD. No schema default, so the chart's own applies.",
+              "additionalProperties": false,
+              "properties": {
+                "refusedPrefixes": {
+                  "type": "array",
+                  "maxItems": 32,
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 56,
+                    "pattern": "^[a-z0-9-]+$"
+                  },
+                  "description": "No new name may start with one of these."
+                },
+                "refusedParts": {
+                  "type": "array",
+                  "maxItems": 32,
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 56,
+                    "pattern": "^[a-z0-9-]+$"
+                  },
+                  "description": "No new name may contain one of these."
+                }
+              }
+            },
             "accountInvitation": {
               "type": "object",
               "additionalProperties": false,
@@ -19816,6 +20014,65 @@
               "additionalProperties": false,
               "description": "The reader of the identity provider's own stored events, written as audit records. Off by default.",
               "properties": {
+                "resources": {
+                  "type": "object",
+                  "description": "CPU and memory of the reader. Unset: the chart's own. Read only with eventsReader.enabled. Declared here because componentValues.identity-lifecycle is a closed node: an undeclared key is pruned by the Installer CRD. No schema default, so the chart's own applies."
+                },
+                "maxAgeDays": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 36500,
+                  "description": "How far back the first start reads, in days; 0 or unset: everything the identity provider still holds. Read only with eventsReader.enabled. Declared here because componentValues.identity-lifecycle is a closed node: an undeclared key is pruned by the Installer CRD. No schema default, so the chart's own applies."
+                },
+                "maxBatchDays": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 90,
+                  "description": "The most days one batch may cover. Unset: 30. Read only with eventsReader.enabled. Declared here because componentValues.identity-lifecycle is a closed node: an undeclared key is pruned by the Installer CRD. No schema default, so the chart's own applies."
+                },
+                "batchSize": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 2000,
+                  "description": "Records handed to the collector before the position moves, at most. Unset: 500. Read only with eventsReader.enabled. Declared here because componentValues.identity-lifecycle is a closed node: an undeclared key is pruned by the Installer CRD. No schema default, so the chart's own applies."
+                },
+                "behindAfter": {
+                  "type": "string",
+                  "maxLength": 32,
+                  "pattern": "^([0-9]+(ns|us|ms|s|m|h))+$",
+                  "description": "After how long the reader counts as behind. Unset: 10m. Read only with eventsReader.enabled. Declared here because componentValues.identity-lifecycle is a closed node: an undeclared key is pruned by the Installer CRD. No schema default, so the chart's own applies."
+                },
+                "overlap": {
+                  "type": "string",
+                  "maxLength": 32,
+                  "pattern": "^([0-9]+(ns|us|ms|s|m|h))+$",
+                  "description": "How far the reader reads back over what it has read. Unset: 5m. Read only with eventsReader.enabled. Declared here because componentValues.identity-lifecycle is a closed node: an undeclared key is pruned by the Installer CRD. No schema default, so the chart's own applies."
+                },
+                "poll": {
+                  "type": "string",
+                  "maxLength": 32,
+                  "pattern": "^([0-9]+(ns|us|ms|s|m|h))+$",
+                  "description": "How often the reader asks for new events. Unset: 30s. Read only with eventsReader.enabled. Declared here because componentValues.identity-lifecycle is a closed node: an undeclared key is pruned by the Installer CRD. No schema default, so the chart's own applies."
+                },
+                "leaseName": {
+                  "type": "string",
+                  "maxLength": 253,
+                  "pattern": "^([a-z0-9]([-a-z0-9.]*[a-z0-9])?)?$",
+                  "description": "The Lease that allows one reader at a time; the reader may get and update it. Empty: <release name>-events-lease. Kept on uninstall. Read only with eventsReader.enabled. Declared here because componentValues.identity-lifecycle is a closed node: an undeclared key is pruned by the Installer CRD. No schema default, so the chart's own applies."
+                },
+                "positionName": {
+                  "type": "string",
+                  "maxLength": 253,
+                  "pattern": "^([a-z0-9]([-a-z0-9.]*[a-z0-9])?)?$",
+                  "description": "The ConfigMap that holds how far the reader has read; the reader may get and update it. Empty: <release name>-events-position. Kept on uninstall. Read only with eventsReader.enabled. Declared here because componentValues.identity-lifecycle is a closed node: an undeclared key is pruned by the Installer CRD. No schema default, so the chart's own applies."
+                },
+                "serviceAccountName": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 63,
+                  "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+                  "description": "The ServiceAccount of the events reader. The chart gives this account get and update on the reader's ConfigMap and Lease. Unset: identity-lifecycle-events. Read only with eventsReader.enabled. Declared here because componentValues.identity-lifecycle is a closed node: an undeclared key is pruned by the Installer CRD. No schema default, so the chart's own applies."
+                },
                 "enabled": {
                   "description": "Render the reader.",
                   "type": "boolean"
@@ -19874,6 +20131,63 @@
               "type": "object",
               "additionalProperties": false,
               "properties": {
+                "accountDeletion": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "afterAccessEnded": {
+                      "type": "string",
+                      "maxLength": 32,
+                      "pattern": "^$|^([0-9]+(\\.[0-9]+)?(ns|us|ms|s|m|h))+$",
+                      "description": "How long after access ended the account is deleted. Empty: never."
+                    },
+                    "declaredUsers": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "apiVersion": {
+                          "type": "string",
+                          "maxLength": 253,
+                          "pattern": "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?/[a-z0-9]+$"
+                        },
+                        "resource": {
+                          "type": "string",
+                          "maxLength": 63,
+                          "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
+                        }
+                      },
+                      "description": "The kind of the objects that declare an account; one that exists for the account keeps it from being deleted. Unset: keycloak.ogen.krateo.io/v1 keycloakusers."
+                    }
+                  },
+                  "description": "DELETES accounts: the disabled account of a person whose access has ended is deleted at the identity provider, afterAccessEnded (at least 24h) later. Setting it also gives the controller get and list, cluster-wide, on the declaredUsers kind, accountinvitations and accessrequests, and needs the identity provider's right to delete users. Unset, the chart says \"OFF by default (empty)\": nothing is deleted and those rights are not given (0.30.1). Declared here because componentValues.identity-lifecycle is a closed node: an undeclared key is pruned by the Installer CRD. No schema default, so the chart's own applies."
+                },
+                "providerGroups": {
+                  "type": "object",
+                  "description": "A Deactivated person is also taken out of their groups at the identity provider (0.31.1). Declared here because componentValues.identity-lifecycle is a closed node: an undeclared key is pruned by the Installer CRD. No schema default, so the chart's own applies.",
+                  "additionalProperties": false,
+                  "properties": {
+                    "enabled": {
+                      "type": "boolean"
+                    },
+                    "removedKept": {
+                      "type": "string",
+                      "maxLength": 32,
+                      "pattern": "^([0-9]+(h|m|s))+$",
+                      "description": "How long the groups noted at a deactivation are kept (at least 1h)."
+                    },
+                    "keep": {
+                      "type": "array",
+                      "maxItems": 100,
+                      "items": {
+                        "type": "string",
+                        "minLength": 2,
+                        "maxLength": 1000,
+                        "pattern": "^(/[^/]+)+$"
+                      },
+                      "description": "Full group paths nobody is taken out of; each covers what is below it."
+                    }
+                  }
+                },
                 "accessMark": {
                   "type": "object",
                   "additionalProperties": false,
@@ -20356,6 +20670,178 @@
               "additionalProperties": false,
               "description": "VERBATIM COPY of identity-lifecycle 0.4.1's own values.schema.json properties.accessRequest, taken from the published chart. Copied rather than hand-listed because the subtree has 84 leaves and a hand list would drift from the chart silently -- componentValues.identity-lifecycle is additionalProperties:false, so a leaf we miss is PRUNED with kubectl still printing \"patched\". Checked before copying: the subtree is additionalProperties:false throughout, declares NO `required` (so it cannot wedge the umbrella render) and carries NO `default:` (so nothing materializes into every Installer CR). Re-copy it from the chart on the next identity-lifecycle bump rather than editing it here. The AccessRequest controller, the decided-by policy and the public intake. Off by default.",
               "properties": {
+                "consent": {
+                  "type": "object",
+                  "description": "The texts a person is shown and confirms on a request, by version; a request records the version, the text's SHA-256 and the time. Unset: off, as the chart says, \"OFF by default\". Declared here because componentValues.identity-lifecycle is a closed node: an undeclared key is pruned by the Installer CRD. No schema default, so the chart's own applies.",
+                  "additionalProperties": false,
+                  "properties": {
+                    "enabled": {
+                      "type": "boolean",
+                      "description": "true: the form must send the id of the text it showed (\"<version name>/<language>\"), and a version that is not offered now is refused. Deploy a form that reads the offered texts first, and turn this on second."
+                    },
+                    "defaultLanguage": {
+                      "type": "string",
+                      "description": "Every offered version has a text in this language; the form shows the person's language when the version has it, else this one. The chart's default is en.",
+                      "minLength": 2,
+                      "maxLength": 16,
+                      "pattern": "^[a-z]{2,3}(-[A-Za-z0-9]{2,8})?$"
+                    },
+                    "processing": {
+                      "type": "object",
+                      "description": "The text at the first tick: handling the request.",
+                      "additionalProperties": false,
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "description": "What the first tick means, stored with every record. notice: the person confirms having read the text. consent: the person gives a consent. Required when enabled; there is no default. With the CRM copy on, a notice is never copied as a consent to process.",
+                          "enum": [
+                            "",
+                            "notice",
+                            "consent"
+                          ]
+                        },
+                        "current": {
+                          "type": "string",
+                          "description": "The one version offered now, by its name; it must be listed in versions and have a text in defaultLanguage. A new text is a new version: change current to offer it.",
+                          "maxLength": 64,
+                          "pattern": "^([A-Za-z0-9][A-Za-z0-9._-]*)?$"
+                        },
+                        "versions": {
+                          "type": "array",
+                          "description": "Every version there has been, at most 50. An older version stays listed, because a request or a CRM copy made under it refers to it, and is never edited. Until the first real request a text may still be corrected under the same name; after that every change is a new version.",
+                          "maxItems": 50,
+                          "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": [
+                              "name",
+                              "texts"
+                            ],
+                            "properties": {
+                              "name": {
+                                "type": "string",
+                                "description": "The name of the version, for example 2026-12. It covers every language.",
+                                "minLength": 1,
+                                "maxLength": 64,
+                                "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+                              },
+                              "texts": {
+                                "type": "array",
+                                "description": "The text of this version, one entry for each language.",
+                                "minItems": 1,
+                                "maxItems": 20,
+                                "items": {
+                                  "type": "object",
+                                  "additionalProperties": false,
+                                  "required": [
+                                    "language",
+                                    "text"
+                                  ],
+                                  "properties": {
+                                    "language": {
+                                      "type": "string",
+                                      "description": "The language of this text, for example en or it.",
+                                      "minLength": 2,
+                                      "maxLength": 16,
+                                      "pattern": "^[a-z]{2,3}(-[A-Za-z0-9]{2,8})?$"
+                                    },
+                                    "text": {
+                                      "type": "string",
+                                      "description": "Plain text, the sentence at the tick: what is ticked is what is stored (HTML and links are not interpreted). No white space at its beginning or end; in YAML write it with |-.",
+                                      "minLength": 1,
+                                      "maxLength": 4096
+                                    },
+                                    "sha256": {
+                                      "type": "string",
+                                      "description": "Optional: the SHA-256 (64 lower case hex characters) of this text. The chart's render fails if the text stops hashing to it, so an edit of an offered text is refused.",
+                                      "maxLength": 64,
+                                      "pattern": "^([0-9a-f]{64})?$"
+                                    },
+                                    "noticeUrl": {
+                                      "type": "string",
+                                      "description": "Optional: the https address of the privacy notice that goes with this text. It is part of the version like the text: a changed address is a new version. The sha256 covers the text only.",
+                                      "maxLength": 2048
+                                    }
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "newsletter": {
+                      "type": "object",
+                      "description": "The newsletter text. Offered only when current is set, and then only if something receives it (accessRequest.crm.enabled, and for hubspot a newsletterSubscriptionTypeId); the chart refuses a current version that nothing receives.",
+                      "additionalProperties": false,
+                      "properties": {
+                        "current": {
+                          "type": "string",
+                          "description": "The one version offered now, by its name; it must be listed in versions and have a text in defaultLanguage. A new text is a new version: change current to offer it.",
+                          "maxLength": 64,
+                          "pattern": "^([A-Za-z0-9][A-Za-z0-9._-]*)?$"
+                        },
+                        "versions": {
+                          "type": "array",
+                          "description": "Every version there has been, at most 50. An older version stays listed, because a request or a CRM copy made under it refers to it, and is never edited. Until the first real request a text may still be corrected under the same name; after that every change is a new version.",
+                          "maxItems": 50,
+                          "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": [
+                              "name",
+                              "texts"
+                            ],
+                            "properties": {
+                              "name": {
+                                "type": "string",
+                                "description": "The name of the version, for example 2026-12. It covers every language.",
+                                "minLength": 1,
+                                "maxLength": 64,
+                                "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+                              },
+                              "texts": {
+                                "type": "array",
+                                "description": "The text of this version, one entry for each language.",
+                                "minItems": 1,
+                                "maxItems": 20,
+                                "items": {
+                                  "type": "object",
+                                  "additionalProperties": false,
+                                  "required": [
+                                    "language",
+                                    "text"
+                                  ],
+                                  "properties": {
+                                    "language": {
+                                      "type": "string",
+                                      "description": "The language of this text, for example en or it.",
+                                      "minLength": 2,
+                                      "maxLength": 16,
+                                      "pattern": "^[a-z]{2,3}(-[A-Za-z0-9]{2,8})?$"
+                                    },
+                                    "text": {
+                                      "type": "string",
+                                      "description": "Plain text, the sentence at the tick: what is ticked is what is stored (HTML and links are not interpreted). No white space at its beginning or end; in YAML write it with |-.",
+                                      "minLength": 1,
+                                      "maxLength": 4096
+                                    },
+                                    "sha256": {
+                                      "type": "string",
+                                      "description": "Optional: the SHA-256 (64 lower case hex characters) of this text. The chart's render fails if the text stops hashing to it, so an edit of an offered text is refused.",
+                                      "maxLength": 64,
+                                      "pattern": "^([0-9a-f]{64})?$"
+                                    }
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                },
                 "authn": {
                   "additionalProperties": false,
                   "properties": {
@@ -20453,6 +20939,18 @@
                   "type": "object",
                   "additionalProperties": false,
                   "properties": {
+                    "subscribers": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "lookEvery": {
+                          "type": "string",
+                          "pattern": "^([0-9]+h)?([0-9]+m)?([0-9]+s)?$",
+                          "maxLength": 32
+                        }
+                      },
+                      "description": "How often the controller looks at kept newsletter subscribers. When one has unsubscribed, their CRM contact is removed as crm.hubspot.contactRemoval says, which can DELETE it. Empty or unset: once a day. Declared here because componentValues.identity-lifecycle is a closed node: an undeclared key is pruned by the Installer CRD. No schema default, so the chart's own applies."
+                    },
                     "enabled": {
                       "type": "boolean"
                     },
@@ -20468,6 +20966,39 @@
                       "type": "object",
                       "additionalProperties": false,
                       "properties": {
+                        "contactRemoval": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "properties": {
+                            "afterRejection": {
+                              "type": "string",
+                              "description": "What happens to a contact the request itself created, after a rejection. keep: the contact stays and only the properties the controller wrote are emptied. archive (the chart's default when unset): HubSpot's archive, restorable there for 90 days. erase: HubSpot's permanent delete, which CANNOT be undone; it needs newsletterSubscriptionTypeId and the permission to delete contacts permanently.",
+                              "enum": [
+                                "keep",
+                                "archive",
+                                "erase"
+                              ],
+                              "maxLength": 16
+                            },
+                            "afterApproval": {
+                              "type": "string",
+                              "description": "What happens to a contact the request itself created, after an approval. keep: the contact stays and only the properties the controller wrote are emptied. archive (the chart's default when unset): HubSpot's archive, restorable there for 90 days. erase: HubSpot's permanent delete, which CANNOT be undone; it needs newsletterSubscriptionTypeId and the permission to delete contacts permanently.",
+                              "enum": [
+                                "keep",
+                                "archive",
+                                "erase"
+                              ],
+                              "maxLength": 16
+                            }
+                          },
+                          "description": "DELETES CRM contacts: what happens to a contact the request itself created, after a rejection or an approval. keep, archive (restorable for 90 days) or erase (permanent, cannot be undone). Unset is NOT off: the chart says \"archive (default): HubSpot's archive\". Read only with crm.enabled. Declared here because componentValues.identity-lifecycle is a closed node: an undeclared key is pruned by the Installer CRD. No schema default, so the chart's own applies."
+                        },
+                        "newsletterConsentVersionProperty": {
+                          "type": "string",
+                          "maxLength": 100,
+                          "pattern": "^([a-z][a-z0-9_]*)?$",
+                          "description": "The CRM contact property that takes the id of the newsletter text agreed to. Empty or unset: nothing is written. Declared here because componentValues.identity-lifecycle is a closed node: an undeclared key is pruned by the Installer CRD. No schema default, so the chart's own applies."
+                        },
                         "portalId": {
                           "type": "string",
                           "pattern": "^[0-9]*$",
@@ -21052,6 +21583,12 @@
                   "type": "object",
                   "additionalProperties": false,
                   "properties": {
+                    "undecidedAfter": {
+                      "type": "string",
+                      "maxLength": 32,
+                      "pattern": "^(([0-9]+(\\.[0-9]+)?(h|m|s))+)?$",
+                      "description": "DELETES access requests nobody has decided, this long after they were made; setting it gives the controller the right to delete them. Unset, the chart says \"empty = off\". Declared here because componentValues.identity-lifecycle is a closed node: an undeclared key is pruned by the Installer CRD. No schema default, so the chart's own applies."
+                    },
                     "afterDecision": {
                       "type": "string",
                       "pattern": "^(([0-9]+(\\.[0-9]+)?(h|m|s))+)?$"
@@ -21266,6 +21803,12 @@
             "controller": {
               "additionalProperties": false,
               "properties": {
+                "globalReconcileRate": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 10000,
+                  "description": "controller.globalReconcileRate of the identity-lifecycle chart (0.31.1). Declared here because componentValues.identity-lifecycle is a closed node: an undeclared key is pruned by the Installer CRD. No schema default, so the chart's own applies."
+                },
                 "debug": {
                   "type": "boolean"
                 },
@@ -21399,6 +21942,76 @@
             "identityProvider": {
               "additionalProperties": false,
               "properties": {
+                "caBundle": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "configMap": {
+                      "type": "string",
+                      "pattern": "^([a-z0-9]([-a-z0-9.]*[a-z0-9])?)?$",
+                      "maxLength": 253
+                    },
+                    "key": {
+                      "type": "string",
+                      "pattern": "^[-._a-zA-Z0-9]+$",
+                      "maxLength": 253
+                    }
+                  },
+                  "description": "A private CA for the https calls to Keycloak, trusted in addition to the system roots: the ConfigMap and key that hold it. Empty or unset: system roots only (0.30.1). Declared here because componentValues.identity-lifecycle is a closed node: an undeclared key is pruned by the Installer CRD. No schema default, so the chart's own applies."
+                },
+                "allowedAddresses": {
+                  "type": "array",
+                  "maxItems": 64,
+                  "description": "The only identity provider addresses the controller uses, each with its client Secret; empty, every object's address is used (0.31.1). Declared here because componentValues.identity-lifecycle is a closed node: an undeclared key is pruned by the Installer CRD. No schema default, so the chart's own applies.",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "baseURL",
+                      "secretRef"
+                    ],
+                    "properties": {
+                      "baseURL": {
+                        "type": "string",
+                        "maxLength": 2048,
+                        "pattern": "^https?://[^\\s?#@]+$"
+                      },
+                      "realm": {
+                        "type": "string",
+                        "maxLength": 255
+                      },
+                      "secretRef": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "namespace",
+                          "name"
+                        ],
+                        "properties": {
+                          "namespace": {
+                            "type": "string",
+                            "maxLength": 63,
+                            "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
+                          },
+                          "name": {
+                            "type": "string",
+                            "maxLength": 253,
+                            "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$"
+                          },
+                          "key": {
+                            "type": "string",
+                            "maxLength": 253,
+                            "pattern": "^[-._a-zA-Z0-9]+$"
+                          }
+                        }
+                      }
+                    }
+                  }
+                },
+                "ownNamespaceSecretOnly": {
+                  "type": "boolean",
+                  "description": "A GroupMembership (bare group name) and an AgentRegistrationCleanup use a client Secret of their own namespace only (0.31.1). Declared here because componentValues.identity-lifecycle is a closed node: an undeclared key is pruned by the Installer CRD. No schema default, so the chart's own applies."
+                },
                 "secretNamespaces": {
                   "items": {
                     "type": "string"
@@ -22665,6 +23278,315 @@
           "additionalProperties": false,
           "description": "Dependency-wrapper for the upstream kagent chart (aliased to `kagentapp`). Values pass through under `kagentapp`.",
           "properties": {
+            "networkPolicy": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "Ingress policies for the controller and kagent-ui (kagent 0.1.39 and later). The installer fills only what is absent.",
+              "properties": {
+                "controller": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "description": "The controller's port admits the gateways' pods, the agents' pods and extraAllowedFrom.",
+                  "properties": {
+                    "enabled": {
+                      "type": "boolean",
+                      "description": "Default (values.yaml): true."
+                    },
+                    "gateways": {
+                      "type": "array",
+                      "description": "The gateways' pods. Default (values.yaml): the pods of the Gateway krateo-agent-gateway in the release namespace. The list replaces the default.",
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "description": "One gateway.",
+                        "properties": {
+                          "namespace": {
+                            "type": "string",
+                            "description": "Empty = the release namespace."
+                          },
+                          "podLabels": {
+                            "type": "object",
+                            "additionalProperties": {
+                              "type": "string"
+                            },
+                            "description": "The labels of the gateway's pods; empty is refused."
+                          }
+                        }
+                      }
+                    },
+                    "agentNamespaces": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "description": "The namespaces the agents' pods run in. Empty (default) = the controller's own."
+                    },
+                    "extraAllowedFrom": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                          "podSelector": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "description": "A Kubernetes LabelSelector (meta/v1), passed to the NetworkPolicy peer unchanged.",
+                            "properties": {
+                              "matchLabels": {
+                                "type": "object",
+                                "additionalProperties": {
+                                  "type": "string"
+                                }
+                              },
+                              "matchExpressions": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "additionalProperties": false,
+                                  "required": [
+                                    "key",
+                                    "operator"
+                                  ],
+                                  "properties": {
+                                    "key": {
+                                      "type": "string"
+                                    },
+                                    "operator": {
+                                      "type": "string",
+                                      "enum": [
+                                        "In",
+                                        "NotIn",
+                                        "Exists",
+                                        "DoesNotExist"
+                                      ]
+                                    },
+                                    "values": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "string"
+                                      }
+                                    }
+                                  }
+                                }
+                              }
+                            }
+                          },
+                          "namespaceSelector": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "description": "A Kubernetes LabelSelector (meta/v1), passed to the NetworkPolicy peer unchanged.",
+                            "properties": {
+                              "matchLabels": {
+                                "type": "object",
+                                "additionalProperties": {
+                                  "type": "string"
+                                }
+                              },
+                              "matchExpressions": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "additionalProperties": false,
+                                  "required": [
+                                    "key",
+                                    "operator"
+                                  ],
+                                  "properties": {
+                                    "key": {
+                                      "type": "string"
+                                    },
+                                    "operator": {
+                                      "type": "string",
+                                      "enum": [
+                                        "In",
+                                        "NotIn",
+                                        "Exists",
+                                        "DoesNotExist"
+                                      ]
+                                    },
+                                    "values": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "string"
+                                      }
+                                    }
+                                  }
+                                }
+                              }
+                            }
+                          },
+                          "ipBlock": {
+                            "type": "object",
+                            "required": [
+                              "cidr"
+                            ],
+                            "properties": {
+                              "cidr": {
+                                "type": "string"
+                              },
+                              "except": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string"
+                                }
+                              }
+                            },
+                            "additionalProperties": false
+                          }
+                        }
+                      },
+                      "description": "Further NetworkPolicy peers that may reach the controller. Default: none."
+                    }
+                  }
+                },
+                "ui": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "description": "For an installation without the agent gateway: the controller admits kagent-ui, and kagent-ui admits only the portal's pods.",
+                  "properties": {
+                    "enabled": {
+                      "type": "boolean",
+                      "description": "Default (values.yaml): false. Refused while kagentapp.proxy.url is set."
+                    },
+                    "portal": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "description": "The portal's pods.",
+                      "properties": {
+                        "namespace": {
+                          "type": "string",
+                          "description": "Empty = the release namespace."
+                        },
+                        "podLabels": {
+                          "type": "object",
+                          "additionalProperties": {
+                            "type": "string"
+                          },
+                          "description": "Default (values.yaml): app.kubernetes.io/name: frontend; empty is refused."
+                        }
+                      }
+                    },
+                    "extraAllowedFrom": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                          "podSelector": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "description": "A Kubernetes LabelSelector (meta/v1), passed to the NetworkPolicy peer unchanged.",
+                            "properties": {
+                              "matchLabels": {
+                                "type": "object",
+                                "additionalProperties": {
+                                  "type": "string"
+                                }
+                              },
+                              "matchExpressions": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "additionalProperties": false,
+                                  "required": [
+                                    "key",
+                                    "operator"
+                                  ],
+                                  "properties": {
+                                    "key": {
+                                      "type": "string"
+                                    },
+                                    "operator": {
+                                      "type": "string",
+                                      "enum": [
+                                        "In",
+                                        "NotIn",
+                                        "Exists",
+                                        "DoesNotExist"
+                                      ]
+                                    },
+                                    "values": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "string"
+                                      }
+                                    }
+                                  }
+                                }
+                              }
+                            }
+                          },
+                          "namespaceSelector": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "description": "A Kubernetes LabelSelector (meta/v1), passed to the NetworkPolicy peer unchanged.",
+                            "properties": {
+                              "matchLabels": {
+                                "type": "object",
+                                "additionalProperties": {
+                                  "type": "string"
+                                }
+                              },
+                              "matchExpressions": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "additionalProperties": false,
+                                  "required": [
+                                    "key",
+                                    "operator"
+                                  ],
+                                  "properties": {
+                                    "key": {
+                                      "type": "string"
+                                    },
+                                    "operator": {
+                                      "type": "string",
+                                      "enum": [
+                                        "In",
+                                        "NotIn",
+                                        "Exists",
+                                        "DoesNotExist"
+                                      ]
+                                    },
+                                    "values": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "string"
+                                      }
+                                    }
+                                  }
+                                }
+                              }
+                            }
+                          },
+                          "ipBlock": {
+                            "type": "object",
+                            "required": [
+                              "cidr"
+                            ],
+                            "properties": {
+                              "cidr": {
+                                "type": "string"
+                              },
+                              "except": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string"
+                                }
+                              }
+                            },
+                            "additionalProperties": false
+                          }
+                        }
+                      },
+                      "description": "Further NetworkPolicy peers that may reach kagent-ui. Default: none."
+                    }
+                  }
+                }
+              }
+            },
             "global": {
               "type": "object",
               "additionalProperties": {
@@ -22676,6 +23598,19 @@
               "additionalProperties": false,
               "description": "Values forwarded to the upstream kagent subchart (providers, per-agent enabled flags, tool server, etc.).",
               "properties": {
+                "rbac": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "namespaces": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      },
+                      "description": "Namespaces kagent's controller is bound to. With namespaces.assistants set, that namespace."
+                    }
+                  }
+                },
                 "controller": {
                   "additionalProperties": false,
                   "properties": {
@@ -23103,6 +24038,10 @@
               },
               "description": "When enabled, kagent-tools runs under the CALLING USER's Kubernetes RBAC via the agentgateway cert-replay hop instead of a cluster-admin service account. MUST be paired with kagentapp.kagent-tools.enabled=false (the kagent chart hard-fails at template time if only one is set). Declared WITH a default so the installer's componentValues schema-default expansion keeps the key — an undeclared nested key is dropped from the expansion and the override never reaches the release.",
               "properties": {
+                "namespace": {
+                  "type": "string",
+                  "description": "Namespace the per-user tool server runs in. Empty: kagent's own. With kagent in a namespace of its own: krateo-system, the only other value kagent accepts. Needs kagent 0.1.40 or later."
+                },
                 "enabled": {
                   "description": "Turn on per-user RBAC. Pair with kagentapp.kagent-tools.enabled=false.",
                   "type": "boolean"
@@ -23122,6 +24061,502 @@
               },
               "title": "Per-user RBAC (cert-replay hop)",
               "type": "object"
+            },
+            "modelConfig": {
+              "description": "kagent's default ModelConfig checks (modelConfig.requireKey).",
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "requireKey": {
+                  "type": "boolean"
+                }
+              }
+            },
+            "postgres": {
+              "description": "kagent's database: bundled (default) or CloudNativePG, retention and reader. allowUnsecureAuth is not offered.",
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "reader": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "enabled": {
+                      "type": "boolean"
+                    },
+                    "secretNamespace": {
+                      "type": "string",
+                      "enum": [
+                        "",
+                        "krateo-system"
+                      ]
+                    },
+                    "podLabels": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "string"
+                      }
+                    },
+                    "rotation": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "caSchedule": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  }
+                },
+                "provider": {
+                  "type": "string",
+                  "enum": [
+                    "bundled",
+                    "cloudnativepg-prepare",
+                    "cloudnativepg"
+                  ]
+                },
+                "restore": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "from": {
+                      "type": "string"
+                    },
+                    "replayedOn": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "move": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "keepBundled": {
+                      "type": "boolean"
+                    }
+                  }
+                },
+                "retention": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "sessionDays": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  }
+                },
+                "cloudnativepg": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "clusterName": {
+                      "type": "string",
+                      "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
+                    },
+                    "instances": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "database": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "owner": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "imageName": {
+                      "type": "string"
+                    },
+                    "storage": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "size": {
+                          "type": "string"
+                        },
+                        "storageClass": {
+                          "type": "string"
+                        }
+                      }
+                    },
+                    "walStorage": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "size": {
+                          "type": "string"
+                        },
+                        "storageClass": {
+                          "type": "string"
+                        }
+                      }
+                    },
+                    "resources": {
+                      "type": "object"
+                    },
+                    "tls": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "mode": {
+                          "type": "string",
+                          "enum": [
+                            "verify-full",
+                            "verify-ca"
+                          ]
+                        }
+                      }
+                    },
+                    "networkPolicy": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "enabled": {
+                          "type": "boolean"
+                        },
+                        "operatorNamespaces": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "extraClientNamespaces": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "metricsClients": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "properties": {
+                              "namespace": {
+                                "type": "string"
+                              },
+                              "podLabels": {
+                                "type": "object",
+                                "additionalProperties": {
+                                  "type": "string"
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "backup": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "optOut": {
+                          "type": "boolean"
+                        },
+                        "objectStore": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "properties": {
+                            "enabled": {
+                              "type": "boolean"
+                            },
+                            "destinationPath": {
+                              "type": "string"
+                            },
+                            "endpointURL": {
+                              "type": "string"
+                            },
+                            "s3AddressingStyle": {
+                              "type": "string",
+                              "enum": [
+                                "",
+                                "path",
+                                "virtual"
+                              ]
+                            },
+                            "retentionPolicy": {
+                              "type": "string",
+                              "pattern": "^[0-9]+[dwm]$"
+                            },
+                            "s3Credentials": {
+                              "type": "object",
+                              "additionalProperties": false,
+                              "properties": {
+                                "accessKeyId": {
+                                  "type": "object",
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "name": {
+                                      "type": "string"
+                                    },
+                                    "key": {
+                                      "type": "string"
+                                    }
+                                  }
+                                },
+                                "secretAccessKey": {
+                                  "type": "object",
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "name": {
+                                      "type": "string"
+                                    },
+                                    "key": {
+                                      "type": "string"
+                                    }
+                                  }
+                                },
+                                "region": {
+                                  "type": "object",
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "name": {
+                                      "type": "string"
+                                    },
+                                    "key": {
+                                      "type": "string"
+                                    }
+                                  }
+                                }
+                              }
+                            },
+                            "externalSecret": {
+                              "type": "object",
+                              "additionalProperties": false,
+                              "properties": {
+                                "enabled": {
+                                  "type": "boolean"
+                                },
+                                "refreshInterval": {
+                                  "type": "string"
+                                },
+                                "secretStoreRef": {
+                                  "type": "object",
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "kind": {
+                                      "type": "string"
+                                    },
+                                    "name": {
+                                      "type": "string"
+                                    }
+                                  }
+                                },
+                                "accessKeyId": {
+                                  "type": "object",
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "key": {
+                                      "type": "string"
+                                    },
+                                    "property": {
+                                      "type": "string"
+                                    }
+                                  }
+                                },
+                                "secretAccessKey": {
+                                  "type": "object",
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "key": {
+                                      "type": "string"
+                                    },
+                                    "property": {
+                                      "type": "string"
+                                    }
+                                  }
+                                }
+                              }
+                            },
+                            "scheduledBackup": {
+                              "type": "object",
+                              "additionalProperties": false,
+                              "properties": {
+                                "schedule": {
+                                  "type": "string"
+                                },
+                                "immediate": {
+                                  "type": "boolean"
+                                }
+                              }
+                            },
+                            "onDemandBackups": {
+                              "type": "array",
+                              "items": {
+                                "type": "string"
+                              }
+                            },
+                            "alerts": {
+                              "type": "object",
+                              "additionalProperties": false,
+                              "properties": {
+                                "enabled": {
+                                  "type": "boolean"
+                                },
+                                "interval": {
+                                  "type": "string",
+                                  "enum": [
+                                    "1m",
+                                    "5m",
+                                    "15m",
+                                    "30m",
+                                    "1h",
+                                    "6h",
+                                    "12h",
+                                    "1d"
+                                  ]
+                                },
+                                "absenceWindow": {
+                                  "type": "string",
+                                  "enum": [
+                                    "1m",
+                                    "5m",
+                                    "15m",
+                                    "30m",
+                                    "1h",
+                                    "6h",
+                                    "12h",
+                                    "1d"
+                                  ]
+                                },
+                                "failureThreshold": {
+                                  "type": "integer",
+                                  "minimum": 1
+                                },
+                                "stoppedEnabled": {
+                                  "type": "boolean"
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "muteApplicationErrors": {
+                      "type": "boolean"
+                    },
+                    "parameters": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                },
+                "retentionAlert": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "enabled": {
+                      "type": "boolean"
+                    }
+                  }
+                },
+                "purge": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "enabled": {
+                      "type": "boolean"
+                    },
+                    "schedule": {
+                      "type": "string"
+                    },
+                    "image": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "repository": {
+                          "type": "string"
+                        },
+                        "digest": {
+                          "type": "string",
+                          "pattern": "^(sha256:[0-9a-f]{64})?$"
+                        },
+                        "pullPolicy": {
+                          "type": "string",
+                          "enum": [
+                            "Always",
+                            "IfNotPresent",
+                            "Never"
+                          ]
+                        }
+                      }
+                    },
+                    "pullSecrets": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "batch": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "pause": {
+                      "type": "string"
+                    },
+                    "maxRun": {
+                      "type": "string"
+                    },
+                    "listPath": {
+                      "type": "string",
+                      "pattern": "^(s3://[^/]+(/.*)?)?$"
+                    },
+                    "s3Credentials": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "accessKeyId": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "properties": {
+                            "name": {
+                              "type": "string"
+                            },
+                            "key": {
+                              "type": "string"
+                            }
+                          }
+                        },
+                        "secretAccessKey": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "properties": {
+                            "name": {
+                              "type": "string"
+                            },
+                            "key": {
+                              "type": "string"
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "resources": {
+                      "type": "object"
+                    },
+                    "alerts": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "enabled": {
+                          "type": "boolean"
+                        }
+                      }
+                    },
+                    "s3Region": {
+                      "type": "string"
+                    },
+                    "overdueDays": {
+                      "type": "integer",
+                      "minimum": 1
+                    }
+                  }
+                }
+              }
             }
           },
           "title": "kagent values",
@@ -33429,6 +34864,28 @@
           "additionalProperties": false,
           "description": "The chart that OWNS the fleet's kagent ModelConfigs (one per `models` slot). Every agent references a slot by name, so a model pin, a provider switch or the gateway LLM route is set here once for the whole fleet. Renders no pods.",
           "properties": {
+            "readers": {
+              "type": "array",
+              "description": "Service accounts that may read one ModelConfig.",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "serviceAccount": {
+                    "type": "string",
+                    "description": "Name of the ServiceAccount."
+                  },
+                  "namespace": {
+                    "type": "string",
+                    "description": "Namespace of the ServiceAccount."
+                  },
+                  "modelConfig": {
+                    "type": "string",
+                    "description": "Name of the ModelConfig it may read."
+                  }
+                }
+              }
+            },
             "agentgateway": {
               "additionalProperties": false,
               "description": "The agentgateway in front of the fleet, as it concerns the fleet's models.",
@@ -33744,6 +35201,12 @@
           "additionalProperties": false,
           "description": "Reads this platform's telemetry and agent conversations once a night and PROPOSES changes as pull requests — alerts, widgets, agent prompts, gateway policies, documentation. Applies nothing. Ships inert: dryRun stays true and proposalAllowlist stays empty until an operator deliberately turns both. NOTE: no key here carries a `default` — a default on a componentValues leaf is applied into the live composition spec by core-provider and is therefore a silent override, not documentation.",
           "properties": {
+            "agentNamespace": {
+              "type": "string",
+              "maxLength": 63,
+              "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?)?$",
+              "description": "Namespace of the assistants. Empty: the release's own. Needs nightly-review 0.2.16."
+            },
             "clickhouseQueries": {
               "additionalProperties": {
                 "type": "string"
@@ -33755,6 +35218,19 @@
             "config": {
               "additionalProperties": false,
               "properties": {
+                "kagentDbSslMode": {
+                  "type": "string",
+                  "enum": [
+                    "disable",
+                    "require",
+                    "verify-ca",
+                    "verify-full"
+                  ],
+                  "description": "TLS to kagent's database. Needs nightly-review 0.2.16."
+                },
+                "reviewerA2aUrl": {
+                  "type": "string"
+                },
                 "authnUrl": {
                   "description": "Enables the ServiceAccount -> Krateo JWT exchange. Required to read kagent sessions, which go through kagent's API so they inherit per-user RBAC.",
                   "type": "string"
@@ -33923,6 +35399,26 @@
               "additionalProperties": false,
               "description": "Credentials are referenced, never inlined.",
               "properties": {
+                "kagentDbCa": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "description": "CA of kagent's database, read from a Secret or ConfigMap. Needs nightly-review 0.2.16.",
+                  "properties": {
+                    "kind": {
+                      "type": "string",
+                      "enum": [
+                        "Secret",
+                        "ConfigMap"
+                      ]
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "key": {
+                      "type": "string"
+                    }
+                  }
+                },
                 "clickhouse": {
                   "additionalProperties": false,
                   "properties": {
@@ -38781,8 +40277,9 @@
           "description": "The fleet's grounding MCP server (krateo-agentiko/repo-mcp-server) — greps and reads the Krateo chart/source corpus at pinned versions, returning citable repo/path:line. Installed ahead of its consumers so the fleet converges in one pass. Ordering is a convergence concern, not a correctness one: an agent reconciled before this server's RemoteMCPServer CR exists fails its compile visibly (Accepted=False, ReconcileFailed) and self-heals when the kagent Agent controller re-reconciles it on the CR's creation.",
           "properties": {
             "cacheSizeLimit": {
-              "description": "Size limit of the emptyDir at /tmp; the root filesystem is read-only.",
-              "type": "string"
+              "description": "Size limit of the emptyDir at /tmp; the root filesystem is read-only. Whole Mi or Gi.",
+              "type": "string",
+              "pattern": "^[1-9][0-9]*(Mi|Gi)$"
             },
             "githubTokenSecret": {
               "additionalProperties": false,
@@ -38854,6 +40351,10 @@
               "additionalProperties": false,
               "description": "The kagent RemoteMCPServer CR the fleet discovers this server by.",
               "properties": {
+                "namespace": {
+                  "type": "string",
+                  "description": "Namespace of the tool server's RemoteMCPServer object. Unset means the release's own; with namespaces.assistants set, that namespace."
+                },
                 "create": {
                   "description": "Turn off only on a cluster with no kagent CRDs.",
                   "type": "boolean"
@@ -42054,6 +43555,10 @@
               "additionalProperties": false,
               "description": "The kagent RemoteMCPServer CR the fleet discovers this server by.",
               "properties": {
+                "namespace": {
+                  "type": "string",
+                  "description": "Namespace of the tool server's RemoteMCPServer object. Unset means the release's own; with namespaces.assistants set, that namespace."
+                },
                 "create": {
                   "description": "Turn off only on a cluster with no kagent CRDs.",
                   "type": "boolean"
@@ -45015,6 +46520,10 @@
               "description": "The RemoteMCPServer agents name. Its name is also the Service name.",
               "additionalProperties": false,
               "properties": {
+                "namespace": {
+                  "type": "string",
+                  "description": "Namespace of the tool server's RemoteMCPServer object. Unset means the release's own; with namespaces.assistants set, that namespace."
+                },
                 "create": {
                   "type": "boolean"
                 },
@@ -46929,6 +48438,12 @@
     "namespaces": {
       "additionalProperties": false,
       "properties": {
+        "assistants": {
+          "type": "string",
+          "maxLength": 63,
+          "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?)?$",
+          "description": "Optional. The assistants can run in a namespace of their own: name it here. Unset or equal to namespaces.krateo, nothing changes. For new installations only: moving an existing installation is not supported. Going back to an older installer deletes the assistants' conversations. Needs the platform in krateo-system, features.agentGateway on, and components from the first version that can run this way; an older one is refused, and the message names it. Not with alert-provider on. With registryAuth.imagePullSecretName set to a Secret of your own, create it in that namespace too."
+        },
         "krateo": {
           "default": "krateo-system",
           "type": "string"

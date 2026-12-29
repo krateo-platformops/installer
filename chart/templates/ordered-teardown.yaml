@@ -28,6 +28,13 @@
 */}}
 {{- if not .Values.bootstrap.coreProvider.enabled }}
 {{- $cdcSA := printf "installers-v%s" (.Chart.Version | toString | replace "." "-") }}
+{{- /* namespaces.assistants: kagent's composition is in a namespace of its own, so the job looks, deletes and waits there for that
+       one kind. The order does not change. Unset, the script is the same as before (self-bootstrap.yaml grants the rights there). */}}
+{{- $comps := (include "inst.componentsYaml" . | fromYaml).components }}
+{{- $assistantsNs := include "inst.assistantsNamespace" . }}
+{{- $assistantsKind := "" }}
+{{- range $c := $comps }}{{- if eq (toString $c.name) "kagent" }}{{- $assistantsKind = $c.kind }}{{- end }}{{- end }}
+{{- $nsVar := "NS" }}{{- if $assistantsNs }}{{- $nsVar = "ns" }}{{- end }}
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -55,7 +62,7 @@ spec:
               # Component Kinds in REVERSE dependency order (consumers first). Rendered from
               # the chart's dependency-sorted components list, so the order can never drift
               # from the install order. Disabled/absent kinds resolve to nothing and skip.
-              KINDS="{{- range $c := reverse (include "inst.componentsYaml" $ | fromYaml).components }}{{ $c.kind }} {{ end }}"
+              KINDS="{{- range $c := reverse $comps }}{{ $c.kind }} {{ end }}"
               echo "pre-delete: draining component compositions in reverse-dependency order, controllers still alive"
               for kind in $KINDS; do
                 # OasgenProvider holds the finalizer on ogen RestDefinitions (spawned by the
@@ -81,12 +88,15 @@ spec:
                       -o custom-columns=N:.metadata.name,K:.spec.names.kind,G:.spec.group 2>/dev/null \
                       | awk -v k="$kind" '$2==k && $3=="composition.krateo.io"{print $1}')
                 [ -z "$res" ] && continue
-                n=$(kubectl get "$res" -n "$NS" --no-headers 2>/dev/null | wc -l | tr -d ' ')
+{{- if $assistantsNs }}
+                ns="$NS"; case "$kind" in {{ $assistantsKind }}) ns={{ $assistantsNs }};; esac
+{{- end }}
+                n=$(kubectl get "$res" -n "${{ $nsVar }}" --no-headers 2>/dev/null | wc -l | tr -d ' ')
                 [ "$n" = "0" ] && continue
                 echo "  deleting $res ($n) and waiting for drain"
-                kubectl delete "$res" --all -n "$NS" --wait=false 2>/dev/null
+                kubectl delete "$res" --all -n "${{ $nsVar }}" --wait=false 2>/dev/null
                 for i in $(seq 1 24); do
-                  out=$(kubectl get "$res" -n "$NS" --no-headers 2>/dev/null); rc=$?
+                  out=$(kubectl get "$res" -n "${{ $nsVar }}" --no-headers 2>/dev/null); rc=$?
                   # a failed read must NOT be mistaken for drained (which would move to the next
                   # kind early and break the reverse-dependency ordering) — only trust rc=0 + zero.
                   if [ $rc -eq 0 ] && [ "$(printf '%s\n' "$out" | grep -c .)" -eq 0 ]; then

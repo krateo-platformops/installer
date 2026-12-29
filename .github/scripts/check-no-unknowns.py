@@ -65,6 +65,15 @@ K8S_NATIVE_OPEN = {
 # Open objects that are NOT k8s-native and are deliberate. Each needs a reason, because an entry
 # here is a reviewed decision to accept an unbounded subtree on the live CRD.
 DECLARED_OPEN = {
+    "/properties/componentValues/properties/agentgateway-policies/properties/pamHop/properties/recording":
+        "agentgateway-policies pamHop.recording: open on purpose, the chart's own schema is closed and typed there and refuses a mistake at render "
+        "with its path; verified against the pinned chart by check-open-verified-against-chart. Path-exact",
+    "/properties/componentValues/properties/agentgateway-policies/properties/externalProviders":
+        "agentgateway-policies externalProviders: open on purpose, the chart's own schema is closed and typed there and refuses a mistake at render "
+        "with its path; verified against the pinned chart by check-open-verified-against-chart. Path-exact",
+    "/properties/componentValues/properties/agentgateway-policies/properties/sessionReplay":
+        "agentgateway-policies sessionReplay: open on purpose, the chart's own schema is closed and typed there and refuses a mistake at render "
+        "with its path; verified against the pinned chart by check-open-verified-against-chart. Path-exact",
     "/properties/componentValues/properties/krateo-observability/properties/clickstack/properties/clickhouse/properties/cluster/properties/spec/properties/settings/properties/extraConfig":
         "krateo-observability clickstack.clickhouse.cluster.spec.settings.extraConfig: vendor passthrough. The "
         "ClickHouse operator takes any config file name here and merges each one into the server's config "

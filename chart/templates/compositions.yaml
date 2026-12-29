@@ -540,7 +540,10 @@
 {{- end }}
 {{- end }}
 {{- end }}
-{{- /* kagent's TWO HALVES, DERIVED TOGETHER, because the chart's DEFAULT is cluster-admin-for-all.
+{{- /* kagent's TWO HALVES, DERIVED TOGETHER, so that a person's rights apply to the Kubernetes tools. Left alone, the chart
+       runs its tool server under one account for everybody: from 0.1.33 on that account only reads by default (not Secrets,
+       and the server is started with --read-only); up to 0.1.32 the default was cluster-admin, which is what the measurement
+       below found.
 
        THE DEFECT, found by agentiko-mcp-server 2026-11-24 and verified on 057. Rendered from
        published kagent 0.1.24 with THIS chart's defaults -- componentValues.kagent =
@@ -580,7 +583,7 @@
      chart" this block exists to prevent, produced by the block itself. Their words: "to match
      the 'one condition, never independently' claim, guard the pair with ONE condition".
      So: both keys holdable, or NEITHER is written -- and the split case FAILS LOUDLY rather
-     than leaving the cluster-admin default silently in place, because a silent half-write is
+     than leaving the one-account default silently in place, because a silent half-write is
      indistinguishable from this block not running. */ -}}
 {{- $holdRbac := eq (include "inst.canHold" (list $c.kind $emit $allCRDs "perUserRbac")) "true" }}
 {{- $holdApp := eq (include "inst.canHold" (list $c.kind $emit $allCRDs "kagentapp")) "true" }}
@@ -592,7 +595,7 @@
 {{- include "inst.forceOrClear" (dict "target" $spec "path" (list "perUserRbac" "enabled") "value" true "on" $kagentRbacOn) }}
 {{- include "inst.forceOrClear" (dict "target" $spec "path" (list "kagentapp" "kagent-tools" "enabled") "value" false "on" $kagentRbacOn) }}
 {{- else if or $holdRbac $holdApp }}
-{{- fail (printf "kagent per-user RBAC cannot be derived: the Kagent CRD version being written at declares only ONE of `perUserRbac` (%v) and `kagentapp` (%v). Writing one alone is a hard template-time failure in the kagent chart, and writing neither would leave kagent-tools on its cluster-admin default (ClusterRole `*` on `*`) with reads including Secrets open to anyone signed in. Pin a kagent whose CRD declares both." $holdRbac $holdApp) }}
+{{- fail (printf "kagent per-user RBAC cannot be derived: the Kagent CRD version being written at declares only ONE of `perUserRbac` (%v) and `kagentapp` (%v). Writing one alone is a hard template-time failure in the kagent chart, and writing neither would leave kagent-tools on one account for everybody (read only from kagent 0.1.33, cluster-admin before), open to anyone signed in. Pin a kagent whose CRD declares both." $holdRbac $holdApp) }}
 {{- end }}
 {{- end }}
 {{- /* keycloak-config-kog's TWO URLS AND ITS BOOTSTRAP NAMESPACE, derived HERE rather than filled
@@ -827,6 +830,13 @@
 {{- end }}
 {{- end }}
 {{- end }}
+{{- /* nightly-review config.clickhouseUrl, DERIVED (inst.nightlyReviewClickhouse). AFTER the componentValues merge: an own value wins. */}}
+{{- if eq $c.name "nightly-review" }}
+{{- $nrch := include "inst.nightlyReviewClickhouse" (list $top $components) | fromJson }}
+{{- if $nrch.url }}
+{{- include "inst.fillPath" (dict "target" $spec "path" (list "config" "clickhouseUrl") "value" $nrch.url) }}
+{{- end }}
+{{- end }}
 {{- /* restore-check networkPolicy.keycloak.operator.namespace: the only namespace (besides the copy's own pods) that may reach the
        restored copy. The chart's default is `cnpg-system`, the upstream operator chart's usual place; the installer's cloudnative-pg
        runs in the platform namespace, so with the default the operator times out and the restore test never finishes. Filled with the
@@ -930,6 +940,130 @@
 {{- include "inst.fillPath" (dict "target" $spec "path" (list "announcements" "apiRef" "namespace") "value" $annd.namespace) }}
 {{- end }}
 {{- end }}
+{{- /* namespaces.assistants: tell each chart where the assistants are. Fill-if-absent, AFTER the componentValues merge, and only
+       when the setting is on and differs from namespaces.krateo: a chart that does not know these keys refuses them. Tool servers
+       stay in namespaces.krateo; only their RemoteMCPServer object moves, addressed at the gateway's front
+       (<server>-front.<assistants>), so the gateway's tool rules apply. <server> is the name in the mcpServersEnabled table. */ -}}
+{{- $assistantsNs := include "inst.assistantsNamespace" $top }}
+{{- if $assistantsNs }}
+{{- $home := $top.Values.namespaces.krateo }}
+{{- $front := printf "http://%%s-front.%s:%s/mcp" $assistantsNs (include "inst.agentGatewayPort" $top) }}
+{{- $floors := include "inst.assistantsFloors" $top | fromYaml }}
+{{- if has $c.name (list "model-configs" "installer-agent" "agentiko" "incident-agent" "authn-agent" "snowplow-agent" "frontend-agent" "clickstack-agent" "core-provider-agent") }}
+{{- include "inst.fillPath" (dict "target" $spec "path" (list "namespace") "value" $assistantsNs) }}
+{{- end }}
+{{- /* The builder guides stay in namespaces.krateo: agentiko is told where, the portal's tool server is told their name. */}}
+{{- if eq $c.name "agentiko" }}
+{{- include "inst.fillPath" (dict "target" $spec "path" (list "prompts" "guidesNamespace") "value" $home) }}
+{{- end }}
+{{- if eq $c.name "agentiko-portal-mcp-server" }}
+{{- include "inst.fillPath" (dict "target" $spec "path" (list "guides" "configMapName") "value" "agentiko-builder-guides") }}
+{{- end }}
+{{- if eq $c.name "core-provider-agent" }}
+{{- include "inst.fillPath" (dict "target" $spec "path" (list "mcpServers" "chartGate" "namespace") "value" $home) }}
+{{- include "inst.fillPath" (dict "target" $spec "path" (list "mcpServers" "chartGate" "url") "value" (printf $front "core-provider-chart-gate-mcp-server")) }}
+{{- end }}
+{{- if eq $c.name "kagent" }}
+{{- include "inst.fillPath" (dict "target" $spec "path" (list "kagentapp" "rbac" "namespaces") "value" (list $assistantsNs)) }}
+{{- include "inst.fillPath" (dict "target" $spec "path" (list "perUserRbac" "namespace") "value" $home) }}
+{{- include "inst.fillPath" (dict "target" $spec "path" (list "perUserRbac" "remoteMCPServerUrl") "value" (printf $front "kagent-tools")) }}
+{{- end }}
+{{- if eq $c.name "agentgateway-policies" }}
+{{- include "inst.fillPath" (dict "target" $spec "path" (list "kagent" "agentNamespace") "value" $assistantsNs) }}
+{{- end }}
+{{- /* nightly-review stays with the platform; its reviewer goes to the assistants, and the database it reads moved with kagent. */}}
+{{- if and (eq $c.name "nightly-review") (semverCompare (printf ">=%s" (get $floors "nightly-review")) (toString $c.version)) }}
+{{- include "inst.fillPath" (dict "target" $spec "path" (list "agentNamespace") "value" $assistantsNs) }}
+{{- include "inst.fillPath" (dict "target" $spec "path" (list "config" "kagentDbHost") "value" (printf "kagent-postgresql.%s.svc" $assistantsNs)) }}
+{{- end }}
+{{- /* The portal and the builder gate, from 1.8.249 on. The two go together: the portal calls the assistants where they are, and the
+       gate registers its tools there. */}}
+{{- if and (eq $c.name "frontend") (semverCompare (printf ">=%s" (get $floors "frontend")) (toString $c.version)) }}
+{{- include "inst.fillPath" (dict "target" $spec "path" (list "agentNamespace") "value" $assistantsNs) }}
+{{- end }}
+{{- if and (eq $c.name "builder-gate") (semverCompare (printf ">=%s" (get $floors "builder-gate")) (toString $c.version)) }}
+{{- include "inst.fillPath" (dict "target" $spec "path" (list "remoteMCPServer" "namespace") "value" $assistantsNs) }}
+{{- /* That moves the object, not its address: each gate is reached at its front beside the assistants, the Service
+       agentgateway-policies renders for every builder-gate-<instance> entry. Copies, so componentValues is not touched. */}}
+{{- if hasKey $spec "instances" }}
+{{- $gates := list }}
+{{- range $i := $spec.instances }}
+{{- $gate := deepCopy $i }}
+{{- if not $gate.remoteMCPServerUrl }}{{- $_ := set $gate "remoteMCPServerUrl" (printf $front (printf "builder-gate-%s" (toString $gate.name))) }}{{- end }}
+{{- $gates = append $gates $gate }}
+{{- end }}
+{{- $_ := set $spec "instances" $gates }}
+{{- end }}
+{{- end }}
+{{- $toolServers := dict
+      "repo-mcp-server" (list "remoteMCPServer" "repo-mcp-server")
+      "structure-graph-mcp-server" (list "remoteMCPServer" "structure-graph-mcp-server")
+      "clickhouse-mcp-server" (list "remoteMCPServer" "clickhouse-mcp-server")
+      "config-refs-mcp-server" (list "mcpServer" "config-refs")
+      "agentiko-portal-mcp-server" (list "mcpServer" "agentiko-portal")
+      "web-search-mcp-server" (list "mcpServer" "web-search-mcp-server") }}
+{{- with get $toolServers $c.name }}
+{{- include "inst.fillPath" (dict "target" $spec "path" (list (index . 0) "namespace") "value" $assistantsNs) }}
+{{- include "inst.fillPath" (dict "target" $spec "path" (list (index . 0) "url") "value" (printf $front (index . 1))) }}
+{{- end }}
+{{- end }}
+{{- /* kagent's network policies (chart 0.1.39 and later; the controller's rule is on by default in the chart). AFTER the
+       componentValues merge, so what a person has set is read here and wins; a combination the chart would refuse is refused first,
+       with the installer's own names. Nothing is written for an older kagent. */ -}}
+{{- if and (eq $c.name "kagent") (semverCompare ">=0.1.39" (toString $c.version)) }}
+{{- $gwOn := eq (toString $top.Values.features.agentGateway) "true" }}
+{{- $agentsOn := eq (toString $top.Values.features.coreAgents) "true" }}
+{{- $ctlOn := ne (toString (dig "networkPolicy" "controller" "enabled" true $spec)) "false" }}
+{{- $proxied := or $gwOn (ne (toString (dig "kagentapp" "proxy" "url" "" $spec)) "") }}
+{{- if and $agentsOn (not $gwOn) (not $ctlOn) }}
+{{- fail "installer: componentValues.kagent.networkPolicy.controller.enabled cannot be false while features.coreAgents is on and features.agentGateway is off: nothing else keeps callers away from kagent's controller. Turn features.agentGateway on, or leave the policy enabled" }}
+{{- end }}
+{{- if hasKey (dig "networkPolicy" "ui" dict $spec) "enabled" }}
+{{- if eq (toString $spec.networkPolicy.ui.enabled) "true" }}
+{{- if $proxied }}{{- fail "installer: componentValues.kagent.networkPolicy.ui.enabled cannot be true while kagent goes through the agent gateway (features.agentGateway, or kagentapp.proxy.url set): it is for an installation without the gateway" }}{{- end }}
+{{- if not $ctlOn }}{{- fail "installer: componentValues.kagent.networkPolicy.ui.enabled needs networkPolicy.controller.enabled: the two policies belong together" }}{{- end }}
+{{- end }}
+{{- else }}
+{{- /* true only without the gateway, with the portal's chat in use and kagent-ui running: without it the chat cannot reach kagent. */}}
+{{- $chat := and (eq (include "inst.featureEnabled" (list $top "portal")) "true") $agentsOn (ne (toString (dig "frontend" "config" "AUTOPILOT_AVAILABLE" "" (default dict $top.Values.componentValues))) "false") }}
+{{- $uiRuns := ne (toString (dig "kagentapp" "ui" "replicas" 1 $spec)) "0" }}
+{{- include "inst.fillPath" (dict "target" $spec "path" (list "networkPolicy" "ui" "enabled") "value" (and (not $proxied) $ctlOn $chat $uiRuns)) }}
+{{- end }}
+{{- /* nightly-review reaches its reviewer through the agent gateway by default, so it needs no entry. Only where its
+       reviewer address names kagent's controller Service is it let in: the plain name from the
+       controller's own namespace, or a name with that namespace. Any other address is not recognised. Its pods carry the label
+       from nightly-review 0.2.15 on. Joined with the entries a person has set, never instead of them. */}}
+{{- if $ctlOn }}
+{{- range $m := $components }}
+{{- if and (eq $m.name "nightly-review") (not $m.registerOnly) (eq (include "inst.compEnabled" (list $top $m)) "true") (semverCompare ">=0.2.15" (toString $m.version)) }}
+{{- $nrNs := include "inst.compositionNamespace" (list $top $m.name $m.namespace) }}
+{{- $kNs := include "inst.compositionNamespace" (list $top $c.name $c.namespace) }}
+{{- $cfgNr := default dict (dig "nightly-review" "config" dict (default dict $top.Values.componentValues)) }}
+{{- /* The chart's own order (templates/cronjob.yaml): reviewerA2aUrl wins; else a reviewer the chart creates, reached through the
+       gateway; the old name autopilotA2aUrl counts only where reviewer.create is false. */}}
+{{- $url := toString (dig "reviewerA2aUrl" "" $cfgNr) }}
+{{- if and (eq $url "") (eq (toString (dig "nightly-review" "reviewer" "create" true (default dict $top.Values.componentValues))) "false") }}{{- $url = toString (dig "autopilotA2aUrl" "" $cfgNr) }}{{- end }}
+{{- $atCtl := regexMatch (printf "^https?://kagent-controller\\.%s(\\.svc(\\.cluster\\.local)?)?\\.?(:[0-9]+)?(/.*)?$" $kNs) $url }}
+{{- if eq $nrNs $kNs }}{{- $atCtl = or $atCtl (regexMatch "^https?://kagent-controller(:[0-9]+)?(/.*)?$" $url) }}{{- end }}
+{{- if $atCtl }}
+{{- $peer := dict "namespaceSelector" (dict "matchLabels" (dict "kubernetes.io/metadata.name" $nrNs)) "podSelector" (dict "matchLabels" (dict "app.kubernetes.io/name" "nightly-review")) }}
+{{- $peers := default list (dig "networkPolicy" "controller" "extraAllowedFrom" list $spec) }}
+{{- $have := false }}
+{{- range $p := $peers }}{{- if deepEqual $p $peer }}{{- $have = true }}{{- end }}{{- end }}
+{{- if not $have }}
+{{- include "inst.fillPath" (dict "target" $spec "path" (list "networkPolicy" "controller" "enabled") "value" true) }}
+{{- $_ := set $spec.networkPolicy.controller "extraAllowedFrom" (append $peers $peer) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- /* kagent in a namespace of its own, the gateway not: an empty namespace means kagent's own, so the gateway's is named. */}}
+{{- if and $ctlOn $gwOn (include "inst.assistantsNamespace" $top) }}
+{{- $name := default "krateo-agent-gateway" (dig "agentgateway-policies" "gateway" "name" "" (default dict $top.Values.componentValues)) }}
+{{- include "inst.fillPath" (dict "target" $spec "path" (list "networkPolicy" "controller" "gateways") "value" (list (dict "namespace" $top.Values.namespaces.krateo "podLabels" (dict "gateway.networking.k8s.io/gateway-name" $name)))) }}
+{{- end }}
+{{- end }}
 {{- /* agentgateway-policies: the builder-gate MCP entries (extraMcpServers) and their containment overrides
        (networkPolicy.mcpServers.overrides) are DERIVED from the same `instances` list the installer passes
        to builder-gate (componentValues.builder-gate.instances), so the two cannot disagree. builder-gate
@@ -1014,7 +1148,7 @@
      states the defaults in exactly one place instead of re-spelling them at each site. */ -}}
 {{- $agw := dig "agentgateway-policies" "gateway" dict (default dict $top.Values.componentValues) -}}
 {{- $gwName := default "krateo-agent-gateway" $agw.name -}}
-{{- $gwPort := int (default 8080 $agw.port) -}}
+{{- $gwPort := int (include "inst.agentGatewayPort" $top) -}}
 {{- if $top.Values.features.agentGateway -}}
 {{- $userClaim := dig "agentgateway-policies" "jwt" "userClaim" "sub" (default dict $top.Values.componentValues) -}}
 {{- if eq $c.name "kagent" -}}
@@ -1681,7 +1815,7 @@ metadata:
        installing a second one in krateo-system. definitions.yaml places the CD, Role and
        RoleBinding at the same namespace already, and creates it with resource-policy: keep when
        absent while leaving an existing one untouched. */}}
-  namespace: {{ $c.namespace | default $top.Values.namespaces.krateo }}
+  namespace: {{ include "inst.compositionNamespace" (list $top $c.name $c.namespace) }}
   labels:
     # NB: app.kubernetes.io/managed-by is intentionally NOT set — helm forces it to
     # "Helm" on every release resource, so a chart-set value never converges and makes
@@ -1709,7 +1843,7 @@ apiVersion: composition.krateo.io/{{ $emit }}
 kind: {{ $c.kind }}
 metadata:
   name: {{ $row.name }}
-  namespace: {{ $c.namespace | default $top.Values.namespaces.krateo }}
+  namespace: {{ include "inst.compositionNamespace" (list $top $c.name $c.namespace) }}
   labels:
     krateo.io/tier: {{ $c.tier }}
     # Same pre-set release name as the primary (see above): the cdc adopts the existing release on a delete+recreate.

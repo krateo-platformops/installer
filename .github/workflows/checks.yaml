@@ -186,6 +186,15 @@ jobs:
         if: ${{ !cancelled() }}
         run: python3 .github/scripts/check-crd-tightening-diff.py
 
+      # ==== check-docs-llms-index
+      # docs/llms.txt is how the assistants find the documentation of a tag: every file under docs/ has its line, and back.
+      - name: 'docs-llms-index: This gate notices a missing file, a missing line and a version in the first line'
+        if: ${{ !cancelled() }}
+        run: python3 .github/scripts/check-docs-llms-index.py --self-test
+      - name: 'docs-llms-index: docs/llms.txt and docs/ match'
+        if: ${{ !cancelled() }}
+        run: python3 .github/scripts/check-docs-llms-index.py
+
       # ==== check-do-not-pin  (was .github/workflows/check-do-not-pin.yaml)
       # Refuses a pin (or Chart.yaml dependency) that matches an entry in .github/do-not-pin.yaml.
       # That list is this repo's OWN refusal and makes no authority claim about anyone's release; it is
@@ -411,6 +420,15 @@ jobs:
         if: ${{ !cancelled() }}
         run: python3 -I hack/mutate-check-override-removal.py --self-check
         timeout-minutes: 15
+      - name: 'assistants-guard-lookups: the guard lists nothing across namespaces but the CRDs'
+        if: ${{ !cancelled() }}
+        run: |
+          f=chart/templates/assistants-namespace-guard.yaml
+          grep -q 'lookup "apiextensions.k8s.io/v1" "CustomResourceDefinition" "" ""' "$f"
+          if grep 'lookup .* ""\( \|)\| *}\)' "$f" | grep -v '"CustomResourceDefinition"'; then
+            echo "::error::a lookup with an empty namespace in $f: the installer's account may not list it, and every update would fail"
+            exit 1
+          fi
 
   checks-python-2:
     name: checks-python-2
@@ -1104,6 +1122,16 @@ jobs:
       - name: 'Install: python3 -m pip install --quiet pyyaml'
         run: python3 -m pip install --quiet pyyaml
 
+      # ==== check-render-overlap
+      # The chart is rendered by the first-install release and by the Installer's own; an object of the same kind, namespace and
+      # name in both is refused to the second on ownership. Every other render gate looks at one mode at a time.
+      - name: 'render-overlap: Self-test the rules'
+        if: ${{ !cancelled() }}
+        run: python3 .github/scripts/check-render-overlap.py --self-test
+      - name: 'render-overlap: Both releases create nothing in common but what is named'
+        if: ${{ !cancelled() }}
+        run: python3 .github/scripts/check-render-overlap.py
+
       # ==== check-allowed-component-removals  (was .github/workflows/check-allowed-component-removals.yaml)
       # The appended-entry guard (chart/templates/appended-entry-guard.yaml) refuses a render that would drop
       # an APPENDED component entry live on the cluster, which prunes its CompositionDefinition and destroys
@@ -1220,6 +1248,22 @@ jobs:
       - name: 'componentvalues-unset: Assert componentValuesUnset emits explicit nulls'
         if: ${{ !cancelled() && github.event_name != 'push' }}
         run: python3 .github/scripts/check-componentvalues-unset.py
+
+      # ==== check-chart-deps-file
+      # chart/files/chart.yaml is generated from Chart.yaml's dependency list; it must be exactly what the generator writes.
+      - name: 'chart-deps-file: This gate notices a changed version, a missing dependency and a hand edit'
+        if: ${{ !cancelled() }}
+        run: python3 .github/scripts/check-chart-deps-file.py --self-test
+      - name: 'chart-deps-file: chart/files/chart.yaml matches Chart.yaml'
+        if: ${{ !cancelled() }}
+        run: python3 .github/scripts/check-chart-deps-file.py
+
+      # ==== check-installed-engine-version
+      # krateo-installed-versions publishes core-provider's version from the chart's dependency list, read from
+      # chart/files/chart.yaml. The gate moves the dependency and renders again: a typed number would not follow.
+      - name: 'installed-engine-version: The published engine version follows the dependency'
+        if: ${{ !cancelled() }}
+        run: python3 .github/scripts/check-installed-engine-version.py
 
       # ==== check-emit-tag  (was .github/workflows/check-emit-tag.yaml)
       # Installer-specific guard: exercise inst.emitTagFrom, the single resolution of which apiVersion a
