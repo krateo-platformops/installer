@@ -58,6 +58,22 @@ refusal_message() {
   echo "the API server refused the change: $r; correct the values, then upgrade again"
 }
 
+# note <annotation>: write it on the Installer object, always through a NAMED version. Without one, kubectl takes the
+# group's preferred version, which for names like v0-3-1080 is the alphabetically smaller one that is served: right after
+# an upgrade that is still the OLD version. The version of every write is stamped on the object, so such a write moves
+# the object back to the old version, which then cannot be retired, and the next upgrade waits for it for ever. The
+# version is the one the definition reports. If it reports none, or it is not served, there is no note: the note is a
+# convenience, the version is not. Returns 1 when the definition cannot be read or the write fails.
+note() {
+  v=$(kubectl get compositiondefinitions.core.krateo.io installer -n "$NS" --ignore-not-found -o jsonpath='{.status.apiVersion}') || return 1
+  case "$v" in composition.krateo.io/v*) v=${v#*/} ;; *) v="" ;; esac
+  if [ -z "$v" ] || ! kubectl get --raw "/apis/composition.krateo.io/$v" 2>/dev/null | grep -q '"installers"'; then
+    say "no note on the Installer object: its definition names no version that is served"
+    return 0
+  fi
+  kubectl annotate "installers.$v.composition.krateo.io" installer -n "$NS" --overwrite "$1" >/dev/null
+}
+
 # write <command...>: run a write. A refusal puts the reason on the Installer object, says it as the last line of the
 # log and ends the Job at once (podFailurePolicy). Anything else is tried again IN THIS POD, so that the Job normally
 # has one pod and `kubectl logs job/...` shows its whole story; after TRIES attempts it returns 1 and the Job retries.
@@ -76,7 +92,7 @@ write() {
   done
   [ -n "$(refusal_reason /tmp/write.err)" ] || show /tmp/write.err
   msg=$(refusal_message /tmp/write.err)
-  kubectl annotate installers.composition.krateo.io installer -n "$NS" --overwrite "$NOTE=$VER: $msg" >/dev/null 2>&1 \
+  note "$NOTE=$VER: $msg" 2>/dev/null \
     || say "the note could not be written on the Installer object"
   say "$msg"
   exit $REFUSED_EXIT

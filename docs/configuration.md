@@ -412,7 +412,10 @@ Values worth knowing:
    ```bash
    kubectl get installer installer -n krateo-system -o json \
      | jq '.spec.componentValues["alert-troubleshooter"]'
-   kubectl patch installer installer -n krateo-system --type json \
+   # name the version: without it kubectl may write through an older one that is still served
+   V=$(kubectl get compositiondefinitions.core.krateo.io installer -n krateo-system \
+     -o jsonpath='{.status.apiVersion}' | cut -d/ -f2)
+   kubectl patch "installers.$V.composition.krateo.io" installer -n krateo-system --type json \
      -p '[{"op":"remove","path":"/spec/componentValues/alert-troubleshooter"}]'
    ```
 
