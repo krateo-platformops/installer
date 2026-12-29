@@ -1041,6 +1041,14 @@ component renders none of that group's kinds.
      longer rendered. registerOnly entries are never held. */}}
 {{- define "inst.heldForValue" -}}
 {{- $top := index . 0 -}}{{- $c := index . 1 -}}{{- $allCRDs := index . 2 -}}
+{{- /* An assistant whose chart cannot do without a server (inst.toolServerRefs, `withhold`). As below: it prevents creation and
+       removes nothing that exists. */ -}}
+{{- if not $c.registerOnly -}}
+{{- $missing := include "inst.missingServer" (list $top (toString $c.name)) -}}
+{{- if and $missing (ne (include "inst.compositionExistsAny" (list $top $c.kind $c.name $allCRDs $c.namespace)) "true") -}}
+{{- printf "withheld: %s cannot work without %s, which is not installed here (registerOnly, or its feature is off)" $c.name $missing -}}
+{{- end -}}
+{{- end -}}
 {{- if and (eq (toString $c.name) "demo-pricing") (not $c.registerOnly) -}}
 {{- $values := default dict $top.Values.componentValues -}}
 {{- $v := default dict (index $values "demo-pricing") -}}
@@ -3542,4 +3550,81 @@ builder-gate: "1.8.249"
 {{/* inst.agentGatewayPort -- the agent gateway's port, which the fronts beside the assistants listen on too. */}}
 {{- define "inst.agentGatewayPort" -}}
 {{- int (default 8080 (dig "agentgateway-policies" "gateway" "port" 8080 (default dict .Values.componentValues))) -}}
+{{- end -}}
+
+{{/* inst.compositionLive -- the composition inst.compositionExistsAny finds, itself, as JSON ("{}" if there is none). Read at any
+     served version: right after a version change the running one is still the old version's, and the new one may not be served
+     yet. args: (list $top "Kind" "name" $allCRDs <namespace or nil>) */}}
+{{- define "inst.compositionLive" -}}
+{{- $top := index . 0 -}}{{- $kind := index . 1 -}}{{- $name := index . 2 -}}{{- $allCRDs := index . 3 -}}
+{{- $ns := include "inst.compositionNamespace" (list $top $name (index . 4)) -}}
+{{- $live := dict -}}
+{{- range $t := splitList " " (include "inst.servedTags" (list $kind $allCRDs)) -}}
+{{- if and (not $live) $t -}}{{- $live = default dict (lookup (printf "composition.krateo.io/%s" $t) $kind $ns $name) -}}{{- end -}}
+{{- end -}}
+{{- $live | toJson -}}
+{{- end -}}
+
+{{/* inst.toolServerRefs -- which tool server (or other assistant) each assistant names, and what the installer does when it is
+     not installed: <assistant>: {<server's component>: <the value of the assistant's chart that switches the reference off>},
+     or `withhold` where its chart has no such value: then the assistant is not installed without the server.
+     An assistant of one feature can name a server of another: incident-agent comes with coreAgents, the ClickHouse server with
+     specialistAgents. builder-gate-portal-builder is the builder gate's instance portal-builder: there is one only while
+     builder-gate is installed and lists it. agentiko's web search is not here: it has a feature of its own. */}}
+{{- define "inst.toolServerRefs" -}}
+agentiko:
+  repo-mcp-server: mcpServers.repoSearch.enabled
+  structure-graph-mcp-server: mcpServers.structureGraph.enabled
+  config-refs-mcp-server: mcpServers.configRefs.enabled
+  agentiko-portal-mcp-server: prompts.portalProtocol
+installer-agent:
+  repo-mcp-server: repoSearch.enabled
+core-provider-agent:
+  repo-mcp-server: repoSearch.enabled
+  structure-graph-mcp-server: structureGraph.enabled
+incident-agent:
+  repo-mcp-server: repoSearch.enabled
+  clickhouse-mcp-server: telemetry.enabled
+  config-refs-mcp-server: k8sAnalyze.enabled
+authn-agent:
+  repo-mcp-server: repoSearch.enabled
+snowplow-agent:
+  repo-mcp-server: repoSearch.enabled
+  config-refs-mcp-server: validateManifest.enabled
+frontend-agent:
+  repo-mcp-server: repoSearch.enabled
+  config-refs-mcp-server: validateManifest.enabled
+  builder-gate-portal-builder: builderGate.enabled
+  snowplow-agent: snowplowAgent.enabled
+clickstack-agent:
+  repo-mcp-server: repoSearch.enabled
+  clickhouse-mcp-server: withhold
+{{- end -}}
+
+{{/* inst.installed -- the names of what this platform installs, as JSON {name: true}. registerOnly and a feature that is off both
+     mean not installed. A component held back for now (a dependency not Ready, an API group not yet served) counts as installed,
+     so a reference can name a server that has not arrived yet: the first minutes of an installation look the same, and telling
+     them apart would flip the value. args: (list $top) */}}
+{{- define "inst.installed" -}}
+{{- $top := index . 0 -}}
+{{- $installed := dict -}}
+{{- range $m := (include "inst.componentsYaml" $top | fromYaml).components -}}
+{{- if and (not $m.registerOnly) (eq (include "inst.compEnabled" (list $top $m)) "true") -}}
+{{- $_ := set $installed $m.name true -}}
+{{- if eq $m.name "builder-gate" -}}
+{{- range $i := default list (dig "builder-gate" "instances" list (default dict $top.Values.componentValues)) -}}
+{{- if and (kindIs "map" $i) (eq (toString $i.name) "portal-builder") -}}{{- $_ := set $installed "builder-gate-portal-builder" true -}}{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- $installed | toJson -}}
+{{- end -}}
+
+{{/* inst.missingServer -- the server this assistant cannot work without and that is not installed, or "". args: (list $top "<assistant>") */}}
+{{- define "inst.missingServer" -}}
+{{- $top := index . 0 -}}{{- $name := index . 1 -}}
+{{- range $server, $path := default dict (get (include "inst.toolServerRefs" $top | fromYaml) $name) -}}
+{{- if and (eq $path "withhold") (not (hasKey (include "inst.installed" (list $top) | fromJson) $server)) -}}{{- $server -}}{{- end -}}
+{{- end -}}
 {{- end -}}
