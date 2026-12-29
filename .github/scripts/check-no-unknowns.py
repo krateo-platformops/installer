@@ -74,9 +74,6 @@ DECLARED_OPEN = {
     "/properties/componentValues/properties/agentgateway-policies/properties/sessionReplay":
         "agentgateway-policies sessionReplay: open on purpose, the chart's own schema is closed and typed there and refuses a mistake at render "
         "with its path; verified against the pinned chart by check-open-verified-against-chart. Path-exact",
-    "/properties/componentValues/properties/kagent/properties/postgres":
-        "kagent postgres: open on purpose, the chart's own schema is closed and typed there and refuses a mistake at render "
-        "with its path; verified against the pinned chart by check-open-verified-against-chart. Path-exact",
     "/properties/componentValues/properties/krateo-observability/properties/clickstack/properties/clickhouse/properties/cluster/properties/spec/properties/settings/properties/extraConfig":
         "krateo-observability clickstack.clickhouse.cluster.spec.settings.extraConfig: vendor passthrough. The "
         "ClickHouse operator takes any config file name here and merges each one into the server's config "

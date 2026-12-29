@@ -76,8 +76,6 @@ OPEN_OVER_CLOSED_CHART: dict[str, str] = {
         "agentgateway-policies externalProviders: the chart validates inside it",
     "/properties/componentValues/properties/agentgateway-policies/properties/sessionReplay":
         "agentgateway-policies sessionReplay: the chart validates inside it",
-    "/properties/componentValues/properties/kagent/properties/postgres":
-        "kagent postgres: the chart validates inside it",
     "/properties/componentValues/properties/agentgateway-policies/properties/guardrails/properties/regex/properties/" + c:
         "guardrails.regex class: the chart validates inside it"
     for c in ("pii", "secrets", "companyData", "promptInjection", "jailbreak", "systemPromptLeak",
