@@ -35,7 +35,10 @@ This example raises both to 90 days.
 On a running platform, patch the live `Installer` CR:
 
 ```sh
-kubectl patch installer krateo -n krateo-system --type merge --patch-file values.yaml
+# name the version: without it kubectl may write through an older one that is still served
+V=$(kubectl get compositiondefinitions.core.krateo.io installer -n krateo-system \
+  -o jsonpath='{.status.apiVersion}' | cut -d/ -f2)
+kubectl patch "installers.$V.composition.krateo.io" installer -n krateo-system --type merge --patch-file values.yaml
 ```
 
 At install time, add the file to the canonical install instead:
