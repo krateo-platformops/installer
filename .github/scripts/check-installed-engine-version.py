@@ -2,7 +2,9 @@
 """Refuse a krateo-installed-versions whose `core-provider` is not the version of the chart's core-provider dependency.
 
 A typed number would be right until the next pin bump. So the chart is rendered twice, as it is and with the dependency moved
-to a version that does not exist, and the key has to follow both times. Needs helm with the unittest plugin and PyYAML.
+to a version that does not exist, and the key has to follow both times. The template reads Chart.yaml through the link
+files/chart.yaml (helm does not give a chart its own Chart.yaml); a copy in its place would fall behind, so it is refused.
+Needs helm with the unittest plugin and PyYAML.
 
 Usage: check-installed-engine-version.py [--chart DIR]
 """
@@ -56,6 +58,10 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--chart", default=os.path.join(ROOT, "chart"))
     args = ap.parse_args()
+    link = os.path.join(args.chart, "files", "chart.yaml")
+    if not os.path.islink(link) or os.readlink(link) != "../Chart.yaml":
+        print("::error::chart/files/chart.yaml must be a link to ../Chart.yaml; a copy falls behind it")
+        return 1
     work = tempfile.mkdtemp(prefix="engine-version-")
     try:
         for version in (None, MOVED):
