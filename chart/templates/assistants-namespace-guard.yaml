@@ -28,6 +28,32 @@ data:
 {{- end }}
 {{- end }}
 {{- end }}
+{{- /* The portal's and the builder gate's namespace of the assistants are written from namespaces.assistants. A value set by hand
+       that says something else would move one of the two alone: the portal and the gate's tools would look for the assistants in
+       different places. */}}
+{{- if not .Values.bootstrap.coreProvider.enabled }}
+{{- $assistants := include "inst.assistantsNamespace" . }}
+{{- range $c := (include "inst.componentsYaml" . | fromYaml).components }}
+{{- if and (has $c.name (list "frontend" "builder-gate")) (not $c.registerOnly) (eq (include "inst.compEnabled" (list $ $c)) "true") }}
+{{- $path := ternary (list "frontend" "agentNamespace") (list "builder-gate" "remoteMCPServer" "namespace") (eq $c.name "frontend") }}
+{{- $set := (include "inst.digSafe" (dict "from" (default dict $.Values.componentValues) "path" $path "default" "") | fromJson).v }}
+{{- if and $set (ne $set $assistants) }}
+{{- fail (printf "componentValues.%s is %s, which is not where namespaces.assistants puts the assistants. Remove it: the installer writes it for the portal and the builder gate together" (join "." $path) $set) }}
+{{- end }}
+{{- /* The address of each gate, only while the setting is on: the key exists today and may be in use without it. */}}
+{{- if and $assistants (eq $c.name "builder-gate") }}
+{{- range $i := default list (dig "builder-gate" "instances" list (default dict $.Values.componentValues)) }}
+{{- if and (kindIs "map" $i) $i.remoteMCPServerUrl }}
+{{- $url := printf "http://builder-gate-%s-front.%s:8080/mcp" (toString $i.name) $assistants }}
+{{- if ne (toString $i.remoteMCPServerUrl) $url }}
+{{- fail (printf "componentValues.builder-gate.instances: %s has remoteMCPServerUrl %s, and with namespaces.assistants the assistants reach it at %s. Remove remoteMCPServerUrl: the installer writes it" (toString $i.name) (toString $i.remoteMCPServerUrl) $url) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
 {{- if include "inst.assistantsNamespace" . }}
 {{- /* For new installations only. Where a Kagent composition is already in the platform's namespace, the upgrade would drop it there
        and create it in the other one: kagent would be uninstalled, and its database claim carries no keep annotation. */}}
@@ -48,6 +74,9 @@ data:
 {{- end }}
 {{- if and (eq $c.name "nightly-review") (not $c.registerOnly) (eq (include "inst.compEnabled" (list $ $c)) "true") (not (semverCompare ">=0.2.16" (toString $c.version))) }}
 {{- fail (printf "namespaces.assistants cannot be set while nightly-review %s is on: its assistant can run in a namespace of its own from nightly-review 0.2.16 on. Use 0.2.16 or later, leave namespaces.assistants empty, or set registerOnly: true on the nightly-review entry in components" (toString $c.version)) }}
+{{- end }}
+{{- if and (has $c.name (list "frontend" "builder-gate")) (not $c.registerOnly) (eq (include "inst.compEnabled" (list $ $c)) "true") (not (semverCompare ">=1.8.249" (toString $c.version))) }}
+{{- fail (printf "namespaces.assistants cannot be set while %s %s is on: it can be told where the assistants are from 1.8.249 on. Use 1.8.249 or later, leave namespaces.assistants empty, or set registerOnly: true on the %s entry in components" $c.name (toString $c.version) $c.name) }}
 {{- end }}
 {{- if and (eq $c.name "alert-provider") (not $c.registerOnly) (eq (include "inst.compEnabled" (list $ $c)) "true") }}
 {{- fail "namespaces.assistants cannot be set while alert-provider is on: its version here cannot be told where the assistants are yet. Leave namespaces.assistants empty, or set registerOnly: true on the alert-provider entry in components" }}

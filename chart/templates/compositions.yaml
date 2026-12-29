@@ -969,6 +969,25 @@
 {{- include "inst.fillPath" (dict "target" $spec "path" (list "agentNamespace") "value" $assistantsNs) }}
 {{- include "inst.fillPath" (dict "target" $spec "path" (list "config" "kagentDbHost") "value" (printf "kagent-postgresql.%s.svc" $assistantsNs)) }}
 {{- end }}
+{{- /* The portal and the builder gate, from 1.8.249 on. The two go together: the portal calls the assistants where they are, and the
+       gate registers its tools there. */}}
+{{- if and (eq $c.name "frontend") (semverCompare ">=1.8.249" (toString $c.version)) }}
+{{- include "inst.fillPath" (dict "target" $spec "path" (list "agentNamespace") "value" $assistantsNs) }}
+{{- end }}
+{{- if and (eq $c.name "builder-gate") (semverCompare ">=1.8.249" (toString $c.version)) }}
+{{- include "inst.fillPath" (dict "target" $spec "path" (list "remoteMCPServer" "namespace") "value" $assistantsNs) }}
+{{- /* That moves the object, not its address: each gate is reached at its front beside the assistants, the Service
+       agentgateway-policies renders for every builder-gate-<instance> entry. Copies, so componentValues is not touched. */}}
+{{- if hasKey $spec "instances" }}
+{{- $gates := list }}
+{{- range $i := $spec.instances }}
+{{- $gate := deepCopy $i }}
+{{- if not $gate.remoteMCPServerUrl }}{{- $_ := set $gate "remoteMCPServerUrl" (printf $front (printf "builder-gate-%s" (toString $gate.name))) }}{{- end }}
+{{- $gates = append $gates $gate }}
+{{- end }}
+{{- $_ := set $spec "instances" $gates }}
+{{- end }}
+{{- end }}
 {{- $toolServers := dict
       "repo-mcp-server" (list "remoteMCPServer" "repo-mcp-server")
       "structure-graph-mcp-server" (list "remoteMCPServer" "structure-graph-mcp-server")
