@@ -75,6 +75,14 @@ OPEN_OVER_CLOSED_CHART: dict[str, str] = {
     for c in ("pii", "secrets", "companyData", "promptInjection", "jailbreak", "systemPromptLeak",
               "encodingEvasion", "harmfulContent", "selfHarmAndHate")
 }
+OPEN_OVER_CLOSED_CHART.update({
+    "/properties/componentValues/properties/agentgateway-policies/properties/pamHop/properties/recording":
+        "agentgateway-policies pamHop.recording: the chart validates inside it",
+    "/properties/componentValues/properties/agentgateway-policies/properties/externalProviders":
+        "agentgateway-policies externalProviders: the chart validates inside it",
+    "/properties/componentValues/properties/agentgateway-policies/properties/sessionReplay":
+        "agentgateway-policies sessionReplay: the chart validates inside it",
+})
 
 MIN_PINS = 80
 

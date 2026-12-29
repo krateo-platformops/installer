@@ -420,6 +420,15 @@ jobs:
         if: ${{ !cancelled() }}
         run: python3 -I hack/mutate-check-override-removal.py --self-check
         timeout-minutes: 15
+      - name: 'assistants-guard-lookups: the guard lists nothing across namespaces but the CRDs'
+        if: ${{ !cancelled() }}
+        run: |
+          f=chart/templates/assistants-namespace-guard.yaml
+          grep -q 'lookup "apiextensions.k8s.io/v1" "CustomResourceDefinition" "" ""' "$f"
+          if grep 'lookup .* ""\( \|)\| *}\)' "$f" | grep -v '"CustomResourceDefinition"'; then
+            echo "::error::a lookup with an empty namespace in $f: the installer's account may not list it, and every update would fail"
+            exit 1
+          fi
 
   checks-python-2:
     name: checks-python-2
@@ -1112,6 +1121,16 @@ jobs:
         run: pip install --quiet pyyaml jsonschema
       - name: 'Install: python3 -m pip install --quiet pyyaml'
         run: python3 -m pip install --quiet pyyaml
+
+      # ==== check-render-overlap
+      # The chart is rendered by the first-install release and by the Installer's own; an object of the same kind, namespace and
+      # name in both is refused to the second on ownership. Every other render gate looks at one mode at a time.
+      - name: 'render-overlap: Self-test the rules'
+        if: ${{ !cancelled() }}
+        run: python3 .github/scripts/check-render-overlap.py --self-test
+      - name: 'render-overlap: Both releases create nothing in common but what is named'
+        if: ${{ !cancelled() }}
+        run: python3 .github/scripts/check-render-overlap.py
 
       # ==== check-allowed-component-removals  (was .github/workflows/check-allowed-component-removals.yaml)
       # The appended-entry guard (chart/templates/appended-entry-guard.yaml) refuses a render that would drop

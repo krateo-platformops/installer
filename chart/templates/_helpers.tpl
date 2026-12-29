@@ -907,8 +907,19 @@ component renders none of that group's kinds.
 {{- if $ns -}}{{- $ns -}}{{- else -}}{{- $top.Values.namespaces.krateo -}}{{- end -}}
 {{- end -}}
 
+{{/* inst.compositionNamespace -- the namespace a component's COMPOSITION lives in. args: (list $top "<component>" $pinNamespace).
+     Usually the same as inst.compNamespace. The one exception: with namespaces.assistants set, kagent's composition is in that
+     namespace while its CompositionDefinition, registry secret and reader roles stay where the pin puts them. EVERY reader of a
+     composition's namespace goes through here: the composition and its extra instances, inst.ready,
+     inst.compositionExistsAny and inst.emitTag. */}}
+{{- define "inst.compositionNamespace" -}}
+{{- $top := index . 0 -}}{{- $name := toString (index . 1) -}}{{- $ns := index . 2 -}}
+{{- $a := "" -}}{{- if eq $name "kagent" -}}{{- $a = include "inst.assistantsNamespace" $top -}}{{- end -}}
+{{- if $a -}}{{- $a -}}{{- else -}}{{- include "inst.compNamespace" (list $top $ns) -}}{{- end -}}
+{{- end -}}
+
 {{- define "inst.ready" -}}
-{{- $top := index . 0 -}}{{- $kind := index . 1 -}}{{- $name := index . 2 -}}{{- $ver := index . 3 -}}{{- $allCRDs := index . 4 -}}{{- $nsArg := "" -}}{{- if gt (len .) 5 -}}{{- $nsArg = index . 5 -}}{{- end -}}{{- $ns := include "inst.compNamespace" (list $top $nsArg) -}}
+{{- $top := index . 0 -}}{{- $kind := index . 1 -}}{{- $name := index . 2 -}}{{- $ver := index . 3 -}}{{- $allCRDs := index . 4 -}}{{- $nsArg := "" -}}{{- if gt (len .) 5 -}}{{- $nsArg = index . 5 -}}{{- end -}}{{- $ns := include "inst.compositionNamespace" (list $top $name $nsArg) -}}
 {{- $r := "" -}}
 {{/* Ask at ANY SERVED tag, not at $ver (#477, the last pinned-version site). A dep may
      legitimately live at an older served tag across a bump -- inst.emitDecision keeps it there on
@@ -1399,6 +1410,12 @@ skew). When the CR does not set a component's version, the baked file version is
 bump still propagates its pins and the set stays immune to `--reuse-values`. Only `version` is
 overridable; all other pin fields (kind/chart/deps/tier/feature/exposure) remain chart content.
 */}}
+{{/* inst.assistantsNamespace -- namespaces.assistants when it is set AND differs from namespaces.krateo, else "". args: the top context. */}}
+{{- define "inst.assistantsNamespace" -}}
+{{- $a := .Values.namespaces.assistants | default "" -}}
+{{- if and $a (ne $a .Values.namespaces.krateo) -}}{{- $a -}}{{- end -}}
+{{- end -}}
+
 {{- define "inst.componentsYaml" -}}
 {{/* READS THE GENERATED DATA-ONLY COPY, NOT THE ANNOTATED ONE. files/component-pins.yaml is
      97.6% comment prose (722,800 of 740,859 bytes) and is .helmignore'd, because helm embeds the
@@ -1996,7 +2013,8 @@ overridable; all other pin fields (kind/chart/deps/tier/feature/exposure) remain
 {{- if not (has $want (splitList " " $servedStr)) -}}
 {{- range $t := splitList " " $servedStr -}}
 {{- if and (not $existing) $t -}}
-{{- if lookup (printf "composition.krateo.io/%s" $t) $kind $top.Values.namespaces.krateo $name -}}
+{{- $ns := include "inst.compositionNamespace" (list $top $name "") -}}
+{{- if lookup (printf "composition.krateo.io/%s" $t) $kind $ns $name -}}
 {{- $existing = $t -}}
 {{- end -}}
 {{- end -}}
@@ -2149,7 +2167,7 @@ overridable; all other pin fields (kind/chart/deps/tier/feature/exposure) remain
      assert the CompositionDefinition is still registered and its CRDs still present. That is
      precisely the step keycloak-provider-kog is holding in its Arm A rehearsal, and it is the only
      place this can be measured. Do not record this as verified until that step reports. */}}
-{{- $ns := include "inst.compNamespace" (list $top (index . 4)) -}}
+{{- $ns := include "inst.compositionNamespace" (list $top $name (index . 4)) -}}
 {{- $found := "" -}}
 {{- range $t := splitList " " (include "inst.servedTags" (list $kind $allCRDs)) -}}
 {{- if and (not $found) $t -}}
@@ -3492,4 +3510,36 @@ routes:
 {{- end -}}
 {{- end -}}
 {{- $out | toJson -}}
+{{- end -}}
+
+{{/* inst.assistantsFloors -- with namespaces.assistants, the first version of each component that can have the assistants in a
+     namespace of their own. An older one, switched on, is refused (assistants-namespace-guard.yaml). A new tool server or assistant
+     is one line. Accepting the key is not enough for an assistant: an older one renders green and leaves its prompts behind.
+     model-configs has no line: every version will do. */}}
+{{- define "inst.assistantsFloors" -}}
+kagent: "0.1.40"
+agentgateway-controller: "0.8.44"
+agentgateway-policies: "0.8.44"
+repo-mcp-server: "0.2.0"
+structure-graph-mcp-server: "0.2.0"
+clickhouse-mcp-server: "0.1.19"
+config-refs-mcp-server: "0.4.0"
+agentiko-portal-mcp-server: "0.4.0"
+web-search-mcp-server: "0.2.0"
+agentiko: "0.9.0"
+installer-agent: "0.4.2"
+incident-agent: "0.3.18"
+authn-agent: "0.24.8"
+snowplow-agent: "1.2.10"
+frontend-agent: "1.5.15"
+clickstack-agent: "3.2.2"
+core-provider-agent: "0.67.0"
+nightly-review: "0.2.16"
+frontend: "1.8.249"
+builder-gate: "1.8.249"
+{{- end -}}
+
+{{/* inst.agentGatewayPort -- the agent gateway's port, which the fronts beside the assistants listen on too. */}}
+{{- define "inst.agentGatewayPort" -}}
+{{- int (default 8080 (dig "agentgateway-policies" "gateway" "port" 8080 (default dict .Values.componentValues))) -}}
 {{- end -}}

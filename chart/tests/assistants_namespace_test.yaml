@@ -1,0 +1,212 @@
+# namespaces.assistants: the assistants can run in a namespace of their own. Optional, no default; unset nothing changes.
+# Here: kagent's release, the lookup of a running kagent while the pinned version is not served yet, and the pull Secret.
+# The refusals, the uninstall and the first install each have a suite of their own: helm-unittest renders every template a suite
+# lists, so one that refuses would fail the others. A LOOKUP suite: compositions.yaml and definitions.yaml list CRDs and instances, which
+# `helm template` cannot serve. FIXTURE: Kagent and KagentCrds served at their pinned tags (check-test-fixture-served-tags).
+suite: the assistants can run in a namespace of their own
+templates:
+  - templates/compositions.yaml
+  - templates/definitions.yaml
+  - templates/imagepull-secret.yaml
+tests:
+  - it: "set: kagent's composition is in that namespace, which is created; its definition and the CRDs component stay"
+    set:
+      features.coreAgents: true
+      bootstrap.coreProvider.enabled: false
+      namespaces.assistants: krateo-assistants
+    kubernetesProvider:
+      scheme: &scheme
+        "v1/Secret":
+          gvr: {version: v1, resource: secrets}
+          namespaced: true
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v0-1-7/KagentCrds":
+          gvr: {group: composition.krateo.io, version: v0-1-7, resource: kagentcrdses}
+          namespaced: true
+        "composition.krateo.io/v0-1-43/Kagent":
+          gvr: {group: composition.krateo.io, version: v0-1-43, resource: kagents}
+          namespaced: true
+      objects: &moved
+        - &agentcrd
+          apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: kagent.dev-probe}
+          spec:
+            group: kagent.dev
+            names: {kind: Agent}
+            versions: [{name: v1alpha1, served: true}]
+        - &crdscrd
+          apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: kagentcrdses.composition.krateo.io}
+          spec:
+            group: composition.krateo.io
+            names: {kind: KagentCrds}
+            versions: [{name: v0-1-7, served: true}]
+        - &kagentcrd
+          apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: kagents.composition.krateo.io}
+          spec:
+            group: composition.krateo.io
+            names: {kind: Kagent}
+            versions: [{name: v0-1-43, served: true}]
+        - &crds
+          apiVersion: composition.krateo.io/v0-1-7
+          kind: KagentCrds
+          metadata: {name: kagent-crds, namespace: krateo-system}
+          status:
+            conditions: [{type: Ready, status: "True"}, {type: Synced, status: "True"}]
+        - apiVersion: composition.krateo.io/v0-1-43
+          kind: Kagent
+          metadata: {name: kagent, namespace: krateo-assistants}
+          status:
+            conditions: [{type: Ready, status: "True"}, {type: Synced, status: "True"}]
+    asserts:
+      - equal: {path: metadata.namespace, value: krateo-assistants}
+        template: templates/compositions.yaml
+        documentSelector: {path: kind, value: Kagent}
+      - equal: {path: metadata.namespace, value: krateo-system}
+        template: templates/compositions.yaml
+        documentSelector: {path: kind, value: KagentCrds}
+      - containsDocument: {kind: Namespace, apiVersion: v1, name: krateo-assistants, any: true}
+        template: templates/definitions.yaml
+      - equal: {path: metadata.namespace, value: krateo-system}
+        template: templates/definitions.yaml
+        documentSelector: {path: metadata.name, value: kagent, matchMany: true}
+
+  - it: "unset: kagent stays in namespaces.krateo"
+    set:
+      features.coreAgents: true
+      bootstrap.coreProvider.enabled: false
+    kubernetesProvider:
+      scheme: *scheme
+      objects: &home
+        - *agentcrd
+        - *crdscrd
+        - *kagentcrd
+        - *crds
+        - apiVersion: composition.krateo.io/v0-1-43
+          kind: Kagent
+          metadata: {name: kagent, namespace: krateo-system}
+          status:
+            conditions: [{type: Ready, status: "True"}, {type: Synced, status: "True"}]
+    asserts:
+      - equal: {path: metadata.namespace, value: krateo-system}
+        template: templates/compositions.yaml
+        documentSelector: {path: kind, value: Kagent}
+
+  - it: "set to namespaces.krateo itself: as unset"
+    set:
+      features.coreAgents: true
+      bootstrap.coreProvider.enabled: false
+      namespaces.assistants: krateo-system
+    kubernetesProvider:
+      scheme: *scheme
+      objects: *home
+    asserts:
+      - equal: {path: metadata.namespace, value: krateo-system}
+        template: templates/compositions.yaml
+        documentSelector: {path: kind, value: Kagent}
+
+  # The pinned version is moved past what is served, the instant of a version change: the running kagent has to be found in
+  # its namespace and written again at the served version, or it would be left out of the render.
+
+  - it: "set, the wanted version not served yet: the running kagent is found and kept at the served version"
+    set:
+      features.coreAgents: true
+      bootstrap.coreProvider.enabled: false
+      namespaces.assistants: krateo-assistants
+      components: [{name: kagent, version: 9.9.9}]
+    kubernetesProvider:
+      scheme: *scheme
+      objects: *moved
+    asserts:
+      - equal: {path: apiVersion, value: composition.krateo.io/v0-1-43}
+        template: templates/compositions.yaml
+        documentSelector: {path: kind, value: Kagent}
+      - equal: {path: metadata.namespace, value: krateo-assistants}
+        template: templates/compositions.yaml
+        documentSelector: {path: kind, value: Kagent}
+
+  - it: "unset, the wanted version not served yet: found in namespaces.krateo as before"
+    set:
+      features.coreAgents: true
+      bootstrap.coreProvider.enabled: false
+      components: [{name: kagent, version: 9.9.9}]
+    kubernetesProvider:
+      scheme: *scheme
+      objects: *home
+    asserts:
+      - equal: {path: apiVersion, value: composition.krateo.io/v0-1-43}
+        template: templates/compositions.yaml
+        documentSelector: {path: kind, value: Kagent}
+
+  - it: "set: the pull Secret is created in both namespaces"
+    templates: [templates/imagepull-secret.yaml]
+    set: &pull
+      features.coreAgents: true
+      bootstrap.coreProvider.enabled: false
+      namespaces.assistants: krateo-assistants
+      registryAuth:
+        enabled: true
+        username: someone
+        passwordRef: {name: example-pull, namespace: krateo-system, key: token}
+    kubernetesProvider:
+      scheme: *scheme
+      objects: &token
+        - *agentcrd
+        - apiVersion: v1
+          kind: Secret
+          metadata: {name: example-pull, namespace: krateo-system}
+          data: {token: dG9rZW4tdmFsdWU=}
+    asserts:
+      - hasDocuments: {count: 2}
+      - equal: {path: metadata.namespace, value: krateo-system}
+        documentIndex: 0
+      - equal: {path: metadata.namespace, value: krateo-assistants}
+        documentIndex: 1
+      - equal: {path: metadata.name, value: krateo-registry-image-pull}
+        documentIndex: 1
+
+  - it: "unset: one pull Secret, as before"
+    templates: [templates/imagepull-secret.yaml]
+    set:
+      features.coreAgents: true
+      bootstrap.coreProvider.enabled: false
+      registryAuth:
+        enabled: true
+        username: someone
+        passwordRef: {name: example-pull, namespace: krateo-system, key: token}
+    kubernetesProvider:
+      scheme: *scheme
+      objects: *token
+    asserts:
+      - hasDocuments: {count: 1}
+      - equal: {path: metadata.namespace, value: krateo-system}
+
+  - it: "other platform namespace: kagent in the assistants' namespace, its CRDs component in the platform's"
+    set: &other
+      features.coreAgents: true
+      bootstrap.coreProvider.enabled: false
+      namespaces.krateo: platform-x
+      namespaces.assistants: krateo-assistants
+    kubernetesProvider:
+      scheme: *scheme
+      objects:
+        - *agentcrd
+        - *crdscrd
+        - *kagentcrd
+        - apiVersion: composition.krateo.io/v0-1-7
+          kind: KagentCrds
+          metadata: {name: kagent-crds, namespace: platform-x}
+          status:
+            conditions: [{type: Ready, status: "True"}, {type: Synced, status: "True"}]
+    asserts:
+      - equal: {path: metadata.namespace, value: krateo-assistants}
+        template: templates/compositions.yaml
+        documentSelector: {path: kind, value: Kagent}
+      - equal: {path: metadata.namespace, value: platform-x}
+        template: templates/compositions.yaml
+        documentSelector: {path: kind, value: KagentCrds}
