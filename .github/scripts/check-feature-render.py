@@ -46,6 +46,8 @@ COMPANIONS = {
     # definitions.yaml emits it with features.openstack: the chart puts a Role and a RoleBinding into it. It carries
     # helm.sh/resource-policy: keep, so on a cluster it stays when the feature goes off; only the render drops it.
     ("Namespace", "openstack-system"): "openstack-capabilities",
+    # assistants-namespace-guard.yaml: where kagent is, recorded while kagent is on.
+    ("ConfigMap", "krateo-kagent-namespace"): "kagent",
 }
 
 # Objects that belong to the umbrella itself rather than to any component, so no feature gates them.
