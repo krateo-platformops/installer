@@ -3449,3 +3449,47 @@ routes:
 {{- if semverCompare (printf ">=%s" (index . 1)) $v -}}true{{- end -}}
 {{- end -}}
 {{- end -}}
+
+{{/* inst.nightlyReviewClickhouse (list $top $components) -> JSON {url, reason}. The ClickHouse HTTP address nightly-review reads
+     its logs from, DERIVED from the krateo-observability this platform installs: <clickstack.fullnameOverride>-clickhouse-clickhouse-
+     headless in that component's namespace, port 8123. The chart's default is empty, and with it no log is read while the run still
+     ends as PartiallyCompleted. An address whose login does not work is worse (two sources missing and a refused login every night),
+     so it is filled only when the login the chart names by default is there too: nightly-review 0.2.16 or later, in the namespace of
+     krateo-observability (only there is its Secret created), with ClickHouse on, and no login of another name set. The address is
+     the plain HTTP port: componentValues has no key today that closes it; a change that adds one decides here too.
+     url: what to fill, "" for nothing. reason: said in krateo-withheld-report when nightly-review is on and nothing is filled.
+     A config.clickhouseUrl set in componentValues, "" included, is the platform's own answer: nothing is derived, nothing is said. */}}
+{{- define "inst.nightlyReviewClickhouse" -}}
+{{- $top := index . 0 -}}{{- $components := index . 1 -}}
+{{- $nr := dict -}}{{- $obs := dict -}}
+{{- range $m := $components -}}
+{{- if and (not $m.registerOnly) (eq (include "inst.compEnabled" (list $top $m)) "true") -}}
+{{- if eq $m.name "nightly-review" -}}{{- $nr = $m -}}{{- end -}}
+{{- if eq $m.name "krateo-observability" -}}{{- $obs = $m -}}{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- $out := dict "url" "" "reason" "" -}}
+{{- $cv := default dict $top.Values.componentValues -}}
+{{- /* One level at a time: a level written as null must read as "nothing written", and dig stops the render there. */ -}}
+{{- $nrv := default dict (get $cv "nightly-review") -}}
+{{- if and $nr (not (hasKey (default dict (get $nrv "config")) "clickhouseUrl")) (include "inst.versionAtLeast" (list $nr.version "0.2.16")) -}}
+{{- $stack := default dict (get (default dict (get $cv "krateo-observability")) "clickstack") -}}
+{{- $name := default "krateo-clickstack" (get $stack "fullnameOverride") -}}
+{{- $ch := default dict (get $stack "clickhouse") -}}
+{{- $chOn := "true" -}}{{- if hasKey $ch "enabled" -}}{{- $chOn = toString (get $ch "enabled") -}}{{- end -}}
+{{- $sec := default dict (get (default dict (get $nrv "secrets")) "clickhouse") -}}
+{{- $login := "clickhouse-nightly-reader-credentials" -}}{{- if hasKey $sec "name" -}}{{- $login = toString (get $sec "name") -}}{{- end -}}
+{{- $why := "" -}}
+{{- if not $obs -}}{{- $why = "krateo-observability is not installed here" -}}
+{{- else if eq $chOn "false" -}}{{- $why = "the ClickHouse of krateo-observability is switched off" -}}
+{{- else if ne (include "inst.compNamespace" (list $top $nr.namespace)) (include "inst.compNamespace" (list $top $obs.namespace)) -}}{{- $why = "it runs in another namespace than krateo-observability, so the Secret of its ClickHouse login is not there" -}}
+{{- else if ne $login "clickhouse-nightly-reader-credentials" -}}{{- $why = "componentValues.nightly-review.secrets.clickhouse.name names another login than the one krateo-observability creates" -}}
+{{- end -}}
+{{- if $why -}}
+{{- $_ := set $out "reason" (printf "nightly-review reads no logs unless componentValues.nightly-review.config.clickhouseUrl is set: %s" $why) -}}
+{{- else -}}
+{{- $_ := set $out "url" (printf "http://%s-clickhouse-clickhouse-headless.%s.svc:8123" $name (include "inst.compNamespace" (list $top $obs.namespace))) -}}
+{{- end -}}
+{{- end -}}
+{{- $out | toJson -}}
+{{- end -}}

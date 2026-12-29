@@ -7,10 +7,18 @@
 
   Keys are installer component NAMES; values are their pinned CHART versions, plus `installer` = this
   umbrella's own version. The repo-mcp-server owns the component->corpus-repo mapping (it knows its repo
-  naming) and IGNORES entries whose component version is not the source ref it reads — e.g. core-provider,
-  whose component version is the chart (0.36.x), not the engine source (2.x). So publishing every
+  naming) and IGNORES entries whose component version is not the source ref it reads. So publishing every
   component here is safe: the consumer takes only what it can use and falls back to its static pin
   otherwise (fail-open).
+
+  `core-provider` is not a component: it is a dependency of this chart, and its chart version is its
+  source tag. It is read from the chart's own dependency list, through files/chart.yaml (generated from
+  Chart.yaml). Not from .Chart.Dependencies: helm takes a dependency whose condition is false out of
+  that list, and bootstrap.coreProvider.enabled is false wherever this ConfigMap is rendered (the
+  flag is on only in the first-install release, which installs the engine). So the key is the engine
+  version THIS installer version ships. On a platform installed by the first-install release and
+  upgraded through it, that is the engine that runs. Where the engine was installed or upgraded some
+  other way, the key can differ from the running one: the chart cannot tell without a lookup.
 
   Pure-data (no lookup) and rendered in composition mode only (owned by the Installer composition/cdc,
   like secret.yaml / imagepull-secret.yaml — avoids the bootstrap helm-vs-composition ownership clash),
@@ -26,6 +34,11 @@ metadata:
   namespace: {{ .Values.namespaces.krateo }}
 data:
   installer: {{ .Chart.Version | quote }}
+{{- range (.Files.Get "files/chart.yaml" | fromYaml).dependencies }}
+{{- if eq .name "core-provider" }}
+  core-provider: {{ .version | quote }}
+{{- end }}
+{{- end }}
 {{- range $c := $components }}
 {{- if and $c.version (ne $c.name "installer") }}
   {{ $c.name }}: {{ $c.version | quote }}
