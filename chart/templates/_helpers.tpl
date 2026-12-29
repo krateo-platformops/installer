@@ -3509,7 +3509,9 @@ routes:
 {{- end -}}
 
 {{/* inst.assistantsFloors -- with namespaces.assistants, the first version of each component that can have the assistants in a
-     namespace of their own. An older one, switched on, is refused (assistants-namespace-guard.yaml). A new tool server is one line. */}}
+     namespace of their own. An older one, switched on, is refused (assistants-namespace-guard.yaml). A new tool server or assistant
+     is one line. Accepting the key is not enough for an assistant: an older one renders green and leaves its prompts behind.
+     model-configs has no line: every version will do. */}}
 {{- define "inst.assistantsFloors" -}}
 kagent: "0.1.40"
 agentgateway-controller: "0.8.44"
@@ -3520,6 +3522,14 @@ clickhouse-mcp-server: "0.1.19"
 config-refs-mcp-server: "0.4.0"
 agentiko-portal-mcp-server: "0.4.0"
 web-search-mcp-server: "0.2.0"
+agentiko: "0.9.0"
+installer-agent: "0.4.2"
+incident-agent: "0.3.18"
+authn-agent: "0.24.8"
+snowplow-agent: "1.2.10"
+frontend-agent: "1.5.15"
+clickstack-agent: "3.2.2"
+core-provider-agent: "0.67.0"
 nightly-review: "0.2.16"
 frontend: "1.8.249"
 builder-gate: "1.8.249"
