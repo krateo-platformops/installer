@@ -490,6 +490,38 @@ def pulled_dir(into, chart):
     return found[0] if found else d
 
 
+def declares(schema, path):
+    """Does the CRD made from this values schema keep a value at dotted `path`? The first key must be
+    a declared property whatever the root says (an open root is still pruned); below it, an object
+    that declares no properties of its own keeps what it is given."""
+    node = schema if isinstance(schema, dict) else {}
+    for i, part in enumerate(path.split(".")):
+        props = node.get("properties")
+        if isinstance(props, dict) and part in props:
+            node = props[part] or {}
+        else:
+            return i > 0 and props is None and node.get("additionalProperties") is not False
+    return True
+
+
+def service_mark_problem(pin, schema):
+    """compositions.yaml writes spec.<service>.type for an exposed pin unless it says
+    `serviceType: false`. None when the pin and the chart agree, else the reason."""
+    # agentgateway-policies is excluded by name in compositions.yaml.
+    if not pin.get("expose") or pin.get("name") == "agentgateway-policies":
+        return None
+    path = f"{pin.get('serviceValuesPath') or 'service'}.type"
+    marked = str(pin.get("serviceType")).lower() == "false"
+    has = declares(schema, path)
+    if not has and not marked:
+        return (f"exposed pin, but the chart declares no `{path}`: the installer writes it and it is "
+                f"pruned (FieldsDeclared=False). Mark the pin `serviceType: false`.")
+    if has and marked:
+        return (f"pin says `serviceType: false`, but the chart declares `{path}`: exposure.type would "
+                f"not reach its Service. Remove the mark.")
+    return None
+
+
 def examine_chart(name, version, got, cv, decl, chart_dir=None):
     """(lines, problems) for one pulled chart. `decl` is its declaration, or None for an
     undeclared chart, which is judged exactly as it always was: schema verdict plus dependency keys.
@@ -557,6 +589,23 @@ def main(argv):
             if got != want:
                 ok = False
             print(f"  {mark} {label:<26} -> ok={got} (want {want})  [{reason}]")
+        svc = {"properties": {"service": {"properties": {"type": {}}}}}
+        nested = {"properties": {"app": {"properties": {"service": {"type": "object"}}}}}
+        x = {"name": "c", "expose": True}
+        for label, pin, schema, refuse in (
+                ("exposed, chart has it", x, svc, False),
+                ("exposed, chart lacks it", x, {"properties": {}}, True),
+                ("lacks it, root open", x, {}, True),
+                ("no schema at all", x, "NO_SCHEMA", True),
+                ("lacks it, marked", {**x, "serviceType": False}, {}, False),
+                ("has it, marked", {**x, "serviceType": False}, svc, True),
+                ("not exposed", {"name": "c"}, {}, False),
+                ("excluded by name", {**x, "name": "agentgateway-policies"}, {}, False),
+                ("serviceValuesPath", {**x, "serviceValuesPath": "app.service"}, nested, False),
+                ("serviceValuesPath lacks", {**x, "serviceValuesPath": "ui.service"}, nested, True)):
+            got = service_mark_problem(pin, schema) is not None
+            ok = ok and got == refuse
+            print(f"  {'ok  ' if got == refuse else 'FAIL'} {label:<26} -> refused={got} (want {refuse})")
         return 0 if ok else 3
 
     if not args.pins:
@@ -608,6 +657,10 @@ def main(argv):
                                            pulled_dir(into, chart))
             for ln in lines:
                 print(ln)
+            mark = service_mark_problem(c, got[0])
+            if mark:
+                print(f"  REFUSE {name:<24} {version:<10} {mark}")
+                refused.append((name, version, mark))
             if decl is not None:
                 declared_report.append((name, version, decl["reason"], problems))
                 continue
@@ -632,6 +685,7 @@ def main(argv):
     if unreadable:
         for n, e in unreadable:
             print(f"  could not examine {n}: {e}")
+            print(f"  NOT VERIFIED {n}: chart not examined (root schema and `service` mark unknown)")
         print("WITHHELD: a chart could not be examined, so this run cannot report a pass.")
         return 2
     if not examined:
@@ -639,9 +693,9 @@ def main(argv):
         return 2
     if refused or declared_bad or stale:
         if refused:
-            print("\nREFUSED: these charts constrain their ROOT and will reject values that "
-                  "core-provider injects. chart-inspector returns 500 while templating and the "
-                  "composition never deploys -- deterministically, not intermittently.")
+            print("\nREFUSED: each line below says why. A ROOT refusal means the chart rejects values "
+                  "core-provider injects (chart-inspector returns 500 and the composition never "
+                  "deploys); a `service` refusal means pin and chart disagree on who sets the Service type.")
             for n, v, r in refused:
                 print(f"  {n} {v}: {r}")
         if declared_bad or stale:

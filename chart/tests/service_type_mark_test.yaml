@@ -9,8 +9,9 @@
 # Fixtures are the ones of authn_login_times_default_test.yaml (authn),
 # frontend_1_8_239_agentiko_notice_test.yaml (frontend) and
 # idl_retention_after_decision_test.yaml (identity-lifecycle), served at their pinned tags
-# (check-test-fixture-served-tags). On an authn, frontend or identity-lifecycle pin bump change only those
-# version strings.
+# (check-test-fixture-served-tags). The keycloak cases also serve keycloak-operator and cloudnative-pg
+# (its deps). On an authn, frontend, identity-lifecycle, keycloak, keycloak-operator or cloudnative-pg pin
+# bump change only those version strings.
 suite: spec.service follows the pin mark serviceType
 templates:
   - templates/compositions.yaml
@@ -350,3 +351,80 @@ tests:
             nodePort: 31000
         documentSelector: {path: kind, value: Frontend}
 
+  - it: "MARKED (identity-lifecycle), NodePort: no spec.service either"
+    set:
+      features.identityLifecycle: true
+      features.keycloak: true
+      exposure.type: NodePort
+      bootstrap.coreProvider.enabled: false
+    kubernetesProvider: *idl
+    asserts:
+      - notFailedTemplate: {}
+      - isNull:
+          path: spec.service
+        documentSelector: {path: kind, value: IdentityLifecycle}
+
+  - it: "MARKED (keycloak), LoadBalancer: no spec.service is written"
+    set:
+      features.keycloak: true
+      bootstrap.coreProvider.enabled: false
+    kubernetesProvider: &kc
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v0-19-0/Keycloak":
+          gvr: {group: composition.krateo.io, version: v0-19-0, resource: keycloaks}
+          namespaced: true
+        "composition.krateo.io/v0-19-0/KeycloakOperator":
+          gvr: {group: composition.krateo.io, version: v0-19-0, resource: keycloakoperators}
+          namespaced: true
+        "composition.krateo.io/v0-29-1/CloudnativePg":
+          gvr: {group: composition.krateo.io, version: v0-29-1, resource: cloudnativepgs}
+          namespaced: true
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: keycloaks.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: Keycloak}, versions: [{name: v0-19-0, served: true}]}}
+        # keycloak is emitted only with its API group served and both deps Ready
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: keycloaks.k8s.keycloak.org}, spec: {group: k8s.keycloak.org, names: {kind: Keycloak}, versions: [{name: v2alpha1, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: keycloakoperators.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: KeycloakOperator}, versions: [{name: v0-19-0, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: cloudnativepgs.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: CloudnativePg}, versions: [{name: v0-29-1, served: true}]}}
+        - {apiVersion: composition.krateo.io/v0-19-0, kind: KeycloakOperator, metadata: {name: keycloak-operator, namespace: krateo-system}, status: {conditions: [{type: Ready, status: "True"}, {type: Synced, status: "True"}]}}
+        - {apiVersion: composition.krateo.io/v0-29-1, kind: CloudnativePg, metadata: {name: cloudnative-pg, namespace: krateo-system}, status: {conditions: [{type: Ready, status: "True"}, {type: Synced, status: "True"}]}}
+        - {apiVersion: composition.krateo.io/v0-19-0, kind: Keycloak, metadata: {name: keycloak, namespace: krateo-system}}
+    asserts:
+      - notFailedTemplate: {}
+      - isNotNull:
+          path: metadata.name
+        documentSelector: {path: kind, value: Keycloak}
+      - isNull:
+          path: spec.service
+        documentSelector: {path: kind, value: Keycloak}
+
+  - it: "MARKED (keycloak), Gateway: no spec.service either"
+    set:
+      features.keycloak: true
+      exposure.type: Gateway
+      bootstrap.coreProvider.enabled: false
+    kubernetesProvider: *kc
+    asserts:
+      - notFailedTemplate: {}
+      - isNotNull:
+          path: metadata.name
+        documentSelector: {path: kind, value: Keycloak}
+      - isNull:
+          path: spec.service
+        documentSelector: {path: kind, value: Keycloak}
+
+  - it: "MARKED (keycloak), NodePort: no spec.service either"
+    set:
+      features.keycloak: true
+      exposure.type: NodePort
+      bootstrap.coreProvider.enabled: false
+    kubernetesProvider: *kc
+    asserts:
+      - notFailedTemplate: {}
+      - isNotNull:
+          path: metadata.name
+        documentSelector: {path: kind, value: Keycloak}
+      - isNull:
+          path: spec.service
+        documentSelector: {path: kind, value: Keycloak}
