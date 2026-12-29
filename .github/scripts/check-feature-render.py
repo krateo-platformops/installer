@@ -52,7 +52,7 @@ COMPANIONS = {
 UMBRELLA = {("Job", "installer-ordered-teardown")}
 KUBE_VERSION = "1.36.0"  # the chart declares kubeVersion >= 1.36.0-0; helm's default 1.34 fails
 
-def render(chart_dir, features):
+def render(chart_dir, features, extra=()):
     args = ["helm", "template", "ci", chart_dir, "--kube-version", KUBE_VERSION]
     for k, v in sorted(features.items()):
         args += ["--set", f"features.{k}={'true' if v else 'false'}"]
@@ -77,6 +77,7 @@ def render(chart_dir, features):
     args += ["--set", "componentValues.krateo-certificate-probe.networkPolicy.apiServerPorts[0]=6443"]
     # Same for features.postgresBackupCheck (krateo-postgres-backup-check): refused without its networkPolicy.apiServerCidrs.
     args += ["--set", "componentValues.krateo-postgres-backup-check.networkPolicy.apiServerCidrs[0]=203.0.113.10/32"]
+    args += list(extra)
     p = subprocess.run(args, capture_output=True, text=True)
     if p.returncode != 0:
         print(f"::error::render failed for features={features}")
