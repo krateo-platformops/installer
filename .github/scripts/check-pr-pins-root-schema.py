@@ -9,7 +9,7 @@ whose chart's root `required` would wedge the Installer umbrella and still show 
 that path: the PR's own changed pins are gated on the PR.
 
 WHAT "CHANGED" MEANS. Components in chart/files/component-pins.yaml that are ADDED, or whose
-`version`, `chart` or `repo` differ, comparing the PARSED pins at HEAD against the PARSED pins at the
+`version`, `chart`, `repo`, `expose`, `serviceType` or `serviceValuesPath` differ, comparing the PARSED pins at HEAD against the PARSED pins at the
 base ref. Never a text diff: a text diff names a chart a stale branch merely carries old values for.
 (`chart` and `repo` are included beyond "version" because they change which artifact is pulled.)
 A pin that is only removed has nothing to pull and is not gated.
@@ -41,8 +41,8 @@ import yaml
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 PINS_PATH = "chart/files/component-pins.yaml"
 GATE_PATH = ROOT / "hack" / "chart-root-schema-gate.py"
-# The fields whose change means a DIFFERENT artifact is pulled.
-IDENTITY = ("version", "chart", "repo")
+# The fields whose change means a DIFFERENT artifact is pulled, or a different verdict on the same one.
+IDENTITY = ("version", "chart", "repo", "expose", "serviceType", "serviceValuesPath")
 
 
 def load_gate():
@@ -101,7 +101,7 @@ def run_gate(gate, pins_path, names):
         return 0
     if rc == 3:
         print("::error::check-pr-pins-root-schema: REFUSED (gate exit 3). A pin this PR adds or bumps "
-              "has a chart root schema that would wedge the Installer umbrella render. See REFUSE "
+              "is refused against its chart (root schema, or the `service` mark). See REFUSE "
               "lines above.")
         return 3
     if rc == 2:
@@ -125,7 +125,7 @@ def run(base_ref, pins_path, list_only):
     base = parse_pins(read_base(base_ref, PINS_PATH), f"{base_ref} {PINS_PATH}")
     names = changed_components(head, base)
     print(f"check-pr-pins-root-schema: {len(head)} pins at HEAD, {len(base)} at {base_ref}; "
-          f"changed (added or version/chart/repo differs): {names or 'NONE'}")
+          f"changed (added or {'/'.join(IDENTITY)} differs): {names or 'NONE'}")
     if list_only:
         emit_outputs(names)
         return 0
@@ -182,6 +182,8 @@ def self_test():
     check("change set = added + version/repo changed, unchanged and removed excluded",
           got == ["b", "c", "new"], str(got))
     check("identical pins -> empty change set", changed_components(base, base) == [])
+    check("a mark added to an unchanged version is gated",
+          changed_components({"a": pin("a", "1.0.0", serviceType=False)}, {"a": pin("a", "1.0.0")}) == ["a"])
     try:
         parse_pins("components: []\n", "fixture")
         check("an empty parse is an error, not an empty change set", False)
