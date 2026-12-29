@@ -386,7 +386,8 @@ data:
   THE NOTE. Before the definition moves, the Job annotates an existing Installer CR with
   krateo.io/update-unfinished, and removes it after the patch: if the Job itself fails, the object says so.
   It is written through a named version (note() in files/update-refusal.sh says why). On a platform where an earlier
-  upgrade is stuck because the object went back to its old version, this write also frees it.
+  upgrade is stuck because the object went back to its old version, this write also frees it (after the grace of
+  about five minutes in which core-provider keeps the old version).
 */}}
 apiVersion: batch/v1
 kind: Job
@@ -448,8 +449,11 @@ spec:
               say "step 1/5: note on an existing Installer object that the update is under way"
               CRD=$(kubectl get crd installers.composition.krateo.io --ignore-not-found -o name)
               if [ -n "$CRD" ]; then
-                BEFORE=$(kubectl get installers.composition.krateo.io installer -n "$NS" --ignore-not-found -o name)
+                BEFORE=$(kubectl get installers.composition.krateo.io installer -n "$NS" --ignore-not-found \
+                  -o jsonpath='{.metadata.name}/{.metadata.labels.krateo\.io/composition-version}')
                 if [ -n "$BEFORE" ]; then
+                  # this step again after a lost pod: the object may have moved on while the definition's status lags
+                  if [ "$BEFORE" = "installer/{{ $crVer }}" ]; then NOTE_VERSION={{ $crVer }}; fi
                   note "$NOTE={{ .Chart.Version }}: run the same helm upgrade again with --timeout 30m"
                 fi
               fi
@@ -461,6 +465,7 @@ spec:
               # mid-migration. activeDeadlineSeconds bounds a stuck engine.
               say "step 3/5: wait for the Installer CRD to serve {{ $crVer }}"
               until kubectl get --raw "/apis/composition.krateo.io/{{ $crVer }}" 2>/dev/null | grep -q '"installers"'; do sleep 5; done
+              NOTE_VERSION={{ $crVer }}
               say "step 4/5: write this chart's versions and values into the Installer object"
               EXISTING=$(kubectl get installers.{{ $crVer }}.composition.krateo.io installer \
                 -n "$NS" --ignore-not-found -o name)

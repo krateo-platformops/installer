@@ -46,10 +46,10 @@ CASES = [
 SERVED = "composition.krateo.io/v0-3-2"
 
 
-def run(stderr, fails=None, prelude="", reported=SERVED, served="v0-3-2"):
+def run(stderr, fails=None, prelude="", reported=SERVED, served="v0-3-2", call="write refused\n"):
     """Drive write() with a command that fails with `stderr` (every time, or `fails` times and then succeeds);
-    kubectl is a stub: the definition reports `reported`, the API serves `served`, and annotate records the resource it
-    is called with and the note. Returns exit code, stdout, note, stderr."""
+    kubectl is a stub: the definition reports `reported`, the CRD serves `served` ("unreadable": the read fails), and
+    annotate records the resource it is called with and the note. Returns exit code, stdout, note, stderr."""
     with tempfile.TemporaryDirectory() as d:
         msg, note = os.path.join(d, "msg"), os.path.join(d, "note")
         with open(msg, "w") as f:
@@ -58,7 +58,7 @@ def run(stderr, fails=None, prelude="", reported=SERVED, served="v0-3-2"):
                   'say() { echo "installer $VER: $*"; }\n'
                   'kubectl() { case "$1 $2" in\n'
                   '  "get compositiondefinitions.core.krateo.io") [ "$REPORTED" != unreadable ] || return 1; printf %s "$REPORTED" ;;\n'
-                  '  "get --raw") [ "$3" = "/apis/composition.krateo.io/$SERVES" ] || return 1; echo \'{"name":"installers"}\' ;;\n'
+                  '  "get crd") [ "$SERVES" != unreadable ] || return 1; printf "%s\\n" v0-3-11 $SERVES ;;\n'
                   '  annotate*) for a; do last=$a; done; printf %s "$last" > "$NOTEFILE"; printf %s "$2" > "$NOTEFILE.resource" ;;\n'
                   '  *) echo "unexpected: kubectl $*" >&2; return 1 ;;\n'
                   'esac; }\n'
@@ -67,7 +67,7 @@ def run(stderr, fails=None, prelude="", reported=SERVED, served="v0-3-2"):
                   # `calls`, not `n`: shell variables are global and write() counts its attempts in n
                   'calls=0\n'
                   'refused() { calls=$((calls + 1)); if [ -n "$FAILS" ] && [ $calls -gt "$FAILS" ]; then return 0; fi; cat "$MSG" >&2; return 1; }\n'
-                  'write refused\n')
+                  + call)
         p = subprocess.run(["sh", "-c", script], capture_output=True, text=True,
                            env=dict(os.environ, LIB=os.path.abspath(LIB), MSG=msg, NOTEFILE=note, REPORTED=reported, SERVES=served, TRIES="3", PAUSE="0",
                                     FAILS="" if fails is None else str(fails)))
@@ -110,39 +110,78 @@ def blanking():
     return bad
 
 
-# A write to a composition without a version, as `installers.composition.krateo.io`. Reading that way is harmless.
-WRITE = re.compile(r"kubectl\s+(?:annotate|label|patch|edit|replace|delete|scale)\s+[\"']?([a-z0-9-]+)\.composition\.krateo\.io")
+VERBS = {"annotate", "label", "patch", "edit", "replace", "delete", "scale"}
+VALUE_FLAGS = {"-n", "--namespace", "--context", "--type", "-p", "--patch", "--patch-file", "-o", "-f", "-l", "--timeout", "--request-timeout"}
+
+
+def unversioned_writes(text):
+    """kubectl writes whose resource is a composition named without its version: `installers.composition.krateo.io` or plain
+    `installer`. Reading that way is harmless. A name held in a variable is not seen."""
+    out = []
+    for m in re.finditer(r"kubectl\b([^\n|;&`]*)", re.sub(r"\\\n\s*", " ", text)):
+        words, verb, skip = m.group(1).split(), None, False
+        for w in words:
+            if skip:
+                skip = False
+            elif w.startswith("-"):
+                skip = w in VALUE_FLAGS
+            elif verb is None:
+                if w not in VERBS:
+                    break
+                verb = w
+            else:
+                if re.fullmatch(r"[a-z0-9-]+\.composition\.krateo\.io|installers?", w.strip("\"'").split("/")[0]):
+                    out.append("kubectl" + m.group(1).rstrip())
+                break
+    return out
 
 
 def versions():
     bad = 0
     refusal = CASES[0][1]
-    for name, reported, served, written in [
-            ("the reported version is served: written through it", SERVED, "v0-3-2", True),
-            ("the reported version is not served: no note", SERVED, "v0-3-1", False),
-            ("no version reported yet: no note", "", "v0-3-1", False),
-            ("another group reported: no note", "example.test/v1", "v1", False),
-            ("the definition cannot be read: no note", "unreadable", "v0-3-2", False)]:
-        rc, out, note, _ = run(refusal, reported=reported, served=served)
+    for name, kw, written in [
+            ("the reported version is served: written through it", {}, True),
+            ("the reported version is not served: no note", {"served": "v0-3-1"}, False),
+            ("no version reported yet: no note", {"reported": ""}, False),
+            ("another group reported: no note", {"reported": "example.test/v0-3-2"}, False),
+            ("the caller names the version, the report lags: written through the caller's",
+             {"reported": "composition.krateo.io/v0-3-1", "prelude": "NOTE_VERSION=v0-3-2\n"}, True),
+            ("the definition cannot be read: no note", {"reported": "unreadable"}, False)]:
+        rc, out, note, _ = run(refusal, **kw)
         ok = rc == 42 and bool(note) == written and "ANOTHER" not in note and out.strip().endswith(TAIL)
         bad += not ok
         print("%s note: %s%s" % ("ok  " if ok else "FAIL", name, "" if ok else " rc=%s note=%r out=%r" % (rc, note, out)))
-    chart = os.path.join(os.path.dirname(os.path.abspath(LIB)), "..")
+    # step 1 of the Job calls note() by itself under `set -e`: not readable ends the pod (the Job tries again), absent does not
+    for name, kw, want in [
+            ("written", {}, (0, True)),
+            ("not served: goes on without a note", {"served": "v0-3-1"}, (0, False)),
+            ("the definition cannot be read: tried again", {"reported": "unreadable"}, (1, False)),
+            ("the CRD cannot be read: tried again, not taken for 'not served'", {"served": "unreadable"}, (1, False))]:
+        rc, out, note, _ = run("", call='note "$NOTE=x"\necho went on\n', **kw)
+        ok = (rc, bool(note)) == want and "ANOTHER" not in note and ("went on" in out) == (rc == 0)
+        bad += not ok
+        print("%s note in step 1: %s%s" % ("ok  " if ok else "FAIL", name, "" if ok else " rc=%s note=%r out=%r" % (rc, note, out)))
+    root = os.path.join(os.path.dirname(os.path.abspath(LIB)), "..", "..")
     found, seen = [], 0
-    for top in ("files", "templates"):
-        for d, _, files in os.walk(os.path.join(chart, top)):
+    for top in ("chart/files", "chart/templates", "docs", "examples"):
+        for d, _, files in os.walk(os.path.join(root, top)):
             for f in files:
                 with open(os.path.join(d, f), encoding="utf-8", errors="replace") as h:
-                    text = h.read().replace("\\\n", " ")
+                    text = h.read()
                 seen += "composition.krateo.io" in text
-                found += ["%s: %s" % (f, m.group(0)) for m in WRITE.finditer(text)]
-    # CONTROL: the pattern must find the write that was there before, and must not find one that names a version
-    control = (WRITE.search('kubectl annotate installers.composition.krateo.io installer') is not None
-               and WRITE.search('kubectl annotate "installers.$v.composition.krateo.io" installer') is None
-               and WRITE.search('kubectl patch installers.v0-3-2.composition.krateo.io installer') is None)
+                found += ["%s: %s" % (f, x) for x in unversioned_writes(text)]
+    # CONTROL: the pattern must find a write without a version in each spelling, and none that names a version
+    control = (all(unversioned_writes(x) for x in (
+                   "kubectl annotate installers.composition.krateo.io installer", "kubectl patch installer installer -n x",
+                   "kubectl -n x patch --type merge installers/installer",
+                   "kubectl annotate \\\n  installers.composition.krateo.io installer", 'kubectl label "installers.composition.krateo.io" installer'))
+               and not any(unversioned_writes(x) for x in (
+                   'kubectl annotate "installers.$v.composition.krateo.io" installer', "kubectl get installer installer -o json",
+                   "kubectl delete compositiondefinitions.core.krateo.io installer",
+                   "kubectl patch installers.v0-3-2.composition.krateo.io installer", "kubectl delete job installer-self-instance")))
     ok = not found and control and seen >= 3
     bad += not ok
-    print("%s no write to a composition without a version in the chart (%d files name the group)%s"
+    print("%s no write to a composition without a version in chart, docs and examples (%d files name the group)%s"
           % ("ok  " if ok else "FAIL", seen, "" if ok else " control=%s found=%s" % (control, found)))
     return bad
 
@@ -180,7 +219,7 @@ def main():
     print("%s a version just created and not available yet: tried again, then written" % ("ok  " if ok else "FAIL"))
     bad += blanking()
     bad += versions()
-    print("check-update-refusal: %s" % ("OK -- %d cases" % (len(CASES) + 8 + len(BLANKED)) if not bad else "%d FAILURE(S)" % bad))
+    print("check-update-refusal: %s" % ("OK -- %d cases" % (len(CASES) + 13 + len(BLANKED)) if not bad else "%d FAILURE(S)" % bad))
     return 1 if bad else 0
 
 

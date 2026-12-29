@@ -61,13 +61,18 @@ refusal_message() {
 # note <annotation>: write it on the Installer object, always through a NAMED version. Without one, kubectl takes the
 # group's preferred version, which for names like v0-3-1080 is the alphabetically smaller one that is served: right after
 # an upgrade that is still the OLD version. The version of every write is stamped on the object, so such a write moves
-# the object back to the old version, which then cannot be retired, and the next upgrade waits for it for ever. The
-# version is the one the definition reports. If it reports none, or it is not served, there is no note: the note is a
-# convenience, the version is not. Returns 1 when the definition cannot be read or the write fails.
+# the object back to the old version, which then cannot be retired, and the next upgrade waits for it for ever.
+# The version is NOTE_VERSION if the caller knows it, else the one the definition reports. If there is none, or it is not
+# served, there is no note: the note is a convenience, the version is not. Returns 1 when something cannot be READ (that
+# is not the same as absent: the caller tries again) or the write fails.
 note() {
-  v=$(kubectl get compositiondefinitions.core.krateo.io installer -n "$NS" --ignore-not-found -o jsonpath='{.status.apiVersion}') || return 1
-  case "$v" in composition.krateo.io/v*) v=${v#*/} ;; *) v="" ;; esac
-  if [ -z "$v" ] || ! kubectl get --raw "/apis/composition.krateo.io/$v" 2>/dev/null | grep -q '"installers"'; then
+  v=${NOTE_VERSION:-}
+  if [ -z "$v" ]; then
+    v=$(kubectl get compositiondefinitions.core.krateo.io installer -n "$NS" --ignore-not-found -o jsonpath='{.status.apiVersion}') || return 1
+    case "$v" in composition.krateo.io/v*) v=${v#*/} ;; *) v="" ;; esac
+  fi
+  served=$(kubectl get crd installers.composition.krateo.io --ignore-not-found -o jsonpath='{range .spec.versions[?(@.served==true)]}{.name}{"\n"}{end}') || return 1
+  if [ -z "$v" ] || ! printf '%s\n' "$served" | grep -qxF "$v"; then
     say "no note on the Installer object: its definition names no version that is served"
     return 0
   fi
