@@ -1,0 +1,62 @@
+# otel-collector-export 0.1.10: delivery.queueStorage, selfTelemetry and resources, as in the chart's own schema, without a default of ours.
+suite: otel-collector-export 0.1.10 keys are declared and closed
+templates:
+  - templates/withheld-components.yaml
+set:
+  bootstrap.coreProvider.enabled: false
+tests:
+  - it: "queueStorage is accepted"
+    set:
+      componentValues.otel-collector-export.delivery.queueStorage: {enabled: true, size: 8Gi, storageClassName: example, queueBytes: 134217728, fsync: true}
+    asserts:
+      - notFailedTemplate: {}
+  - it: "selfTelemetry is accepted"
+    set:
+      componentValues.otel-collector-export.selfTelemetry: {enabled: true, endpoint: "collector.example.svc:4317", intervalSeconds: 60, peers: [{podSelector: {matchLabels: {app: example}}}]}
+    asserts:
+      - notFailedTemplate: {}
+  - it: "resources is accepted"
+    set:
+      componentValues.otel-collector-export.resources: {requests: {cpu: 100m, memory: 256Mi}, limits: {memory: 1Gi}}
+    asserts:
+      - notFailedTemplate: {}
+  - it: "CONTROL queueBytes 0 is refused"
+    set:
+      componentValues.otel-collector-export.delivery.queueStorage.queueBytes: 0
+    asserts:
+      - failedTemplate: {errorPattern: "queueBytes"}
+  - it: "CONTROL a misspelt key of queueStorage is refused"
+    set:
+      componentValues.otel-collector-export.delivery.queueStorage.zzNotAKey: x
+    asserts:
+      - failedTemplate: {errorPattern: "zzNotAKey"}
+  - it: "CONTROL an interval of 4 seconds is refused"
+    set:
+      componentValues.otel-collector-export.selfTelemetry.intervalSeconds: 4
+    asserts:
+      - failedTemplate: {errorPattern: "intervalSeconds"}
+  - it: "CONTROL a misspelt key of selfTelemetry is refused"
+    set:
+      componentValues.otel-collector-export.selfTelemetry.zzNotAKey: x
+    asserts:
+      - failedTemplate: {errorPattern: "zzNotAKey"}
+  - it: "CONTROL resources as a text is refused"
+    set:
+      componentValues.otel-collector-export.resources: large
+    asserts:
+      - failedTemplate: {errorPattern: "resources"}
+  - it: "CONTROL the image of the file check is refused: the chart brings its own"
+    set:
+      componentValues.otel-collector-export.delivery.queueStorage.fileCheck: {image: {repository: registry.example.test/python, tag: "1"}}
+    asserts:
+      - failedTemplate: {errorPattern: "fileCheck"}
+  - it: "peers accepts pod and namespace selectors and an address range"
+    set:
+      componentValues.otel-collector-export.selfTelemetry.peers: [{podSelector: {matchExpressions: [{key: app, operator: Exists}]}, namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: example}}}, {ipBlock: {cidr: 192.0.2.0/24}}]
+    asserts:
+      - notFailedTemplate: {}
+  - it: "CONTROL a misspelt key of a peer is refused"
+    set:
+      componentValues.otel-collector-export.selfTelemetry.peers: [{podSelectors: {}}]
+    asserts:
+      - failedTemplate: {errorPattern: "podSelectors"}
