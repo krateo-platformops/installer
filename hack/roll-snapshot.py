@@ -310,7 +310,10 @@ CD_FAILED_REASONS = ("Unavailable", "RemoteChartUnreachable", "SchemaDefaultCont
                      # equality). Three Ready=False rows, parent verdict failed, all indefinite.
                      # Before this a CD reading one of them was UNCLASSIFIED (loud), so this widens
                      # what the tool names; it changes no definition's pass/fail status.
-                     "ChartDigestNotEnforceable", "ManagementPolicyInvalid", "DeletionPolicyInvalid")
+                     "ChartDigestNotEnforceable", "ManagementPolicyInvalid", "DeletionPolicyInvalid",
+                     # core-provider 2.13.201, mirrored 2026-12-31 IN LOCKSTEP with ready-reasons.yaml
+                     # compositionDefinition.failed. Written only when secretReferences is turned on.
+                     "SecretReferenceRefused")
 
 # REASONS WHOSE `failed` VERDICT IS EXPECTED WHILE THE DEFINITION IS BEING DELETED, AND ONLY THEN.
 # Every reason here is ALSO in CD_FAILED_REASONS above: this set does not reclassify anything, it
