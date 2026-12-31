@@ -3638,3 +3638,30 @@ clickstack-agent:
 {{- printf "kept: %s is already installed, and it cannot work without %s, which is not installed here. Install that server, or set registerOnly: true on the %s entry in components and delete its composition" $c.name $missing $c.name -}}
 {{- end -}}
 {{- end -}}
+
+{{/* inst.modelConfigsWithoutVertex -- "true" for the model owner from model-configs 0.2.0 on: that chart has no Vertex path of its own any
+     more and refuses vertexAI.enabled=true. arg: the component. */}}
+{{- define "inst.modelConfigsWithoutVertex" -}}
+{{- if and .modelOwner (eq (include "inst.versionAtLeast" (list .version "0.2.0")) "true") -}}true{{- end -}}
+{{- end -}}
+
+{{/* inst.modelRoute -- do the fleet's models go through the agent gateway? arg: the root context. JSON {on: bool, local: bool}.
+     The SAME switch as in the model-configs chart (0.1.6 to 0.5.0): agentgateway.modelRoute.enabled when it is set, else
+     agentgateway.enabled and not localModel. What the installer itself writes there is included: features.agentGateway sets
+     agentgateway.enabled, and an llm.enabled false of agentgateway-policies takes the route away. A componentValues value wins.
+     local: the models are the local one, so vertexAI is never read. */}}
+{{- define "inst.modelRoute" -}}
+{{- $cv := default dict .Values.componentValues -}}
+{{- $mc := default dict (index $cv "model-configs") -}}
+{{- $gw := eq (toString .Values.features.agentGateway) "true" -}}
+{{- $own := (include "inst.digSafe" (dict "from" $mc "path" (list "agentgateway" "enabled") "default" $gw) | fromJson).v -}}
+{{- $lcv := (include "inst.digSafe" (dict "from" $mc "path" (list "localModel" "enabled") "default" false) | fromJson).v -}}
+{{- $local := or (eq (toString (default dict .Values.localModel).enabled) "true") (eq (toString $lcv) "true") -}}
+{{- $llm := (include "inst.digSafe" (dict "from" $cv "path" (list "agentgateway-policies" "llm" "enabled") "default" true) | fromJson).v -}}
+{{- $mr := (include "inst.digSafe" (dict "from" $mc "path" (list "agentgateway" "modelRoute" "enabled") "default" "unset") | fromJson).v -}}
+{{- $on := and (eq (toString $own) "true") (not $local) -}}
+{{- if ne (toString $mr) "unset" -}}{{- $on = eq (toString $mr) "true" -}}
+{{- else if and $gw (eq (toString $llm) "false") -}}{{- $on = false -}}
+{{- end -}}
+{{- dict "on" $on "local" $local | toJson -}}
+{{- end -}}

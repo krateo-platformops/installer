@@ -57,6 +57,10 @@
      true. It never fires with vertexAI.enabled false, which is the default. An install that relied on the
      node identity must now set vertexAI.ambient: true or its next render is refused. This runs
      in the umbrella render (helm template / helm upgrade), before anything is written to the cluster.
+     ---- vertexAI.enabled -> the models go through the agent gateway ----
+     model-configs 0.2.0 and later has no Vertex path of its own: only the gateway, which holds the login, reaches Vertex. Arms ONLY when
+     vertexAI.enabled is true, no local model is used, model-configs is installed at 0.2.0 or later, and the route is off
+     (inst.modelRoute, the chart's own switch). Without it the value would be dropped and the assistants would lose their model.
 */}}
 {{- $cv := .Values.componentValues | default dict }}
 {{- $se := dig "krateo-scheduled-export" "sink" "externalSecret" dict $cv }}
@@ -108,4 +112,14 @@
 {{- $lm := .Values.localModel | default dict }}
 {{- if and (eq (toString (get $vx "enabled")) "true") (ne (toString (get $lm "enabled")) "true") (not (get $vx "secretName")) (ne (toString (get $vx "ambient")) "true") }}
 {{- fail "installer: vertexAI.enabled is true but neither vertexAI.secretName nor vertexAI.ambient is set. Vertex needs a credential you chose: set vertexAI.secretName to a Secret holding a JSON credential file (a service-account key or a workload identity federation credential config), or set vertexAI.ambient: true to use the identity the cluster gives the pods (for example the GKE node service account). Or leave vertexAI.enabled false (the default)." }}
+{{- end }}
+{{- if eq (toString (get $vx "enabled")) "true" }}
+{{- $route := include "inst.modelRoute" . | fromJson }}
+{{- if and (not $route.on) (not $route.local) }}
+{{- range $m := (include "inst.componentsYaml" . | fromYaml).components }}
+{{- if and (eq (include "inst.modelConfigsWithoutVertex" $m) "true") (not $m.registerOnly) (eq (include "inst.compEnabled" (list $ $m)) "true") }}
+{{- fail (printf "installer: vertexAI.enabled is true, but the assistants' models do not go through the agent gateway, and model-configs %s no longer reaches Vertex AI directly, neither with the cluster's own Google identity nor with a key. Switch the agent gateway on (features.agentGateway: true) and let it reach Vertex (it holds the login), or set vertexAI.enabled: false and give the models a Gemini API key (componentValues.model-configs.geminiApiKey names its Secret). With the gateway on, the route to the models is off only when componentValues.agentgateway-policies.llm.enabled, componentValues.model-configs.agentgateway.enabled or componentValues.model-configs.agentgateway.modelRoute.enabled is false." $m.version) }}
+{{- end }}
+{{- end }}
+{{- end }}
 {{- end }}
