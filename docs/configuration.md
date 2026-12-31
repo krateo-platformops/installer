@@ -723,6 +723,73 @@ pass. The customers' blueprint is approved once for all of them too; to move one
 (`krateo.io/paused=true` on their composition) and release them one by one. Keep the value at 0.3.77 while any customer is still on
 0.2.172.
 
+### The sign-in chart of the customers' platforms (`child-platform-profile`)
+
+`componentValues.child-platform-profile.childKrateo.ssoFederation.chart.version` is the version of `child-sso-federation` that every
+customer's platform gets. Left unset, the profile chart's own default applies: 0.4.1 in 0.2.173, 0.5.2 in 0.2.177. From 0.5.0 on that chart
+needs the PostgreSQL image of the Keycloak database, for every customer platform with a Keycloak of its own. The image comes from the platform
+key `postgres-image`, and `selfservice-krateo` passes it on from 0.2.175; without it the sign-in of such a platform can't be updated. So:
+
+1. **Before** the platform takes the 0.2.177 line, stay on the earlier chart:
+
+   ```yaml
+   componentValues:
+     child-platform-profile:
+       childKrateo:
+         ssoFederation:
+           chart:
+             version: "0.4.1"
+   ```
+
+2. Update the installer and set the platform keys, then raise `selfservice-krateo` to the same version. From 0.2.177 it hands the platform's Git
+   login (`git-provider-token-store`, `git-provider-token-secret`) only to the customers named in `git-provider-token-tenants`; unset, nobody gets it.
+
+   ```yaml
+   selfservicePlatform:
+     git-provider-token-tenants: "<owner>.<instance>"   # only where the platform hands out a Git login
+     postgres-image: "<name>:<tag>@sha256:<digest>"   # the image the databases run today, or a newer patch of the same major version and OS variant
+   ```
+
+3. Take the version out of `componentValues` again.
+
+### Snapshots of the customers' etcd disks (`child-platform-profile`)
+
+The 0.2.177 profile chart takes a snapshot about every 6 hours, keeps 28 and raises an alert after 8 hours without one (before: 24, 7 and 26).
+A new platform gets these numbers. A running platform keeps the ones its Installer object holds under
+`componentValues.child-platform-profile.etcdSnapshots`. To move to the new ones, take all three out of your own values and name them here, in
+the same update:
+
+```yaml
+componentValuesUnset:   # replaces the installer's own list: keep the entries of chart/values.yaml in it
+  - child-platform-profile.etcdSnapshots.maxAgeHours
+  - child-platform-profile.etcdSnapshots.keep
+  - child-platform-profile.etcdSnapshots.alertAfterHours
+```
+
+Never take out `maxAgeHours` alone: a snapshot every 6 hours with 7 kept covers less than two days.
+
+### Who writes the platform's labels on a composition (`tenant-admission`)
+
+From 0.2.175, `tenant-admission` lets only the platform write the labels `krateo.io/release-name` and `krateo.io/composition-definition-*` on
+compositions in a tenant's namespace. It knows core-provider by its account, `installer-core-provider` in `krateo-system`. If the installer's
+Helm release has another name, or core-provider runs in another namespace, set both in the same update that takes the 0.2.177 line (an earlier
+installer doesn't know the key):
+
+```yaml
+componentValues:
+  tenant-admission:
+    platformWriters:
+      serviceAccountNamespaces: ["<namespace>"]
+      accounts: ["system:serviceaccount:<namespace>:<release>-core-provider"]
+```
+
+### gate-writer (`features.gateWriter`)
+
+gate-writer is off by default. Do not switch it on with 0.2.177; wait for the next selfservice version.
+
+`features.gateWriter` installs it and needs `features.blueprintRollout`. Its keys are under `componentValues.gate-writer`; `levels`,
+`recordNamespace` and `recordPrefix` are copied from `componentValues.blueprint-rollout` unless set on gate-writer itself.
+
 ### The tag list and the organization's tag properties (`features.githubPropertyDefinitions`)
 
 `github-property-definitions` keeps the ConfigMap `cmp-tag-properties` (the tag keys that child platforms receive) and, only when asked,
