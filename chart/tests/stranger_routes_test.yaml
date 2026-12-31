@@ -1,0 +1,64 @@
+# exposure.strangerRoutes.enabled: two more routes beside snowplow's. Without a readable Gateway the listener name is
+# unknown (see httproutes_test.yaml), so here all three routes hang on the Gateway without one; that they always take
+# the SAME parentRef as snowplow's own route is what the first case pins.
+suite: separate routes for requests without a sign-in
+templates:
+  - templates/httproutes.yaml
+tests:
+  - it: on - snowplow's route plus the two, same parent, host and backend
+    set: &on
+      exposure.type: Gateway
+      exposure.baseDomain: example.com
+      exposure.gatewayRef.name: krateo-gateway
+      exposure.gatewayRef.namespace: krateo-system
+      exposure.strangerRoutes.enabled: true
+      bootstrap.coreProvider.enabled: false
+    kubernetesProvider: &fixture
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "v1/Service":
+          gvr: {version: v1, resource: services}
+          namespaced: true
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: httproutes.gateway.networking.k8s.io}}
+        - {apiVersion: v1, kind: Service, metadata: {name: authn, namespace: krateo-system}}
+        - {apiVersion: v1, kind: Service, metadata: {name: snowplow, namespace: krateo-system}}
+        - {apiVersion: v1, kind: Service, metadata: {name: frontend, namespace: krateo-system}}
+    asserts:
+      - hasDocuments: {count: 5}
+      - {documentIndex: 1, equal: {path: metadata.name, value: snowplow}}
+      - {documentIndex: 1, notExists: {path: "spec.rules[0].matches"}}
+      - {documentIndex: 2, equal: {path: metadata.name, value: snowplow-strangers}}
+      - {documentIndex: 2, equal: {path: "spec.rules[0].matches", value: [{path: {type: Exact, value: /call}, method: GET}]}}
+      - {documentIndex: 3, equal: {path: metadata.name, value: snowplow-preflight}}
+      - {documentIndex: 3, equal: {path: "spec.rules[0].matches", value: [{path: {type: PathPrefix, value: /}, method: OPTIONS}]}}
+      - {documentIndex: 1, equal: {path: spec.parentRefs, value: [{name: krateo-gateway, namespace: krateo-system}]}}
+      - {documentIndex: 1, equal: {path: spec.hostnames, value: [snowplow.example.com]}}
+      - {documentIndex: 1, equal: {path: "spec.rules[0].backendRefs", value: [{name: snowplow, port: 8081}]}}
+      - {documentIndex: 2, equal: {path: spec.parentRefs, value: [{name: krateo-gateway, namespace: krateo-system}]}}
+      - {documentIndex: 2, equal: {path: spec.hostnames, value: [snowplow.example.com]}}
+      - {documentIndex: 2, equal: {path: "spec.rules[0].backendRefs", value: [{name: snowplow, port: 8081}]}}
+      - {documentIndex: 3, equal: {path: spec.parentRefs, value: [{name: krateo-gateway, namespace: krateo-system}]}}
+      - {documentIndex: 3, equal: {path: spec.hostnames, value: [snowplow.example.com]}}
+      - {documentIndex: 3, equal: {path: "spec.rules[0].backendRefs", value: [{name: snowplow, port: 8081}]}}
+
+  - it: off - only the routes from before
+    set:
+      <<: *on
+      exposure.strangerRoutes.enabled: false
+    kubernetesProvider: *fixture
+    asserts:
+      - hasDocuments: {count: 3}
+      - {documentIndex: 1, equal: {path: metadata.name, value: snowplow}}
+      - {documentIndex: 2, equal: {path: metadata.name, value: frontend}}
+
+  - it: path mode - no effect
+    set:
+      <<: *on
+      exposure.gatewayMode: path
+    kubernetesProvider: *fixture
+    asserts:
+      - hasDocuments: {count: 3}
+      - {documentIndex: 1, equal: {path: metadata.name, value: snowplow}}
+      - {documentIndex: 2, equal: {path: metadata.name, value: frontend}}
