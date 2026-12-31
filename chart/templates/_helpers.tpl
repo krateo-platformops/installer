@@ -1327,10 +1327,22 @@ the service desk is on and has no Zendesk address, so it cannot work: set {{ joi
      definition: it withholds the HTTPRoute AND the listener AND the SAN together. It is read HERE
      and nowhere else on purpose -- reading it only in inst.edgeHosts would drop the listener but
      keep the route, which is installer#1542 again. It is a pin key, not a name test, so any
-     future internal-only component sets a key instead of adding use-case source. */}}
+     future internal-only component sets a key instead of adding use-case source.
+     The request form is left out while it has its own route on the portal's host: inst.intakeOwnRoute. */}}
 {{- define "inst.isExposed" -}}
 {{- $top := index . 0 -}}{{- $c := index . 1 -}}
-{{- if and $c.expose (not $c.edgeInternalOnly) (not $c.registerOnly) (eq (include "inst.compEnabled" (list $top $c)) "true") -}}true{{- end -}}
+{{- $ownRoute := and (eq (toString $c.gatewayPathsFrom) "accessRequestIntake") (eq (include "inst.intakeOwnRoute" $top) "true") -}}
+{{- if and $c.expose (not $c.edgeInternalOnly) (not $c.registerOnly) (not $ownRoute) (eq (include "inst.compEnabled" (list $top $c)) "true") -}}true{{- end -}}
+{{- end -}}
+
+{{/* inst.intakeOwnRoute -- "true" when the request form has its own route on the portal's host, else "". args: $top.
+     In host mode identity-lifecycle renders that route itself (accessRequest.intake.route.enabled), so a second host
+     for the same Service would only publish the form twice. Path mode, or no route of its own: "". */}}
+{{- define "inst.intakeOwnRoute" -}}
+{{- $x := .Values.exposure -}}
+{{- $il := get (.Values.componentValues | default dict) "identity-lifecycle" | default dict -}}
+{{- $intake := ($il.accessRequest | default dict).intake | default dict -}}
+{{- if and (eq (toString $x.type) "Gateway") (ne (toString ($x.gatewayMode | default "host")) "path") (eq (toString $intake.enabled) "true") (eq (toString ($intake.route | default dict).enabled) "true") -}}true{{- end -}}
 {{- end -}}
 
 {{/* inst.edgeHosts — YAML `hosts:` list of {name, host} for every exposed component that has a
