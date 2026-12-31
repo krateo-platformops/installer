@@ -434,7 +434,7 @@ STRIP_INPUT = "values_schema_strip"
 # constants below.
 VENDORED_STRIP_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "actions",
                                   "values-schema-strip", "values_schema_strip.py")
-VENDORED_STRIP_REF = "b963a32a7dc993fb2b342f4b5caed765e6ec2fea"   # tag 3.8.0
+VENDORED_STRIP_REF = "77df15f9884ffc0a7fc04a54b640df5f33d098c0"   # tag 3.24.0
 VENDORED_STRIP_SHA256 = "52652226aa95e7c580f74867d47be011fd178ee18b1ea94263e480278b8493af"
 UPSTREAM_STRIP_URL = ("https://raw.githubusercontent.com/krateo-platformops/.github/%s/"
                       ".github/actions/values-schema-strip/values_schema_strip.py")
