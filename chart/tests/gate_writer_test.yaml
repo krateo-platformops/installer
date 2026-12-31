@@ -1,0 +1,136 @@
+# gate-writer 0.2.177: an OPT-IN component (features.gateWriter, off by default) that needs features.blueprintRollout.
+#
+# WHAT IS PINNED HERE: off renders nothing, also with blueprintRollout on; on without blueprintRollout renders nothing; on with it renders the
+# composition only once blueprint-rollout is Ready AND Synced (the chart's rule for every dependency), with enabled filled true; levels, recordNamespace and recordPrefix are copied from blueprint-rollout, and a value set
+# on gate-writer itself wins; the schema node is closed.
+#
+# FIXTURE VERSIONS: both kinds are served at their pinned tags (check-test-fixture-served-tags).
+suite: gate-writer is off by default and follows blueprint-rollout
+templates:
+  - templates/compositions.yaml
+set:
+  bootstrap.coreProvider.enabled: false
+tests:
+  - it: "OFF (the default), its kind served and values set: nothing is emitted"
+    set:
+      componentValues:
+        gate-writer: {slots: 5}
+    kubernetesProvider: &ready
+      scheme: &scheme
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v0-2-177/BlueprintRollout":
+          gvr: {version: v0-2-177, group: composition.krateo.io, resource: blueprintrollouts}
+          namespaced: true
+      objects:
+        - &gwCRD {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: gatewriters.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: GateWriter}, versions: [{name: v0-2-177, served: true}]}}
+        - &roCRD {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: blueprintrollouts.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: BlueprintRollout}, versions: [{name: v0-2-177, served: true}]}}
+        - &kyCRD {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: policies.policies.kyverno.io}, spec: {group: policies.kyverno.io, names: {kind: Policy}, versions: [{name: v1, served: true}]}}
+        - {apiVersion: composition.krateo.io/v0-2-177, kind: BlueprintRollout, metadata: {name: blueprint-rollout, namespace: krateo-system}, status: {conditions: [{type: Ready, status: "True"}, {type: Synced, status: "True"}]}}
+    asserts:
+      - hasDocuments: {count: 0}
+
+  - it: "OFF with blueprintRollout on and Ready: blueprint-rollout alone is emitted"
+    set:
+      features.blueprintRollout: true
+    kubernetesProvider: *ready
+    asserts:
+      - hasDocuments: {count: 1}
+      - isKind: {of: BlueprintRollout}
+
+  - it: "ON without blueprintRollout: nothing is emitted"
+    set:
+      features.gateWriter: true
+    kubernetesProvider: *ready
+    asserts:
+      - hasDocuments: {count: 0}
+
+  - it: "ON with blueprintRollout Ready: emitted, and enabled is the only value written"
+    set: &on
+      features.gateWriter: true
+      features.blueprintRollout: true
+    kubernetesProvider: *ready
+    asserts:
+      - containsDocument: {kind: GateWriter, apiVersion: composition.krateo.io/v0-2-177, name: gate-writer, namespace: krateo-system, any: true}
+      - equal: {path: spec, value: {enabled: true}}
+        documentSelector: &gw {path: kind, value: GateWriter}
+
+  - it: "ON, blueprint-rollout not installed yet: gate-writer waits (only blueprint-rollout is emitted)"
+    set: *on
+    kubernetesProvider:
+      scheme: *scheme
+      objects: [*gwCRD, *roCRD, *kyCRD]
+    asserts:
+      - hasDocuments: {count: 1}
+      - isKind: {of: BlueprintRollout}
+
+  - it: "ON, blueprint-rollout Ready but not Synced (paused): gate-writer waits"
+    set: *on
+    kubernetesProvider:
+      scheme: *scheme
+      objects:
+        - *gwCRD
+        - *roCRD
+        - *kyCRD
+        - {apiVersion: composition.krateo.io/v0-2-177, kind: BlueprintRollout, metadata: {name: blueprint-rollout, namespace: krateo-system}, status: {conditions: [{type: Ready, status: "True"}, {type: Synced, status: "False"}]}}
+    asserts:
+      - hasDocuments: {count: 1}
+      - isKind: {of: BlueprintRollout}
+
+  - it: "levels, recordNamespace and recordPrefix set on blueprint-rollout are copied"
+    set:
+      <<: *on
+      componentValues:
+        blueprint-rollout:
+          recordNamespace: records
+          recordPrefix: rec-
+          gatedActions: {levels: {"urn:example:2": {acr: gold, group: "example:2"}}}
+    kubernetesProvider: *ready
+    asserts:
+      - equal:
+          path: spec
+          value: {enabled: true, recordNamespace: records, recordPrefix: rec-, levels: {"urn:example:2": {acr: gold, group: "example:2"}}}
+        documentSelector: *gw
+
+  - it: "a value set on gate-writer itself wins, also enabled false"
+    set:
+      <<: *on
+      componentValues:
+        blueprint-rollout: {recordNamespace: records}
+        gate-writer: {enabled: false, recordNamespace: own, slots: 30, exemptGroups: []}
+    kubernetesProvider: *ready
+    asserts:
+      - equal: {path: spec, value: {enabled: false, recordNamespace: own, slots: 30, exemptGroups: []}}
+        documentSelector: *gw
+
+  - it: "an unknown key is refused"
+    set:
+      componentValues:
+        gate-writer: {bogus: true}
+    kubernetesProvider: *ready
+    asserts:
+      - failedTemplate: {errorPattern: bogus}
+
+  - it: "an unknown key under check is refused"
+    set:
+      componentValues:
+        gate-writer: {check: {bogus: true}}
+    kubernetesProvider: *ready
+    asserts:
+      - failedTemplate: {errorPattern: bogus}
+
+  - it: "slots 100 is refused"
+    set:
+      componentValues:
+        gate-writer: {slots: 100}
+    kubernetesProvider: *ready
+    asserts:
+      - failedTemplate: {errorPattern: slots}
+
+  - it: "a level without its group is refused"
+    set:
+      componentValues:
+        gate-writer: {levels: {"urn:example:2": {acr: gold}}}
+    kubernetesProvider: *ready
+    asserts:
+      - failedTemplate: {errorPattern: group}
