@@ -15758,6 +15758,53 @@
                   "description": "The child Krateo installer chart. Its version is a property of the blueprint release.",
                   "additionalProperties": false,
                   "properties": {
+                    "platforms": {
+                      "type": "array",
+                      "description": "Platforms with their own inner installer. An entry is for the platform of that namespace and cluster name, and replaces version and componentVersions as a whole. Absent or empty: every platform has the default. Read by selfservice 0.2.178 and later; an older chart refuses the key. No schema default, so the chart's own applies.",
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "namespace",
+                          "name",
+                          "version",
+                          "componentVersions"
+                        ],
+                        "properties": {
+                          "namespace": {
+                            "type": "string",
+                            "description": "The platform's namespace."
+                          },
+                          "name": {
+                            "type": "string",
+                            "description": "The platform's cluster name (instanceName, else the release name; lower case, 40 characters)."
+                          },
+                          "version": {
+                            "type": "string",
+                            "description": "Inner installer chart version.",
+                            "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?(\\+[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?$"
+                          },
+                          "componentVersions": {
+                            "type": "object",
+                            "description": "Held parts of this platform, by name. {} holds nothing.",
+                            "additionalProperties": {
+                              "type": "string"
+                            }
+                          },
+                          "allowDowngradeFrom": {
+                            "type": "string",
+                            "description": "The running installer version, to permit going back from exactly that version."
+                          }
+                        }
+                      }
+                    },
+                    "componentVersions": {
+                      "type": "object",
+                      "description": "Versions for parts of the customer platform's installer, by name. An entry wins over the version that installer pins. Absent or empty: nothing is written. Read by selfservice 0.2.175 and later; an older chart refuses the key. No schema default, so the chart's own applies.",
+                      "additionalProperties": {
+                        "type": "string"
+                      }
+                    },
                     "name": {
                       "type": "string",
                       "description": "Chart name."
@@ -16472,6 +16519,39 @@
               "additionalProperties": false,
               "description": "The platform switch and rotation period of the read-only access the blueprint provisions in each child.",
               "properties": {
+                "readResources": {
+                  "type": "array",
+                  "maxItems": 32,
+                  "description": "More kinds that the read-only identity in each customer platform may get and list. Changing it changes that platform's first manifests. Read by selfservice 0.2.177 and later; an older chart refuses the key. No schema default, so the chart's own applies.",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "group",
+                      "resource"
+                    ],
+                    "properties": {
+                      "group": {
+                        "type": "string",
+                        "maxLength": 253,
+                        "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?([.][a-z0-9]([-a-z0-9]*[a-z0-9])?)+$",
+                        "not": {
+                          "pattern": "k8s[.]io$|secret|token|credential|passw|kubeconfig|vault|key|auth"
+                        },
+                        "description": "Full API group name with a dot. Refused: the core group, *.k8s.io, and a name that speaks of credentials."
+                      },
+                      "resource": {
+                        "type": "string",
+                        "maxLength": 63,
+                        "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+                        "not": {
+                          "pattern": "secret|token|credential|passw|kubeconfig|vault|key|auth"
+                        },
+                        "description": "One lower-case plural. Refused: a wildcard, a subresource, and a name that speaks of credentials."
+                      }
+                    }
+                  }
+                },
                 "enabled": {
                   "type": "boolean",
                   "description": "On, the blueprint provisions the child access material. Off, nothing is rendered for it."
@@ -31053,6 +31133,47 @@
         "krateo-observability": {
           "additionalProperties": false,
           "properties": {
+            "clickhouseTls": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "TLS as an option for ClickHouse. Works only with a krateo-observability version that knows this key. No schema default, so the chart's own applies.",
+              "properties": {
+                "certificate": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "enabled": {
+                      "type": "boolean"
+                    },
+                    "issuerRef": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "name": {
+                          "type": "string"
+                        },
+                        "kind": {
+                          "type": "string",
+                          "enum": [
+                            "Issuer",
+                            "ClusterIssuer"
+                          ]
+                        },
+                        "group": {
+                          "type": "string"
+                        }
+                      }
+                    },
+                    "duration": {
+                      "type": "string"
+                    },
+                    "renewBefore": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            },
             "clickstack": {
               "additionalProperties": false,
               "description": "Upstream clickstack chart values, passed through opaquely.",
@@ -31069,6 +31190,38 @@
                           "type": "object",
                           "additionalProperties": false,
                           "properties": {
+                            "settings": {
+                              "type": "object",
+                              "additionalProperties": false,
+                              "properties": {
+                                "tls": {
+                                  "type": "object",
+                                  "additionalProperties": false,
+                                  "description": "TLS as an option for ClickHouse. Works only with a krateo-observability version that knows this key. No schema default, so the chart's own applies.",
+                                  "properties": {
+                                    "enabled": {
+                                      "type": "boolean"
+                                    },
+                                    "required": {
+                                      "type": "boolean"
+                                    },
+                                    "serverCertSecret": {
+                                      "type": "object",
+                                      "additionalProperties": false,
+                                      "required": [
+                                        "name"
+                                      ],
+                                      "properties": {
+                                        "name": {
+                                          "type": "string",
+                                          "minLength": 1
+                                        }
+                                      }
+                                    }
+                                  }
+                                }
+                              }
+                            },
                             "dataVolumeClaimSpec": {
                               "description": "Specification of persistent storage for the ClickHouse Keeper. For new installations. The storage class of an existing volume can't be changed this way.",
                               "properties": {
@@ -31528,6 +31681,50 @@
                               "additionalProperties": false,
                               "description": "ClickHouseCluster spec.settings. Declared so ClickHouse USERS are expressible through the installer at all -- before this there was no path: cluster.spec declared only containerTemplate/dataVolumeClaimSpec/podTemplate/replicas/shards behind additionalProperties:false, so adding a user meant a hand edit to the cluster CR that the cdc reverts. Found on the A0 test day, where an OpenStack usage emitter and showback each needed their own scoped principal and there was no way to give them one.",
                               "properties": {
+                                "tls": {
+                                  "type": "object",
+                                  "additionalProperties": false,
+                                  "description": "TLS as an option for ClickHouse. Works only with a krateo-observability version that knows this key. No schema default, so the chart's own applies.",
+                                  "properties": {
+                                    "enabled": {
+                                      "type": "boolean"
+                                    },
+                                    "required": {
+                                      "type": "boolean"
+                                    },
+                                    "serverCertSecret": {
+                                      "type": "object",
+                                      "additionalProperties": false,
+                                      "required": [
+                                        "name"
+                                      ],
+                                      "properties": {
+                                        "name": {
+                                          "type": "string",
+                                          "minLength": 1
+                                        }
+                                      }
+                                    },
+                                    "caBundle": {
+                                      "type": "object",
+                                      "additionalProperties": false,
+                                      "required": [
+                                        "name",
+                                        "key"
+                                      ],
+                                      "properties": {
+                                        "name": {
+                                          "type": "string",
+                                          "minLength": 1
+                                        },
+                                        "key": {
+                                          "type": "string",
+                                          "minLength": 1
+                                        }
+                                      }
+                                    }
+                                  }
+                                },
                                 "extraConfig": {
                                   "type": "object",
                                   "x-kubernetes-preserve-unknown-fields": true,
@@ -38361,6 +38558,188 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
+            "resources": {
+                "description": "Requests and limits of the collector. The memory limit also sets where the collector starts refusing data. No schema default, so the chart's own applies.",
+                "additionalProperties": false,
+                "properties": {
+                    "limits": {
+                        "additionalProperties": {
+                            "anyOf": [
+                                {
+                                    "type": "integer"
+                                },
+                                {
+                                    "type": "string"
+                                }
+                            ],
+                            "pattern": "^[+-]?([0-9]+\\.?[0-9]*|\\.[0-9]+)([KMGTPE]i|[numkMGTPE]|[eE][+-]?([0-9]+\\.?[0-9]*|\\.[0-9]+))?$",
+                            "x-kubernetes-int-or-string": true
+                        },
+                        "description": "Limits describes the maximum amount of compute resources allowed.\nMore info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/",
+                        "type": "object"
+                    },
+                    "requests": {
+                        "additionalProperties": {
+                            "anyOf": [
+                                {
+                                    "type": "integer"
+                                },
+                                {
+                                    "type": "string"
+                                }
+                            ],
+                            "pattern": "^[+-]?([0-9]+\\.?[0-9]*|\\.[0-9]+)([KMGTPE]i|[numkMGTPE]|[eE][+-]?([0-9]+\\.?[0-9]*|\\.[0-9]+))?$",
+                            "x-kubernetes-int-or-string": true
+                        },
+                        "description": "Requests describes the minimum amount of compute resources required.\nIf Requests is omitted for a container, it defaults to Limits if that is explicitly specified,\notherwise to an implementation-defined value. Requests cannot exceed Limits.\nMore info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/",
+                        "type": "object"
+                    }
+                },
+                "type": "object"
+            },
+            "selfTelemetry": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "The collector's own counters of records not delivered, pushed to a collector that writes to the store. Nothing is sent while endpoint is empty. Read by otel-collector-export 0.1.10 and later. No schema default, so the chart's own applies.",
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                },
+                "endpoint": {
+                  "type": "string",
+                  "description": "host:port of an OTLP/gRPC receiver in the cluster, without a scheme."
+                },
+                "intervalSeconds": {
+                  "type": "integer",
+                  "minimum": 5
+                },
+                "peers": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "podSelector": {
+                        "additionalProperties": false,
+                        "description": "Selects pods.",
+                        "properties": {
+                          "matchExpressions": {
+                            "description": "Set-based label requirements; all must match.",
+                            "items": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "key": {
+                                  "type": "string"
+                                },
+                                "operator": {
+                                  "enum": [
+                                    "In",
+                                    "NotIn",
+                                    "Exists",
+                                    "DoesNotExist"
+                                  ],
+                                  "type": "string"
+                                },
+                                "values": {
+                                  "description": "Required for In/NotIn; must be empty for Exists/DoesNotExist.",
+                                  "items": {
+                                    "type": "string"
+                                  },
+                                  "type": "array"
+                                }
+                              },
+                              "required": [
+                                "key",
+                                "operator"
+                              ],
+                              "type": "object"
+                            },
+                            "type": "array"
+                          },
+                          "matchLabels": {
+                            "additionalProperties": {
+                              "type": "string"
+                            },
+                            "description": "Label key/value pairs; all must match.",
+                            "type": "object"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "namespaceSelector": {
+                        "additionalProperties": false,
+                        "description": "Selects namespaces. kubernetes.io/metadata.name is set on every namespace by the apiserver.",
+                        "properties": {
+                          "matchExpressions": {
+                            "description": "Set-based label requirements; all must match.",
+                            "items": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "key": {
+                                  "type": "string"
+                                },
+                                "operator": {
+                                  "enum": [
+                                    "In",
+                                    "NotIn",
+                                    "Exists",
+                                    "DoesNotExist"
+                                  ],
+                                  "type": "string"
+                                },
+                                "values": {
+                                  "description": "Required for In/NotIn; must be empty for Exists/DoesNotExist.",
+                                  "items": {
+                                    "type": "string"
+                                  },
+                                  "type": "array"
+                                }
+                              },
+                              "required": [
+                                "key",
+                                "operator"
+                              ],
+                              "type": "object"
+                            },
+                            "type": "array"
+                          },
+                          "matchLabels": {
+                            "additionalProperties": {
+                              "type": "string"
+                            },
+                            "description": "Label key/value pairs; all must match.",
+                            "type": "object"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "ipBlock": {
+                        "additionalProperties": false,
+                        "description": "A CIDR range, e.g. the node CIDR when the CNI does not exempt kubelet probes.",
+                        "properties": {
+                          "cidr": {
+                            "description": "CIDR, e.g. 10.244.0.0/16.",
+                            "type": "string"
+                          },
+                          "except": {
+                            "description": "CIDRs excluded from `cidr`; each must be within it.",
+                            "items": {
+                              "type": "string"
+                            },
+                            "type": "array"
+                          }
+                        },
+                        "required": [
+                          "cidr"
+                        ],
+                        "type": "object"
+                      }
+                    }
+                  },
+                  "description": "NetworkPolicyPeers of the pods behind endpoint."
+                }
+              }
+            },
             "destinations": {
               "type": "array",
               "description": "The external OTLP endpoints. Required non-empty: the render fails while it is empty. Each entry is checked by the render with the entry and key named.",
@@ -38788,6 +39167,32 @@
               "additionalProperties": false,
               "description": "Retry and queue bounds of every destination's exporter.",
               "properties": {
+                "queueStorage": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "description": "The queue on disk: a StatefulSet with a volume per replica instead of the Deployment. Off by default. Read by otel-collector-export 0.1.10 and later. No schema default, so the chart's own applies.",
+                    "properties": {
+                        "enabled": {
+                            "type": "boolean"
+                        },
+                        "size": {
+                            "type": "string",
+                            "description": "Of each replica's volume: a whole number of Mi, Gi or Ti."
+                        },
+                        "storageClassName": {
+                            "type": "string",
+                            "description": "Empty = the cluster's default."
+                        },
+                        "queueBytes": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "description": "The limit of one queue; there is one per destination and kind."
+                        },
+                        "fsync": {
+                            "type": "boolean"
+                        }
+                    }
+                },
                 "queueSize": {
                   "type": "integer",
                   "minimum": 1
@@ -42403,6 +42808,41 @@
               "additionalProperties": false,
               "description": "Mirrors the chart's `rating` block (closed node, as in the chart). `zeroPriceTenants` lists the tenants whose usage showback never prices: it is rated as showback only (cost 0, quantity kept and listed), so it adds to no tenant's spend. `[]` means none: every tenant is priced. The chart's own values.yaml defaults it to `[sandbox-test]` (the tenant blueprint sandbox test runs are metered under), and that default lives in the chart. NO `default:` is declared here, deliberately: crdgen materialises a schema default into every Installer CR, where it would beat the chart's values.yaml and become a value with no author, so a later change to the chart's list would never reach a cluster. An absent key therefore means the chart's list; set it only to replace that list, and set `[]` to price everyone. A change recreates showback's rating view at its next start (rated rows are kept).",
               "properties": {
+                "repairUnrated": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "description": "Off in the chart. On, stored usage that was never rated, or had no price then, is rated later: the totals of past periods can rise. Read by later showback versions; an older chart refuses the key. No schema default, so the chart's own applies.",
+                  "properties": {
+                    "enabled": {
+                      "type": "boolean"
+                    },
+                    "alert": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "interval": {
+                          "type": "string",
+                          "enum": [
+                            "1m",
+                            "5m",
+                            "15m",
+                            "30m",
+                            "1h"
+                          ]
+                        },
+                        "severity": {
+                          "type": "string",
+                          "enum": [
+                            "Critical",
+                            "High",
+                            "Medium",
+                            "Low"
+                          ]
+                        }
+                      }
+                    }
+                  }
+                },
                 "zeroPriceTenants": {
                   "type": "array",
                   "uniqueItems": true,
@@ -42828,6 +43268,58 @@
                       "type": "object",
                       "additionalProperties": false,
                       "properties": {
+                        "budgetsAdmin": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "description": "The menu entry of the budgets page for platform admins. Read by later showback versions; an older chart refuses the key. No schema default, so the chart's own applies.",
+                          "properties": {
+                            "path": {
+                              "type": "string",
+                              "pattern": "^/[a-z0-9/-]*$"
+                            },
+                            "group": {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            "label": {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            "icon": {
+                              "type": "string"
+                            },
+                            "order": {
+                              "type": "string",
+                              "pattern": "^[0-9]+$"
+                            }
+                          }
+                        },
+                        "budgets": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "description": "The menu entry of the budgets page. Read by later showback versions; an older chart refuses the key. No schema default, so the chart's own applies.",
+                          "properties": {
+                            "path": {
+                              "type": "string",
+                              "pattern": "^/[a-z0-9/-]*$"
+                            },
+                            "group": {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            "label": {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            "icon": {
+                              "type": "string"
+                            },
+                            "order": {
+                              "type": "string",
+                              "pattern": "^[0-9]+$"
+                            }
+                          }
+                        },
                         "tenant": {
                           "type": "object",
                           "additionalProperties": false,
@@ -42932,6 +43424,58 @@
               "type": "object",
               "additionalProperties": false,
               "properties": {
+                "budgets": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "description": "Budgets for showback. Read by later showback versions; an older chart refuses the key. No schema default, so the chart's own applies.",
+                  "properties": {
+                    "enabled": {
+                      "type": "boolean"
+                    },
+                    "interval": {
+                      "type": "string",
+                      "pattern": "^([0-9]+(\\.[0-9]+)?(ms|s|m|h))+$",
+                      "description": "A Go duration."
+                    },
+                    "policies": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "enabled": {
+                          "type": "boolean"
+                        }
+                      }
+                    },
+                    "alerts": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "enabled": {
+                          "type": "boolean"
+                        },
+                        "severity": {
+                          "type": "string",
+                          "enum": [
+                            "Critical",
+                            "High",
+                            "Medium",
+                            "Low"
+                          ]
+                        },
+                        "interval": {
+                          "type": "string",
+                          "enum": [
+                            "1m",
+                            "5m",
+                            "15m",
+                            "30m",
+                            "1h"
+                          ]
+                        }
+                      }
+                    }
+                  }
+                },
                 "enabled": {
                   "type": "boolean"
                 },

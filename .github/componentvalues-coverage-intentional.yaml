@@ -535,17 +535,20 @@ families:
       resolves to the chart's appVersion, which is the upstream contrib collector version the chart
       was built and tested against. Making repository, tag and pull secrets settable through the
       Installer CR would let a CR re-point that workload at another image without a chart release.
-      imagePullSecrets only matters for a mirrored image, so it follows the image.
+      imagePullSecrets only matters for a mirrored image, so it follows the image. The same holds for
+      the image of delivery.queueStorage.fileCheck, which runs in the same pod with the queue's volume.
     evidence: >-
       otel-collector-export 0.1.0: values.yaml image.repository otel/opentelemetry-collector-contrib,
       image.tag "" ("Empty = the chart's appVersion"), appVersion 0.158.0; helm template renders
       otel/opentelemetry-collector-contrib:0.158.0. values.yaml imagePullSecrets is []. The chart's
       values.schema.json declares image (closed: repository, tag, pullPolicy) and imagePullSecrets
-      (array of open objects).
+      (array of open objects). otel-collector-export 0.1.10: delivery.queueStorage.fileCheck holds only
+      image (repository, tag, pullPolicy), and the chart brings its own.
     keys:
       otel-collector-export:
         - "<root>/image"
         - "<root>/imagePullSecrets"
+        - "delivery/queueStorage/fileCheck"
 
   - id: otel-export-pod-hardening-and-ingress-trust
     verdict: INTENTIONAL
@@ -573,19 +576,16 @@ families:
   - id: otel-export-placement-and-capacity-minimal-surface
     verdict: INTENTIONAL
     reason: >-
-      Placement (affinity, nodeSelector, tolerations, priorityClassName), pod annotations, replicaCount
-      and resources are generic pod plumbing, not part of what makes the export collector work. The
-      installer's surface for this component is deliberately minimal (destinations, scope,
-      networkPolicy, delivery), as declared when the node was added. Capacity is also coupled to the
-      chart's own limits: memory_limiter sits at 80% of the memory limit, so a free-standing
-      resources override changes where the collector starts refusing data. Declaring one of these
-      keys later is a pure schema addition, and this ruling is then removed with it.
+      Placement (affinity, nodeSelector, tolerations, priorityClassName), pod annotations and
+      replicaCount are generic pod plumbing, not part of what makes the export collector work. The
+      installer's surface for this component is deliberately small (destinations, scope,
+      networkPolicy, delivery, selfTelemetry, resources). Declaring one of these keys later is a pure
+      schema addition, and this ruling is then removed with it.
     evidence: >-
       otel-collector-export 0.1.0 values.yaml: affinity {}, nodeSelector {}, tolerations [],
-      priorityClassName "", podAnnotations {}, replicaCount 1, resources limits cpu 1 / memory 512Mi
-      and requests cpu 100m / memory 128Mi, with the comment "memory_limiter sits at 80% of the
-      memory limit (spike 25%)". The chart's values.schema.json declares each of the eight (types and
-      minimum: 0 on replicaCount); templates/pdb.yaml renders only with replicaCount above 1.
+      priorityClassName "", podAnnotations {}, replicaCount 1. The chart's values.schema.json
+      declares each of the six (types and minimum: 0 on replicaCount); templates/pdb.yaml renders
+      only with replicaCount above 1.
     keys:
       otel-collector-export:
         - "<root>/affinity"
@@ -594,7 +594,6 @@ families:
         - "<root>/priorityClassName"
         - "<root>/podAnnotations"
         - "<root>/replicaCount"
-        - "<root>/resources"
 
   - id: clickhouse-generated-credentials
     verdict: INTENTIONAL
@@ -858,16 +857,20 @@ families:
   - id: observability-clickhouse-connection-options
     verdict: INTENTIONAL
     reason: >-
-      These keys are options of the chart for how ClickHouse, Keeper and their clients connect. They ship off and the installer offers none of them; see the release of the chart.
+      These keys are options of the chart for how ClickHouse, Keeper and their clients connect. They ship off. The installer offers TLS as an option for ClickHouse
+      (clickhouseTls.certificate and settings.tls of cluster and keeper); the clients' keys, the derived names of the certificate, a CA for Keeper and serverSecretsExist stay out.
+      serverSecretsExist is for a render without a cluster; on a cluster it would switch off the chart's own check that the Secret is there.
     evidence: >-
       krateo-observability 0.1.128 values.yaml: clickhouseTls (serverSecretsExist false, certificate.enabled false), clickhouseClient.tls.enabled false, hyperdxClickhouse.tls.enabled false; clickstack.clickhouse cluster and keeper settings.tls unset. With them unset the render writes nothing TLS into the custom resources.
     keys:
       krateo-observability:
         - "<root>/clickhouseClient"
-        - "<root>/clickhouseTls"
         - "<root>/hyperdxClickhouse"
-        - "clickstack/clickhouse/cluster/spec/settings/tls"
-        - "clickstack/clickhouse/keeper/spec/settings"
+        - "clickhouseTls/serverSecretsExist"
+        - "clickhouseTls/certificate/clusterDomain"
+        - "clickhouseTls/certificate/clickhouse"
+        - "clickhouseTls/certificate/keeper"
+        - "clickstack/clickhouse/keeper/spec/settings/tls/caBundle"
 
   - id: observability-hyperdx-ca-mounts
     verdict: INTENTIONAL

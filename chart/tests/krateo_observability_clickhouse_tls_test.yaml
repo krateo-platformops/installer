@@ -1,0 +1,145 @@
+# TLS as an option for ClickHouse: krateo-observability's clickhouseTls.certificate and settings.tls of cluster and keeper, declared as in the chart's own
+# schema, without a default of ours. FIXTURE: the served tag follows the pin (check-test-fixture-served-tags).
+suite: TLS as an option for ClickHouse is declared, reaches the composition and is closed
+templates:
+  - templates/compositions.yaml
+  - templates/withheld-components.yaml
+release:
+  namespace: krateo-system
+tests:
+  - it: "nothing set: none of the keys is written"
+    template: templates/compositions.yaml
+    set:
+      bootstrap.coreProvider.enabled: false
+    kubernetesProvider: &fixture
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v0-1-130/KrateoObservability":
+          gvr: {group: composition.krateo.io, version: v0-1-130, resource: krateoobservabilities}
+          namespaced: true
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: krateoobservabilities.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: KrateoObservability}, versions: [{name: v0-1-130, served: true}]}}
+        - {apiVersion: composition.krateo.io/v0-1-130, kind: KrateoObservability, metadata: {name: krateo-observability, namespace: krateo-system}}
+    asserts:
+      - containsDocument: {kind: KrateoObservability, apiVersion: composition.krateo.io/v0-1-130, any: true}
+      - notExists: {path: spec.clickhouseTls}
+        documentSelector: {path: kind, value: KrateoObservability}
+      - notExists: {path: spec.clickstack.clickhouse.cluster.spec.settings.tls}
+        documentSelector: {path: kind, value: KrateoObservability}
+      - notExists: {path: spec.clickstack.clickhouse.cluster.spec.settings.extraConfig.timezone}
+        documentSelector: {path: kind, value: KrateoObservability}
+      - notExists: {path: spec.clickstack.clickhouse.keeper}
+        documentSelector: {path: kind, value: KrateoObservability}
+  - it: "the certificate and the Secret names"
+    template: templates/compositions.yaml
+    set:
+      bootstrap.coreProvider.enabled: false
+      componentValues.krateo-observability.clickhouseTls.certificate: {enabled: true, issuerRef: {name: example-ca, kind: ClusterIssuer, group: cert-manager.io}, duration: 2160h, renewBefore: 720h}
+      componentValues.krateo-observability.clickstack.clickhouse.cluster.spec.settings.tls: {serverCertSecret: {name: clickhouse-server-tls}}
+      componentValues.krateo-observability.clickstack.clickhouse.keeper.spec.settings.tls: {serverCertSecret: {name: keeper-tls}}
+    kubernetesProvider: *fixture
+    asserts:
+      - containsDocument: {kind: KrateoObservability, apiVersion: composition.krateo.io/v0-1-130, any: true}
+      - equal: {path: spec.clickhouseTls, value: {certificate: {enabled: true, issuerRef: {name: example-ca, kind: ClusterIssuer, group: cert-manager.io}, duration: 2160h, renewBefore: 720h}}}
+        documentSelector: {path: kind, value: KrateoObservability}
+      - equal: {path: spec.clickstack.clickhouse.cluster.spec.settings.tls, value: {serverCertSecret: {name: clickhouse-server-tls}}}
+        documentSelector: {path: kind, value: KrateoObservability}
+      - equal: {path: spec.clickstack.clickhouse.keeper.spec.settings.tls, value: {serverCertSecret: {name: keeper-tls}}}
+        documentSelector: {path: kind, value: KrateoObservability}
+      - notExists: {path: spec.clickstack.clickhouse.cluster.spec.settings.extraConfig.timezone}
+        documentSelector: {path: kind, value: KrateoObservability}
+  - it: "ClickHouse in addition, with a time zone in extraConfig"
+    template: templates/compositions.yaml
+    set:
+      bootstrap.coreProvider.enabled: false
+      componentValues.krateo-observability.clickhouseTls.certificate: {enabled: true, issuerRef: {name: example-ca, kind: ClusterIssuer, group: cert-manager.io}, duration: 2160h, renewBefore: 720h}
+      componentValues.krateo-observability.clickstack.clickhouse.cluster.spec.settings.tls: {enabled: true, required: false, serverCertSecret: {name: clickhouse-server-tls}, caBundle: {name: clickhouse-server-tls, key: ca.crt}}
+      componentValues.krateo-observability.clickstack.clickhouse.cluster.spec.settings.extraConfig.timezone: UTC
+      componentValues.krateo-observability.clickstack.clickhouse.keeper.spec.settings.tls: {serverCertSecret: {name: keeper-tls}}
+    kubernetesProvider: *fixture
+    asserts:
+      - containsDocument: {kind: KrateoObservability, apiVersion: composition.krateo.io/v0-1-130, any: true}
+      - equal: {path: spec.clickhouseTls, value: {certificate: {enabled: true, issuerRef: {name: example-ca, kind: ClusterIssuer, group: cert-manager.io}, duration: 2160h, renewBefore: 720h}}}
+        documentSelector: {path: kind, value: KrateoObservability}
+      - equal: {path: spec.clickstack.clickhouse.cluster.spec.settings.tls, value: {enabled: true, required: false, serverCertSecret: {name: clickhouse-server-tls}, caBundle: {name: clickhouse-server-tls, key: ca.crt}}}
+        documentSelector: {path: kind, value: KrateoObservability}
+      - equal: {path: spec.clickstack.clickhouse.cluster.spec.settings.extraConfig.timezone, value: UTC}
+        documentSelector: {path: kind, value: KrateoObservability}
+      - equal: {path: spec.clickstack.clickhouse.keeper.spec.settings.tls, value: {serverCertSecret: {name: keeper-tls}}}
+        documentSelector: {path: kind, value: KrateoObservability}
+  - it: "Keeper in addition"
+    template: templates/compositions.yaml
+    set:
+      bootstrap.coreProvider.enabled: false
+      componentValues.krateo-observability.clickhouseTls.certificate: {enabled: true, issuerRef: {name: example-ca, kind: ClusterIssuer, group: cert-manager.io}, duration: 2160h, renewBefore: 720h}
+      componentValues.krateo-observability.clickstack.clickhouse.cluster.spec.settings.tls: {enabled: true, required: false, serverCertSecret: {name: clickhouse-server-tls}, caBundle: {name: clickhouse-server-tls, key: ca.crt}}
+      componentValues.krateo-observability.clickstack.clickhouse.cluster.spec.settings.extraConfig.timezone: UTC
+      componentValues.krateo-observability.clickstack.clickhouse.keeper.spec.settings.tls: {enabled: true, required: false, serverCertSecret: {name: keeper-tls}}
+    kubernetesProvider: *fixture
+    asserts:
+      - containsDocument: {kind: KrateoObservability, apiVersion: composition.krateo.io/v0-1-130, any: true}
+      - equal: {path: spec.clickhouseTls, value: {certificate: {enabled: true, issuerRef: {name: example-ca, kind: ClusterIssuer, group: cert-manager.io}, duration: 2160h, renewBefore: 720h}}}
+        documentSelector: {path: kind, value: KrateoObservability}
+      - equal: {path: spec.clickstack.clickhouse.cluster.spec.settings.tls, value: {enabled: true, required: false, serverCertSecret: {name: clickhouse-server-tls}, caBundle: {name: clickhouse-server-tls, key: ca.crt}}}
+        documentSelector: {path: kind, value: KrateoObservability}
+      - equal: {path: spec.clickstack.clickhouse.cluster.spec.settings.extraConfig.timezone, value: UTC}
+        documentSelector: {path: kind, value: KrateoObservability}
+      - equal: {path: spec.clickstack.clickhouse.keeper.spec.settings.tls, value: {enabled: true, required: false, serverCertSecret: {name: keeper-tls}}}
+        documentSelector: {path: kind, value: KrateoObservability}
+  - it: "CONTROL serverSecretsExist is refused: it would switch off the chart's check of the Secret"
+    template: templates/withheld-components.yaml
+    set:
+      bootstrap.coreProvider.enabled: false
+      componentValues.krateo-observability.clickhouseTls.serverSecretsExist: true
+    asserts:
+      - failedTemplate: {errorPattern: "serverSecretsExist"}
+  - it: "CONTROL an issuer of another kind is refused"
+    template: templates/withheld-components.yaml
+    set:
+      bootstrap.coreProvider.enabled: false
+      componentValues.krateo-observability.clickhouseTls.certificate.issuerRef.kind: Example
+    asserts:
+      - failedTemplate: {errorPattern: "kind"}
+  - it: "CONTROL a Secret without a name is refused"
+    template: templates/withheld-components.yaml
+    set:
+      bootstrap.coreProvider.enabled: false
+      componentValues.krateo-observability.clickstack.clickhouse.cluster.spec.settings.tls.serverCertSecret: {}
+    asserts:
+      - failedTemplate: {errorPattern: "name"}
+  - it: "CONTROL a CA without its key is refused"
+    template: templates/withheld-components.yaml
+    set:
+      bootstrap.coreProvider.enabled: false
+      componentValues.krateo-observability.clickstack.clickhouse.cluster.spec.settings.tls.caBundle: {name: example}
+    asserts:
+      - failedTemplate: {errorPattern: "key"}
+  - it: "CONTROL enabled as a text is refused"
+    template: templates/withheld-components.yaml
+    set:
+      bootstrap.coreProvider.enabled: false
+      componentValues.krateo-observability.clickstack.clickhouse.keeper.spec.settings.tls.enabled: "yes"
+    asserts:
+      - failedTemplate: {errorPattern: "enabled"}
+  - it: "CONTROL a misspelt key of cluster tls is refused"
+    template: templates/withheld-components.yaml
+    set:
+      bootstrap.coreProvider.enabled: false
+      componentValues.krateo-observability.clickstack.clickhouse.cluster.spec.settings.tls.zzNotAKey: x
+    asserts:
+      - failedTemplate: {errorPattern: "zzNotAKey"}
+  - it: "CONTROL a misspelt key of keeper settings is refused"
+    template: templates/withheld-components.yaml
+    set:
+      bootstrap.coreProvider.enabled: false
+      componentValues.krateo-observability.clickstack.clickhouse.keeper.spec.settings.zzNotAKey: x
+    asserts:
+      - failedTemplate: {errorPattern: "zzNotAKey"}
+  - it: "CONTROL a misspelt key of the certificate is refused"
+    template: templates/withheld-components.yaml
+    set:
+      bootstrap.coreProvider.enabled: false
+      componentValues.krateo-observability.clickhouseTls.certificate.zzNotAKey: x
+    asserts:
+      - failedTemplate: {errorPattern: "zzNotAKey"}
