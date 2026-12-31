@@ -13534,7 +13534,7 @@
                 },
                 "apiServerEgress": {
                   "type": "string",
-                  "enum": ["address", "port"]
+                  "enum": ["address", "port", "cilium"]
                 }
               }
             },
@@ -13602,6 +13602,10 @@
               "properties": {
                 "enabled": {
                   "type": "boolean"
+                },
+                "listRecords": {
+                  "type": "boolean",
+                  "description": "Approvers may list the records."
                 }
               }
             },
@@ -13797,6 +13801,40 @@
               "maxLength": 63,
               "title": "Typed sandbox values namespace",
               "description": "The namespace of the typed sandbox test values (ConfigMap blueprint-sandbox-values-<name>), a namespace of its own. Must match the blueprint-sandbox chart's valuesNamespace."
+            },
+            "blueprintClose": {
+              "type": "object",
+              "description": "Enforce closed blueprints; needs the blueprint-close chart in the cluster.",
+              "additionalProperties": false,
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                }
+              }
+            },
+            "definitionGuard": {
+              "type": "object",
+              "description": "Refuse deleting a blueprint's definition while applications of it exist.",
+              "additionalProperties": false,
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                },
+                "exemptUsers": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "pattern": "^[^*]+$"
+                  },
+                  "uniqueItems": true
+                },
+                "timeoutSeconds": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 30
+                }
+              }
             }
           },
           "description": "The blueprint-rollout chart (0.2.126), from oci://ghcr.io/krateo-blueprints/charts. Declared so these keys are settable from an Installer CR instead of pruned silently by the closed componentValues parent. Every key is an OVERRIDE of the chart's own values.yaml and carries NO `default:` -- crdgen would materialise a schema default into every Installer CR on every cluster, where it would beat the chart's values.yaml. Leave a key UNSET to take the chart's value. Mirrors the chart's values.schema.json type, pattern, enum and bounds; the chart's `required` lists are not mirrored (the chart validates them itself, and a required key here wedges the installer render)."
@@ -14021,7 +14059,7 @@
                 },
                 "apiServerEgress": {
                   "type": "string",
-                  "enum": ["address", "port"],
+                  "enum": ["address", "port", "cilium"],
                   "description": "How pods may reach the API server. \"address\" allows the addresses in apiServerCIDRs on the ports in apiServerPorts. \"port\" allows the ports in apiServerPorts to any destination, for networks where address rules do not match the API server; the address list must then be empty. NO schema default, deliberately: it would propagate into the Installer CR."
                 },
                 "apiServerPorts": {
@@ -14299,6 +14337,41 @@
                       "type": "integer",
                       "minimum": 1,
                       "maximum": 65535
+                    },
+                    "ports": {
+                      "type": "array",
+                      "description": "More ClickHouse ports.",
+                      "minItems": 1,
+                      "uniqueItems": true,
+                      "items": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 65535
+                      }
+                    },
+                    "tls": {
+                      "type": "object",
+                      "description": "Encrypt the calls to ClickHouse.",
+                      "additionalProperties": false,
+                      "properties": {
+                        "enabled": {
+                          "type": "boolean"
+                        },
+                        "port": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 65535
+                        },
+                        "mountPath": {
+                          "type": "string",
+                          "pattern": "^/[A-Za-z0-9._/-]+$"
+                        },
+                        "caConfigMap": {
+                          "type": "string",
+                          "pattern": "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$",
+                          "maxLength": 253
+                        }
+                      }
                     }
                   }
                 }
@@ -15315,6 +15388,11 @@
                     "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
                   },
                   "description": "Aggregating roles the tenant read ClusterRole joins. Empty renders no such ClusterRole."
+                },
+                "titleKey": {
+                  "type": "string",
+                  "description": "Translation key of the title. Empty: none.",
+                  "pattern": "^(app\\.capabilities\\.[a-z0-9]+(-[a-z0-9]+)*\\.[a-z0-9]+(-[a-z0-9]+)*)?$"
                 }
               }
             },
@@ -15768,14 +15846,12 @@
                   "type": "integer",
                   "minimum": 1,
                   "maximum": 168,
-                  "default": 24,
                   "description": "A run takes a snapshot only when the newest ready one of the child is older than this many hours."
                 },
                 "alertAfterHours": {
                   "type": "integer",
                   "minimum": 1,
                   "maximum": 60,
-                  "default": 26,
                   "description": "An Alert fires when no good snapshot of the child has been seen for this many hours. At least maxAgeHours."
                 }
               }
@@ -15903,6 +15979,27 @@
                     "chart": {
                       "type": "string",
                       "description": "Chart name."
+                    },
+                    "controlPlaneNodeLabel": {
+                      "type": "object",
+                      "description": "Node label written into a new OpenStack order that names none. Setting or changing it restarts each customer control plane once.",
+                      "additionalProperties": false,
+                      "required": [
+                        "key",
+                        "value"
+                      ],
+                      "properties": {
+                        "key": {
+                          "type": "string",
+                          "maxLength": 317,
+                          "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?$"
+                        },
+                        "value": {
+                          "type": "string",
+                          "maxLength": 63,
+                          "pattern": "^[A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?$"
+                        }
+                      }
                     }
                   }
                 },
@@ -16561,6 +16658,19 @@
                           "type": "string",
                           "description": "Size of the volume that holds the logical dump taken before the handover.",
                           "pattern": "^[0-9]+(Mi|Gi|Ti)$"
+                        }
+                      }
+                    },
+                    "definitionHandover": {
+                      "type": "object",
+                      "description": "Hands the Keycloak application to the platform installer's definitions. Needs source installer; installerRelease is required when enabled.",
+                      "additionalProperties": false,
+                      "properties": {
+                        "enabled": {
+                          "type": "boolean"
+                        },
+                        "installerRelease": {
+                          "type": "string"
                         }
                       }
                     }
@@ -20113,6 +20223,24 @@
                     "write"
                   ],
                   "type": "string"
+                },
+                "contents": {
+                  "type": "string",
+                  "enum": [
+                    "write"
+                  ]
+                },
+                "pull_requests": {
+                  "type": "string",
+                  "enum": [
+                    "write"
+                  ]
+                },
+                "workflows": {
+                  "type": "string",
+                  "enum": [
+                    "write"
+                  ]
                 }
               },
               "title": "Token permissions",
@@ -20174,6 +20302,102 @@
               "maxLength": 253,
               "pattern": "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$",
               "type": "string"
+            },
+            "additionalTokens": {
+              "type": "array",
+              "description": "More tokens, each with its own rights.",
+              "maxItems": 8,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "secretName",
+                  "permissions"
+                ],
+                "properties": {
+                  "secretName": {
+                    "type": "string",
+                    "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+                    "maxLength": 40
+                  },
+                  "username": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9]([-A-Za-z0-9_]*[A-Za-z0-9])?$",
+                    "maxLength": 39
+                  },
+                  "repositories": {
+                    "type": "array",
+                    "maxItems": 500,
+                    "items": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9._-]+$",
+                      "maxLength": 100
+                    }
+                  },
+                  "permissions": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "minProperties": 1,
+                    "properties": {
+                      "administration": {
+                        "type": "string",
+                        "enum": [
+                          "read",
+                          "write"
+                        ]
+                      },
+                      "metadata": {
+                        "type": "string",
+                        "enum": [
+                          "read"
+                        ]
+                      },
+                      "contents": {
+                        "type": "string",
+                        "enum": [
+                          "read",
+                          "write"
+                        ]
+                      },
+                      "workflows": {
+                        "type": "string",
+                        "enum": [
+                          "write"
+                        ]
+                      },
+                      "pull_requests": {
+                        "type": "string",
+                        "enum": [
+                          "read",
+                          "write"
+                        ]
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "serverHost": {
+              "type": "string",
+              "description": "The Git servers the token is for. Must equal selfservicePlatform.git-provider-server-host.",
+              "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*(:[0-9]{1,5})?(,[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*(:[0-9]{1,5})?)*$",
+              "maxLength": 253
+            },
+            "repositories": {
+              "type": "array",
+              "description": "Repositories the first token is limited to. Empty: all the App is installed on.",
+              "maxItems": 500,
+              "items": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9._-]+$",
+                "maxLength": 100
+              }
+            },
+            "tokenUsername": {
+              "type": "string",
+              "description": "User name written next to the first token.",
+              "pattern": "^([A-Za-z0-9]([-A-Za-z0-9_]*[A-Za-z0-9])?)?$",
+              "maxLength": 39
             }
           },
           "type": "object"
@@ -44813,6 +45037,11 @@
                 "title": {
                   "description": "Human-readable label shown in the capability catalog.",
                   "type": "string"
+                },
+                "titleKey": {
+                  "type": "string",
+                  "description": "Translation key of the title. Empty: none.",
+                  "pattern": "^(app\\.capabilities\\.[a-z0-9]+(-[a-z0-9]+)*\\.[a-z0-9]+(-[a-z0-9]+)*)?$"
                 }
               },
               "title": "Tenant read capability",
@@ -44887,6 +45116,58 @@
                     "organization"
                   ],
                   "description": "The word this chart's texts use for the owner of a namespace: tenant (a customer's own platform) or organization (the main platform). Another word is refused."
+                }
+              }
+            },
+            "reservedHostNames": {
+              "type": "object",
+              "description": "Keep the names of the platform's own objects free in a customer's namespace.",
+              "additionalProperties": false,
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                }
+              }
+            },
+            "platformWriters": {
+              "type": "object",
+              "description": "Who may write the labels the platform sets on a composition. An installer release that isn't called installer, or a namespace other than krateo-system, needs its own entries.",
+              "additionalProperties": false,
+              "properties": {
+                "groups": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "pattern": "^(system|krateo):.+"
+                  }
+                },
+                "serviceAccountNamespaces": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
+                  }
+                },
+                "accounts": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "pattern": "^system:serviceaccount:[a-z0-9-]+:[a-z0-9.-]+$"
+                  }
+                }
+              }
+            },
+            "gitConnections": {
+              "type": "object",
+              "description": "Keep a Git connection from being deleted by hand.",
+              "additionalProperties": false,
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                },
+                "namespace": {
+                  "type": "string",
+                  "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$"
                 }
               }
             }
@@ -45045,6 +45326,21 @@
                         }
                       },
                       "type": "object"
+                    },
+                    "reserve": {
+                      "type": "object",
+                      "description": "Room every tenant has from the start for a control plane's rollout.",
+                      "additionalProperties": false,
+                      "properties": {
+                        "cpu": {
+                          "type": "string",
+                          "pattern": "^[0-9]+m?$"
+                        },
+                        "memory": {
+                          "type": "string",
+                          "pattern": "^[0-9]+(Ki|Mi|Gi)?$"
+                        }
+                      }
                     }
                   },
                   "type": "object"
@@ -45158,6 +45454,16 @@
                   "minItems": 1,
                   "type": "array",
                   "uniqueItems": true
+                },
+                "refusedCompositionResources": {
+                  "type": "array",
+                  "description": "Kinds a tenant Role may not write; the chart refuses to render one that is listed. [] refuses none.",
+                  "uniqueItems": true,
+                  "items": {
+                    "type": "string",
+                    "maxLength": 63,
+                    "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
+                  }
                 }
               },
               "type": "object"
@@ -45188,6 +45494,91 @@
                     "minLength": 1
                   },
                   "description": "Accounts allowed to set, change or remove the account marks on a tenant namespace (templates/account-marks.yaml)."
+                }
+              }
+            },
+            "acceptedRequest": {
+              "type": "object",
+              "description": "Name the account request on a new tenant namespace.",
+              "additionalProperties": false,
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                },
+                "namespace": {
+                  "type": "string",
+                  "minLength": 1,
+                  "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
+                },
+                "backgroundControllerServiceAccount": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "name": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "namespace": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  }
+                }
+              }
+            },
+            "tenantMark": {
+              "type": "object",
+              "description": "The label of a tenant namespace, and its guard.",
+              "additionalProperties": false,
+              "properties": {
+                "label": {
+                  "type": "string",
+                  "pattern": "^([a-z0-9]([-a-z0-9.]*[a-z0-9])?/)?[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$",
+                  "maxLength": 317
+                },
+                "value": {
+                  "type": "string",
+                  "maxLength": 63
+                },
+                "guard": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "enabled": {
+                      "type": "boolean"
+                    },
+                    "writerUsers": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "writerGroups": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "tenantNetworkIsolation": {
+              "type": "object",
+              "description": "Network rule per tenant of a customer platform.",
+              "additionalProperties": false,
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                },
+                "platformNamespaces": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "namePrefix": {
+                  "type": "string"
                 }
               }
             }
@@ -47719,6 +48110,291 @@
             }
           }
         },
+        "gate-writer": {
+          "description": "The gate-writer chart (0.2.177), behind features.gateWriter, off by default. The keys are the chart's own.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "global": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              },
+              "description": "Context keys the composition-dynamic-controller injects when this chart installs as a component (plumbing InjectGlobalValues), plus the helm-standard imageRegistry override."
+            },
+            "enabled": {
+              "type": "boolean"
+            },
+            "image": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "repository": {
+                  "type": "string"
+                },
+                "tag": {
+                  "type": "string"
+                },
+                "digest": {
+                  "type": "string"
+                },
+                "pullPolicy": {
+                  "enum": [
+                    "Always",
+                    "IfNotPresent",
+                    "Never"
+                  ],
+                  "type": "string"
+                }
+              }
+            },
+            "imagePullSecrets": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "name"
+                ],
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              }
+            },
+            "slots": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 99
+            },
+            "recordNamespace": {
+              "type": "string",
+              "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+              "maxLength": 63,
+              "description": "Must equal blueprint-rollout's; unset, the installer copies it from there."
+            },
+            "recordPrefix": {
+              "type": "string",
+              "pattern": "^[a-z0-9]([-.a-z0-9]*)?$",
+              "maxLength": 100,
+              "description": "Must equal blueprint-rollout's; unset, the installer copies it from there."
+            },
+            "levels": {
+              "type": "object",
+              "minProperties": 1,
+              "additionalProperties": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "acr",
+                  "group"
+                ],
+                "properties": {
+                  "acr": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "group": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              },
+              "description": "Must equal blueprint-rollout's gatedActions.levels; unset, the installer copies it from there."
+            },
+            "exemptGroups": {
+              "type": "array",
+              "maxItems": 50,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 253,
+                "pattern": "^[^'\"\\\\* \\t\\n\\r]+$"
+              }
+            },
+            "interval": {
+              "type": "string",
+              "pattern": "^[0-9]+(s|m)$"
+            },
+            "clientTimeout": {
+              "type": "string",
+              "pattern": "^([0-9]+h)?([0-9]+m)?([0-9]+s)?$",
+              "minLength": 2
+            },
+            "roundDeadline": {
+              "type": "string",
+              "pattern": "^([0-9]+h)?([0-9]+m)?([0-9]+s)?$",
+              "minLength": 2
+            },
+            "resources": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "limits": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "anyOf": [
+                      {
+                        "type": "integer"
+                      },
+                      {
+                        "type": "string"
+                      }
+                    ],
+                    "pattern": "^[+-]?([0-9]+\\.?[0-9]*|\\.[0-9]+)([KMGTPE]i|[numkMGTPE]|[eE][+-]?([0-9]+\\.?[0-9]*|\\.[0-9]+))?$",
+                    "x-kubernetes-int-or-string": true
+                  }
+                },
+                "requests": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "anyOf": [
+                      {
+                        "type": "integer"
+                      },
+                      {
+                        "type": "string"
+                      }
+                    ],
+                    "pattern": "^[+-]?([0-9]+\\.?[0-9]*|\\.[0-9]+)([KMGTPE]i|[numkMGTPE]|[eE][+-]?([0-9]+\\.?[0-9]*|\\.[0-9]+))?$",
+                    "x-kubernetes-int-or-string": true
+                  }
+                }
+              }
+            },
+            "check": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                },
+                "everyMinutes": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 59
+                },
+                "suspend": {
+                  "type": "boolean"
+                },
+                "activeDeadlineSeconds": {
+                  "type": "integer",
+                  "minimum": 30
+                },
+                "kubectlTimeoutSeconds": {
+                  "type": "integer",
+                  "minimum": 5
+                },
+                "abstainAfterSeconds": {
+                  "type": "integer",
+                  "minimum": 60
+                },
+                "staleAfterSeconds": {
+                  "type": "integer",
+                  "minimum": 15
+                },
+                "consoleNamespace": {
+                  "type": "string",
+                  "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+                  "maxLength": 63
+                },
+                "image": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "repository": {
+                      "type": "string"
+                    },
+                    "tag": {
+                      "type": "string"
+                    },
+                    "pullPolicy": {
+                      "enum": [
+                        "Always",
+                        "IfNotPresent",
+                        "Never"
+                      ],
+                      "type": "string"
+                    }
+                  }
+                },
+                "successfulJobsHistoryLimit": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "failedJobsHistoryLimit": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "resources": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "limits": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "anyOf": [
+                          {
+                            "type": "integer"
+                          },
+                          {
+                            "type": "string"
+                          }
+                        ],
+                        "pattern": "^[+-]?([0-9]+\\.?[0-9]*|\\.[0-9]+)([KMGTPE]i|[numkMGTPE]|[eE][+-]?([0-9]+\\.?[0-9]*|\\.[0-9]+))?$",
+                        "x-kubernetes-int-or-string": true
+                      }
+                    },
+                    "requests": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "anyOf": [
+                          {
+                            "type": "integer"
+                          },
+                          {
+                            "type": "string"
+                          }
+                        ],
+                        "pattern": "^[+-]?([0-9]+\\.?[0-9]*|\\.[0-9]+)([KMGTPE]i|[numkMGTPE]|[eE][+-]?([0-9]+\\.?[0-9]*|\\.[0-9]+))?$",
+                        "x-kubernetes-int-or-string": true
+                      }
+                    }
+                  }
+                },
+                "alerts": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "enabled": {
+                      "type": "boolean"
+                    },
+                    "namespace": {
+                      "type": "string"
+                    },
+                    "waitRuns": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 12
+                    },
+                    "severity": {
+                      "enum": [
+                        "Low",
+                        "Medium",
+                        "High",
+                        "Critical"
+                      ],
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
         "github-property-definitions": {
           "additionalProperties": false,
           "description": "Values of the github-property-definitions chart (opt-in: features.githubPropertyDefinitions, off by default). With githubDefinitions off the chart renders no GitHub definition and needs neither org nor configurationName: it only keeps the tag list ConfigMap (needs publishToChildren). No key has a default here; the chart's own defaults apply.",
@@ -47827,6 +48503,24 @@
                           "write"
                         ],
                         "type": "string"
+                      },
+                      "contents": {
+                        "type": "string",
+                        "enum": [
+                          "write"
+                        ]
+                      },
+                      "pull_requests": {
+                        "type": "string",
+                        "enum": [
+                          "write"
+                        ]
+                      },
+                      "workflows": {
+                        "type": "string",
+                        "enum": [
+                          "write"
+                        ]
                       }
                     },
                     "title": "Token permissions",
@@ -47879,6 +48573,98 @@
                     "maxLength": 253,
                     "pattern": "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$",
                     "type": "string"
+                  },
+                  "additionalTokens": {
+                    "type": "array",
+                    "maxItems": 8,
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "secretName",
+                        "permissions"
+                      ],
+                      "properties": {
+                        "secretName": {
+                          "type": "string",
+                          "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+                          "maxLength": 40
+                        },
+                        "username": {
+                          "type": "string",
+                          "pattern": "^[A-Za-z0-9]([-A-Za-z0-9_]*[A-Za-z0-9])?$",
+                          "maxLength": 39
+                        },
+                        "repositories": {
+                          "type": "array",
+                          "maxItems": 500,
+                          "items": {
+                            "type": "string",
+                            "pattern": "^[A-Za-z0-9._-]+$",
+                            "maxLength": 100
+                          }
+                        },
+                        "permissions": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "minProperties": 1,
+                          "properties": {
+                            "administration": {
+                              "type": "string",
+                              "enum": [
+                                "read",
+                                "write"
+                              ]
+                            },
+                            "metadata": {
+                              "type": "string",
+                              "enum": [
+                                "read"
+                              ]
+                            },
+                            "contents": {
+                              "type": "string",
+                              "enum": [
+                                "read",
+                                "write"
+                              ]
+                            },
+                            "workflows": {
+                              "type": "string",
+                              "enum": [
+                                "write"
+                              ]
+                            },
+                            "pull_requests": {
+                              "type": "string",
+                              "enum": [
+                                "read",
+                                "write"
+                              ]
+                            }
+                          }
+                        }
+                      }
+                    }
+                  },
+                  "serverHost": {
+                    "type": "string",
+                    "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*(:[0-9]{1,5})?(,[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*(:[0-9]{1,5})?)*$",
+                    "maxLength": 253
+                  },
+                  "repositories": {
+                    "type": "array",
+                    "maxItems": 500,
+                    "items": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9._-]+$",
+                      "maxLength": 100
+                    }
+                  },
+                  "tokenUsername": {
+                    "type": "string",
+                    "pattern": "^([A-Za-z0-9]([-A-Za-z0-9_]*[A-Za-z0-9])?)?$",
+                    "maxLength": 39
                   }
                 },
                 "type": "object"
@@ -49436,6 +50222,11 @@
           "description": "Public web search and URL reading for Agentiko: deploys web-search-mcp-server (an MCP server in front of a private SearXNG), lists it in agentgateway-policies' mcpServersEnabled, and sets agentiko's mcpServers.webSearch.enabled, in one render. Off clears all three. Needs coreAgents. Default false.",
           "type": "boolean"
         },
+        "gateWriter": {
+          "default": false,
+          "description": "Opt-in. Installs gate-writer (componentValues.gate-writer). Needs features.blueprintRollout. Do not switch it on with 0.2.177; wait for the next selfservice version.",
+          "type": "boolean"
+        },
         "githubPropertyDefinitions": {
           "default": false,
           "description": "Opt-in. Installs github-property-definitions (componentValues.github-property-definitions): the tag list ConfigMap that child platforms receive and, only with componentValues.github-property-definitions.githubDefinitions on, the organization's GitHub custom properties for the platform's tags. OFF BY DEFAULT. With githubDefinitions off nothing of GitHub is needed: no organization, no provider, no token.",
@@ -49664,6 +50455,7 @@
           "coreAgents",
           "coreProvider",
           "externalDns",
+          "gateWriter",
           "gitProviderToken",
           "githubPropertyDefinitions",
           "githubProviderKogConfig",
@@ -49980,6 +50772,25 @@
           ],
           "title": "The stage of the owner's membership bound to the account id",
           "description": "Absent means off. Any other value fails the render of the customer platforms. No default, deliberately: it would propagate into the Installer CR."
+        },
+        "postgres-image": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9._-]*(:[0-9]+)?(/[a-z0-9._-]+)+:[A-Za-z0-9._-]+@sha256:[0-9a-f]{64}$",
+          "title": "PostgreSQL image of the Keycloak database in a customer platform",
+          "description": "name:tag@sha256:<digest>. Read by selfservice-krateo 0.2.175 and later, which refuses to render a customer platform with its own Keycloak without it when child-sso-federation is 0.5.0 or later. Where the database runs already: the image it runs, or a newer patch of the same major version and OS variant. No default, deliberately."
+        },
+        "git-provider-server-host": {
+          "type": "string",
+          "maxLength": 253,
+          "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*(:[0-9]{1,5})?(,[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*(:[0-9]{1,5})?)*$",
+          "title": "Git servers the tenants' Git token is for",
+          "description": "Exact host names, separated by commas. Unset means github.com. Must equal componentValues.git-provider-token.serverHost. No default, deliberately."
+        },
+        "git-provider-token-tenants": {
+          "type": "string",
+          "pattern": "^ *([a-z0-9]([-a-z0-9]{0,54}[a-z0-9])?\\.[a-z0-9]([-a-z0-9]{0,38}[a-z0-9])? *(, *[a-z0-9]([-a-z0-9]{0,54}[a-z0-9])?\\.[a-z0-9]([-a-z0-9]{0,38}[a-z0-9])? *)*)?$",
+          "title": "Customers the platform's Git login is handed to: a comma-separated list, as agents-tenants",
+          "description": "Read by selfservice-krateo 0.2.177 and later. Absent or empty: nobody. No default, deliberately."
         }
       },
       "patternProperties": {
