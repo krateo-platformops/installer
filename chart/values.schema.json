@@ -56,6 +56,70 @@
       "additionalProperties": false,
       "description": "Per-component Composition spec overrides, STRICTLY TYPED against each pinned component's chart schema. This is a HAND-CURATED, deliberate override surface: every leaf is explicitly typed and unknown keys are REJECTED (additionalProperties is false on every object). No free-form escapes remain anywhere in this schema (neither an open additionalProperties nor the k8s preserve-unknown extension) — enforced in CI by .github/workflows/check-no-unknowns.yaml. Invariants: each component's `global` is the fixed engine-injected block (plumbing InjectGlobalValues) plus imageRegistry; `resources` is k8s ResourceRequirements (limits/requests each with cpu/memory); label, annotation and nodeSelector maps are typed string maps. To expose a NEW override knob for a component, add it here explicitly and typed — do not reintroduce a free-form object. Deep-merged into the rendered Composition spec; the installer-computed wiring (service.type/config/vertexAI/hitlApproval) stays authoritative and wins on any leaf conflict.",
       "properties": {
+        "blueprint-render-service": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "The service that renders a blueprint for a preview. Only what a chart source on a private address needs is declared. The keys need blueprint-render-service 0.10.0 or later; an older one refuses them. No defaults here: the chart's own hold.",
+          "properties": {
+            "config": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "privateChartHosts": {
+                  "type": "array",
+                  "description": "Chart hosts that may have a private address, and OCI registries without TLS. Each entry is host or host:port, exact match. Link-local addresses stay refused. The network policy needs the address too: networkPolicy.extraChartDestinations.",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              }
+            },
+            "networkPolicy": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "Limits the pod's outgoing connections to DNS and to port 443 of public addresses.",
+              "properties": {
+                "enabled": {
+                  "type": "boolean",
+                  "description": "On unless set to false."
+                },
+                "dnsPorts": {
+                  "type": "array",
+                  "minItems": 1,
+                  "description": "Ports the cluster's DNS pods listen on (UDP and TCP), not the port of their Service. Chart default: 53 and 5353.",
+                  "items": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 65535
+                  }
+                },
+                "extraChartDestinations": {
+                  "type": "array",
+                  "description": "Registries on a private address, or on another port than 443.",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "cidr",
+                      "port"
+                    ],
+                    "properties": {
+                      "cidr": {
+                        "type": "string",
+                        "description": "For example 10.0.0.5/32. A range that contains link-local addresses fails the render."
+                      },
+                      "port": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 65535
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
         "access-review": {
           "additionalProperties": false,
           "description": "Full-coverage override surface for the access-review chart (pinned 0.2.3). Every key of the chart's values.yaml is typed and nothing is left open: componentValues is additionalProperties:false and check-no-unknowns.py fails any PR reintroducing additionalProperties:true or x-kubernetes-preserve-unknown-fields. `resources`, `podSecurityContext` and `securityContext` are type:object with NO additionalProperties in the chart's own schema -- neither false nor true, so permissive -- and acmp confirmed the chart does not mean to accept arbitrary fields, so they are closed here to exactly the keys its values.yaml sets.",
@@ -43726,6 +43790,30 @@
           "additionalProperties": false,
           "description": "Krateo PlatformOps Snowplow blueprint — full-coverage schema (chart 0.30.249).",
           "properties": {
+            "targetTokens": {
+              "type": "array",
+              "description": "Services that get a token made out to them, in place of the person's own token, when a RESTAction stage with exportJwt: true calls them. Empty (the chart's default): nothing changes. authn must allow the audience for snowplow's ServiceAccount; its setting for that, `tokenOnlyAudiences`, needs authn 0.118.0 or later. A snowplow below 1.12.106 refuses the key.",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "address",
+                  "audience"
+                ],
+                "properties": {
+                  "address": {
+                    "type": "string",
+                    "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://[^/?#@]+/?$",
+                    "description": "Scheme, host and optional port, as in the server-url of the service's endpoint Secret. No path."
+                  },
+                  "audience": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "The service's name in a token's aud: <service>.<namespace>, or an https URI."
+                  }
+                }
+              }
+            },
             "terminationGracePeriodSeconds": {
               "type": "integer",
               "title": "Time to stop",
