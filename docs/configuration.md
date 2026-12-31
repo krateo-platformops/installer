@@ -783,6 +783,13 @@ componentValues:
       accounts: ["system:serviceaccount:<namespace>:<release>-core-provider"]
 ```
 
+### gate-writer (`features.gateWriter`)
+
+gate-writer is off by default. Do not switch it on with 0.2.177; wait for the next selfservice version.
+
+`features.gateWriter` installs it and needs `features.blueprintRollout`. Its keys are under `componentValues.gate-writer`; `levels`,
+`recordNamespace` and `recordPrefix` are copied from `componentValues.blueprint-rollout` unless set on gate-writer itself.
+
 ### The tag list and the organization's tag properties (`features.githubPropertyDefinitions`)
 
 `github-property-definitions` keeps the ConfigMap `cmp-tag-properties` (the tag keys that child platforms receive) and, only when asked,

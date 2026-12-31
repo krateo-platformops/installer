@@ -218,6 +218,8 @@ OPT_IN_RENDER_VALUES = {
     # installer also refuses an empty networkPolicy.apiServerPorts while its network policy is on (the chart's own default is [6443]), so
     # that is supplied too. The installer fills enabled=true and refuses the empty list first (features.certificateProbe,
     # templates/feature-dependencies.yaml).
+    # gate-writer 0.2.177: `enabled` false renders nothing; the installer fills it true.
+    "gate-writer": {"enabled": True},
     "krateo-certificate-probe": {"enabled": True, "networkPolicy": {"apiServerPorts": [6443]}},
     # krateo-postgres-backup-check 0.1.0: the same shape (`enabled` false renders nothing; with it on the chart refuses an empty
     # networkPolicy.apiServerCidrs while its policy is on). The installer fills enabled=true and refuses the empty list first.
