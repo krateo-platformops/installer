@@ -1,0 +1,111 @@
+# child-platform-profile 0.2.177 has new snapshot defaults (maxAgeHours 6, keep 28, alertAfterHours 8). A platform whose Installer object already
+# holds the earlier numbers keeps them, because the upgrade patch preserves a key that is left out. componentValuesUnset takes them out.
+#
+# WHAT IS PINNED HERE: the patch carries an explicit null for all three, also when the values still set them, and leaves a neighbour alone; without
+# componentValuesUnset the patch says nothing about them; with the three gone the profile composition carries none, so the chart's defaults apply.
+suite: componentValuesUnset takes the stored snapshot numbers of child-platform-profile out
+templates:
+  - templates/self-bootstrap.yaml
+  - templates/compositions.yaml
+tests:
+  - it: "the values don't name them: the patch carries null for all three"
+    template: templates/self-bootstrap.yaml
+    set:
+      bootstrap.coreProvider.enabled: true
+      componentValuesUnset: &three
+        - child-platform-profile.etcdSnapshots.maxAgeHours
+        - child-platform-profile.etcdSnapshots.keep
+        - child-platform-profile.etcdSnapshots.alertAfterHours
+    documentSelector: &cr
+      path: metadata.name
+      value: installer-self-cr
+    asserts:
+      - matchRegex:
+          path: data["components-patch.json"]
+          pattern: '"etcdSnapshots":\{"alertAfterHours":null,"keep":null,"maxAgeHours":null\}'
+
+  - it: "the values still set the earlier numbers: null wins, and the image stays"
+    template: templates/self-bootstrap.yaml
+    set:
+      bootstrap.coreProvider.enabled: true
+      componentValuesUnset: *three
+      componentValues:
+        child-platform-profile:
+          etcdSnapshots: {maxAgeHours: 24, keep: 7, alertAfterHours: 26, image: "registry.example.invalid/k8s:1"}
+    documentSelector: *cr
+    asserts:
+      - matchRegex:
+          path: data["components-patch.json"]
+          pattern: '"etcdSnapshots":\{"alertAfterHours":null,"image":"registry.example.invalid/k8s:1","keep":null,"maxAgeHours":null\}'
+
+  - it: "CONTROL without componentValuesUnset the patch doesn't name them, so what is stored stays"
+    template: templates/self-bootstrap.yaml
+    set:
+      bootstrap.coreProvider.enabled: true
+    documentSelector: *cr
+    asserts:
+      - matchRegex:
+          path: data["components-patch.json"]
+          pattern: '"componentValues":'
+      - notMatchRegex:
+          path: data["components-patch.json"]
+          pattern: 'etcdSnapshots'
+
+  - it: "with the three gone from the Installer object the profile composition carries none of them"
+    template: templates/compositions.yaml
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.selfservice: true
+      componentValues:
+        child-platform-profile:
+          etcdSnapshots: {}
+    kubernetesProvider: &kp
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v0-2-177/ChildPlatformProfileCrd":
+          gvr: {group: composition.krateo.io, version: v0-2-177, resource: childplatformprofilecrds}
+          namespaced: true
+      objects:
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: childplatformprofilecrds.composition.krateo.io}
+          spec:
+            group: composition.krateo.io
+            names: {kind: ChildPlatformProfileCrd}
+            versions: [{name: v0-2-177, served: true}]
+        - apiVersion: composition.krateo.io/v0-2-177
+          kind: ChildPlatformProfileCrd
+          metadata: {name: child-platform-profile-crd, namespace: krateo-system}
+          status:
+            conditions:
+              - {type: Ready, status: "True"}
+              - {type: Synced, status: "True"}
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: childplatformprofiles.composition.krateo.io}
+          spec:
+            group: composition.krateo.io
+            names: {kind: ChildPlatformProfile}
+            versions: [{name: v0-2-177, served: true}]
+    documentSelector: &profile
+      path: kind
+      value: ChildPlatformProfile
+    asserts:
+      - isKind: {of: ChildPlatformProfile}
+      - notExists: {path: spec.etcdSnapshots.maxAgeHours}
+      - notExists: {path: spec.etcdSnapshots.keep}
+      - notExists: {path: spec.etcdSnapshots.alertAfterHours}
+
+  - it: "CONTROL stored numbers reach the profile composition"
+    template: templates/compositions.yaml
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.selfservice: true
+      componentValues:
+        child-platform-profile:
+          etcdSnapshots: {maxAgeHours: 24, keep: 7, alertAfterHours: 26}
+    kubernetesProvider: *kp
+    documentSelector: *profile
+    asserts:
+      - equal: {path: spec.etcdSnapshots, value: {maxAgeHours: 24, keep: 7, alertAfterHours: 26}}
