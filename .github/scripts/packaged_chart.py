@@ -81,3 +81,61 @@ def comments_script_problems(upstream_ref=None, script=COMMENTS_SCRIPT):
         except OSError as exc:
             probs.append("could not fetch template_comments_strip.py at %s: %s" % (upstream_ref, exc))
     return probs
+
+
+def self_test():
+    """A small made-up chart goes through the release's own scripts; each arm fails if the thing it names stops working."""
+    import json
+    import tempfile
+    bad = []
+
+    def arm(name, ok):
+        print("  %-4s %s" % ("ok" if ok else "FAIL", name))
+        if not ok:
+            bad.append(name)
+
+    def refuses(fn, *args):
+        try:
+            fn(*args)
+        except ValueError:
+            return True
+        return False
+
+    with tempfile.TemporaryDirectory() as tmp:
+        chart = os.path.join(tmp, "chart")
+        os.makedirs(os.path.join(chart, "templates"))
+        with open(os.path.join(chart, "values.schema.json"), "w", encoding="utf-8") as fh:
+            json.dump({"type": "object", "description": "words", "properties": {"a": {"type": "string", "description": "words"}}}, fh)
+        template = os.path.join(chart, "templates", "a.yaml")
+        with open(template, "w", encoding="utf-8") as fh:
+            fh.write("{{- /* secret words */ -}}\n# a line that stays\nkind: A\n")
+        with open(os.path.join(chart, "templates", "b.yaml"), "w", encoding="utf-8") as fh:
+            fh.write("kind: B\n")
+        steps = prepare(chart)
+        with open(template, encoding="utf-8") as fh:
+            text = fh.read()
+        with open(os.path.join(chart, "values.schema.json"), encoding="utf-8") as fh:
+            schema = fh.read()
+        arm("the release workflow is read, and both steps run", len(steps) == 2 and comments_go())
+        arm("the comment's words are gone, its trim marks stay", "secret words" not in text and "{{- /**/ -}}" in text)
+        arm("a # line stays", "# a line that stays\nkind: A\n" in text)
+        arm("the schema's descriptions are gone, its types stay", "words" not in schema and '"string"' in schema)
+        os.remove(template)
+        arm("a chart without a template comment is refused", refuses(strip_comments, chart))
+        other = os.path.join(tmp, "other.yaml")
+        with open(other, "w", encoding="utf-8") as fh:
+            fh.write("jobs: {a: {with: {template_comments_strip: true}}}\n")
+        arm("a workflow that doesn't call the release is refused", refuses(release_inputs, other))
+        edited = os.path.join(tmp, "edited.py")
+        with open(COMMENTS_SCRIPT, "rb") as src, open(edited, "wb") as dst:
+            dst.write(src.read() + b"\n")
+        arm("the vendored script is the recorded one", comments_script_problems() == [])
+        arm("an edited copy of it is found", len(comments_script_problems(script=edited)) == 1)
+    print("packaged_chart self-test: %s" % ("%d arm(s) FAILED" % len(bad) if bad else "all arms pass"))
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] != ["--self-test"]:
+        sys.exit("usage: packaged_chart.py --self-test")
+    sys.exit(self_test())
