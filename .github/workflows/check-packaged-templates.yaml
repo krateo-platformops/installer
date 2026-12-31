@@ -1,0 +1,34 @@
+name: check-packaged-templates
+
+# The published chart carries its templates without the words of Helm's own comments. This compares the source with what the
+# release's own script makes of it, by Go's template parser, and plants three faults that the comparison has to find.
+#
+# NO `paths:` and NO `branches:` filter, deliberately: same reasons as check-no-unknowns.yaml.
+
+on:
+  pull_request: {}
+  push:
+    branches: [main]
+  workflow_dispatch: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  packaged-templates:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: Go (standard library only, no modules)
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: hack/compare-templates/go.mod
+          cache: false
+      - name: Source and package are the same templates, and a planted fault is found
+        run: python3 .github/scripts/check-packaged-templates.py --self-test

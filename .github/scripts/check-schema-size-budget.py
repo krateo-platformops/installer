@@ -59,6 +59,9 @@ import re
 import subprocess
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import packaged_chart  # noqa: E402
+
 SCHEMA = "chart/values.schema.json"
 
 # WALL 1 -- the one that actually binds. core-provider writes this schema into a per-version
@@ -678,7 +681,7 @@ def count_key(node, key):
     return 0
 
 
-def dep_free_archive_bytes(strip=None, shipped=None):
+def dep_free_archive_bytes(strip=None, shipped=None, comments=False):
     """Bytes of `helm package` on a dependency-free copy of the chart, or (None, reason).
 
     WHY DEP-FREE. A checkout has no chart/charts/ -- the release workflow resolves dependencies at
@@ -715,6 +718,12 @@ def dep_free_archive_bytes(strip=None, shipped=None):
                 shipped["description_keys"] = count_key(sdoc, "description")
         except (OSError, ValueError) as exc:
             return None, "could not strip the measurement copy: %s" % exc
+        # Helm's template comments go out as well when the release says so: measured is what ships.
+        if comments:
+            try:
+                packaged_chart.strip_comments(dst)
+            except (OSError, ValueError) as exc:
+                return None, "could not empty the template comments of the measurement copy: %s" % exc
         if shutil.which("helm") is None:
             return None, ("helm is not on PATH, so wall 3 could not be measured. This is a REFUSAL, "
                           "not a skip: an unmeasured wall reads exactly like a safe one.")
@@ -1054,6 +1063,17 @@ def self_test() -> int:
     print("  %s the real %s strips %s (wanted {'description'})"
           % ("ok " if good else "FAIL", RELEASE_WORKFLOW, sorted(real)))
 
+    # the template comments: read from the workflow, and out of the archive that is measured
+    good = packaged_chart.comments_go() and not packaged_chart.comments_script_problems()
+    kept, why1 = dep_free_archive_bytes()
+    gone, why2 = dep_free_archive_bytes(comments=True)
+    if kept is not None or shutil.which("helm") is not None:
+        good = good and kept is not None and gone is not None and gone < kept - 50_000
+    if not good:
+        bad += 1
+    print("  %s the release empties the template comments, and the measured archive shows it: %s < %s (%s)"
+          % ("ok " if good else "FAIL", gone, kept, why1 or why2 or "measured"))
+
     print("  self-test: %d failing" % bad)
     return 1 if bad else 0
 
@@ -1082,7 +1102,7 @@ def main(argv) -> int:
             print("::error::check-schema-size-budget: could not fetch the vendored script at %s (%s). "
                   "Unfetched is a REFUSAL, not a pass." % (VENDORED_STRIP_REF, exc))
             return 2
-    probs = vendor_problems(upstream=up)
+    probs = vendor_problems(upstream=up) + packaged_chart.comments_script_problems(VENDORED_STRIP_REF if args.check_upstream else None)
     if probs:
         for pr in probs:
             print("::error::check-schema-size-budget: strip vendoring: %s" % pr)
@@ -1125,7 +1145,7 @@ def main(argv) -> int:
     cp = core_provider_version()
     strip = shipped_strip_keys()
     shipped = {}
-    arch, arch_why = dep_free_archive_bytes(strip, shipped)
+    arch, arch_why = dep_free_archive_bytes(strip, shipped, packaged_chart.comments_go())
     if "minified" not in shipped:
         print("::error::check-schema-size-budget: walls 1 and 2 could not be measured on the SHIPPED "
               "(stripped) schema: %s. Unmeasured is a REFUSAL, not a pass." % arch_why)
