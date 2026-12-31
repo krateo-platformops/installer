@@ -127,6 +127,8 @@
 {{- range $m := $components }}{{- if and $m.mcpBackend (not $m.registerOnly) (eq (include "inst.compEnabled" (list $top $m)) "true") }}{{- $mcpParts = append $mcpParts (printf "%s:%s" $m.name (toString $m.version)) }}{{- end }}{{- end }}
 {{- $mcpHash := "" }}
 {{- if gt (len $mcpParts) 0 }}{{- $mcpHash = $mcpParts | sortAlpha | join "," | sha256sum | trunc 16 }}{{- end }}
+{{- $installed := include "inst.installed" (list $top) | fromJson }}
+{{- $toolServerRefs := include "inst.toolServerRefs" $top | fromYaml }}
 {{- range $c := $components }}
 {{/* registerOnly (catalog) blueprints are registered (definitions.yaml) but never auto-emitted —
      the operator/end-user instantiates them from the portal on demand. */}}
@@ -290,6 +292,24 @@
      Off => explicit null, as graphToggle above. */}}
 {{- if eq $c.name "agentiko" }}
 {{- include "inst.forceOrClear" (dict "target" $spec "path" (list "mcpServers" "webSearch" "enabled") "value" true "on" (eq (include "inst.featureEnabled" (list $top "webSearch")) "true")) }}
+{{- end }}
+{{/* An assistant names a tool server only if that server is installed (inst.toolServerRefs). Not installed: the reference is
+     switched off. Installed: nothing is written, unless the running composition still carries a false from when it was not:
+     then an explicit null, which clears it and leaves the chart's own default. A value set in componentValues is left to the
+     person, both ways. */}}
+{{- with get $toolServerRefs $c.name }}
+{{- $live := include "inst.compositionLive" (list $top $c.kind $c.name $allCRDs $c.namespace) | fromJson }}
+{{- range $server, $path := . }}
+{{- $parts := splitList "." $path }}
+{{- $hand := (include "inst.digSafe" (dict "from" (default dict $top.Values.componentValues) "path" (prepend $parts $c.name) "default" "not set") | fromJson).v }}
+{{- if and (ne $path "withhold") (eq (toString $hand) "not set") }}
+{{- if not (hasKey $installed $server) }}
+{{- include "inst.forcePath" (dict "target" $spec "path" $parts "value" false) }}
+{{- else if eq (toString (include "inst.digSafe" (dict "from" (default dict $live.spec) "path" $parts "default" "not set") | fromJson).v) "false" }}
+{{- include "inst.forcePath" (dict "target" $spec "path" $parts "value" nil) }}
+{{- end }}
+{{- end }}
+{{- end }}
 {{- end }}
 {{/* features.accessRequests: identity-lifecycle's access-request surface (accessRequest.enabled), which is what
      makes that chart create the krateo-access-requests namespace. Same mechanism as webSearch above.
