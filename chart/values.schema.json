@@ -81,6 +81,16 @@
               "additionalProperties": false,
               "description": "Admission that binds a decision's reviewer to the requester: two ValidatingAdmissionPolicies and their bindings (access-review 0.2.3, needs Kubernetes 1.30 or later). The chart's default (enabled true) is correct and is NOT copied here (a default here would be written into the Installer CR). Turn it off only where the cluster has no ValidatingAdmissionPolicy API.",
               "properties": {
+                "garbageCollectors": {
+                  "type": "array",
+                  "description": "The usernames the cluster's garbage collector works under (access-review 0.2.14). Declared here because componentValues.access-review is a closed node: an undeclared key is pruned by the Installer CRD. No schema default, so the chart's own applies.",
+                  "minItems": 1,
+                  "uniqueItems": true,
+                  "items": {
+                    "type": "string",
+                    "pattern": "^system:[^*\\s]+$"
+                  }
+                },
                 "enabled": {
                   "type": "boolean",
                   "description": "Render the admission policies and bindings."
@@ -11701,6 +11711,130 @@
               "additionalProperties": false,
               "description": "Group names an identity may carry. authn already refuses system: groups on every path, krateo: groups from an identity source, and kubeadm: groups from an identity source (an administrator-provisioned identity may carry one unless it is listed in reserved). Rendered as AUTHN_RESERVED_GROUPS and AUTHN_REQUIRE_FULL_PATH.",
               "properties": {
+                "writers": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "description": "Installations can limit who may add people to chosen groups.",
+                  "properties": {
+                    "mode": {
+                      "type": "string",
+                      "enum": [
+                        "off",
+                        "report",
+                        "refuse"
+                      ]
+                    },
+                    "protected": {
+                      "type": "array",
+                      "maxItems": 50,
+                      "items": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 256,
+                        "pattern": "^(/[^/]+)+$"
+                      }
+                    },
+                    "allowed": {
+                      "type": "array",
+                      "maxItems": 64,
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "name",
+                          "names"
+                        ],
+                        "properties": {
+                          "name": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 63
+                          },
+                          "users": {
+                            "type": "array",
+                            "maxItems": 32,
+                            "items": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 256
+                            }
+                          },
+                          "userPrefixes": {
+                            "type": "array",
+                            "maxItems": 16,
+                            "items": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 256,
+                              "pattern": "^system:serviceaccount:[a-z0-9]([-a-z0-9]*[a-z0-9])?:[a-z0-9][-a-z0-9.]*$"
+                            }
+                          },
+                          "userGroups": {
+                            "type": "array",
+                            "maxItems": 16,
+                            "items": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 256,
+                              "not": {
+                                "enum": [
+                                  "system:authenticated",
+                                  "system:unauthenticated",
+                                  "system:serviceaccounts"
+                                ]
+                              }
+                            }
+                          },
+                          "names": {
+                            "type": "array",
+                            "minItems": 1,
+                            "maxItems": 32,
+                            "items": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 253,
+                              "pattern": "^([a-z0-9][-a-z0-9.]*)?\\*?$"
+                            }
+                          },
+                          "groups": {
+                            "type": "array",
+                            "maxItems": 64,
+                            "items": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 256
+                            }
+                          },
+                          "groupPrefixes": {
+                            "type": "array",
+                            "maxItems": 16,
+                            "items": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 256
+                            }
+                          },
+                          "mappingRights": {
+                            "type": "array",
+                            "maxItems": 6,
+                            "uniqueItems": true,
+                            "items": {
+                              "type": "string",
+                              "enum": [
+                                "clientAssertion",
+                                "delegation",
+                                "sessionEnd",
+                                "usernameCheck",
+                                "usernameLookup",
+                                "usernameReserve"
+                              ]
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                },
                 "requireFullPath": {
                   "description": "true: every group an identity source (ldap, oauth, oidc) sends must start with \"/\", else the identity is refused 403 GroupNameNotAllowed. authn's own markers and administrator-provisioned identities are exempt. For LDAP set the LDAPConfig's spec.groupPrefix.",
                   "title": "Require full-path groups",
@@ -21971,6 +22105,94 @@
               "additionalProperties": false,
               "description": "Group-membership reconciliation. Declared ahead of the identity-lifecycle release that introduces it; inert until that pin lands. The chart defaults enabled true and kog.group, kog.version and kog.kind to the KeycloakUserGroupMembership API (keycloak.ogen.krateo.io, v1); configurationRef name and namespace default to empty. No installer default is declared here: a default: in this schema is materialised into the Installer CR by crdgen and would beat the chart.",
               "properties": {
+                "writers": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "description": "Installations can limit who may add people to chosen groups.",
+                  "properties": {
+                    "mode": {
+                      "type": "string",
+                      "enum": [
+                        "off",
+                        "report",
+                        "refuse"
+                      ]
+                    },
+                    "protected": {
+                      "type": "array",
+                      "maxItems": 100,
+                      "items": {
+                        "type": "string",
+                        "minLength": 2,
+                        "maxLength": 1000,
+                        "pattern": "^(/[^/]+)+$"
+                      }
+                    },
+                    "allowed": {
+                      "type": "array",
+                      "maxItems": 64,
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "name"
+                        ],
+                        "properties": {
+                          "name": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 63
+                          },
+                          "users": {
+                            "type": "array",
+                            "maxItems": 32,
+                            "items": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 512
+                            }
+                          },
+                          "userPrefixes": {
+                            "type": "array",
+                            "maxItems": 32,
+                            "items": {
+                              "type": "string",
+                              "maxLength": 512,
+                              "pattern": "^system:serviceaccount:[a-z0-9]([-a-z0-9]*[a-z0-9])?:[a-z0-9][-a-z0-9.]*$"
+                            }
+                          },
+                          "userGroups": {
+                            "type": "array",
+                            "maxItems": 32,
+                            "items": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 512
+                            }
+                          },
+                          "memberships": {
+                            "type": "array",
+                            "maxItems": 256,
+                            "items": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 1024
+                            }
+                          },
+                          "membershipPrefixes": {
+                            "type": "array",
+                            "maxItems": 64,
+                            "items": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 1024
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                },
                 "enabled": {
                   "type": "boolean"
                 },
@@ -26302,6 +26524,94 @@
               "type": "object",
               "additionalProperties": false,
               "properties": {
+                "membershipWriters": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "description": "Installations can limit who may add people to chosen groups.",
+                  "properties": {
+                    "mode": {
+                      "type": "string",
+                      "enum": [
+                        "off",
+                        "report",
+                        "refuse"
+                      ]
+                    },
+                    "protected": {
+                      "type": "array",
+                      "maxItems": 100,
+                      "items": {
+                        "type": "string",
+                        "minLength": 2,
+                        "maxLength": 1000,
+                        "pattern": "^(/[^/]+)+$"
+                      }
+                    },
+                    "allowed": {
+                      "type": "array",
+                      "maxItems": 64,
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "name"
+                        ],
+                        "properties": {
+                          "name": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 63
+                          },
+                          "users": {
+                            "type": "array",
+                            "maxItems": 32,
+                            "items": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 512
+                            }
+                          },
+                          "userPrefixes": {
+                            "type": "array",
+                            "maxItems": 32,
+                            "items": {
+                              "type": "string",
+                              "maxLength": 512,
+                              "pattern": "^system:serviceaccount:[a-z0-9]([-a-z0-9]*[a-z0-9])?:[a-z0-9][-a-z0-9.]*$"
+                            }
+                          },
+                          "userGroups": {
+                            "type": "array",
+                            "maxItems": 32,
+                            "items": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 512
+                            }
+                          },
+                          "memberships": {
+                            "type": "array",
+                            "maxItems": 256,
+                            "items": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 1024
+                            }
+                          },
+                          "membershipPrefixes": {
+                            "type": "array",
+                            "maxItems": 64,
+                            "items": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 1024
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                },
                 "enabled": {
                   "type": "boolean",
                   "default": true
@@ -40084,12 +40394,13 @@
                       "type": "string"
                     },
                     "apiServerEgress": {
-                      "type": "string",
-                      "enum": [
-                        "address",
-                        "port"
-                      ],
-                      "description": "How the fetcher's pods may reach the API server. \"address\" allows the addresses in apiServerCidrs. \"port\" allows the ports in apiServerPorts to any destination, for networks where address rules do not match the API server; apiServerCidrs must then be empty. Read by portal 1.8.312, which is not pinned yet."
+                        "type": "string",
+                        "enum": [
+                            "address",
+                            "port",
+                            "cilium"
+                        ],
+                        "description": "How the fetcher's pods may reach the API server. \"address\" allows the addresses in apiServerCidrs. \"port\" allows the ports in apiServerPorts to any destination, for networks where address rules do not match the API server; apiServerCidrs must then be empty. \"cilium\" (portal 1.8.331) allows the API server through a CiliumNetworkPolicy; the cluster must have that kind."
                     },
                     "apiServerPorts": {
                       "type": "array",
@@ -40098,7 +40409,7 @@
                         "minimum": 1024,
                         "maximum": 65535
                       },
-                      "description": "The API server ports allowed when apiServerEgress is port. Each is 1024 to 65535. The chart refuses port without a port, port together with apiServerCidrs, ports together with address, and any port below 1024. Read by portal 1.8.312, which is not pinned yet."
+                      "description": "The API server ports allowed when apiServerEgress is port (required there) or cilium (optional). Each is 1024 to 65535. The chart refuses port without a port, port or cilium together with apiServerCidrs, ports together with address, and any port below 1024."
                     }
                   },
                   "additionalProperties": false,
@@ -40220,6 +40531,34 @@
               "additionalProperties": false,
               "description": "The order of the sidebar's groups, top to bottom, by the group name a page root declares in krateo.io/nav-group. Within a group, entries follow their krateo.io/nav-order. A group a page declares that is not listed goes after the listed ones; a page with no group, after those. No schema default: the default lives in values.yaml.",
               "properties": {
+                "accessChecks": {
+                  "type": "object",
+                  "description": "Checks a page root can require for its menu entry with the annotation krateo.io/nav-requires: a name and the request the caller must be allowed to make (portal 1.8.331). The chart has approval-records; an entry of the same name is merged into it. Declared here because componentValues.portal is a closed node: an undeclared key is pruned by the Installer CRD. No schema default, so the chart's own applies.",
+                  "additionalProperties": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "verb",
+                      "resource"
+                    ],
+                    "properties": {
+                      "verb": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "group": {
+                        "type": "string"
+                      },
+                      "resource": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "namespace": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                },
                 "groupOrder": {
                   "type": "array",
                   "items": {
