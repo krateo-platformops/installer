@@ -412,7 +412,10 @@ Values worth knowing:
    ```bash
    kubectl get installer installer -n krateo-system -o json \
      | jq '.spec.componentValues["alert-troubleshooter"]'
-   kubectl patch installer installer -n krateo-system --type json \
+   # name the version: without it kubectl may write through an older one that is still served
+   V=$(kubectl get compositiondefinitions.core.krateo.io installer -n krateo-system \
+     -o jsonpath='{.status.apiVersion}' | cut -d/ -f2)
+   kubectl patch "installers.$V.composition.krateo.io" installer -n krateo-system --type json \
      -p '[{"op":"remove","path":"/spec/componentValues/alert-troubleshooter"}]'
    ```
 
@@ -426,7 +429,10 @@ Values worth knowing:
    uninstalling:
 
    ```bash
-   kubectl annotate alerttroubleshootercrds alert-troubleshooter-crd -n krateo-system \
+   # name the version, as above
+   V=$(kubectl get compositiondefinitions.core.krateo.io alert-troubleshooter-crd -n krateo-system \
+     -o jsonpath='{.status.apiVersion}' | cut -d/ -f2)
+   kubectl annotate "alerttroubleshootercrds.$V.composition.krateo.io" alert-troubleshooter-crd -n krateo-system \
      krateo.io/deletion-policy=orphan
    # MUST be exactly ["composition.krateo.io/finalizer"] -- a SECOND finalizer makes the
    # uninstall run anyway (40/40 measured). Presence of ours is not sufficient; ALONENESS is.
