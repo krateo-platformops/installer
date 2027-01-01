@@ -267,6 +267,13 @@ post-install `kubectl patch`.
   - A `gatewayRef.namespace` other than `namespaces.krateo` is a cross-namespace attach — the
     Gateway's listener must permit these routes via `allowedRoutes.namespaces`.
 
+A **static override wins**: a real external hostname pinned in
+`componentValues.frontend.config.<KEY>` (e.g. behind a Gateway) suppresses the
+auto-compute for that key — but a *loopback* value (`http://localhost…`,
+`http://127.0.0.1…`) is treated as unset, because `values.schema.json` seeds those
+dev-defaults into the spec and they must not leak to the browser
+([`compositions.yaml`](../chart/templates/compositions.yaml), installer #203).
+
 ### Take the public sign-in routes offline for maintenance
 
 An installation can take its public sign-in routes offline for maintenance:
@@ -299,13 +306,6 @@ The setting closes only the routes the installer writes. It is refused, with a s
 reason, when authn or Keycloak is public another way: `exposure.type` other than `Gateway`, an ingress or a
 public Service type of their own, or a hand-written `platformRoutes` list in path mode. A route you made
 yourself isn't seen: close it yourself.
-
-A **static override wins**: a real external hostname pinned in
-`componentValues.frontend.config.<KEY>` (e.g. behind a Gateway) suppresses the
-auto-compute for that key — but a *loopback* value (`http://localhost…`,
-`http://127.0.0.1…`) is treated as unset, because `values.schema.json` seeds those
-dev-defaults into the spec and they must not leak to the browser
-([`compositions.yaml`](../chart/templates/compositions.yaml), installer #203).
 
 ## `componentValues` — the durable per-component override channel
 
