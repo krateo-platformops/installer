@@ -1441,6 +1441,8 @@ overridable; all other pin fields (kind/chart/deps/tier/feature/exposure) remain
 {{/* Index the chart-pinned component names. */}}
 {{- $known := dict -}}
 {{- range $c := $components -}}{{- $_ := set $known (toString $c.name) true -}}{{- end -}}
+{{- $exposed := dict -}}
+{{- range $c := $components -}}{{- if $c.expose -}}{{- $_ := set $exposed (toString $c.name) true -}}{{- end -}}{{- end -}}
 {{/* RETIRED-NAMES allowlist (files/retired-components.yaml, installer#144 Landmine 1):
      a live Installer CR ships its FULL spec.components list wholesale on every upgrade
      (self-bootstrap.yaml), so a name whose pin was DELETED when its feature was retired
@@ -1530,6 +1532,10 @@ overridable; all other pin fields (kind/chart/deps/tier/feature/exposure) remain
 {{- range $k := (list "version" "registerOnly" "tier" "repo" "chart" "upgradePolicy" "upgradeToVersion" "pool" "scaleToZero") -}}
 {{- if hasKey $o $k -}}{{- $_ := set $fields $k (index $o $k) -}}{{- end -}}
 {{- end -}}
+{{/* expose can only be taken AWAY, and only from a component the pins file exposes: after this merge `expose: false` means exactly
+     "switched off on this installation". true is the pin's own value coming back from the CR, or a wish the installer can't meet
+     (the component has no public Service); that one is listed by inst.ignoredPinOwnedOverrides. */}}
+{{- if and (hasKey $exposed (toString $o.name)) (hasKey $o "expose") (eq (toString $o.expose) "false") -}}{{- $_ := set $fields "expose" false -}}{{- end -}}
 {{/* requiresApiGroups / requiresKinds are TIGHTEN-ONLY: a value is UNIONED with the pin's list when
      the override is applied below, never substituted, so a values file can add a requirement and can
      never remove one (an empty, null or absent value leaves the pin's list intact). They are kept
@@ -2869,6 +2875,8 @@ the surgical upgrade patch — so the two paths cannot drift.
 {{- end -}}
 {{- end -}}
 {{- end -}}
+{{- /* expose: true on a component that has no public address by default: nothing to publish. */ -}}
+{{- if and (eq (toString $o.expose) "true") (not $pin.expose) -}}{{- $_ := set $ignored (printf "%s.expose" (toString $o.name)) "true" -}}{{- end -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
@@ -3198,7 +3206,7 @@ be tested without faking that flag.
      test only because a disabled component happens to be absent from $components, which is luck
      rather than design: this loop must not depend on that. Gating here makes a disabled
      component cost nothing and cannot fail. */}}
-{{- if eq (include "inst.compEnabled" (list $top $d)) "true" }}
+{{- if and (eq (include "inst.compEnabled" (list $top $d)) "true") (ne (toString $d.expose) "false") }}
 {{/* PATHS: one route per prefix. `gatewayPath` (string) stays the single-prefix form and renders
      BYTE-IDENTICALLY to before -- the four portal pins (authn /authn, snowplow /content, frontend /,
      krateo-sse-proxy /events) are untouched by this change, which is the control the PR asserts.

@@ -199,6 +199,21 @@ def main() -> int:
     def by_name(rs):
         return {r["name"]: r for r in rs}
     b, mv = by_name(base), by_name(moved)
+
+    # ---- components[].expose false: authn has no route, nothing else changes; true is the same as unset ----
+    for value, want in ((False, ["authn"]), (True, [])):
+        ex = stack("/authn")
+        ex["components"][1]["expose"] = value
+        got, err = routes(ex)
+        if got is None:
+            print("::error::the expose render failed: %s" % err)
+            return 1
+        g = by_name(got)
+        diff = sorted(n for n in set(mv) | set(g) if mv.get(n) != g.get(n))
+        good = diff == want and ("authn" in g) == value
+        print("%s  expose %s on authn: routes that change: %s" % ("ok  " if good else "FAIL", value, diff))
+        if not good:
+            ok = False
     diff = sorted(n for n in set(b) | set(mv) if b.get(n) != mv.get(n))
     good = diff == ["authn"]
     print("%s  only the authn route changes: differing routes = %s (want ['authn'])"
