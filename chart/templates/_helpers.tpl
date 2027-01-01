@@ -1086,7 +1086,7 @@ component renders none of that group's kinds.
      auto-emitted), so this helper is never asked about them. */}}
 {{- define "inst.emitDecision" -}}
 {{- $top := index . 0 -}}{{- $c := index . 1 -}}{{- $comps := index . 2 -}}{{- $allCRDs := index . 3 -}}
-{{- $emit := include "inst.emitTag" (list $top $c.kind $c.name $c.version $allCRDs) -}}
+{{- $emit := include "inst.emitTag" (list $top $c.kind $c.name $c.version $allCRDs $c.namespace) -}}
 {{- if $emit -}}
 {{- if eq (include "inst.compEnabled" (list $top $c)) "true" -}}
 {{/* HARD API-group requirements are ANDed OUTSIDE the $exists escape on purpose: that escape rides
@@ -1817,7 +1817,7 @@ overridable; all other pin fields (kind/chart/deps/tier/feature/exposure) remain
 {{/* Read the SAME resolver inst.emitDecision read, not a separately derived answer to a similar
      question (#477 follow-on). A crdExists-at-the-pin check here names a reason the decision did
      not act on, because the decision now accepts an older served tag. */}}
-{{- $etag := include "inst.emitTag" (list $top $c.kind $c.name $c.version $allCRDs) -}}
+{{- $etag := include "inst.emitTag" (list $top $c.kind $c.name $c.version $allCRDs $c.namespace) -}}
 {{/* Ask existence the way inst.emitDecision asks it -- version-agnostically. A reason derived from
      a different question than the decision acted on is how this reporter came to contradict the
      gate once already. */}}
@@ -2013,6 +2013,9 @@ overridable; all other pin fields (kind/chart/deps/tier/feature/exposure) remain
 
 {{- define "inst.emitTag" -}}
 {{- $top := index . 0 -}}{{- $kind := index . 1 -}}{{- $name := index . 2 -}}{{- $ver := index . 3 -}}{{- $allCRDs := index . 4 -}}
+{{/* The pin's own namespace, optional as in inst.ready. Without it a component that lives outside namespaces.krateo is looked for in
+     the wrong place while its version changes: no tag is found, it is not rendered, and helm deletes it. */}}
+{{- $nsArg := "" -}}{{- if gt (len .) 5 -}}{{- $nsArg = index . 5 -}}{{- end -}}
 {{- $want := printf "v%s" ($ver | toString | replace "." "-") -}}
 {{- $servedStr := include "inst.servedTags" (list $kind $allCRDs) -}}
 {{/* Find the tag the live instance is actually served at, if any. Only consulted when the wanted
@@ -2021,7 +2024,7 @@ overridable; all other pin fields (kind/chart/deps/tier/feature/exposure) remain
 {{- if not (has $want (splitList " " $servedStr)) -}}
 {{- range $t := splitList " " $servedStr -}}
 {{- if and (not $existing) $t -}}
-{{- $ns := include "inst.compositionNamespace" (list $top $name "") -}}
+{{- $ns := include "inst.compositionNamespace" (list $top $name $nsArg) -}}
 {{- if lookup (printf "composition.krateo.io/%s" $t) $kind $ns $name -}}
 {{- $existing = $t -}}
 {{- end -}}
