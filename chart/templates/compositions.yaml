@@ -149,6 +149,17 @@
      property (e.g. `serviceUnmanaged`) so this one-off doesn't need its own entry in
      values.schema.json's components[] schema and a regenerated Installer CRD. Exposure still READS
      the live Service (inst.peerurl) and still emits an HTTPRoute for it. */}}
+{{/* components[].expose false: the Service is reachable inside the cluster only, whatever the chart's default is (snowplow's is
+     LoadBalancer). It keeps the shared exposure.port: the inside addresses further down are written with it. */}}
+{{- if and (eq (toString $c.expose) "false") (ne (toString $c.serviceType) "false") }}
+{{- if $c.serviceValuesPath }}
+{{- include "inst.forcePath" (dict "target" $spec "path" (append (splitList "." $c.serviceValuesPath) "type") "value" "ClusterIP") }}
+{{- else }}
+{{- $svc := dict "type" "ClusterIP" }}
+{{- if and $isLB $top.Values.exposure.port }}{{- $_ := set $svc "port" (int $top.Values.exposure.port) }}{{- end }}
+{{- $_ := set $spec "service" $svc }}
+{{- end }}
+{{- end }}
 {{- if and $c.expose (ne $c.name "agentgateway-policies") (ne (toString $c.serviceType) "false") }}
 {{- if $isLB }}
 {{- if $c.serviceValuesPath }}
@@ -249,7 +260,7 @@
 {{- fail (printf "component %s declares internalPeerUrls path %s with peer %s, which declares no svcMatch, and the entry supplies no explicit `service`. Add one or the URL would name an empty Service." $c.name $pu.path $pu.peer) }}
 {{- end }}
 {{- $port := 0 }}
-{{- if and $isLB $top.Values.exposure.port $peer.expose }}
+{{- if and $isLB $top.Values.exposure.port (hasKey $peer "expose") }}
 {{- $port = int $top.Values.exposure.port }}
 {{- else }}
 {{- $port = int ($pu.port | default $peer.exposePort | default 0) }}

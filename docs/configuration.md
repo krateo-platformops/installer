@@ -219,6 +219,9 @@ krateo-sse-proxy) get `spec.service.type = exposure.type` injected by Pass B;
 everything is resolved from live Services at reconcile time via Helm `lookup` — no
 post-install `kubectl patch`.
 
+`components: [{name: <component>, expose: false}]` takes the public address of one of them away; what
+people lose then is in [api](./api.md#take-the-public-address-of-one-component-away).
+
 - **`type: LoadBalancer`** (default) — each exposed component gets its own cloud L4 LB.
   The frontend (the `consumer: true` component) gets `spec.config.<KEY>` for every peer
   that declares `configKeys` (`AUTHN_API_BASE_URL`, `SNOWPLOW_API_BASE_URL`,
