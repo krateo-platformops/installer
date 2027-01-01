@@ -4,12 +4,15 @@
 suite: a component in its own namespace survives a version change
 templates:
   - templates/compositions.yaml
+  - templates/definitions.yaml
 tests:
   - it: "kyverno, installed at the old version: rendered at it, in its own namespace"
+    template: templates/compositions.yaml
     set:
       features.identityLifecycle: true
     kubernetesProvider:
       scheme:
+        "v1/Namespace": {gvr: {version: v1, resource: namespaces}}
         "apiextensions.k8s.io/v1/CustomResourceDefinition":
           gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
         "composition.krateo.io/v0-0-1/Kyverno":
@@ -18,16 +21,19 @@ tests:
       objects:
         - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: kyvernoes.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: Kyverno}, versions: [{name: v0-0-1, served: true}]}}
         - {apiVersion: composition.krateo.io/v0-0-1, kind: Kyverno, metadata: {name: kyverno, namespace: kyverno}}
+        - {apiVersion: v1, kind: Namespace, metadata: {name: kyverno}}
     asserts:
       - equal: {path: apiVersion, value: composition.krateo.io/v0-0-1}
         documentSelector: {path: metadata.name, value: kyverno}
       - equal: {path: metadata.namespace, value: kyverno}
         documentSelector: {path: metadata.name, value: kyverno}
   - it: "cert-manager, the same"
+    template: templates/compositions.yaml
     set:
       features.internalTls: true
     kubernetesProvider:
       scheme:
+        "v1/Namespace": {gvr: {version: v1, resource: namespaces}}
         "apiextensions.k8s.io/v1/CustomResourceDefinition":
           gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
         "composition.krateo.io/v0-0-1/CertManager":
@@ -36,16 +42,19 @@ tests:
       objects:
         - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: certmanagers.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: CertManager}, versions: [{name: v0-0-1, served: true}]}}
         - {apiVersion: composition.krateo.io/v0-0-1, kind: CertManager, metadata: {name: cert-manager, namespace: cert-manager}}
+        - {apiVersion: v1, kind: Namespace, metadata: {name: cert-manager}}
     asserts:
       - equal: {path: apiVersion, value: composition.krateo.io/v0-0-1}
         documentSelector: {path: metadata.name, value: cert-manager}
       - equal: {path: metadata.namespace, value: cert-manager}
         documentSelector: {path: metadata.name, value: cert-manager}
   - it: "control: nothing installed yet: not rendered at an old version"
+    template: templates/compositions.yaml
     set:
       features.identityLifecycle: true
     kubernetesProvider:
       scheme:
+        "v1/Namespace": {gvr: {version: v1, resource: namespaces}}
         "apiextensions.k8s.io/v1/CustomResourceDefinition":
           gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
         "composition.krateo.io/v0-0-1/Kyverno":
@@ -56,10 +65,12 @@ tests:
     asserts:
       - hasDocuments: {count: 0}
   - it: "control: one of the same name in the platform's namespace is another one"
+    template: templates/compositions.yaml
     set:
       features.identityLifecycle: true
     kubernetesProvider:
       scheme:
+        "v1/Namespace": {gvr: {version: v1, resource: namespaces}}
         "apiextensions.k8s.io/v1/CustomResourceDefinition":
           gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
         "composition.krateo.io/v0-0-1/Kyverno":
@@ -70,3 +81,41 @@ tests:
         - {apiVersion: composition.krateo.io/v0-0-1, kind: Kyverno, metadata: {name: kyverno, namespace: krateo-system}}
     asserts:
       - hasDocuments: {count: 0}
+  - it: "kyverno switched off while its definition is still served, and its namespace is there: the definition stays as long as the composition does"
+    template: templates/definitions.yaml
+    set:
+      features.portal: false
+      features.identityLifecycle: false
+    kubernetesProvider:
+      scheme:
+        "v1/Namespace": {gvr: {version: v1, resource: namespaces}}
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v0-0-1/Kyverno":
+          gvr: {group: composition.krateo.io, version: v0-0-1, resource: kyvernos}
+          namespaced: true
+      objects:
+        - &kyvernoServed {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: kyvernoes.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: Kyverno}, versions: [{name: v0-0-1, served: true}]}}
+        - &kyvernoThere {apiVersion: composition.krateo.io/v0-0-1, kind: Kyverno, metadata: {name: kyverno, namespace: kyverno}}
+        - {apiVersion: v1, kind: Namespace, metadata: {name: kyverno}}
+    asserts:
+      - containsDocument: {kind: CompositionDefinition, apiVersion: core.krateo.io/v1alpha1, name: kyverno, namespace: kyverno, any: true}
+  - it: "the same without the namespace: nothing is looked for in it (the composition in this test shows a lookup, a cluster has none there)"
+    template: templates/definitions.yaml
+    set:
+      features.portal: false
+      features.identityLifecycle: false
+    kubernetesProvider:
+      scheme:
+        "v1/Namespace": {gvr: {version: v1, resource: namespaces}}
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v0-0-1/Kyverno":
+          gvr: {group: composition.krateo.io, version: v0-0-1, resource: kyvernos}
+          namespaced: true
+      objects:
+        - *kyvernoServed
+        - *kyvernoThere
+    asserts:
+      - containsDocument: {kind: CompositionDefinition, apiVersion: core.krateo.io/v1alpha1, name: kyverno, namespace: kyverno, any: true}
+        not: true
