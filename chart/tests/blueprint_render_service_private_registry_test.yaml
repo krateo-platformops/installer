@@ -1,0 +1,50 @@
+# A chart source on a private address: blueprint-render-service (0.10.0 or later) limits its outgoing connections by default, and what lets
+# such a source through is declared under componentValues.blueprint-render-service. These cases hold that the values reach the component,
+# that nothing is written when nothing is set, and that a wrong key is refused rather than dropped.
+suite: blueprint-render-service, a chart source on a private address
+templates:
+  - templates/compositions.yaml
+kubernetesProvider:
+  scheme:
+    "apiextensions.k8s.io/v1/CustomResourceDefinition":
+      gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+  objects:
+    - apiVersion: apiextensions.k8s.io/v1
+      kind: CustomResourceDefinition
+      metadata: {name: blueprintrenderservices.composition.krateo.io}
+      spec:
+        group: composition.krateo.io
+        names: {kind: BlueprintRenderService}
+        versions: [{name: v0-11-0, served: true}]
+tests:
+  - it: the values reach the component
+    set:
+      features.portal: true
+      bootstrap.coreProvider.enabled: false
+      componentValues:
+        blueprint-render-service:
+          config: {privateChartHosts: ["registry.example.test:5000"]}
+          networkPolicy: {dnsPorts: [8053], extraChartDestinations: [{cidr: 192.0.2.10/32, port: 5000}]}
+    documentSelector: {path: metadata.name, value: blueprint-render-service}
+    asserts:
+      - equal: {path: spec.config, value: {privateChartHosts: ["registry.example.test:5000"]}}
+      - equal: {path: spec.networkPolicy, value: {dnsPorts: [8053], extraChartDestinations: [{cidr: 192.0.2.10/32, port: 5000}]}}
+  - it: nothing set, nothing written, so the chart's own defaults hold
+    set:
+      features.portal: true
+      bootstrap.coreProvider.enabled: false
+    documentSelector: {path: metadata.name, value: blueprint-render-service}
+    asserts:
+      - isKind: {of: BlueprintRenderService}
+      - notExists: {path: spec.config}
+      - notExists: {path: spec.networkPolicy}
+  - it: a key that isn't declared is refused
+    set:
+      componentValues.blueprint-render-service: {networkPolicy: {extraDestinations: []}}
+    asserts:
+      - failedTemplate: {errorPattern: "extraDestinations"}
+  - it: a destination without a port is refused
+    set:
+      componentValues.blueprint-render-service: {networkPolicy: {extraChartDestinations: [{cidr: 192.0.2.10/32}]}}
+    asserts:
+      - failedTemplate: {errorPattern: "port"}

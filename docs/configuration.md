@@ -138,6 +138,10 @@ later on the CR.
 > Taking the price set away again (`componentValuesUnset: [demo-pricing.priceSet]`) removes nothing: the component and its
 > price data stay. It reports that it cannot render, and the Installer is not Ready, until the value is back.
 
+Conversations with the assistants are kept for 90 days after their last message, then deleted for good. Set
+`componentValues.kagent.postgres.retention.sessionDays` to another number of days, or to `0` to keep them for ever. The deletion runs
+once a day, the first time a day after kagent's controller has started.
+
 `features.openstack` also creates the namespace `openstack-system` (the openstack-capabilities chart renders a Role and a RoleBinding into it and is not ready while it is missing). The namespace is kept when the feature is switched off, and one that already exists and is not this release's, such as one made with `kubectl create namespace openstack-system`, is left alone.
 
 | Flag | Default | Gates |
@@ -274,12 +278,12 @@ exposure:
 ```
 
 While it is true, the gateway refuses every request to the public addresses of authn and Keycloak, in host
-and in path mode, including the hosts in `additionalRealmHosts` (agentgateway answers 500, "no backends
-available"; an alert on server errors can fire). Hostnames, listeners, certificates and DNS
+and in path mode, including the hosts in `additionalRealmHosts`. Hostnames, listeners, certificates and DNS
 records stay, so taking the setting out opens the same addresses again. No component is restarted.
 
 Before you use it, know what it does not do and what else stops:
 
+- **Alerts on server errors can fire.** agentgateway answers refused requests with 500, "no backends available".
 - **Existing sessions go on.** A session stays valid until it expires. The setting stops new sign-ins only.
 - **Inside the cluster** the Services of authn and Keycloak answer as before. A complete sign-in through
   Keycloak doesn't work there either, because authn reads Keycloak's settings and keys at its public address.

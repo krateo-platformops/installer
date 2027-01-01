@@ -56,6 +56,70 @@
       "additionalProperties": false,
       "description": "Per-component Composition spec overrides, STRICTLY TYPED against each pinned component's chart schema. This is a HAND-CURATED, deliberate override surface: every leaf is explicitly typed and unknown keys are REJECTED (additionalProperties is false on every object). No free-form escapes remain anywhere in this schema (neither an open additionalProperties nor the k8s preserve-unknown extension) — enforced in CI by .github/workflows/check-no-unknowns.yaml. Invariants: each component's `global` is the fixed engine-injected block (plumbing InjectGlobalValues) plus imageRegistry; `resources` is k8s ResourceRequirements (limits/requests each with cpu/memory); label, annotation and nodeSelector maps are typed string maps. To expose a NEW override knob for a component, add it here explicitly and typed — do not reintroduce a free-form object. Deep-merged into the rendered Composition spec; the installer-computed wiring (service.type/config/vertexAI/hitlApproval) stays authoritative and wins on any leaf conflict.",
       "properties": {
+        "blueprint-render-service": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "The service that renders a blueprint for a preview. Only what a chart source on a private address needs is declared. The keys need blueprint-render-service 0.10.0 or later; an older one refuses them. No defaults here: the chart's own hold.",
+          "properties": {
+            "config": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "privateChartHosts": {
+                  "type": "array",
+                  "description": "Chart hosts that may have a private address, and OCI registries without TLS. Each entry is host or host:port, exact match. Link-local addresses stay refused. The network policy needs the address too: networkPolicy.extraChartDestinations.",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              }
+            },
+            "networkPolicy": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "Limits the pod's outgoing connections to DNS and to port 443 of public addresses.",
+              "properties": {
+                "enabled": {
+                  "type": "boolean",
+                  "description": "On unless set to false."
+                },
+                "dnsPorts": {
+                  "type": "array",
+                  "minItems": 1,
+                  "description": "Ports the cluster's DNS pods listen on (UDP and TCP), not the port of their Service. Chart default: 53 and 5353.",
+                  "items": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 65535
+                  }
+                },
+                "extraChartDestinations": {
+                  "type": "array",
+                  "description": "Registries on a private address, or on another port than 443.",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "cidr",
+                      "port"
+                    ],
+                    "properties": {
+                      "cidr": {
+                        "type": "string",
+                        "description": "For example 10.0.0.5/32. A range that contains link-local addresses fails the render."
+                      },
+                      "port": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 65535
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
         "access-review": {
           "additionalProperties": false,
           "description": "Full-coverage override surface for the access-review chart (pinned 0.2.3). Every key of the chart's values.yaml is typed and nothing is left open: componentValues is additionalProperties:false and check-no-unknowns.py fails any PR reintroducing additionalProperties:true or x-kubernetes-preserve-unknown-fields. `resources`, `podSecurityContext` and `securityContext` are type:object with NO additionalProperties in the chart's own schema -- neither false nor true, so permissive -- and acmp confirmed the chart does not mean to accept arbitrary fields, so they are closed here to exactly the keys its values.yaml sets.",
@@ -11276,11 +11340,59 @@
           "additionalProperties": false,
           "description": "Krateo PlatformOps AuthN service. Full-coverage schema for the authn chart (pinned to installer 2.7.0 / chart 0.22.2). Every key of the chart's values.yaml is settable on the Composition spec; omitted keys use chart defaults.",
           "properties": {
+            "oneInstallation": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "One authn per cluster: a second installation reports it and doesn't issue. An installation is a namespace; the first is the one whose ClusterRoleBinding is the oldest.",
+              "properties": {
+                "mode": {
+                  "type": "string",
+                  "enum": [
+                    "off",
+                    "report",
+                    "refuse"
+                  ],
+                  "description": "off: nothing is checked. report: a second installation says so in its log and its metric, and issues. refuse: it doesn't start; one that already runs is never stopped. Rendered as AUTHN_ONE_INSTALLATION_MODE when it is not off."
+                },
+                "takeOverFrom": {
+                  "type": "string",
+                  "description": "The namespace of the installation this one takes over from: this one is then the first in its place. Empty: none.",
+                  "pattern": "^$|^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+                  "maxLength": 63
+                }
+              }
+            },
+            "signIn": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "returnKubeconfig: true puts the person's kubeconfig into the answer to a sign-in, as data. Off by default: the answer has none, and GET /basic/login?d still downloads one. Rendered as AUTHN_RETURN_KUBECONFIG.",
+              "properties": {
+                "returnKubeconfig": {
+                  "type": "boolean"
+                }
+              }
+            },
             "people": {
               "type": "object",
               "additionalProperties": false,
               "description": "Where each person's Person object is written: what authn knows about the name (Reserved, Active, Blocked), at every successful sign-in of a person, at step-up, at reserve, and deleted at release when it is Reserved. A copy written by authn alone: a rule may act on it, but it is no answer to whether somebody may do something now (the token and the certificate are). A missing object means unknown. When a namespace is set the chart creates it (kept on uninstall), authn's Role, a Role for readers bound to nobody and a ValidatingAdmissionPolicy (Kubernetes 1.30 or later) that lets only authn's ServiceAccount write; install the authn-crds chart first. Unset or empty: nothing is written and nothing is rendered. Set these values, never env.AUTHN_PEOPLE_NAMESPACE or env.AUTHN_PEOPLE_INCLUDE_GROUPS: the chart refuses both. New in authn 0.86.0. NO DEFAULT HERE on purpose: a `default:` in this schema is written into every Installer CR; the chart's own values.yaml carries the defaults (off).",
               "properties": {
+                "blockedPolicy": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "description": "Whether Kubernetes refuses the changes of a blocked person: authn writes the names into one object in people.namespace, and a ValidatingAdmissionPolicy for the whole cluster compares them with who asks. Needs people.namespace. Install the authn-crds chart first.",
+                  "properties": {
+                    "mode": {
+                      "type": "string",
+                      "enum": [
+                        "off",
+                        "report",
+                        "refuse"
+                      ],
+                      "description": "off: no list and no policy. report: a change that would be refused goes through, with a warning to the person and an entry in the API server's audit log. refuse: it is refused. Rendered as AUTHN_PEOPLE_BLOCKED_LIST when it is not off."
+                    }
+                  }
+                },
                 "namespace": {
                   "type": "string",
                   "maxLength": 63,
@@ -11377,6 +11489,11 @@
               "additionalProperties": false,
               "description": "Policies that let a trusted caller ask POST /delegate for the identity of one namespace: a delegated user whose only group is <groupPrefix><namespace>. Off by default: no policy, POST /delegate answers only a person's exchange. Each groupPrefix is RESERVED: authn refuses to issue a credential to any identity with a group under it, on every other path. Rendered as a ConfigMap read at start.",
               "properties": {
+                "reuseMinRemaining": {
+                  "type": "string",
+                  "pattern": "^$|^([6-9][0-9]s|[1-8][0-9]{2}s|[1-9]m|1[0-4]m)$",
+                  "description": "For a person's exchange at POST /delegate: a stored credential that ends before the token would is used again when it has at least this long left, and the token ends with it, so tokens can be shorter and callers must go by expires_in. At least 1m and less than 15m, in seconds (90s) or minutes (5m). Empty: off, a stored credential is used only when it lasts as long as the token. Rendered as AUTHN_DELEGATION_REUSE_MIN_REMAINING when it is not empty."
+                },
                 "reservedPrefixes": {
                   "type": "array",
                   "title": "Reserved group prefixes",
@@ -11716,6 +11833,9 @@
                   "additionalProperties": false,
                   "description": "Installations can limit who may add people to chosen groups.",
                   "properties": {
+                    "recordLastRefused": {
+                      "type": "boolean"
+                    },
                     "mode": {
                       "type": "string",
                       "enum": [
@@ -11745,6 +11865,7 @@
                           "names"
                         ],
                         "properties": {
+                          "mayTakeAway": {"type": "boolean"},
                           "name": {
                             "type": "string",
                             "minLength": 1,
@@ -24745,6 +24866,7 @@
                   "additionalProperties": false,
                   "properties": {
                     "sessionDays": {
+                      "description": "Days a conversation with an assistant is kept after its last message. Not set: 90, filled when kagent is rendered. Older ones are deleted for good. 0 keeps them for ever.",
                       "type": "integer",
                       "minimum": 0
                     }
@@ -35673,6 +35795,15 @@
           "additionalProperties": false,
           "description": "The chart that OWNS the fleet's kagent ModelConfigs (one per `models` slot). Every agent references a slot by name, so a model pin, a provider switch or the gateway LLM route is set here once for the whole fleet. Renders no pods.",
           "properties": {
+            "legacyNames": {
+              "type": "boolean",
+              "description": "Render each slot a second time under its old name (gemini-flash, gemini-pro, gemini-flash-low). Set false once nothing names them. No schema default, so the chart's own applies."
+            },
+            "slotHeader": {
+              "type": "string",
+              "pattern": "^$|^x-[a-z0-9]([a-z0-9-]{0,60}[a-z0-9])?$",
+              "description": "Name of a request header, for example x-krateo-model-slot, that every slot on the gateway route sends with its own object name. A claim, not a proof: use it to choose between limits, never to lift one. No schema default, so the chart's own applies."
+            },
             "readers": {
               "type": "array",
               "description": "Service accounts that may read one ModelConfig.",
@@ -35789,10 +35920,12 @@
                   "reasoningEffort": {
                     "description": "Optional thinking level for this slot (agentgateway route path only). Omit for the model's default. The chart REFUSES to render a slot that has an effort and a model that is not gemini-3*; its own default effort for flashLow is `low`, so moving flashLow to a gemini-4 model needs the effort cleared. Do NOT use null for that: null DELETES the key through the merge patch, leaving it absent, and the chart then defaults the effort back (so null is a no-op for a chart-defaulted effort). The empty string is the value that reaches the chart as 'no effort, the model default'. No default, on purpose.",
                     "enum": [
+                      "none",
                       "minimal",
                       "low",
                       "medium",
                       "high",
+                      "xhigh",
                       "",
                       null
                     ],
@@ -35867,6 +36000,20 @@
                       "override"
                     ],
                     "type": "object"
+                  },
+                  "legacyName": {
+                    "type": "string",
+                    "description": "The slot's old object name, rendered while legacyNames is true. Empty: none."
+                  },
+                  "maxCompletionTokens": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "Upper bound on the tokens of one answer. Only on the gateway route or the slot's own route; not together with maxTokens."
+                  },
+                  "maxTokens": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "The same bound under its older name, for a provider that knows only max_tokens."
                   }
                 },
                 "type": "object"
@@ -35879,7 +36026,7 @@
             },
             "vertexAI": {
               "additionalProperties": false,
-              "description": "Gemini Vertex AI provider for the rendered ModelConfigs (GeminiVertexAI via ADC). Set for you from the umbrella .vertexAI.",
+              "description": "Not used any more: model-configs 0.2.0 and later has no Vertex path, and the installer does not pass this block on. Still accepted. Vertex is reached through the agent gateway.",
               "properties": {
                 "enabled": {
                   "type": "boolean"
@@ -43925,6 +44072,30 @@
           "additionalProperties": false,
           "description": "Krateo PlatformOps Snowplow blueprint — full-coverage schema (chart 0.30.249).",
           "properties": {
+            "targetTokens": {
+              "type": "array",
+              "description": "Services that get a token made out to them, in place of the person's own token, when a RESTAction stage with exportJwt: true calls them. Empty (the chart's default): nothing changes. authn must allow the audience for snowplow's ServiceAccount; its setting for that, `tokenOnlyAudiences`, needs authn 0.118.0 or later. A snowplow below 1.12.106 refuses the key.",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "address",
+                  "audience"
+                ],
+                "properties": {
+                  "address": {
+                    "type": "string",
+                    "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://[^/?#@]+/?$",
+                    "description": "Scheme, host and optional port, as in the server-url of the service's endpoint Secret. No path."
+                  },
+                  "audience": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "The service's name in a token's aud: <service>.<namespace>, or an https URI."
+                  }
+                }
+              }
+            },
             "terminationGracePeriodSeconds": {
               "type": "integer",
               "title": "Time to stop",
