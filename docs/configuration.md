@@ -263,6 +263,39 @@ post-install `kubectl patch`.
   - A `gatewayRef.namespace` other than `namespaces.krateo` is a cross-namespace attach — the
     Gateway's listener must permit these routes via `allowedRoutes.namespaces`.
 
+### Take the public sign-in routes offline for maintenance
+
+An installation can take its public sign-in routes offline for maintenance:
+
+```yaml
+exposure:
+  type: Gateway
+  signInMaintenance: true
+```
+
+While it is true, the gateway refuses every request to the public addresses of authn and Keycloak, in host
+and in path mode, including the hosts in `additionalRealmHosts` (agentgateway answers 500, "no backends
+available"; an alert on server errors can fire). Hostnames, listeners, certificates and DNS
+records stay, so taking the setting out opens the same addresses again. No component is restarted.
+
+Before you use it, know what it does not do and what else stops:
+
+- **Existing sessions go on.** A session stays valid until it expires. The setting stops new sign-ins only.
+- **Inside the cluster** the Services of authn and Keycloak answer as before. A complete sign-in through
+  Keycloak doesn't work there either, because authn reads Keycloak's settings and keys at its public address.
+  For the same reason, tools that exchange a Keycloak token at authn are refused.
+- **Access requests and invitations:** if `componentValues.identity-lifecycle.accessRequest.keycloak.url` is
+  the public address (what the installer fills in when you write nothing), identity-lifecycle can't create
+  or change accounts meanwhile. It goes on afterwards. Links in e-mails that lead to Keycloak don't open.
+- **Other platforms that sign people in through this Keycloak:** their own addresses and sign-in methods
+  aren't touched, but people who sign in there through this Keycloak can't, until it is open again. Tell
+  them beforehand.
+
+The setting closes only the routes the installer writes. It is refused, with a sentence that names the
+reason, when authn or Keycloak is public another way: `exposure.type` other than `Gateway`, an ingress or a
+public Service type of their own, or a hand-written `platformRoutes` list in path mode. A route you made
+yourself isn't seen: close it yourself.
+
 A **static override wins**: a real external hostname pinned in
 `componentValues.frontend.config.<KEY>` (e.g. behind a Gateway) suppresses the
 auto-compute for that key — but a *loopback* value (`http://localhost…`,

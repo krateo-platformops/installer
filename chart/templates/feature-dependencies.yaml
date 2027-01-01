@@ -57,6 +57,11 @@
      true. It never fires with vertexAI.enabled false, which is the default. An install that relied on the
      node identity must now set vertexAI.ambient: true or its next render is refused. This runs
      in the umbrella render (helm template / helm upgrade), before anything is written to the cluster.
+     ---- exposure.signInMaintenance -> nothing else publishes authn or Keycloak ----
+     The setting closes the Gateway routes the installer writes, and nothing else. Where authn or Keycloak has another public
+     way in, it would report success with the door open, so it is refused: exposure.type other than Gateway (the Services
+     themselves are public), an ingress or a public Service type of their own, or a hand-written platformRoutes list in path
+     mode (it replaces the derived one). Arms ONLY when the setting is true; taking it out always renders again.
 */}}
 {{- $cv := .Values.componentValues | default dict }}
 {{- $se := dig "krateo-scheduled-export" "sink" "externalSecret" dict $cv }}
@@ -102,6 +107,17 @@
 {{- $pbNp := dig "krateo-postgres-backup-check" "networkPolicy" dict $cv }}
 {{- if and (ne (toString (get $pbNp "enabled")) "false") (eq (toString (get $pbNp "apiServerEgress" | default "address")) "address") (not (get $pbNp "apiServerCidrs")) }}
 {{- fail "installer: features.postgresBackupCheck is true, but componentValues['krateo-postgres-backup-check'].networkPolicy.apiServerCidrs is empty or unset. The check's network policy has to let it reach the Kubernetes API server, which is not a pod, so it needs the address: the endpoint of the Service `kubernetes` (kubectl get endpoints kubernetes, a list such as [\"203.0.113.10/32\"]), not its cluster address; also set networkPolicy.apiServerPort when the API server does not listen on 443. There is no default: the address differs per cluster. Without it the check would run blind or not at all, so the installer refuses first, here, naming the leaf. To name no address, set networkPolicy.apiServerEgress to port or cilium. To bring your own network policy instead, set componentValues['krateo-postgres-backup-check'].networkPolicy.enabled to false." }}
+{{- end }}
+{{- end }}
+{{- if eq (include "inst.signInClosed" .) "true" }}
+{{- $open := list }}
+{{- if ne (toString .Values.exposure.type) "Gateway" }}{{- $open = append $open (printf "exposure.type is %v, not Gateway" .Values.exposure.type) }}{{- end }}
+{{- if has (toString (dig "authn" "service" "type" "" $cv)) (list "LoadBalancer" "NodePort") }}{{- $open = append $open "componentValues.authn.service.type makes the Service public" }}{{- end }}
+{{- if eq (toString (dig "authn" "ingress" "enabled" false $cv)) "true" }}{{- $open = append $open "componentValues.authn.ingress.enabled is true" }}{{- end }}
+{{- if eq (toString (dig "keycloak" "keycloak" "ingress" "enabled" false $cv)) "true" }}{{- $open = append $open "componentValues.keycloak.keycloak.ingress.enabled is true" }}{{- end }}
+{{- if and (eq (toString (dig "gatewayMode" "host" .Values.exposure)) "path") (dig "agentgateway-policies" "platformRoutes" list $cv) }}{{- $open = append $open "componentValues['agentgateway-policies'].platformRoutes replaces the routes the installer would close" }}{{- end }}
+{{- if $open }}
+{{- fail (printf "installer: exposure.signInMaintenance is true, but it closes only the Gateway routes the installer writes, and authn or Keycloak would stay reachable another way: %s. Close that way first, or take exposure.signInMaintenance out." (join "; " $open)) }}
 {{- end }}
 {{- end }}
 {{- $vx := .Values.vertexAI | default dict }}
