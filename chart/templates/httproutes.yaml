@@ -28,6 +28,18 @@
 {{- $gwNs := (.Values.exposure.gatewayRef | default dict).namespace | default $ns }}
 {{- if $gwName }}
 {{- $components := (include "inst.componentsYaml" $ | fromYaml).components }}
+{{/* exposure.signInMaintenance: the routes of authn and Keycloak, and of any other component on one of their hosts, keep
+     their name, host and listener and get ONE rule without a backend, which the gateway refuses. The objects stay because
+     external-dns (policy sync) deletes a host's record with its last route. */}}
+{{- $closed := eq (include "inst.signInClosed" $top) "true" }}
+{{- $closedHosts := list }}
+{{- if $closed }}
+{{- range $c := $components }}
+{{- if and (has $c.name (list "authn" "keycloak")) (eq (include "inst.isExposed" (list $top $c)) "true") }}
+{{- $closedHosts = append $closedHosts (include "inst.hostname" (list $top $c)) }}
+{{- end }}
+{{- end }}
+{{- end }}
 {{- range $c := $components }}
 {{- if eq (include "inst.isExposed" (list $top $c)) "true" }}
 {{- $host := include "inst.hostname" (list $top $c) }}
@@ -105,6 +117,12 @@ spec:
          realm (inst.keycloakPlatformHostPaths) is routed here too: it is reached on this same host.
          The plain-HTTP redirect route below carries no paths and is unchanged. $realmPaths holds a single "" in that case so the
          range below runs once and emits no matcher. */}}
+    {{- if has $host $closedHosts }}
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /
+    {{- else }}
     {{- $realmPaths := list "" }}
     {{- if and (eq $c.name "keycloak") (eq (include "inst.keycloakPlatformRealmOnly" $top) "true") }}
     {{- $realmPaths = (include "inst.keycloakPlatformHostPaths" $top | fromYaml).paths }}
@@ -134,6 +152,7 @@ spec:
       backendRefs:
         - name: {{ $svc }}
           port: {{ $c.exposePort }}
+    {{- end }}
     {{- end }}
 {{- if and $tlsListener $plainListener }}
 ---
@@ -257,6 +276,12 @@ spec:
   hostnames:
     - {{ $r.host | quote }}
   rules:
+    {{- if $closed }}
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /
+    {{- else }}
     {{- range $p := $r.paths }}
     - matches:
         - path:
@@ -277,6 +302,7 @@ spec:
       backendRefs:
         - name: {{ $kcSvc }}
           port: {{ $kc.exposePort }}
+    {{- end }}
     {{- end }}
 {{- if and $tlsListener $plainListener }}
 ---

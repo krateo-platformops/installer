@@ -127,6 +127,8 @@ Two `.Values.components` interactions (validated by name against the pins,
   value. A pool's size is `core-provider.cdc.pool.default`/`overrides`. By default the pins put
   the page charts in `pages`, the CRD-only charts in `crds` and the platform components in
   `platform`; kyverno and the installer's own definition keep dedicated controllers.
+- **Exposure override** — `expose: false` on a component that has a public address takes that address
+  away. It can't be used the other way round. See [below](#take-the-public-address-of-one-component-away).
 - **Catalog append** — an unknown `name` is accepted only with `registerOnly: true`
   (+ `tier: catalog`): a blueprint registered for the portal catalog but never
   auto-emitted. Anything else fails the render loudly — a typo'd component name would
@@ -144,3 +146,33 @@ Two `.Values.components` interactions (validated by name against the pins,
   pinned component. Moving a definition that already has instances is a
   create-then-delete inside one helm upgrade, which is safe only with core-provider's
   one-controller-per-version hand-over (core-provider#203).
+
+### Take the public address of one component away
+
+```yaml
+components:
+  - name: krateo-sse-proxy
+    expose: false
+```
+
+The route, the listener and the name in the certificate of this component are no longer written, and its
+Service is set to `ClusterIP`, in every exposure type. All other addresses stay as they are; the shared
+certificate is issued again without the name. Take the line out and the address comes back. `expose: true`
+changes nothing: a component without a public address is named in the `krateo-withheld-report` ConfigMap as
+ignored. `expose: false` on a component without a public address does nothing, and isn't reported. Inside the
+cluster the Service answers as before.
+
+What people lose, depending on the component:
+
+- **authn:** nobody can sign in to the portal from outside. Existing sessions go on until they expire.
+- **snowplow:** the portal opens, but its pages stay empty.
+- **keycloak:** every sign-in through Keycloak stops, also on other platforms that use it, and so do its
+  account pages and the links in its e-mails. authn reads Keycloak's settings at its public address, so this
+  sign-in stops inside the cluster too. Hosts in `exposure.additionalRealmHosts` stay public: take them out as well.
+- **frontend:** the portal has no public address.
+- **krateo-sse-proxy:** the portal shows no live notifications.
+- **identity-lifecycle:** people can't send access requests through the installer's address. A route the
+  component writes itself is not touched.
+
+An `Ingress` you switched on for the component, or a route you made yourself, isn't touched either. In path
+mode, a `platformRoutes` list you wrote by hand is used as it is.
