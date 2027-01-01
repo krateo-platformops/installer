@@ -57,7 +57,7 @@ tests:
       - equal: {path: 'spec.securityLogs', value: {"enabled": true, "checkSeconds": 600, "sources": [{"name": "example", "maxSilenceMinutes": 60}]}}
   - it: the values reach otel-collector-daemonset
     set:
-      componentValues.otel-collector-daemonset: {"networkPolicy": {"enabled": true, "namespaces": ["example"]}, "auditCollector": {"memory": {"goMemLimit": "700MiB", "limiterCheckInterval": "200ms"}}, "opentelemetry-collector": {"config": {"scriptOutput": {"enabled": true, "namespaces": ["example"]}, "jsonOnlyContainers": ["example"], "gatewayLogNamespaces": ["example"], "platformNamesOnPushedMetrics": "remove", "exportCollector": {"queueBytes": 8388608}}}}
+      componentValues.otel-collector-daemonset: {"networkPolicy": {"enabled": true, "namespaces": ["example"]}, "auditCollector": {"memory": {"goMemLimit": "700MiB", "limiterCheckInterval": "200ms"}}, "opentelemetry-collector": {"config": {"scriptOutput": {"enabled": true, "namespaces": ["example"]}, "jsonOnlyContainers": ["example"], "gatewayLogNamespaces": ["example"], "platformNamesOnPushedMetrics": "remove", "exportCollector": {"queueBytes": 8388608}}, "image": {"tag": "1.2.3"}}}
     documentSelector: {path: metadata.name, value: otel-collector-daemonset}
     asserts:
       - equal: {path: 'spec.networkPolicy', value: {"enabled": true, "namespaces": ["example"]}}
@@ -67,12 +67,15 @@ tests:
       - equal: {path: 'spec["opentelemetry-collector"].config.gatewayLogNamespaces', value: ["example"]}
       - equal: {path: 'spec["opentelemetry-collector"].config.platformNamesOnPushedMetrics', value: "remove"}
       - equal: {path: 'spec["opentelemetry-collector"].config.exportCollector.queueBytes', value: 8388608}
+      - equal: {path: 'spec["opentelemetry-collector"].image', value: {"tag": "1.2.3"}}
   - it: the values reach otel-collector-tailsampling
     set:
-      componentValues.otel-collector-tailsampling: {"opentelemetry-collector": {"config": {"exportCollector": {"queueBytes": 8388608}}}}
+      componentValues.otel-collector-tailsampling: {"opentelemetry-collector": {"config": {"exportCollector": {"queueBytes": 8388608}}, "lifecycleHooks": {"preStop": {"sleep": {"seconds": 20}}}, "terminationGracePeriodSeconds": 50}}
     documentSelector: {path: metadata.name, value: otel-collector-tailsampling}
     asserts:
       - equal: {path: 'spec["opentelemetry-collector"].config.exportCollector.queueBytes', value: 8388608}
+      - equal: {path: 'spec["opentelemetry-collector"].lifecycleHooks', value: {"preStop": {"sleep": {"seconds": 20}}}}
+      - equal: {path: 'spec["opentelemetry-collector"].terminationGracePeriodSeconds', value: 50}
   - it: the values reach krateo-sse-proxy
     set:
       componentValues.krateo-sse-proxy: {"auth": {"tokenAudiences": ["example.krateo-system"]}}
@@ -121,9 +124,15 @@ tests:
         documentSelector: {path: metadata.name, value: otel-collector-daemonset}
       - notExists: {path: 'spec["opentelemetry-collector"].config.exportCollector.queueBytes'}
         documentSelector: {path: metadata.name, value: otel-collector-daemonset}
+      - notExists: {path: 'spec["opentelemetry-collector"].image.tag'}
+        documentSelector: {path: metadata.name, value: otel-collector-daemonset}
       - isKind: {of: OtelCollectorTailsampling}
         documentSelector: {path: metadata.name, value: otel-collector-tailsampling}
       - notExists: {path: 'spec["opentelemetry-collector"].config.exportCollector.queueBytes'}
+        documentSelector: {path: metadata.name, value: otel-collector-tailsampling}
+      - notExists: {path: 'spec["opentelemetry-collector"].lifecycleHooks'}
+        documentSelector: {path: metadata.name, value: otel-collector-tailsampling}
+      - notExists: {path: 'spec["opentelemetry-collector"].terminationGracePeriodSeconds'}
         documentSelector: {path: metadata.name, value: otel-collector-tailsampling}
       - isKind: {of: KrateoSseProxy}
         documentSelector: {path: metadata.name, value: krateo-sse-proxy}
@@ -163,6 +172,16 @@ tests:
       componentValues.otel-collector-tailsampling: {"opentelemetry-collector": {"config": {"exportCollector": {"queueBytes": 1024}}}}
     asserts:
       - failedTemplate: {errorPattern: "queueBytes"}
+  - it: the wait before the stop is a whole number of seconds
+    set:
+      componentValues.otel-collector-tailsampling: {"opentelemetry-collector": {"lifecycleHooks": {"preStop": {"sleep": {"seconds": "20s"}}}}}
+    asserts:
+      - failedTemplate: {errorPattern: "seconds"}
+  - it: the tail sampler takes no stop hook of another kind
+    set:
+      componentValues.otel-collector-tailsampling: {"opentelemetry-collector": {"lifecycleHooks": {"preStop": {"exec": {"command": ["true"]}}}}}
+    asserts:
+      - failedTemplate: {errorPattern: "preStop"}
   - it: audiences are a list
     set:
       componentValues.krateo-sse-proxy: {"auth": {"tokenAudiences": "example.krateo-system"}}
