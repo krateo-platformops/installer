@@ -219,6 +219,9 @@ krateo-sse-proxy) get `spec.service.type = exposure.type` injected by Pass B;
 everything is resolved from live Services at reconcile time via Helm `lookup` — no
 post-install `kubectl patch`.
 
+`components: [{name: <component>, expose: false}]` takes the public address of one of them away; what
+people lose then is in [api](./api.md#take-the-public-address-of-one-component-away).
+
 - **`type: LoadBalancer`** (default) — each exposed component gets its own cloud L4 LB.
   The frontend (the `consumer: true` component) gets `spec.config.<KEY>` for every peer
   that declares `configKeys` (`AUTHN_API_BASE_URL`, `SNOWPLOW_API_BASE_URL`,
@@ -273,6 +276,39 @@ auto-compute for that key — but a *loopback* value (`http://localhost…`,
 `http://127.0.0.1…`) is treated as unset, because `values.schema.json` seeds those
 dev-defaults into the spec and they must not leak to the browser
 ([`compositions.yaml`](../chart/templates/compositions.yaml), installer #203).
+
+### Take the public sign-in routes offline for maintenance
+
+An installation can take its public sign-in routes offline for maintenance:
+
+```yaml
+exposure:
+  type: Gateway
+  signInMaintenance: true
+```
+
+While it is true, the gateway refuses every request to the public addresses of authn and Keycloak, in host
+and in path mode, including the hosts in `additionalRealmHosts`. Hostnames, listeners, certificates and DNS
+records stay, so taking the setting out opens the same addresses again. No component is restarted.
+
+Before you use it, know what it does not do and what else stops:
+
+- **Alerts on server errors can fire.** agentgateway answers refused requests with 500, "no backends available".
+- **Existing sessions go on.** A session stays valid until it expires. The setting stops new sign-ins only.
+- **Inside the cluster** the Services of authn and Keycloak answer as before. A complete sign-in through
+  Keycloak doesn't work there either, because authn reads Keycloak's settings and keys at its public address.
+  For the same reason, tools that exchange a Keycloak token at authn are refused.
+- **Access requests and invitations:** if `componentValues.identity-lifecycle.accessRequest.keycloak.url` is
+  the public address (what the installer fills in when you write nothing), identity-lifecycle can't create
+  or change accounts meanwhile. It goes on afterwards. Links in e-mails that lead to Keycloak don't open.
+- **Other platforms that sign people in through this Keycloak:** their own addresses and sign-in methods
+  aren't touched, but people who sign in there through this Keycloak can't, until it is open again. Tell
+  them beforehand.
+
+The setting closes only the routes the installer writes. It is refused, with a sentence that names the
+reason, when authn or Keycloak is public another way: `exposure.type` other than `Gateway`, an ingress or a
+public Service type of their own, or a hand-written `platformRoutes` list in path mode. A route you made
+yourself isn't seen: close it yourself.
 
 ## `componentValues` — the durable per-component override channel
 

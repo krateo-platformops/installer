@@ -1,0 +1,456 @@
+# components[].expose false -- one component loses its public address: route, listener and certificate name go, its Service is
+# ClusterIP, every other component is unchanged, and without the line everything is as before. expose: true where there is nothing
+# to publish is reported, never refused. Path mode: check-platform-routes.py.
+# On an authn or authn-crd pin bump change only their version strings below.
+suite: expose false takes the public address of one component away
+templates:
+  - templates/httproutes.yaml
+  - templates/edge.yaml
+  - templates/compositions.yaml
+  - templates/withheld-components.yaml
+  - templates/self-bootstrap.yaml
+tests:
+  - it: control - unset, every component has its route (httproutes)
+    template: templates/httproutes.yaml
+    set: &base
+      exposure.type: Gateway
+      exposure.baseDomain: example.com
+      exposure.gatewayRef.name: krateo-gateway
+      exposure.gatewayRef.namespace: krateo-system
+      exposure.edge.enabled: true
+      exposure.edge.gatewayClassName: agentgateway
+      exposure.edge.certificate.issuerRef.name: letsencrypt
+      exposure.additionalRealmHosts: [{host: customer-idp.example.com, realm: customer-idp}]
+      bootstrap.coreProvider.enabled: false
+      features.keycloak: true
+    kubernetesProvider: &gw
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "v1/Service":
+          gvr: {version: v1, resource: services}
+          namespaced: true
+      objects:
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: gateways.gateway.networking.k8s.io}
+          spec: {group: gateway.networking.k8s.io, names: {kind: Gateway}, versions: [{name: v1, served: true}]}
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: httproutes.gateway.networking.k8s.io}
+          spec: {group: gateway.networking.k8s.io, names: {kind: HTTPRoute}, versions: [{name: v1, served: true}]}
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: certificates.cert-manager.io}
+          spec: {group: cert-manager.io, names: {kind: Certificate}, versions: [{name: v1, served: true}]}
+        - apiVersion: v1
+          kind: Service
+          metadata: {name: authn, namespace: krateo-system}
+        - apiVersion: v1
+          kind: Service
+          metadata: {name: snowplow, namespace: krateo-system}
+        - apiVersion: v1
+          kind: Service
+          metadata: {name: frontend, namespace: krateo-system}
+        - apiVersion: v1
+          kind: Service
+          metadata: {name: krateo-sse-proxy, namespace: krateo-system}
+        - apiVersion: v1
+          kind: Service
+          metadata: {name: keycloak-service, namespace: krateo-system}
+    asserts:
+      - hasDocuments: {count: 6}
+      - documentSelector: {path: metadata.name, value: authn}
+        equal:
+          path: spec
+          value:
+            parentRefs: [{name: krateo-gateway, namespace: krateo-system}]
+            hostnames: [authn.example.com]
+            rules: [{backendRefs: [{name: authn, port: 8082}]}]
+      - documentSelector: {path: metadata.name, value: snowplow}
+        equal:
+          path: spec
+          value:
+            parentRefs: [{name: krateo-gateway, namespace: krateo-system}]
+            hostnames: [snowplow.example.com]
+            rules: [{backendRefs: [{name: snowplow, port: 8081}]}]
+      - documentSelector: {path: metadata.name, value: frontend}
+        equal:
+          path: spec
+          value:
+            parentRefs: [{name: krateo-gateway, namespace: krateo-system}]
+            hostnames: [frontend.example.com]
+            rules: [{backendRefs: [{name: frontend, port: 8080}]}]
+      - documentSelector: {path: metadata.name, value: krateo-sse-proxy}
+        equal:
+          path: spec
+          value:
+            parentRefs: [{name: krateo-gateway, namespace: krateo-system}]
+            hostnames: [krateo-sse-proxy.example.com]
+            rules: [{backendRefs: [{name: krateo-sse-proxy, port: 8080}]}]
+      - documentSelector: {path: metadata.name, value: keycloak}
+        equal:
+          path: spec
+          value:
+            parentRefs: [{name: krateo-gateway, namespace: krateo-system}]
+            hostnames: [keycloak-service.example.com]
+            rules: [{backendRefs: [{name: keycloak-service, port: 8080}]}]
+      - documentSelector: {path: metadata.name, value: keycloak-realm-customer-idp}
+        exists: {path: "spec.rules[0].backendRefs"}
+
+  - it: control - unset, every component has its route (edge)
+    template: templates/edge.yaml
+    set:
+      <<: *base
+    kubernetesProvider: *gw
+    asserts:
+      - notFailedTemplate: {}
+      - documentSelector: {path: kind, value: Gateway}
+        contains: {path: spec.listeners, any: true, content: {name: https-authn, hostname: authn.example.com}}
+      - documentSelector: {path: metadata.name, value: krateo-edge-tls}
+        contains: {path: spec.dnsNames, content: authn.example.com}
+      - documentSelector: {path: kind, value: Gateway}
+        contains: {path: spec.listeners, any: true, content: {name: https-snowplow, hostname: snowplow.example.com}}
+      - documentSelector: {path: metadata.name, value: krateo-edge-tls}
+        contains: {path: spec.dnsNames, content: snowplow.example.com}
+      - documentSelector: {path: kind, value: Gateway}
+        contains: {path: spec.listeners, any: true, content: {name: https-frontend, hostname: frontend.example.com}}
+      - documentSelector: {path: metadata.name, value: krateo-edge-tls}
+        contains: {path: spec.dnsNames, content: frontend.example.com}
+      - documentSelector: {path: kind, value: Gateway}
+        contains: {path: spec.listeners, any: true, content: {name: https-krateo-sse-proxy, hostname: krateo-sse-proxy.example.com}}
+      - documentSelector: {path: metadata.name, value: krateo-edge-tls}
+        contains: {path: spec.dnsNames, content: krateo-sse-proxy.example.com}
+      - documentSelector: {path: kind, value: Gateway}
+        contains: {path: spec.listeners, any: true, content: {name: https-keycloak, hostname: keycloak-service.example.com}}
+      - documentSelector: {path: metadata.name, value: krateo-edge-tls}
+        contains: {path: spec.dnsNames, content: keycloak-service.example.com}
+
+  - it: authn off, the other routes unchanged (httproutes)
+    template: templates/httproutes.yaml
+    set:
+      <<: *base
+      components: [{name: authn, expose: false}]
+    kubernetesProvider: *gw
+    asserts:
+      - hasDocuments: {count: 5}
+      - documentSelector: {path: metadata.name, value: snowplow}
+        equal:
+          path: spec
+          value:
+            parentRefs: [{name: krateo-gateway, namespace: krateo-system}]
+            hostnames: [snowplow.example.com]
+            rules: [{backendRefs: [{name: snowplow, port: 8081}]}]
+      - documentSelector: {path: metadata.name, value: frontend}
+        equal:
+          path: spec
+          value:
+            parentRefs: [{name: krateo-gateway, namespace: krateo-system}]
+            hostnames: [frontend.example.com]
+            rules: [{backendRefs: [{name: frontend, port: 8080}]}]
+      - documentSelector: {path: metadata.name, value: krateo-sse-proxy}
+        equal:
+          path: spec
+          value:
+            parentRefs: [{name: krateo-gateway, namespace: krateo-system}]
+            hostnames: [krateo-sse-proxy.example.com]
+            rules: [{backendRefs: [{name: krateo-sse-proxy, port: 8080}]}]
+      - documentSelector: {path: metadata.name, value: keycloak}
+        equal:
+          path: spec
+          value:
+            parentRefs: [{name: krateo-gateway, namespace: krateo-system}]
+            hostnames: [keycloak-service.example.com]
+            rules: [{backendRefs: [{name: keycloak-service, port: 8080}]}]
+      - documentSelector: {path: metadata.name, value: keycloak-realm-customer-idp}
+        exists: {path: "spec.rules[0].backendRefs"}
+
+  - it: authn off, the other routes unchanged (edge)
+    template: templates/edge.yaml
+    set:
+      <<: *base
+      components: [{name: authn, expose: false}]
+    kubernetesProvider: *gw
+    asserts:
+      - notFailedTemplate: {}
+      - documentSelector: {path: kind, value: Gateway}
+        notContains: {path: spec.listeners, any: true, content: {name: https-authn, hostname: authn.example.com}}
+      - documentSelector: {path: metadata.name, value: krateo-edge-tls}
+        notContains: {path: spec.dnsNames, content: authn.example.com}
+      - documentSelector: {path: kind, value: Gateway}
+        contains: {path: spec.listeners, any: true, content: {name: https-snowplow, hostname: snowplow.example.com}}
+      - documentSelector: {path: metadata.name, value: krateo-edge-tls}
+        contains: {path: spec.dnsNames, content: snowplow.example.com}
+      - documentSelector: {path: kind, value: Gateway}
+        contains: {path: spec.listeners, any: true, content: {name: https-frontend, hostname: frontend.example.com}}
+      - documentSelector: {path: metadata.name, value: krateo-edge-tls}
+        contains: {path: spec.dnsNames, content: frontend.example.com}
+      - documentSelector: {path: kind, value: Gateway}
+        contains: {path: spec.listeners, any: true, content: {name: https-krateo-sse-proxy, hostname: krateo-sse-proxy.example.com}}
+      - documentSelector: {path: metadata.name, value: krateo-edge-tls}
+        contains: {path: spec.dnsNames, content: krateo-sse-proxy.example.com}
+      - documentSelector: {path: kind, value: Gateway}
+        contains: {path: spec.listeners, any: true, content: {name: https-keycloak, hostname: keycloak-service.example.com}}
+      - documentSelector: {path: metadata.name, value: krateo-edge-tls}
+        contains: {path: spec.dnsNames, content: keycloak-service.example.com}
+
+  - it: snowplow and keycloak off, the extra realm host stays (httproutes)
+    template: templates/httproutes.yaml
+    set:
+      <<: *base
+      components: [{name: snowplow, expose: false}, {name: keycloak, expose: false}]
+    kubernetesProvider: *gw
+    asserts:
+      - hasDocuments: {count: 4}
+      - documentSelector: {path: metadata.name, value: authn}
+        equal:
+          path: spec
+          value:
+            parentRefs: [{name: krateo-gateway, namespace: krateo-system}]
+            hostnames: [authn.example.com]
+            rules: [{backendRefs: [{name: authn, port: 8082}]}]
+      - documentSelector: {path: metadata.name, value: frontend}
+        equal:
+          path: spec
+          value:
+            parentRefs: [{name: krateo-gateway, namespace: krateo-system}]
+            hostnames: [frontend.example.com]
+            rules: [{backendRefs: [{name: frontend, port: 8080}]}]
+      - documentSelector: {path: metadata.name, value: krateo-sse-proxy}
+        equal:
+          path: spec
+          value:
+            parentRefs: [{name: krateo-gateway, namespace: krateo-system}]
+            hostnames: [krateo-sse-proxy.example.com]
+            rules: [{backendRefs: [{name: krateo-sse-proxy, port: 8080}]}]
+      - documentSelector: {path: metadata.name, value: keycloak-realm-customer-idp}
+        exists: {path: "spec.rules[0].backendRefs"}
+
+  - it: snowplow and keycloak off, the extra realm host stays (edge)
+    template: templates/edge.yaml
+    set:
+      <<: *base
+      components: [{name: snowplow, expose: false}, {name: keycloak, expose: false}]
+    kubernetesProvider: *gw
+    asserts:
+      - notFailedTemplate: {}
+      - documentSelector: {path: kind, value: Gateway}
+        contains: {path: spec.listeners, any: true, content: {name: https-authn, hostname: authn.example.com}}
+      - documentSelector: {path: metadata.name, value: krateo-edge-tls}
+        contains: {path: spec.dnsNames, content: authn.example.com}
+      - documentSelector: {path: kind, value: Gateway}
+        notContains: {path: spec.listeners, any: true, content: {name: https-snowplow, hostname: snowplow.example.com}}
+      - documentSelector: {path: metadata.name, value: krateo-edge-tls}
+        notContains: {path: spec.dnsNames, content: snowplow.example.com}
+      - documentSelector: {path: kind, value: Gateway}
+        contains: {path: spec.listeners, any: true, content: {name: https-frontend, hostname: frontend.example.com}}
+      - documentSelector: {path: metadata.name, value: krateo-edge-tls}
+        contains: {path: spec.dnsNames, content: frontend.example.com}
+      - documentSelector: {path: kind, value: Gateway}
+        contains: {path: spec.listeners, any: true, content: {name: https-krateo-sse-proxy, hostname: krateo-sse-proxy.example.com}}
+      - documentSelector: {path: metadata.name, value: krateo-edge-tls}
+        contains: {path: spec.dnsNames, content: krateo-sse-proxy.example.com}
+      - documentSelector: {path: kind, value: Gateway}
+        notContains: {path: spec.listeners, any: true, content: {name: https-keycloak, hostname: keycloak-service.example.com}}
+      - documentSelector: {path: metadata.name, value: krateo-edge-tls}
+        notContains: {path: spec.dnsNames, content: keycloak-service.example.com}
+
+  - it: back to unset - the list as the chart writes it to the Installer object (expose true) gives the old routes (httproutes)
+    template: templates/httproutes.yaml
+    set:
+      <<: *base
+      components: [{name: authn, expose: true}, {name: snowplow, expose: true}, {name: frontend, expose: true}, {name: krateo-sse-proxy, expose: true}, {name: keycloak, expose: true}]
+    kubernetesProvider: *gw
+    asserts:
+      - hasDocuments: {count: 6}
+      - documentSelector: {path: metadata.name, value: authn}
+        equal:
+          path: spec
+          value:
+            parentRefs: [{name: krateo-gateway, namespace: krateo-system}]
+            hostnames: [authn.example.com]
+            rules: [{backendRefs: [{name: authn, port: 8082}]}]
+      - documentSelector: {path: metadata.name, value: snowplow}
+        equal:
+          path: spec
+          value:
+            parentRefs: [{name: krateo-gateway, namespace: krateo-system}]
+            hostnames: [snowplow.example.com]
+            rules: [{backendRefs: [{name: snowplow, port: 8081}]}]
+      - documentSelector: {path: metadata.name, value: frontend}
+        equal:
+          path: spec
+          value:
+            parentRefs: [{name: krateo-gateway, namespace: krateo-system}]
+            hostnames: [frontend.example.com]
+            rules: [{backendRefs: [{name: frontend, port: 8080}]}]
+      - documentSelector: {path: metadata.name, value: krateo-sse-proxy}
+        equal:
+          path: spec
+          value:
+            parentRefs: [{name: krateo-gateway, namespace: krateo-system}]
+            hostnames: [krateo-sse-proxy.example.com]
+            rules: [{backendRefs: [{name: krateo-sse-proxy, port: 8080}]}]
+      - documentSelector: {path: metadata.name, value: keycloak}
+        equal:
+          path: spec
+          value:
+            parentRefs: [{name: krateo-gateway, namespace: krateo-system}]
+            hostnames: [keycloak-service.example.com]
+            rules: [{backendRefs: [{name: keycloak-service, port: 8080}]}]
+      - documentSelector: {path: metadata.name, value: keycloak-realm-customer-idp}
+        exists: {path: "spec.rules[0].backendRefs"}
+
+  - it: back to unset - the list as the chart writes it to the Installer object (expose true) gives the old routes (edge)
+    template: templates/edge.yaml
+    set:
+      <<: *base
+      components: [{name: authn, expose: true}, {name: snowplow, expose: true}, {name: frontend, expose: true}, {name: krateo-sse-proxy, expose: true}, {name: keycloak, expose: true}]
+    kubernetesProvider: *gw
+    asserts:
+      - notFailedTemplate: {}
+      - documentSelector: {path: kind, value: Gateway}
+        contains: {path: spec.listeners, any: true, content: {name: https-authn, hostname: authn.example.com}}
+      - documentSelector: {path: metadata.name, value: krateo-edge-tls}
+        contains: {path: spec.dnsNames, content: authn.example.com}
+      - documentSelector: {path: kind, value: Gateway}
+        contains: {path: spec.listeners, any: true, content: {name: https-snowplow, hostname: snowplow.example.com}}
+      - documentSelector: {path: metadata.name, value: krateo-edge-tls}
+        contains: {path: spec.dnsNames, content: snowplow.example.com}
+      - documentSelector: {path: kind, value: Gateway}
+        contains: {path: spec.listeners, any: true, content: {name: https-frontend, hostname: frontend.example.com}}
+      - documentSelector: {path: metadata.name, value: krateo-edge-tls}
+        contains: {path: spec.dnsNames, content: frontend.example.com}
+      - documentSelector: {path: kind, value: Gateway}
+        contains: {path: spec.listeners, any: true, content: {name: https-krateo-sse-proxy, hostname: krateo-sse-proxy.example.com}}
+      - documentSelector: {path: metadata.name, value: krateo-edge-tls}
+        contains: {path: spec.dnsNames, content: krateo-sse-proxy.example.com}
+      - documentSelector: {path: kind, value: Gateway}
+        contains: {path: spec.listeners, any: true, content: {name: https-keycloak, hostname: keycloak-service.example.com}}
+      - documentSelector: {path: metadata.name, value: krateo-edge-tls}
+        contains: {path: spec.dnsNames, content: keycloak-service.example.com}
+
+  - it: control - LoadBalancer with a shared port, authn's Service is public
+    template: templates/compositions.yaml
+    set: &lb
+      features.portal: true
+      exposure.type: LoadBalancer
+      exposure.port: 80
+      bootstrap.coreProvider.enabled: false
+    kubernetesProvider: &authn
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "v1/Secret":
+          gvr: {version: v1, group: "", resource: secrets}
+          namespaced: true
+        "composition.krateo.io/v0-52-0/AuthnCrds":
+          gvr: {group: composition.krateo.io, version: v0-52-0, resource: authncrdses}
+          namespaced: true
+      objects:
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: authns.composition.krateo.io}
+          spec:
+            group: composition.krateo.io
+            names: {kind: Authn}
+            versions: [{name: v0-122-0, served: true}]
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: authncrdses.composition.krateo.io}
+          spec:
+            group: composition.krateo.io
+            names: {kind: AuthnCrds}
+            versions: [{name: v0-52-0, served: true}]
+        - apiVersion: composition.krateo.io/v0-52-0
+          kind: AuthnCrds
+          metadata: {name: authn-crd, namespace: krateo-system}
+          status:
+            conditions:
+              - {type: Ready, status: "True"}
+              - {type: Synced, status: "True"}
+        - apiVersion: v1
+          kind: Secret
+          metadata: {name: authn-jwt-signing-key, namespace: krateo-system}
+          data: {private.pem: Zm9v}
+    asserts:
+      - documentSelector: {path: kind, value: Authn}
+        equal: {path: spec.service, value: {type: LoadBalancer, port: 80}}
+
+  - it: authn off, LoadBalancer - ClusterIP on the same port, because the inside addresses use it
+    template: templates/compositions.yaml
+    set:
+      <<: *lb
+      components: [{name: authn, expose: false}]
+    kubernetesProvider: *authn
+    asserts:
+      - documentSelector: {path: kind, value: Authn}
+        equal: {path: spec.service, value: {type: ClusterIP, port: 80}}
+
+  - it: authn off, NodePort - no node port is left
+    template: templates/compositions.yaml
+    set:
+      <<: *lb
+      exposure.type: NodePort
+      components: [{name: authn, expose: false}]
+    kubernetesProvider: *authn
+    asserts:
+      - documentSelector: {path: kind, value: Authn}
+        equal: {path: spec.service, value: {type: ClusterIP, port: 80}}
+
+  - it: authn off, a public Service type of its own does not open it again
+    template: templates/compositions.yaml
+    set:
+      <<: *lb
+      components: [{name: authn, expose: false}]
+      componentValues.authn.service.type: LoadBalancer
+    kubernetesProvider: *authn
+    asserts:
+      - documentSelector: {path: kind, value: Authn}
+        equal: {path: spec.service.type, value: ClusterIP}
+
+  - it: authn off, Gateway - ClusterIP
+    template: templates/compositions.yaml
+    set:
+      <<: *base
+      components: [{name: authn, expose: false}]
+    kubernetesProvider: *authn
+    asserts:
+      - documentSelector: {path: kind, value: Authn}
+        equal: {path: spec.service, value: {type: ClusterIP}}
+
+  - it: the setting reaches the Installer object
+    template: templates/self-bootstrap.yaml
+    set:
+      bootstrap.coreProvider.enabled: true
+      components: [{name: authn, expose: false}]
+    documentSelector: &cr {path: metadata.name, value: installer-self-cr}
+    asserts:
+      - matchRegex: {path: 'data["components-patch.json"]', pattern: '"expose":false'}
+
+  - it: taken out again, the Installer object gets the public address back
+    template: templates/self-bootstrap.yaml
+    set:
+      bootstrap.coreProvider.enabled: true
+    documentSelector: *cr
+    asserts:
+      - notMatchRegex: {path: 'data["components-patch.json"]', pattern: '"expose":false'}
+
+  - it: true on a component without a public address is reported, the render goes on
+    template: templates/withheld-components.yaml
+    set:
+      <<: *base
+      components: [{name: kyverno, expose: true}]
+    asserts:
+      - notFailedTemplate: {}
+      - matchRegex: {path: data.summary, pattern: "ignored-pin-owned-overrides=1( |$)"}
+      - matchRegex: {path: 'data["ignored-overrides.yaml"]', pattern: '"kyverno.expose": ".*IGNORED: this component has no public address'}
+
+  - it: control - true on exposed components and false anywhere are not reported
+    template: templates/withheld-components.yaml
+    set:
+      <<: *base
+      components: [{name: authn, expose: true}, {name: snowplow, expose: false}, {name: kyverno, expose: false}]
+    asserts:
+      - notFailedTemplate: {}
+      - matchRegex: {path: data.summary, pattern: "ignored-pin-owned-overrides=0( |$)"}
