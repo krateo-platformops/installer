@@ -1042,6 +1042,20 @@
 {{- include "inst.fillPath" (dict "target" $spec "path" (list (index . 0) "url") "value" (printf $front (index . 1))) }}
 {{- end }}
 {{- end }}
+{{- /* How long the assistants' conversations are kept: componentValues.kagent.postgres.retention.sessionDays, 90 days after the last
+       message when nobody sets it, 0 = for ever. The chart keeps the number in two places, what it states and what the controller
+       deletes by, and refuses different ones, so the second is always filled from the first. AFTER the componentValues merge, so a
+       person's value wins. Here and not in values.yaml: a default there would be written into the Installer's own resource.
+       With a CloudNativePG database a number above 0 also brings an Alert, whose kind another component installs. Where that kind is
+       missing and nobody chose a number, the alert is left out, or the chart would refuse to render. */}}
+{{- if and (eq $c.name "kagent") (semverCompare ">=0.1.35" (toString $c.version)) (eq (include "inst.canHold" (list $c.kind $emit $allCRDs "postgres")) "true") }}
+{{- $chosen := hasKey (default dict (dig "postgres" "retention" dict $spec)) "sessionDays" }}
+{{- include "inst.fillPath" (dict "target" $spec "path" (list "postgres" "retention" "sessionDays") "value" 90) }}
+{{- include "inst.fillPath" (dict "target" $spec "path" (list "kagentapp" "database" "postgres" "sessionRetentionDays") "value" $spec.postgres.retention.sessionDays) }}
+{{- if and (not $chosen) (ne (toString (dig "postgres" "provider" "bundled" $spec)) "bundled") (include "inst.unmetKinds" (list (list "alerts.observability.krateo.io") $allCRDs)) }}
+{{- include "inst.fillPath" (dict "target" $spec "path" (list "postgres" "retentionAlert" "enabled") "value" false) }}
+{{- end }}
+{{- end }}
 {{- /* kagent's network policies (chart 0.1.39 and later; the controller's rule is on by default in the chart). AFTER the
        componentValues merge, so what a person has set is read here and wins; a combination the chart would refuse is refused first,
        with the installer's own names. Nothing is written for an older kagent. */ -}}
