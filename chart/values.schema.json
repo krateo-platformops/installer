@@ -11370,6 +11370,49 @@
           "additionalProperties": false,
           "description": "Krateo PlatformOps AuthN service. Full-coverage schema for the authn chart (pinned to installer 2.7.0 / chart 0.22.2). Every key of the chart's values.yaml is settable on the Composition spec; omitted keys use chart defaults.",
           "properties": {
+            "credentialReaders": {
+              "type": "array",
+              "title": "Credential readers",
+              "maxItems": 32,
+              "uniqueItems": true,
+              "description": "Accounts that may read single credential Secrets by name. Each gets get on exactly the credential Secrets of persons that exist (sign-in, step-up and delegated), and on those of the service identities it lists; no list and no watch. authn keeps the names up to date in Roles of its own namespace. Empty: nothing is rendered, read or written. Rendered as AUTHN_CREDENTIAL_READER_ROLES when it is not empty.",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "name",
+                  "namespace"
+                ],
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "title": "ServiceAccount",
+                    "maxLength": 253,
+                    "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$",
+                    "description": "The ServiceAccount's name. Not authn's own."
+                  },
+                  "namespace": {
+                    "type": "string",
+                    "title": "Namespace",
+                    "maxLength": 63,
+                    "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+                    "description": "The ServiceAccount's namespace."
+                  },
+                  "serviceIdentities": {
+                    "type": "array",
+                    "title": "Service identities",
+                    "maxItems": 256,
+                    "uniqueItems": true,
+                    "items": {
+                      "type": "string",
+                      "maxLength": 63,
+                      "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
+                    },
+                    "description": "Usernames of service identities whose credential Secret, <username>-clientconfig, this account may read too. Plain names only: a-z, 0-9 and -, at most 63 characters. Not authn's own username, and none that ends in -stepup."
+                  }
+                }
+              }
+            },
             "oneInstallation": {
               "type": "object",
               "additionalProperties": false,
@@ -11407,6 +11450,16 @@
               "additionalProperties": false,
               "description": "Where each person's Person object is written: what authn knows about the name (Reserved, Active, Blocked), at every successful sign-in of a person, at step-up, at reserve, and deleted at release when it is Reserved. A copy written by authn alone: a rule may act on it, but it is no answer to whether somebody may do something now (the token and the certificate are). A missing object means unknown. When a namespace is set the chart creates it (kept on uninstall), authn's Role, a Role for readers bound to nobody and a ValidatingAdmissionPolicy (Kubernetes 1.30 or later) that lets only authn's ServiceAccount write; install the authn-crds chart first. Unset or empty: nothing is written and nothing is rendered. Set these values, never env.AUTHN_PEOPLE_NAMESPACE or env.AUTHN_PEOPLE_INCLUDE_GROUPS: the chart refuses both. New in authn 0.86.0. NO DEFAULT HERE on purpose: a `default:` in this schema is written into every Installer CR; the chart's own values.yaml carries the defaults (off).",
               "properties": {
+                "createNamespace": {
+                  "type": "boolean",
+                  "title": "Create the namespace",
+                  "description": "Whether the chart creates people.namespace. false: it must exist before the installation; authn's Role in it, the Role for readers and the admission policy are rendered as before. Changed to false on an installed release, the namespace and its objects stay."
+                },
+                "keepOwner": {
+                  "type": "boolean",
+                  "title": "Keep the owner",
+                  "description": "Keep on the Person object whose username it is (status.ownerHash), and use it when the sign-in Secret is missing: only that identity gets the name then. Needs people.namespace. Off: neither written nor used; an existing field stays and is kept right when the name is moved, released or retired. Rendered as AUTHN_PEOPLE_KEEP_OWNER."
+                },
                 "includeAccount": {
                   "type": "boolean",
                   "description": "Also write status.account: the issuer and the account id of the last sign-in, for oidc sign-ins only. Personal data. Off: not written, and an existing one is removed at the next write. Rendered as AUTHN_PEOPLE_INCLUDE_ACCOUNT."
