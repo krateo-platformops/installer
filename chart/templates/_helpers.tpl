@@ -2940,6 +2940,9 @@ the surgical upgrade patch — so the two paths cannot drift.
        unconditionally stays idempotent — re-running a values file after the unset has taken effect
        remains safe, which was the property the existence guard was protecting.
 
+       AN EMPTY PARENT STAYS: unsetting the only key of an object leaves the object as {}, which changes nothing. A null for the parent would
+       also delete keys that are in the Installer object only, and this patch is written without knowing them.
+
        THE FIRST SEGMENT IS TYPO-GUARDED, and it has to be. Creating intermediates means a typo
        would mint a componentValues entry for a component that does not exist — and
        componentValues is `additionalProperties: false` and typed per component in the Installer
