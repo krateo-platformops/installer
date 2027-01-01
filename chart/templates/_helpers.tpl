@@ -3170,6 +3170,13 @@ agents:
 {{- dict "hosts" $out | toYaml -}}
 {{- end -}}
 
+{{/* inst.signInClosed -- "true" while exposure.signInMaintenance is on: the public routes of authn and Keycloak refuse
+     every request. Read by httproutes.yaml (host mode) and inst.platformRoutes (path mode). Hostnames, listeners and
+     certificate names are NOT derived from it: opening again must not issue a certificate or wait for DNS. arg: root. */}}
+{{- define "inst.signInClosed" -}}
+{{- if eq (toString (dig "signInMaintenance" false (default dict .Values.exposure))) "true" -}}true{{- end -}}
+{{- end -}}
+
 {{/*
 inst.platformRoutes — the portal stack's path-mode routing, one entry per component with a
 `gatewayPath`, for agentgateway-policies' spec.platformRoutes.
@@ -3358,6 +3365,11 @@ be tested without faking that flag.
 {{- else }}
 {{- $lspec = dict "name" $lname "port" (int (default $gwPlatformPort $d.gatewayPort)) "protocol" "HTTPS" "tls" (dict "certificateRef" $gwCertRef) }}
 {{- end }}
+{{- end }}
+{{/* exposure.signInMaintenance: the prefix STAYS and its backend is a Service that does not exist, so the gateway answers
+     with an error. Dropping the entry would let the prefix fall through to the portal's `/`. */}}
+{{- if and (has $d.name (list "authn" "keycloak")) (eq (include "inst.signInClosed" $top) "true") }}
+{{- $backendName = "sign-in-maintenance" }}
 {{- end }}
 {{- range $i, $p := $paths }}
 {{/* NAME: a single-prefix component keeps its BARE name, so the existing four routes are

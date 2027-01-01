@@ -221,6 +221,22 @@ def main() -> int:
     if not good:
         ok = False
 
+    # ---- exposure.signInMaintenance: authn keeps its prefix and leads to no Service; nothing else changes ----
+    sm = stack("/authn")
+    sm["exposure"] = {"signInMaintenance": True}
+    closed, err = routes(sm)
+    if closed is None:
+        print("::error::the signInMaintenance render failed: %s" % err)
+        return 1
+    c = by_name(closed)
+    diff = sorted(n for n in set(mv) | set(c) if mv.get(n) != c.get(n))
+    want = dict(mv["authn"], backend=dict(mv["authn"]["backend"], name="sign-in-maintenance"))
+    good = diff == ["authn"] and c["authn"] == want
+    print("%s  signInMaintenance: only authn changes (%s), same prefix %r, backend %r"
+          % ("ok  " if good else "FAIL", diff, c["authn"]["pathPrefix"], c["authn"]["backend"]["name"]))
+    if not good:
+        ok = False
+
     if not ok:
         print("::error::check-platform-routes: the routing property Diego approved A on is NOT "
               "proven by this render")
