@@ -1,0 +1,417 @@
+# model-configs 0.2.0 and later refuses vertexAI.enabled=true: the assistants reach Vertex AI only through the agent gateway.
+# The installer passes the block to it no more, and the render stops when vertexAI is on and the models do not go through the gateway.
+# "Through the gateway" is the chart's own switch: agentgateway.modelRoute.enabled when set, else agentgateway.enabled and no local model.
+suite: model-configs, vertexAI and the agent gateway route
+templates:
+  - templates/compositions.yaml
+  - templates/feature-dependencies.yaml
+tests:
+  - it: "vertexAI on, gateway on: renders"
+    template: templates/feature-dependencies.yaml
+    set:
+      features.coreAgents: true
+      features.agentGateway: true
+      vertexAI.enabled: true
+      vertexAI.projectID: example-project
+      vertexAI.secretName: vertex-sa-key
+    asserts:
+      - notFailedTemplate: {}
+  - it: "vertexAI on, gateway off: the render stops and says what to do"
+    template: templates/feature-dependencies.yaml
+    set:
+      features.coreAgents: true
+      vertexAI.enabled: true
+      vertexAI.projectID: example-project
+      vertexAI.secretName: vertex-sa-key
+    asserts:
+      - failedTemplate: {errorPattern: "do not go through the agent gateway.*features.agentGateway: true.*Gemini API key"}
+  - it: "vertexAI off, gateway on: renders"
+    template: templates/feature-dependencies.yaml
+    set:
+      features.coreAgents: true
+      features.agentGateway: true
+    asserts:
+      - notFailedTemplate: {}
+  - it: "vertexAI off, gateway off: renders"
+    template: templates/feature-dependencies.yaml
+    set:
+      features.coreAgents: true
+    asserts:
+      - notFailedTemplate: {}
+  - it: "vertexAI on by the cluster's identity, gateway off: the render stops"
+    template: templates/feature-dependencies.yaml
+    set:
+      features.coreAgents: true
+      vertexAI.enabled: true
+      vertexAI.projectID: example-project
+      vertexAI.ambient: true
+    asserts:
+      - failedTemplate: {errorPattern: "do not go through the agent gateway.*features.agentGateway: true.*Gemini API key"}
+  - it: "vertexAI on, gateway on without a model route: the render stops"
+    template: templates/feature-dependencies.yaml
+    set:
+      features.coreAgents: true
+      features.agentGateway: true
+      vertexAI.enabled: true
+      vertexAI.projectID: example-project
+      vertexAI.secretName: vertex-sa-key
+      componentValues.agentgateway-policies.llm.enabled: false
+    asserts:
+      - failedTemplate: {errorPattern: "do not go through the agent gateway.*features.agentGateway: true.*Gemini API key"}
+  - it: "vertexAI on, gateway on, the route switched off by hand: the render stops"
+    template: templates/feature-dependencies.yaml
+    set:
+      features.coreAgents: true
+      features.agentGateway: true
+      vertexAI.enabled: true
+      vertexAI.projectID: example-project
+      vertexAI.secretName: vertex-sa-key
+      componentValues.model-configs.agentgateway.modelRoute.enabled: false
+    asserts:
+      - failedTemplate: {errorPattern: "do not go through the agent gateway.*features.agentGateway: true.*Gemini API key"}
+  - it: "vertexAI on, gateway on, agentgateway switched off for the models by hand: the render stops"
+    template: templates/feature-dependencies.yaml
+    set:
+      features.coreAgents: true
+      features.agentGateway: true
+      vertexAI.enabled: true
+      vertexAI.projectID: example-project
+      vertexAI.secretName: vertex-sa-key
+      componentValues.model-configs.agentgateway.enabled: false
+    asserts:
+      - failedTemplate: {errorPattern: "do not go through the agent gateway.*features.agentGateway: true.*Gemini API key"}
+  - it: "vertexAI on, a gateway of the platform's own named by hand: renders"
+    template: templates/feature-dependencies.yaml
+    set:
+      features.coreAgents: true
+      vertexAI.enabled: true
+      vertexAI.projectID: example-project
+      vertexAI.secretName: vertex-sa-key
+      componentValues.model-configs.agentgateway.modelRoute: {enabled: true, url: 'http://gateway.example.svc:8080/v1'}
+    asserts:
+      - notFailedTemplate: {}
+  - it: "vertexAI on, a local model: renders"
+    template: templates/feature-dependencies.yaml
+    set:
+      features.coreAgents: true
+      vertexAI.enabled: true
+      vertexAI.projectID: example-project
+      vertexAI.secretName: vertex-sa-key
+      localModel.enabled: true
+      localModel.host: http://ollama.example.test:11434
+    asserts:
+      - notFailedTemplate: {}
+  - it: "vertexAI on, gateway off, no assistants: renders"
+    template: templates/feature-dependencies.yaml
+    set:
+      vertexAI.enabled: true
+      vertexAI.projectID: example-project
+      vertexAI.secretName: vertex-sa-key
+    asserts:
+      - notFailedTemplate: {}
+  - it: "vertexAI on, gateway off, model-configs held at 0.1.6: renders"
+    template: templates/feature-dependencies.yaml
+    set:
+      features.coreAgents: true
+      vertexAI.enabled: true
+      vertexAI.projectID: example-project
+      vertexAI.secretName: vertex-sa-key
+      components: [{name: model-configs, version: "0.1.6"}]
+    asserts:
+      - notFailedTemplate: {}
+  - it: "vertexAI on, gateway on: no vertexAI block, the models use the gateway"
+    template: templates/compositions.yaml
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.coreAgents: true
+      features.agentGateway: true
+      vertexAI.enabled: true
+      vertexAI.projectID: example-project
+      vertexAI.secretName: vertex-sa-key
+    kubernetesProvider:
+      scheme: &scheme
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v0-1-6/KagentCrds":
+          gvr: {group: composition.krateo.io, version: v0-1-6, resource: kagentcrdses}
+          namespaced: true
+        "composition.krateo.io/v0-1-22/Kagent":
+          gvr: {group: composition.krateo.io, version: v0-1-22, resource: kagents}
+          namespaced: true
+        "composition.krateo.io/v0-1-6/ModelConfigs":
+          gvr: {group: composition.krateo.io, version: v0-1-6, resource: modelconfigses}
+          namespaced: true
+        "composition.krateo.io/v0-5-0/ModelConfigs":
+          gvr: {group: composition.krateo.io, version: v0-5-0, resource: modelconfigses}
+          namespaced: true
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: kagent.dev-probe}, spec: {group: kagent.dev, names: {kind: Agent}, versions: [{name: v1alpha1, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: kagentcrdses.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: KagentCrds}, versions: [{name: v0-1-6, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: kagents.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: Kagent}, versions: [{name: v0-1-22, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: modelconfigses.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: ModelConfigs}, versions: [{name: v0-5-0, served: true}]}}
+        - {apiVersion: composition.krateo.io/v0-1-6, kind: KagentCrds, metadata: {name: kagent-crds, namespace: krateo-system}, status: {conditions: [{type: Ready, status: "True"}, {type: Synced, status: "True"}]}}
+        - {apiVersion: composition.krateo.io/v0-1-22, kind: Kagent, metadata: {name: kagent, namespace: krateo-system}, status: {conditions: [{type: Ready, status: "True"}, {type: Synced, status: "True"}]}}
+    asserts:
+      - containsDocument: {kind: ModelConfigs, apiVersion: composition.krateo.io/v0-5-0, any: true}
+      - notExists: {path: spec.vertexAI}
+        documentSelector: {path: kind, value: ModelConfigs}
+      - equal: {path: spec.agentgateway.enabled, value: true}
+        documentSelector: {path: kind, value: ModelConfigs}
+      - notExists: {path: spec.models.flash.provider}
+        documentSelector: {path: kind, value: ModelConfigs}
+      - notExists: {path: spec.models.pro.provider}
+        documentSelector: {path: kind, value: ModelConfigs}
+      - notExists: {path: spec.models.flashLow.provider}
+        documentSelector: {path: kind, value: ModelConfigs}
+  - it: "vertexAI off, gateway on: no vertexAI block, the models use the gateway"
+    template: templates/compositions.yaml
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.coreAgents: true
+      features.agentGateway: true
+    kubernetesProvider:
+      scheme: *scheme
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: kagent.dev-probe}, spec: {group: kagent.dev, names: {kind: Agent}, versions: [{name: v1alpha1, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: kagentcrdses.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: KagentCrds}, versions: [{name: v0-1-6, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: kagents.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: Kagent}, versions: [{name: v0-1-22, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: modelconfigses.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: ModelConfigs}, versions: [{name: v0-5-0, served: true}]}}
+        - {apiVersion: composition.krateo.io/v0-1-6, kind: KagentCrds, metadata: {name: kagent-crds, namespace: krateo-system}, status: {conditions: [{type: Ready, status: "True"}, {type: Synced, status: "True"}]}}
+        - {apiVersion: composition.krateo.io/v0-1-22, kind: Kagent, metadata: {name: kagent, namespace: krateo-system}, status: {conditions: [{type: Ready, status: "True"}, {type: Synced, status: "True"}]}}
+    asserts:
+      - containsDocument: {kind: ModelConfigs, apiVersion: composition.krateo.io/v0-5-0, any: true}
+      - notExists: {path: spec.vertexAI}
+        documentSelector: {path: kind, value: ModelConfigs}
+      - equal: {path: spec.agentgateway.enabled, value: true}
+        documentSelector: {path: kind, value: ModelConfigs}
+      - notExists: {path: spec.models.flash.provider}
+        documentSelector: {path: kind, value: ModelConfigs}
+      - notExists: {path: spec.models.pro.provider}
+        documentSelector: {path: kind, value: ModelConfigs}
+      - notExists: {path: spec.models.flashLow.provider}
+        documentSelector: {path: kind, value: ModelConfigs}
+  - it: "vertexAI off, gateway off: the chart's new defaults are answered, gateway off and provider Gemini"
+    template: templates/compositions.yaml
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.coreAgents: true
+    kubernetesProvider:
+      scheme: *scheme
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: kagent.dev-probe}, spec: {group: kagent.dev, names: {kind: Agent}, versions: [{name: v1alpha1, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: kagentcrdses.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: KagentCrds}, versions: [{name: v0-1-6, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: kagents.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: Kagent}, versions: [{name: v0-1-22, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: modelconfigses.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: ModelConfigs}, versions: [{name: v0-5-0, served: true}]}}
+        - {apiVersion: composition.krateo.io/v0-1-6, kind: KagentCrds, metadata: {name: kagent-crds, namespace: krateo-system}, status: {conditions: [{type: Ready, status: "True"}, {type: Synced, status: "True"}]}}
+        - {apiVersion: composition.krateo.io/v0-1-22, kind: Kagent, metadata: {name: kagent, namespace: krateo-system}, status: {conditions: [{type: Ready, status: "True"}, {type: Synced, status: "True"}]}}
+    asserts:
+      - containsDocument: {kind: ModelConfigs, apiVersion: composition.krateo.io/v0-5-0, any: true}
+      - notExists: {path: spec.vertexAI}
+        documentSelector: {path: kind, value: ModelConfigs}
+      - equal: {path: spec.agentgateway.enabled, value: false}
+        documentSelector: {path: kind, value: ModelConfigs}
+      - equal: {path: spec.models.flash.provider, value: Gemini}
+        documentSelector: {path: kind, value: ModelConfigs}
+      - equal: {path: spec.models.pro.provider, value: Gemini}
+        documentSelector: {path: kind, value: ModelConfigs}
+      - equal: {path: spec.models.flashLow.provider, value: Gemini}
+        documentSelector: {path: kind, value: ModelConfigs}
+  - it: "gateway on without a model route: provider Gemini, the route is written off"
+    template: templates/compositions.yaml
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.coreAgents: true
+      features.agentGateway: true
+      componentValues.agentgateway-policies.llm.enabled: false
+    kubernetesProvider:
+      scheme: *scheme
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: kagent.dev-probe}, spec: {group: kagent.dev, names: {kind: Agent}, versions: [{name: v1alpha1, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: kagentcrdses.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: KagentCrds}, versions: [{name: v0-1-6, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: kagents.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: Kagent}, versions: [{name: v0-1-22, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: modelconfigses.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: ModelConfigs}, versions: [{name: v0-5-0, served: true}]}}
+        - {apiVersion: composition.krateo.io/v0-1-6, kind: KagentCrds, metadata: {name: kagent-crds, namespace: krateo-system}, status: {conditions: [{type: Ready, status: "True"}, {type: Synced, status: "True"}]}}
+        - {apiVersion: composition.krateo.io/v0-1-22, kind: Kagent, metadata: {name: kagent, namespace: krateo-system}, status: {conditions: [{type: Ready, status: "True"}, {type: Synced, status: "True"}]}}
+    asserts:
+      - containsDocument: {kind: ModelConfigs, apiVersion: composition.krateo.io/v0-5-0, any: true}
+      - notExists: {path: spec.vertexAI}
+        documentSelector: {path: kind, value: ModelConfigs}
+      - equal: {path: spec.agentgateway.modelRoute.enabled, value: false}
+        documentSelector: {path: kind, value: ModelConfigs}
+      - equal: {path: spec.models.flash.provider, value: Gemini}
+        documentSelector: {path: kind, value: ModelConfigs}
+      - equal: {path: spec.models.pro.provider, value: Gemini}
+        documentSelector: {path: kind, value: ModelConfigs}
+      - equal: {path: spec.models.flashLow.provider, value: Gemini}
+        documentSelector: {path: kind, value: ModelConfigs}
+  - it: "a local model: neither the gateway nor a provider"
+    template: templates/compositions.yaml
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.coreAgents: true
+      localModel.enabled: true
+      localModel.host: http://ollama.example.test:11434
+    kubernetesProvider:
+      scheme: *scheme
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: kagent.dev-probe}, spec: {group: kagent.dev, names: {kind: Agent}, versions: [{name: v1alpha1, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: kagentcrdses.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: KagentCrds}, versions: [{name: v0-1-6, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: kagents.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: Kagent}, versions: [{name: v0-1-22, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: modelconfigses.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: ModelConfigs}, versions: [{name: v0-5-0, served: true}]}}
+        - {apiVersion: composition.krateo.io/v0-1-6, kind: KagentCrds, metadata: {name: kagent-crds, namespace: krateo-system}, status: {conditions: [{type: Ready, status: "True"}, {type: Synced, status: "True"}]}}
+        - {apiVersion: composition.krateo.io/v0-1-22, kind: Kagent, metadata: {name: kagent, namespace: krateo-system}, status: {conditions: [{type: Ready, status: "True"}, {type: Synced, status: "True"}]}}
+    asserts:
+      - containsDocument: {kind: ModelConfigs, apiVersion: composition.krateo.io/v0-5-0, any: true}
+      - notExists: {path: spec.vertexAI}
+        documentSelector: {path: kind, value: ModelConfigs}
+      - equal: {path: spec.agentgateway.enabled, value: false}
+        documentSelector: {path: kind, value: ModelConfigs}
+      - notExists: {path: spec.models.flash.provider}
+        documentSelector: {path: kind, value: ModelConfigs}
+  - it: "a provider and a route written by hand win"
+    template: templates/compositions.yaml
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.coreAgents: true
+      componentValues.model-configs.models.flash.provider: Anthropic
+      componentValues.model-configs.models.pro.route: {override: true, openAI: {baseUrl: 'https://models.example.test/v1'}, auth: {apiKeyPassthrough: true}}
+    kubernetesProvider:
+      scheme: *scheme
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: kagent.dev-probe}, spec: {group: kagent.dev, names: {kind: Agent}, versions: [{name: v1alpha1, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: kagentcrdses.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: KagentCrds}, versions: [{name: v0-1-6, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: kagents.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: Kagent}, versions: [{name: v0-1-22, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: modelconfigses.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: ModelConfigs}, versions: [{name: v0-5-0, served: true}]}}
+        - {apiVersion: composition.krateo.io/v0-1-6, kind: KagentCrds, metadata: {name: kagent-crds, namespace: krateo-system}, status: {conditions: [{type: Ready, status: "True"}, {type: Synced, status: "True"}]}}
+        - {apiVersion: composition.krateo.io/v0-1-22, kind: Kagent, metadata: {name: kagent, namespace: krateo-system}, status: {conditions: [{type: Ready, status: "True"}, {type: Synced, status: "True"}]}}
+    asserts:
+      - containsDocument: {kind: ModelConfigs, apiVersion: composition.krateo.io/v0-5-0, any: true}
+      - notExists: {path: spec.vertexAI}
+        documentSelector: {path: kind, value: ModelConfigs}
+      - equal: {path: spec.models.flash.provider, value: Anthropic}
+        documentSelector: {path: kind, value: ModelConfigs}
+      - notExists: {path: spec.models.pro.provider}
+        documentSelector: {path: kind, value: ModelConfigs}
+      - equal: {path: spec.models.flashLow.provider, value: Gemini}
+        documentSelector: {path: kind, value: ModelConfigs}
+  - it: "a vertexAI block in componentValues is not passed on either"
+    template: templates/compositions.yaml
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.coreAgents: true
+      componentValues.model-configs.vertexAI: {enabled: true, projectID: example-project}
+    kubernetesProvider:
+      scheme: *scheme
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: kagent.dev-probe}, spec: {group: kagent.dev, names: {kind: Agent}, versions: [{name: v1alpha1, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: kagentcrdses.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: KagentCrds}, versions: [{name: v0-1-6, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: kagents.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: Kagent}, versions: [{name: v0-1-22, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: modelconfigses.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: ModelConfigs}, versions: [{name: v0-5-0, served: true}]}}
+        - {apiVersion: composition.krateo.io/v0-1-6, kind: KagentCrds, metadata: {name: kagent-crds, namespace: krateo-system}, status: {conditions: [{type: Ready, status: "True"}, {type: Synced, status: "True"}]}}
+        - {apiVersion: composition.krateo.io/v0-1-22, kind: Kagent, metadata: {name: kagent, namespace: krateo-system}, status: {conditions: [{type: Ready, status: "True"}, {type: Synced, status: "True"}]}}
+    asserts:
+      - containsDocument: {kind: ModelConfigs, apiVersion: composition.krateo.io/v0-5-0, any: true}
+      - notExists: {path: spec.vertexAI}
+        documentSelector: {path: kind, value: ModelConfigs}
+      - equal: {path: spec.agentgateway.enabled, value: false}
+        documentSelector: {path: kind, value: ModelConfigs}
+  - it: "a platform that runs 0.1.6 with vertexAI on, gateway on, is updated: the block goes, the models stay on the gateway"
+    template: templates/compositions.yaml
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.coreAgents: true
+      features.agentGateway: true
+      vertexAI.enabled: true
+      vertexAI.projectID: example-project
+      vertexAI.secretName: vertex-sa-key
+    kubernetesProvider:
+      scheme: *scheme
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: kagent.dev-probe}, spec: {group: kagent.dev, names: {kind: Agent}, versions: [{name: v1alpha1, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: kagentcrdses.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: KagentCrds}, versions: [{name: v0-1-6, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: kagents.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: Kagent}, versions: [{name: v0-1-22, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: modelconfigses.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: ModelConfigs}, versions: [{name: v0-1-6, served: true}]}}
+        - {apiVersion: composition.krateo.io/v0-1-6, kind: KagentCrds, metadata: {name: kagent-crds, namespace: krateo-system}, status: {conditions: [{type: Ready, status: "True"}, {type: Synced, status: "True"}]}}
+        - {apiVersion: composition.krateo.io/v0-1-22, kind: Kagent, metadata: {name: kagent, namespace: krateo-system}, status: {conditions: [{type: Ready, status: "True"}, {type: Synced, status: "True"}]}}
+        - {apiVersion: composition.krateo.io/v0-1-6, kind: ModelConfigs, metadata: {name: model-configs, namespace: krateo-system}, spec: {vertexAI: {enabled: true, projectID: example-project, location: global, secretName: vertex-sa-key, secretKey: key.json}}, status: {conditions: [{type: Ready, status: "True"}, {type: Synced, status: "True"}]}}
+    asserts:
+      - containsDocument: {kind: ModelConfigs, apiVersion: composition.krateo.io/v0-1-6, any: true}
+      - notExists: {path: spec.vertexAI}
+        documentSelector: {path: kind, value: ModelConfigs}
+      - equal: {path: spec.agentgateway.enabled, value: true}
+        documentSelector: {path: kind, value: ModelConfigs}
+      - notExists: {path: spec.models.flash.provider}
+        documentSelector: {path: kind, value: ModelConfigs}
+      - notExists: {path: spec.models.pro.provider}
+        documentSelector: {path: kind, value: ModelConfigs}
+      - notExists: {path: spec.models.flashLow.provider}
+        documentSelector: {path: kind, value: ModelConfigs}
+  - it: "a platform that runs 0.1.6 with a Gemini key is updated: gateway off and provider Gemini are written at once"
+    template: templates/compositions.yaml
+    set:
+      bootstrap.coreProvider.enabled: false
+      features.coreAgents: true
+    kubernetesProvider:
+      scheme: *scheme
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: kagent.dev-probe}, spec: {group: kagent.dev, names: {kind: Agent}, versions: [{name: v1alpha1, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: kagentcrdses.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: KagentCrds}, versions: [{name: v0-1-6, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: kagents.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: Kagent}, versions: [{name: v0-1-22, served: true}]}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: modelconfigses.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: ModelConfigs}, versions: [{name: v0-1-6, served: true}]}}
+        - {apiVersion: composition.krateo.io/v0-1-6, kind: KagentCrds, metadata: {name: kagent-crds, namespace: krateo-system}, status: {conditions: [{type: Ready, status: "True"}, {type: Synced, status: "True"}]}}
+        - {apiVersion: composition.krateo.io/v0-1-22, kind: Kagent, metadata: {name: kagent, namespace: krateo-system}, status: {conditions: [{type: Ready, status: "True"}, {type: Synced, status: "True"}]}}
+        - {apiVersion: composition.krateo.io/v0-1-6, kind: ModelConfigs, metadata: {name: model-configs, namespace: krateo-system}, spec: {vertexAI: {enabled: true, projectID: example-project, location: global, secretName: vertex-sa-key, secretKey: key.json}}, status: {conditions: [{type: Ready, status: "True"}, {type: Synced, status: "True"}]}}
+    asserts:
+      - containsDocument: {kind: ModelConfigs, apiVersion: composition.krateo.io/v0-1-6, any: true}
+      - notExists: {path: spec.vertexAI}
+        documentSelector: {path: kind, value: ModelConfigs}
+      - equal: {path: spec.agentgateway.enabled, value: false}
+        documentSelector: {path: kind, value: ModelConfigs}
+      - equal: {path: spec.models.flash.provider, value: Gemini}
+        documentSelector: {path: kind, value: ModelConfigs}
+      - equal: {path: spec.models.pro.provider, value: Gemini}
+        documentSelector: {path: kind, value: ModelConfigs}
+      - equal: {path: spec.models.flashLow.provider, value: Gemini}
+        documentSelector: {path: kind, value: ModelConfigs}
+  - it: "the new keys are accepted"
+    template: templates/feature-dependencies.yaml
+    set:
+      bootstrap.coreProvider.enabled: false
+      componentValues.model-configs.legacyNames: false
+    asserts:
+      - notFailedTemplate: {}
+  - it: "slotHeader is accepted"
+    template: templates/feature-dependencies.yaml
+    set:
+      bootstrap.coreProvider.enabled: false
+      componentValues.model-configs.slotHeader: x-example-slot
+    asserts:
+      - notFailedTemplate: {}
+  - it: "legacyName, a bound and reasoning off are accepted"
+    template: templates/feature-dependencies.yaml
+    set:
+      bootstrap.coreProvider.enabled: false
+      componentValues.model-configs.models.flash: {legacyName: "", maxCompletionTokens: 4096, reasoningEffort: none}
+    asserts:
+      - notFailedTemplate: {}
+  - it: "CONTROL slotHeader without x- is refused"
+    template: templates/feature-dependencies.yaml
+    set:
+      bootstrap.coreProvider.enabled: false
+      componentValues.model-configs.slotHeader: example
+    asserts:
+      - failedTemplate: {errorPattern: "slotHeader"}
+  - it: "CONTROL a bound of 0 is refused"
+    template: templates/feature-dependencies.yaml
+    set:
+      bootstrap.coreProvider.enabled: false
+      componentValues.model-configs.models.flash.maxTokens: 0
+    asserts:
+      - failedTemplate: {errorPattern: "maxTokens"}
+  - it: "CONTROL a misspelt key of a slot is refused"
+    template: templates/feature-dependencies.yaml
+    set:
+      bootstrap.coreProvider.enabled: false
+      componentValues.model-configs.models.flash.zzNotAKey: x
+    asserts:
+      - failedTemplate: {errorPattern: "zzNotAKey"}

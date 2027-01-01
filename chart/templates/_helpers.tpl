@@ -1086,7 +1086,7 @@ component renders none of that group's kinds.
      auto-emitted), so this helper is never asked about them. */}}
 {{- define "inst.emitDecision" -}}
 {{- $top := index . 0 -}}{{- $c := index . 1 -}}{{- $comps := index . 2 -}}{{- $allCRDs := index . 3 -}}
-{{- $emit := include "inst.emitTag" (list $top $c.kind $c.name $c.version $allCRDs) -}}
+{{- $emit := include "inst.emitTag" (list $top $c.kind $c.name $c.version $allCRDs $c.namespace) -}}
 {{- if $emit -}}
 {{- if eq (include "inst.compEnabled" (list $top $c)) "true" -}}
 {{/* HARD API-group requirements are ANDed OUTSIDE the $exists escape on purpose: that escape rides
@@ -1817,7 +1817,7 @@ overridable; all other pin fields (kind/chart/deps/tier/feature/exposure) remain
 {{/* Read the SAME resolver inst.emitDecision read, not a separately derived answer to a similar
      question (#477 follow-on). A crdExists-at-the-pin check here names a reason the decision did
      not act on, because the decision now accepts an older served tag. */}}
-{{- $etag := include "inst.emitTag" (list $top $c.kind $c.name $c.version $allCRDs) -}}
+{{- $etag := include "inst.emitTag" (list $top $c.kind $c.name $c.version $allCRDs $c.namespace) -}}
 {{/* Ask existence the way inst.emitDecision asks it -- version-agnostically. A reason derived from
      a different question than the decision acted on is how this reporter came to contradict the
      gate once already. */}}
@@ -2013,6 +2013,9 @@ overridable; all other pin fields (kind/chart/deps/tier/feature/exposure) remain
 
 {{- define "inst.emitTag" -}}
 {{- $top := index . 0 -}}{{- $kind := index . 1 -}}{{- $name := index . 2 -}}{{- $ver := index . 3 -}}{{- $allCRDs := index . 4 -}}
+{{/* The pin's own namespace, optional as in inst.ready. Without it a component that lives outside namespaces.krateo is looked for in
+     the wrong place while its version changes: no tag is found, it is not rendered, and helm deletes it. */}}
+{{- $nsArg := "" -}}{{- if gt (len .) 5 -}}{{- $nsArg = index . 5 -}}{{- end -}}
 {{- $want := printf "v%s" ($ver | toString | replace "." "-") -}}
 {{- $servedStr := include "inst.servedTags" (list $kind $allCRDs) -}}
 {{/* Find the tag the live instance is actually served at, if any. Only consulted when the wanted
@@ -2021,7 +2024,7 @@ overridable; all other pin fields (kind/chart/deps/tier/feature/exposure) remain
 {{- if not (has $want (splitList " " $servedStr)) -}}
 {{- range $t := splitList " " $servedStr -}}
 {{- if and (not $existing) $t -}}
-{{- $ns := include "inst.compositionNamespace" (list $top $name "") -}}
+{{- $ns := include "inst.compositionNamespace" (list $top $name $nsArg) -}}
 {{- if lookup (printf "composition.krateo.io/%s" $t) $kind $ns $name -}}
 {{- $existing = $t -}}
 {{- end -}}
@@ -3637,4 +3640,31 @@ clickstack-agent:
 {{- if and $missing (eq (include "inst.compositionExistsAny" (list $top $c.kind $c.name $allCRDs $c.namespace)) "true") -}}
 {{- printf "kept: %s is already installed, and it cannot work without %s, which is not installed here. Install that server, or set registerOnly: true on the %s entry in components and delete its composition" $c.name $missing $c.name -}}
 {{- end -}}
+{{- end -}}
+
+{{/* inst.modelConfigsWithoutVertex -- "true" for the model owner from model-configs 0.2.0 on: that chart has no Vertex path of its own any
+     more and refuses vertexAI.enabled=true. arg: the component. */}}
+{{- define "inst.modelConfigsWithoutVertex" -}}
+{{- if and .modelOwner (eq (include "inst.versionAtLeast" (list .version "0.2.0")) "true") -}}true{{- end -}}
+{{- end -}}
+
+{{/* inst.modelRoute -- do the fleet's models go through the agent gateway? arg: the root context. JSON {on: bool, local: bool}.
+     The SAME switch as in the model-configs chart (0.1.6 to 0.5.0): agentgateway.modelRoute.enabled when it is set, else
+     agentgateway.enabled and not localModel. What the installer itself writes there is included: features.agentGateway sets
+     agentgateway.enabled, and an llm.enabled false of agentgateway-policies takes the route away. A componentValues value wins.
+     local: the models are the local one, so vertexAI is never read. */}}
+{{- define "inst.modelRoute" -}}
+{{- $cv := default dict .Values.componentValues -}}
+{{- $mc := default dict (index $cv "model-configs") -}}
+{{- $gw := eq (toString .Values.features.agentGateway) "true" -}}
+{{- $own := (include "inst.digSafe" (dict "from" $mc "path" (list "agentgateway" "enabled") "default" $gw) | fromJson).v -}}
+{{- $lcv := (include "inst.digSafe" (dict "from" $mc "path" (list "localModel" "enabled") "default" false) | fromJson).v -}}
+{{- $local := or (eq (toString (default dict .Values.localModel).enabled) "true") (eq (toString $lcv) "true") -}}
+{{- $llm := (include "inst.digSafe" (dict "from" $cv "path" (list "agentgateway-policies" "llm" "enabled") "default" true) | fromJson).v -}}
+{{- $mr := (include "inst.digSafe" (dict "from" $mc "path" (list "agentgateway" "modelRoute" "enabled") "default" "unset") | fromJson).v -}}
+{{- $on := and (eq (toString $own) "true") (not $local) -}}
+{{- if ne (toString $mr) "unset" -}}{{- $on = eq (toString $mr) "true" -}}
+{{- else if and $gw (eq (toString $llm) "false") -}}{{- $on = false -}}
+{{- end -}}
+{{- dict "on" $on "local" $local | toJson -}}
 {{- end -}}

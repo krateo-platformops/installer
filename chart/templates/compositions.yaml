@@ -516,7 +516,12 @@
        GOOGLE_GENAI_USE_VERTEXAI=1 and the google-genai SDK would call the Vertex endpoint, where an
        API key is rejected with `401 API keys are not supported by this API`. vertexAI.enabled:false
        is what selects the API-key path (a ModelConfig with provider Gemini), so it has to reach the
-       agent as an explicit false. */}}
+       agent as an explicit false.
+
+       NOT for the model owner from model-configs 0.2.0 on: that chart refuses vertexAI.enabled=true, whatever else is set, and reaches
+       Vertex only through the agent gateway, which holds the login. With the route off and vertexAI on the render stops in
+       feature-dependencies.yaml, so the value is never dropped without a word. An older model-configs, held through `components`,
+       gets the block as before. */}}
 {{- if $top.Values.localModel.enabled }}
 {{- if $c.modelOwner }}
 {{- $_ := set $spec "localModel" (dict "enabled" true "host" $top.Values.localModel.host "model" $top.Values.localModel.model) }}
@@ -529,7 +534,7 @@
      their agents and declined to declare them to satisfy a gate, so the fix belongs here.
      inst.canHold returns "true" when the version declares the key OR when it cannot be determined,
      so the fallback is exactly today's behaviour -- see inst.declaredSpecKeys. */}}
-{{- if eq (include "inst.canHold" (list $c.kind $emit $allCRDs "vertexAI")) "true" }}
+{{- if and (eq (include "inst.canHold" (list $c.kind $emit $allCRDs "vertexAI")) "true") (ne (include "inst.modelConfigsWithoutVertex" $c) "true") }}
 {{- $_ := set $spec "vertexAI" (dict "enabled" $top.Values.vertexAI.enabled "projectID" $top.Values.vertexAI.projectID "location" $top.Values.vertexAI.location "secretName" $top.Values.vertexAI.secretName "secretKey" $top.Values.vertexAI.secretKey) }}
 {{- end }}
 {{- end }}
@@ -1037,6 +1042,20 @@
 {{- include "inst.fillPath" (dict "target" $spec "path" (list (index . 0) "url") "value" (printf $front (index . 1))) }}
 {{- end }}
 {{- end }}
+{{- /* How long the assistants' conversations are kept: componentValues.kagent.postgres.retention.sessionDays, 90 days after the last
+       message when nobody sets it, 0 = for ever. The chart keeps the number in two places, what it states and what the controller
+       deletes by, and refuses different ones, so the second is always filled from the first. AFTER the componentValues merge, so a
+       person's value wins. Here and not in values.yaml: a default there would be written into the Installer's own resource.
+       With a CloudNativePG database a number above 0 also brings an Alert, whose kind another component installs. Where that kind is
+       missing and nobody chose a number, the alert is left out, or the chart would refuse to render. */}}
+{{- if and (eq $c.name "kagent") (semverCompare ">=0.1.35" (toString $c.version)) (eq (include "inst.canHold" (list $c.kind $emit $allCRDs "postgres")) "true") }}
+{{- $chosen := hasKey (default dict (dig "postgres" "retention" dict $spec)) "sessionDays" }}
+{{- include "inst.fillPath" (dict "target" $spec "path" (list "postgres" "retention" "sessionDays") "value" 90) }}
+{{- include "inst.fillPath" (dict "target" $spec "path" (list "kagentapp" "database" "postgres" "sessionRetentionDays") "value" $spec.postgres.retention.sessionDays) }}
+{{- if and (not $chosen) (ne (toString (dig "postgres" "provider" "bundled" $spec)) "bundled") (include "inst.unmetKinds" (list (list "alerts.observability.krateo.io") $allCRDs)) }}
+{{- include "inst.fillPath" (dict "target" $spec "path" (list "postgres" "retentionAlert" "enabled") "value" false) }}
+{{- end }}
+{{- end }}
 {{- /* kagent's network policies (chart 0.1.39 and later; the controller's rule is on by default in the chart). AFTER the
        componentValues merge, so what a person has set is read here and wins; a combination the chart would refuse is refused first,
        with the installer's own names. Nothing is written for an older kagent. */ -}}
@@ -1179,6 +1198,26 @@
 {{- $agw := dig "agentgateway-policies" "gateway" dict (default dict $top.Values.componentValues) -}}
 {{- $gwName := default "krateo-agent-gateway" $agw.name -}}
 {{- $gwPort := int (include "inst.agentGatewayPort" $top) -}}
+{{- /* model-configs 0.2.0 and later: no vertexAI block, not from componentValues either (until now the root value replaced it). Its own
+     defaults changed too, and an installation must not notice: agentgateway.enabled is true there (it was false), which would send
+     the models to a gateway that is not installed, and a slot has no provider any more (it was Gemini, read only while the route is
+     off). So both are written here when the route is off. componentValues wins; a slot with a route of its own needs none. */ -}}
+{{- if eq (include "inst.modelConfigsWithoutVertex" $c) "true" -}}
+{{- $_ := unset $spec "vertexAI" -}}
+{{- $route := include "inst.modelRoute" $top | fromJson -}}
+{{- if and (not $top.Values.features.agentGateway) (eq (include "inst.canHold" (list $c.kind $emit $allCRDs "agentgateway")) "true") -}}
+{{- $_ := include "inst.fillPath" (dict "target" $spec "path" (list "agentgateway" "enabled") "value" false) -}}
+{{- end -}}
+{{- if and (not $route.on) (not $route.local) -}}
+{{- $slots := default dict $spec.models -}}
+{{- range $slot := list "flash" "pro" "flashLow" -}}
+{{- $m := index $slots $slot -}}
+{{- if and (or (kindIs "map" $m) (not (hasKey $slots $slot))) (ne (toString (include "inst.digSafe" (dict "from" (default dict $m) "path" (list "route" "override") "default" false) | fromJson).v) "true") -}}
+{{- $_ := include "inst.fillPath" (dict "target" $spec "path" (list "models" $slot "provider") "value" "Gemini") -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
 {{- if $top.Values.features.agentGateway -}}
 {{- $userClaim := dig "agentgateway-policies" "jwt" "userClaim" "sub" (default dict $top.Values.componentValues) -}}
 {{- if eq $c.name "kagent" -}}
