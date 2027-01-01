@@ -30,12 +30,16 @@ working tree dirty on a failure and is exactly the kind of thing that gets commi
 """
 import glob
 import os
+import os
 import pathlib
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import packaged_chart  # noqa: E402
 
 CHART = pathlib.Path("chart")
 MIN_SUITES = 15  # 15 suites on 2026-11-22. Raise when suites are added; never lower.
@@ -75,6 +79,9 @@ def main() -> int:
     try:
         dest = work / "chart"
         shutil.copytree(CHART, dest)
+        # The suites judge what is published: the copy goes through the same steps as in the release.
+        for line in packaged_chart.prepare(str(dest)):
+            print("  as released: %s" % line)
         cy = dest / "Chart.yaml"
         text = cy.read_text()
         new = re.sub(r"^version: CHART_VERSION$", "version: 0.0.0", text, flags=re.M)
