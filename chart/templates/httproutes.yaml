@@ -162,6 +162,52 @@ spec:
             port: 443
             statusCode: 301
 {{- end }}
+{{/* exposure.strangerRoutes.enabled (opt-in, absent = off, host mode only): two more routes beside snowplow's, on the
+     same host, listener and Service. `snowplow-strangers` matches GET on exactly /call, `snowplow-preflight` every
+     OPTIONS. More specific matches win, so everything else stays on the route above, and with no policy on any of the
+     three every request is answered as before. They follow the route above in all else: same parentRef, same headers. */}}
+{{- if and (eq $c.name "snowplow") (ne (toString ($top.Values.exposure.gatewayMode | default "host")) "path") (eq (toString ($top.Values.exposure.strangerRoutes | default dict).enabled) "true") }}
+{{- range $x := list (dict "suffix" "strangers" "type" "Exact" "path" "/call" "method" "GET") (dict "suffix" "preflight" "type" "PathPrefix" "path" "/" "method" "OPTIONS") }}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: {{ $c.name }}-{{ $x.suffix }}
+  namespace: {{ $ns }}
+  labels:
+    krateo.io/exposed-component: {{ $c.name }}
+spec:
+  parentRefs:
+    - name: {{ $gwName }}
+      namespace: {{ $gwNs }}
+      {{- if $tlsListener }}
+      sectionName: {{ $tlsListener }}
+      {{- end }}
+  hostnames:
+    - {{ $host | quote }}
+  rules:
+    - matches:
+        - path:
+            type: {{ $x.type }}
+            value: {{ $x.path }}
+          method: {{ $x.method }}
+      {{- if $tlsListener }}
+      filters:
+        - type: RequestHeaderModifier
+          requestHeaderModifier:
+            set:
+              - name: X-Forwarded-Proto
+                value: https
+              - name: X-Forwarded-Port
+                value: "443"
+              - name: X-Forwarded-Host
+                value: {{ $host | quote }}
+      {{- end }}
+      backendRefs:
+        - name: {{ $svc }}
+          port: {{ $c.exposePort }}
+{{- end }}
+{{- end }}
 {{- end }}
 {{- end }}
 {{- end }}

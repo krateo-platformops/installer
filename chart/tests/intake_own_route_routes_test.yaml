@@ -1,0 +1,65 @@
+# The request form's Service is published once. With its own route on the portal's host (host mode,
+# accessRequest.intake.route.enabled) the installer adds no second host for it; in every other case the
+# routes stay as they were. The edge half is intake_own_route_edge_test.yaml. The control in each case is
+# the full count: a render that produced nothing would fail it.
+suite: request form with its own route - HTTPRoutes
+templates:
+  - templates/httproutes.yaml
+tests:
+  - it: its own route on - no route for a second host, the others stay
+    set: &own
+      exposure.type: Gateway
+      exposure.baseDomain: example.com
+      exposure.hosts.frontend: example.com
+      exposure.gatewayRef.name: krateo-gateway
+      exposure.gatewayRef.namespace: krateo-system
+      bootstrap.coreProvider.enabled: false
+      features.identityLifecycle: true
+      componentValues.identity-lifecycle.accessRequest.intake.enabled: true
+      componentValues.identity-lifecycle.accessRequest.intake.route.enabled: true
+    kubernetesProvider: &fixture
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "v1/Service":
+          gvr: {version: v1, resource: services}
+          namespaced: true
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: httproutes.gateway.networking.k8s.io}}
+        - {apiVersion: v1, kind: Service, metadata: {name: snowplow, namespace: krateo-system}}
+        - {apiVersion: v1, kind: Service, metadata: {name: frontend, namespace: krateo-system}}
+        - {apiVersion: v1, kind: Service, metadata: {name: identity-lifecycle-intake, namespace: krateo-system}}
+    asserts:
+      - hasDocuments: {count: 2}
+      - {documentIndex: 0, equal: {path: metadata.name, value: snowplow}}
+      - {documentIndex: 1, equal: {path: metadata.name, value: frontend}}
+
+  - it: no route of its own - the installer's host stays
+    set:
+      <<: *own
+      componentValues.identity-lifecycle.accessRequest.intake.route.enabled: false
+    kubernetesProvider: *fixture
+    asserts:
+      - hasDocuments: {count: 3}
+      - {documentIndex: 2, equal: {path: metadata.name, value: identity-lifecycle}}
+      - {documentIndex: 2, equal: {path: "spec.hostnames[0]", value: identity-lifecycle-intake.example.com}}
+
+  - it: path mode - unchanged
+    set:
+      <<: *own
+      exposure.gatewayMode: path
+    kubernetesProvider: *fixture
+    asserts:
+      - hasDocuments: {count: 3}
+      - {documentIndex: 2, equal: {path: metadata.name, value: identity-lifecycle}}
+      - {documentIndex: 2, equal: {path: "spec.hostnames[0]", value: identity-lifecycle-intake.example.com}}
+
+  - it: the form itself is off, so it renders no route of its own - unchanged
+    set:
+      <<: *own
+      componentValues.identity-lifecycle.accessRequest.intake.enabled: false
+    kubernetesProvider: *fixture
+    asserts:
+      - hasDocuments: {count: 3}
+      - {documentIndex: 2, equal: {path: metadata.name, value: identity-lifecycle}}
+      - {documentIndex: 2, equal: {path: "spec.hostnames[0]", value: identity-lifecycle-intake.example.com}}
