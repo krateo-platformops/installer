@@ -199,6 +199,21 @@ def main() -> int:
     def by_name(rs):
         return {r["name"]: r for r in rs}
     b, mv = by_name(base), by_name(moved)
+
+    # ---- components[].expose false: authn has no route, nothing else changes; true is the same as unset ----
+    for value, want in ((False, ["authn"]), (True, [])):
+        ex = stack("/authn")
+        ex["components"][1]["expose"] = value
+        got, err = routes(ex)
+        if got is None:
+            print("::error::the expose render failed: %s" % err)
+            return 1
+        g = by_name(got)
+        diff = sorted(n for n in set(mv) | set(g) if mv.get(n) != g.get(n))
+        good = diff == want and ("authn" in g) == value
+        print("%s  expose %s on authn: routes that change: %s" % ("ok  " if good else "FAIL", value, diff))
+        if not good:
+            ok = False
     diff = sorted(n for n in set(b) | set(mv) if b.get(n) != mv.get(n))
     good = diff == ["authn"]
     print("%s  only the authn route changes: differing routes = %s (want ['authn'])"
@@ -218,6 +233,22 @@ def main() -> int:
     good = la.get("name") == "platform-https" and int(la.get("port")) == 443
     print("%s  under TLS the shared listener becomes platform-https:443 -> %s:%s"
           % ("ok  " if good else "FAIL", la.get("name"), la.get("port")))
+    if not good:
+        ok = False
+
+    # ---- exposure.signInMaintenance: authn keeps its prefix and leads to no Service; nothing else changes ----
+    sm = stack("/authn")
+    sm["exposure"] = {"signInMaintenance": True}
+    closed, err = routes(sm)
+    if closed is None:
+        print("::error::the signInMaintenance render failed: %s" % err)
+        return 1
+    c = by_name(closed)
+    diff = sorted(n for n in set(mv) | set(c) if mv.get(n) != c.get(n))
+    want = dict(mv["authn"], backend=dict(mv["authn"]["backend"], name="sign-in-maintenance"))
+    good = diff == ["authn"] and c["authn"] == want
+    print("%s  signInMaintenance: only authn changes (%s), same prefix %r, backend %r"
+          % ("ok  " if good else "FAIL", diff, c["authn"]["pathPrefix"], c["authn"]["backend"]["name"]))
     if not good:
         ok = False
 
