@@ -156,12 +156,12 @@ ALLOW = [
     },
     {
         "component": "krateo-sse-proxy",
-        "tag": "1.11.2",
+        "tag": "1.13.1",
         "reason": (
             "The chart is versioned on a 0.1.x line while the image it ships (ghcr.io/krateo-platformops/"
             "sse-proxy) is on a separate 1.x line, and appVersion tracks the IMAGE, not the chart: chart "
-            "0.1.37 rendered image 1.9.0 (appVersion 1.9.0), chart 0.1.43 renders 1.11.2 (appVersion "
-            "1.11.2). The tag is exact on purpose: when the image moves, the entry stops matching and must "
+            "0.1.37 rendered image 1.9.0 (appVersion 1.9.0), chart 0.1.47 renders 1.13.1 (appVersion "
+            "1.13.1). The tag is exact on purpose: when the image moves, the entry stops matching and must "
             "be re-reviewed."
         ),
     },
