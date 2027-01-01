@@ -159,7 +159,8 @@ The route, the listener and the name in the certificate of this component are no
 Service is set to `ClusterIP`, in every exposure type. All other addresses stay as they are; the shared
 certificate is issued again without the name. Take the line out and the address comes back. `expose: true`
 changes nothing: a component without a public address is named in the `krateo-withheld-report` ConfigMap as
-ignored. Inside the cluster the Service answers as before.
+ignored. `expose: false` on a component without a public address does nothing, and isn't reported. Inside the
+cluster the Service answers as before.
 
 What people lose, depending on the component:
 
