@@ -87,6 +87,16 @@ RENDER_VALUES = {
     # fails and this gate could never clear the chart. In the installer the URL is supplied by the
     # pin's internalPeerUrls; this is a placeholder in the same shape, not a real address.
     "cmp-usage-collector": {"showback": {"url": "http://showback.example.svc:8080"}},
+    # model-configs 0.5.0. Fails closed: the chart names no model any more ("models.<slot>.model is not set"), so the bare render exits 1;
+    # 0.1.6 still had its own defaults. The installer sets all three slots (chart/values.yaml, componentValues.model-configs.models), so the
+    # chart is not reached without them. Three different placeholder ids: the chart also refuses slots that share one model unless told so.
+    "model-configs": {
+        "models": {
+            "flash": {"model": "example-fast"},
+            "flashLow": {"model": "example-fast-low"},
+            "pro": {"model": "example-strong"},
+        }
+    },
     # demo-pricing 0.2.0. Fails closed: with no `priceSet` (no default) and no `priceList`, templates/pricelist.yaml refuses the render,
     # naming the sets. The gate asks the PULLED chart for one of its own sets (chart_price_sets.py) instead of naming one here; the
     # without-values pass still proves the guard.
@@ -324,6 +334,15 @@ def _run(args, **kw):
     return subprocess.run(args, capture_output=True, text=True, **kw)
 
 
+def whole_reason(r):
+    """Everything helm said, on one line and never cut: the sentence that names the missing value is usually at the end."""
+    return " ".join((r.stderr or r.stdout or "").split())
+
+
+def not_rendered_line(comp, chart, version, reason):
+    return "  %-24s %-26s %-9s NOT RENDERED: %s" % (comp, chart, version, reason)
+
+
 def pins_at(ref=None):
     if ref is None:
         text = open(PINS, encoding="utf-8").read()
@@ -403,7 +422,7 @@ def rendered_names(repo, chart, version):
         r = _run(["helm", "pull", "%s/%s" % (repo, chart), "--version", str(version),
                   "-d", tmp, "--untar"])
         if r.returncode:
-            return None, "helm pull failed: %s" % (r.stderr or r.stdout).strip()[:200]
+            return None, "helm pull failed: %s" % whole_reason(r)
         root = os.path.join(tmp, chart)
         if not os.path.isdir(root):
             subdirs = [d for d in os.listdir(tmp) if os.path.isdir(os.path.join(tmp, d))]
@@ -417,7 +436,7 @@ def rendered_names(repo, chart, version):
             if bare.returncode != 0:
                 return None, ("OPT_IN_RENDER_VALUES has an entry for %r but its bare render FAILS (%s). "
                               "It is listed as off-by-default, not fail-closed; move it to RENDER_VALUES "
-                              "or fix the entry." % (chart, (bare.stderr or bare.stdout).strip()[:120]))
+                              "or fix the entry." % (chart, whole_reason(bare)))
             if any(isinstance(d, dict) and d.get("kind") for d in yaml.safe_load_all(bare.stdout)):
                 return None, ("OPT_IN_RENDER_VALUES has an entry for %r but the chart renders objects "
                               "WITHOUT it, so it is no longer off by default. Remove the entry." % chart)
@@ -447,7 +466,7 @@ def rendered_names(repo, chart, version):
         if vf is not None:
             os.unlink(vf.name)
         if r.returncode:
-            return None, "helm template failed: %s" % (r.stderr or r.stdout).strip()[:200]
+            return None, "helm template failed: %s" % whole_reason(r)
         names = []
         for doc in yaml.safe_load_all(r.stdout):
             if isinstance(doc, dict) and doc.get("kind"):
@@ -501,6 +520,17 @@ def self_test():
         else:
             print("ok    %-40s %r -> %s" % (label, name[:28], "accepted" if ok else "refused"))
 
+    # A refusal is printed whole. It was cut at 60 characters in the report and at 200 before that, so the log of a red run named the
+    # chart and not the value it asks for.
+    said = "Error: execution error at (example/templates/object.yaml:1:4):\n  " + "a long explanation " * 20 + "\nset example.key"
+    line = not_rendered_line("example", "example", "0.0.0",
+                             "helm template failed: %s" % whole_reason(subprocess.CompletedProcess([], 1, "", said)))
+    if line.endswith("a long explanation set example.key") and "\n" not in line:
+        print("ok    a refusal is printed whole, on one line (%d characters)" % len(line))
+    else:
+        print("FAIL  a refusal is cut or broken over lines: %r" % line)
+        fails += 1
+
     # THE FIXTURE THAT MATTERS: the real chart must fail, and its predecessor must pass.
     # Skipped only when helm or the network is unavailable, and SAID so rather than silently.
     if shutil.which("helm") is None:
@@ -510,7 +540,7 @@ def self_test():
             names, why = rendered_names(DEFAULT_REPO, "alerts-page", version)
             if names is None:
                 print("note  alerts-page %s could not be rendered (%s), fixture not exercised"
-                      % (version, why[:60]))
+                      % (version, why))
                 continue
             bad = [(k, n) for k, n in names for _ in [0] if name_errors(k, n)]
             got_bad = bool(bad)
@@ -570,7 +600,7 @@ def main(argv):
         print("  %-24s %-26s %-9s %3d names   from %s"
               % (comp, chart, version, len(names), os.path.basename(origin)))
     for comp, chart, version, reason in unrenderable:
-        print("  %-24s %-26s %-9s NOT RENDERED: %s" % (comp, chart, version, reason[:60]))
+        print(not_rendered_line(comp, chart, version, reason))
     for comp, chart, version, e in bad:
         print("::error::check-rendered-names: %s (%s %s): %s" % (comp, chart, version, e))
     if bad:
