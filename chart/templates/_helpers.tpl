@@ -918,6 +918,15 @@ component renders none of that group's kinds.
 {{- if $a -}}{{- $a -}}{{- else -}}{{- include "inst.compNamespace" (list $top $ns) -}}{{- end -}}
 {{- end -}}
 
+{{/* inst.namespaceThere -- "true" if a component's namespace is there. Asked BEFORE a composition is looked for in it: the controller gives
+     itself a Role wherever this chart reads an object by name, and in a namespace that does not exist that fails, for the whole Installer.
+     It happens to a component with a namespace of its own whose definition is still served while the namespace is gone, or not yet made.
+     args: (list $ "namespace") */}}
+{{- define "inst.namespaceThere" -}}
+{{- $top := index . 0 -}}{{- $ns := index . 1 -}}
+{{- if or (eq $ns $top.Values.namespaces.krateo) (eq $ns $top.Release.Namespace) (lookup "v1" "Namespace" "" $ns) -}}true{{- end -}}
+{{- end -}}
+
 {{- define "inst.ready" -}}
 {{- $top := index . 0 -}}{{- $kind := index . 1 -}}{{- $name := index . 2 -}}{{- $ver := index . 3 -}}{{- $allCRDs := index . 4 -}}{{- $nsArg := "" -}}{{- if gt (len .) 5 -}}{{- $nsArg = index . 5 -}}{{- end -}}{{- $ns := include "inst.compositionNamespace" (list $top $name $nsArg) -}}
 {{- $r := "" -}}
@@ -931,7 +940,7 @@ component renders none of that group's kinds.
 {{- $found := "" -}}
 {{- range $t := splitList " " (include "inst.servedTags" (list $kind $allCRDs)) -}}
 {{- if and (not $found) $t -}}
-{{- $o := lookup (printf "composition.krateo.io/%s" $t) $kind $ns $name -}}
+{{- $o := dict -}}{{- if (eq (include "inst.namespaceThere" (list $top $ns)) "true") -}}{{- $o = lookup (printf "composition.krateo.io/%s" $t) $kind $ns $name -}}{{- end -}}
 {{- if $o -}}
 {{- $found = "true" -}}
 {{/* nil-guard: a freshly-created dep CR can exist with .status still nil (controller hasn't
@@ -2043,9 +2052,9 @@ overridable; all other pin fields (kind/chart/deps/tier/feature/exposure) remain
 {{- range $t := splitList " " $servedStr -}}
 {{- if and (not $existing) $t -}}
 {{- $ns := include "inst.compositionNamespace" (list $top $name $nsArg) -}}
-{{- if lookup (printf "composition.krateo.io/%s" $t) $kind $ns $name -}}
+{{- if (eq (include "inst.namespaceThere" (list $top $ns)) "true") -}}{{- if lookup (printf "composition.krateo.io/%s" $t) $kind $ns $name -}}
 {{- $existing = $t -}}
-{{- end -}}
+{{- end -}}{{- end -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
@@ -2200,7 +2209,7 @@ overridable; all other pin fields (kind/chart/deps/tier/feature/exposure) remain
 {{- $found := "" -}}
 {{- range $t := splitList " " (include "inst.servedTags" (list $kind $allCRDs)) -}}
 {{- if and (not $found) $t -}}
-{{- if lookup (printf "composition.krateo.io/%s" $t) $kind $ns $name -}}{{- $found = "true" -}}{{- end -}}
+{{- if (eq (include "inst.namespaceThere" (list $top $ns)) "true") -}}{{- if lookup (printf "composition.krateo.io/%s" $t) $kind $ns $name -}}{{- $found = "true" -}}{{- end -}}{{- end -}}
 {{- end -}}
 {{- end -}}
 {{- $found -}}
@@ -2939,6 +2948,9 @@ the surgical upgrade patch — so the two paths cannot drift.
        unconditionally stays idempotent — re-running a values file after the unset has taken effect
        remains safe, which was the property the existence guard was protecting.
 
+       AN EMPTY PARENT STAYS: unsetting the only key of an object leaves the object as {}, which changes nothing. A null for the parent would
+       also delete keys that are in the Installer object only, and this patch is written without knowing them.
+
        THE FIRST SEGMENT IS TYPO-GUARDED, and it has to be. Creating intermediates means a typo
        would mint a componentValues entry for a component that does not exist — and
        componentValues is `additionalProperties: false` and typed per component in the Installer
@@ -3595,7 +3607,7 @@ builder-gate: "1.8.249"
 {{- $ns := include "inst.compositionNamespace" (list $top $name (index . 4)) -}}
 {{- $live := dict -}}
 {{- range $t := splitList " " (include "inst.servedTags" (list $kind $allCRDs)) -}}
-{{- if and (not $live) $t -}}{{- $live = default dict (lookup (printf "composition.krateo.io/%s" $t) $kind $ns $name) -}}{{- end -}}
+{{- if and (not $live) $t -}}{{- if (eq (include "inst.namespaceThere" (list $top $ns)) "true") -}}{{- $live = default dict (lookup (printf "composition.krateo.io/%s" $t) $kind $ns $name) -}}{{- end -}}{{- end -}}
 {{- end -}}
 {{- $live | toJson -}}
 {{- end -}}
