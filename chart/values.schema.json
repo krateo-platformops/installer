@@ -10979,6 +10979,30 @@
             "config": {
               "additionalProperties": false,
               "properties": {
+                "compareModelNamespace": {
+                  "type": "string",
+                  "title": "Comparison ModelConfig namespace",
+                  "description": "The namespace of the comparison ModelConfig and of the key Secret it names. Empty means the release namespace. For another namespace this chart renders nothing there: the chart that brings the ModelConfig also brings the Role and RoleBinding that let this release's ServiceAccount `krateo-alert-provider` get that one ModelConfig and that one Secret, and compareModelSecretName has no effect. alert-provider 0.2.120 or later. No default here: the chart's own (empty) applies.",
+                  "maxLength": 63,
+                  "pattern": "^$|^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
+                },
+                "deleteWait": {
+                  "type": "string",
+                  "pattern": "^(0|([0-9]+(\\.[0-9]+)?(ns|us|µs|ms|s|m|h))+)$",
+                  "title": "Deleted Alert: longest wait for HyperDX",
+                  "description": "Go duration (e.g. 30m, 1h) a deleted Alert is kept while HyperDX does not delete its alert; then it is let go and the provider's log says so. \"0\" lets it go at the first failure. alert-provider 0.2.120 or later. No default here: the chart's own (1h) applies."
+                },
+                "platformNamespaces": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+                    "maxLength": 63
+                  },
+                  "uniqueItems": true,
+                  "title": "Platform namespaces",
+                  "description": "An Alert outside the platform's namespace sees only rows of its own namespace; config.platformNamespaces names further namespaces of the platform. alert-provider 0.2.120 or later; an older chart refuses the key. No default here: the chart's own (none) applies."
+                },
                 "analysisTimeout": {
                   "description": "alert-provider 0.2.101+. Go duration (e.g. 30m, 2h) that bounds one analysis call. A call past it is cancelled and is a transient failure (\"timed out after <d>\"), retried analysisRetries times; then the incident is closed as a failed analysis and the slot is freed. \"0\" disables the bound. The chart's own default is 30m; NO default is declared here, because a default on an installer schema key propagates into the composition CR.",
                   "pattern": "^(0|([0-9]+(\\.[0-9]+)?(ns|us|µs|ms|s|m|h))+)$",
@@ -11377,6 +11401,10 @@
               "additionalProperties": false,
               "description": "Where each person's Person object is written: what authn knows about the name (Reserved, Active, Blocked), at every successful sign-in of a person, at step-up, at reserve, and deleted at release when it is Reserved. A copy written by authn alone: a rule may act on it, but it is no answer to whether somebody may do something now (the token and the certificate are). A missing object means unknown. When a namespace is set the chart creates it (kept on uninstall), authn's Role, a Role for readers bound to nobody and a ValidatingAdmissionPolicy (Kubernetes 1.30 or later) that lets only authn's ServiceAccount write; install the authn-crds chart first. Unset or empty: nothing is written and nothing is rendered. Set these values, never env.AUTHN_PEOPLE_NAMESPACE or env.AUTHN_PEOPLE_INCLUDE_GROUPS: the chart refuses both. New in authn 0.86.0. NO DEFAULT HERE on purpose: a `default:` in this schema is written into every Installer CR; the chart's own values.yaml carries the defaults (off).",
               "properties": {
+                "includeAccount": {
+                  "type": "boolean",
+                  "description": "Also write status.account: the issuer and the account id of the last sign-in, for oidc sign-ins only. Personal data. Off: not written, and an existing one is removed at the next write. Rendered as AUTHN_PEOPLE_INCLUDE_ACCOUNT."
+                },
                 "blockedPolicy": {
                   "type": "object",
                   "additionalProperties": false,
@@ -49576,6 +49604,19 @@
           "description": "Host mode only (type=Gateway, gatewayMode=host), with features.keycloak on. When true the keycloak HTTPRoute for the PLATFORM host matches ONLY <relativePath>/realms/<platform realm>/ and <relativePath>/resources/ (the platform realm is componentValues.krateo-keycloak-realm.realm.name, default krateo; relativePath is componentValues.keycloak.keycloak.http.relativePath), the same two prefixes path mode already publishes. /admin and bare /realms/ stop being routed on that host, so the admin console and the master realm's sign-in and token endpoints are no longer reachable through the Gateway. Opt-in: when unset the keycloak route matches every path as before. Turning it on removes browser access to the Keycloak admin console on the platform host; do so only when nobody relies on it. No default, so existing clusters keep today's routing until they opt in. Has no effect in path mode. With features.keycloakUpstreamRealm on and componentValues.keycloak-upstream-realm.realm.name set, that component's realm is routed on this host too, unless the realm has its own host in exposure.additionalRealmHosts: then it is routed only there.",
           "title": "Publish only the platform realm on the Keycloak host (type=Gateway, gatewayMode=host)",
           "type": "boolean"
+        },
+        "strangerRoutes": {
+          "additionalProperties": false,
+          "description": "Two more HTTPRoutes beside snowplow's, on the same host, listener and Service, so that policies can treat these requests separately. Host mode only (type=Gateway, gatewayMode=host). No default: absent or false renders neither route.",
+          "properties": {
+            "enabled": {
+              "description": "true = the routes snowplow-strangers (GET on exactly /call) and snowplow-preflight (OPTIONS on every path). On their own they change no answer; everything else stays on the route snowplow. Has no effect in path mode.",
+              "title": "Separate routes for requests without a sign-in (type=Gateway, gatewayMode=host)",
+              "type": "boolean"
+            }
+          },
+          "title": "Separate routes for requests without a sign-in (type=Gateway, gatewayMode=host)",
+          "type": "object"
         },
         "baseDomain": {
           "description": "Per-component hostnames are derived as <svcMatch>.<baseDomain> (authn.<baseDomain>, snowplow.<baseDomain>, ...). Override any single host via exposure.hosts.<component-name>. Used only when type=Gateway; the frontend config peer URLs become https://<host>.",

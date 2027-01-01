@@ -66,6 +66,12 @@ CASES = [
      {"additionalProperties": False, "properties": {}}, {}, False, set()),
     ("closed root, declares global -> ok (frontend 1.8.15's real shape)",
      {"additionalProperties": False, "properties": {"global": {"type": "object"}}}, {}, True, set()),
+    # The same fault in the real shape of openbao 0.3.0 (its root `required` left out, so that one reason alone decides): a full list of
+    # its own keys, closed, and not the one the platform adds. Every install would have been refused.
+    ("closed root with its own keys, no global -> REFUSE (openbao 0.3.0's real shape)",
+     {"additionalProperties": False, "properties": {k: {"type": "object"} for k in ("init", "storage", "tls", "unseal")}}, {}, False, set()),
+    ("the same with global -> ok",
+     {"additionalProperties": False, "properties": {k: {"type": "object"} for k in ("global", "init", "storage", "tls", "unseal")}}, {}, True, set()),
     ("open root, no global -> ok (builders-page's real shape)",
      {"additionalProperties": True, "properties": {}}, {}, True, set()),
 
