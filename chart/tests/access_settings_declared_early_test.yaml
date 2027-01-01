@@ -1,0 +1,63 @@
+# tenant-onboarding: tenantRole.writeThrough and .roleOnlyResources. krateo-capability-roles: tenantAccessCleanup, tenantIdentity and tenantAdmin.groupRoles.
+# Declared before the charts that read them are pinned, without a default of ours: with a default the CRD would write the key into every Installer object.
+suite: access settings are declared and closed before their charts are pinned
+templates:
+  - templates/withheld-components.yaml
+set:
+  bootstrap.coreProvider.enabled: false
+tests:
+  - it: "the settings of tenantRole are accepted, beside the older ones"
+    set:
+      componentValues.tenant-onboarding.tenantRole: {writeThrough: listed, roleOnlyResources: [examples], compositionResources: [examples], refusedCompositionResources: []}
+    asserts:
+      - notFailedTemplate: {}
+  - it: "CONTROL tenantRole: a third word is refused"
+    set:
+      componentValues.tenant-onboarding.tenantRole.writeThrough: both
+    asserts:
+      - failedTemplate: {errorPattern: "writeThrough"}
+  - it: "CONTROL tenantRole: a wildcard is refused"
+    set:
+      componentValues.tenant-onboarding.tenantRole.roleOnlyResources: ["*"]
+    asserts:
+      - failedTemplate: {errorPattern: "roleOnlyResources"}
+  - it: "CONTROL tenantRole: a misspelt key is refused"
+    set:
+      componentValues.tenant-onboarding.tenantRole.zzNotAKey: x
+    asserts:
+      - failedTemplate: {errorPattern: "zzNotAKey"}
+  - it: "tenantAccessCleanup is accepted"
+    set:
+      componentValues.krateo-capability-roles.tenantAccessCleanup: {enabled: false, everyMinutes: 5, activeDeadlineSeconds: 240, memoryLimit: 256Mi, image: registry.example/check:1, alerts: {enabled: true, namespace: example}}
+    asserts:
+      - notFailedTemplate: {}
+  - it: "CONTROL tenantAccessCleanup: more than 30 minutes is refused"
+    set:
+      componentValues.krateo-capability-roles.tenantAccessCleanup.everyMinutes: 31
+    asserts:
+      - failedTemplate: {errorPattern: "everyMinutes"}
+  - it: "CONTROL tenantAccessCleanup: a misspelt key is refused"
+    set:
+      componentValues.krateo-capability-roles.tenantAccessCleanup.alerts.zzNotAKey: x
+    asserts:
+      - failedTemplate: {errorPattern: "zzNotAKey"}
+  - it: "tenantIdentity is accepted"
+    set:
+      componentValues.krateo-capability-roles.tenantIdentity: {source: person, peopleNamespace: example}
+    asserts:
+      - notFailedTemplate: {}
+  - it: "CONTROL tenantIdentity: a third source is refused"
+    set:
+      componentValues.krateo-capability-roles.tenantIdentity.source: token
+    asserts:
+      - failedTemplate: {errorPattern: "source"}
+  - it: "groupRoles is accepted, beside the older settings of tenantAdmin"
+    set:
+      componentValues.krateo-capability-roles.tenantAdmin: {enabled: true, defaultRole: auditor, groupRoles: [{group: example-group, role: auditor}]}
+    asserts:
+      - notFailedTemplate: {}
+  - it: "CONTROL groupRoles: an entry without a role is refused"
+    set:
+      componentValues.krateo-capability-roles.tenantAdmin.groupRoles: [{group: example-group}]
+    asserts:
+      - failedTemplate: {errorPattern: "role"}

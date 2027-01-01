@@ -28521,10 +28521,100 @@
                 }
               }
             },
+            "tenantAccessCleanup": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "Needs krateo-capability-roles 0.15.0 or later; an older chart refuses the key. A scheduled second check of the access label. The binding policies remove the generated role bindings of a tenant namespace as soon as its access has ended; this CronJob looks again on a schedule and deletes what is still there. Its own ServiceAccount may delete RoleBindings of exactly the names this chart generates, and a ValidatingAdmissionPolicy narrows it to the generated ones in tenant namespaces.",
+              "properties": {
+                "enabled": {
+                  "type": "boolean",
+                  "description": "Render the CronJob, its ServiceAccount and rights, the admission policy that narrows it, and the policy that has the namespace evaluated again after a deletion"
+                },
+                "everyMinutes": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 30,
+                  "description": "A run every this many minutes"
+                },
+                "activeDeadlineSeconds": {
+                  "type": "integer",
+                  "minimum": 30,
+                  "maximum": 1800,
+                  "description": "The longest a run may take; Kubernetes ends it then, and the next one starts fresh"
+                },
+                "memoryLimit": {
+                  "type": "string",
+                  "pattern": "^[1-9][0-9]*(Mi|Gi)$",
+                  "description": "Memory limit of a run. It holds the lists of tenant namespaces, generated RoleBindings and Person objects at once (README)."
+                },
+                "image": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "Image of the check: a shell, kubectl, jq, timeout and sha256sum, running as a user that is not root. Pinned by digest."
+                },
+                "alerts": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "description": "A run with an error, and no successful run in three periods; from krateo-capability-roles 0.16.1 also a changed role that has not arrived in three periods. They need the kind Alert (alerts.observability.krateo.io) and the collection of pod logs.",
+                  "properties": {
+                    "enabled": {
+                      "type": "boolean",
+                      "description": "Render the Alerts"
+                    },
+                    "namespace": {
+                      "type": "string",
+                      "description": "The namespace the alert provider reads"
+                    }
+                  }
+                }
+              }
+            },
+            "tenantIdentity": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "Needs krateo-capability-roles 0.15.0 or later; an older chart refuses the key. How the chart tells whether a tenant user is a person. It decides who gets the tenant role binding (tenantAdmin).",
+              "properties": {
+                "source": {
+                  "type": "string",
+                  "enum": [
+                    "secret",
+                    "person"
+                  ],
+                  "description": "secret reads the sign-in method from the annotation on <user>-clientconfig (tenantAdmin.machineIdentities). person reads authn's Person object and no Secret; it needs authn 0.122.0 or later with people.namespace set, and peopleNamespace below."
+                },
+                "peopleNamespace": {
+                  "type": "string",
+                  "description": "The namespace of authn's Person objects (authn's people.namespace). Set it while source is still secret to get the report of tenant namespaces without an active Person first. The namespace must exist. Setting it also lets Kyverno read (get) the Person objects in it and list RoleBindings. Empty renders none of this."
+                }
+              }
+            },
             "tenantAdmin": {
               "additionalProperties": false,
               "description": "The tenant's role in their own namespace. Renders three Kyverno policies (policies.kyverno.io/v1). A GeneratingPolicy binds each tenant user, in their own namespace, to <aggregationRoles.namePrefix><defaultRole>, or to the role an admin lists for them in the ConfigMap <rolesConfigMap.namespace>/<rolesConfigMap.name> (data `<user>: <role>`). A ValidatingPolicy keeps that ConfigMap's entries to the catalog's roles, and a MutatingPolicy re-evaluates every tenant namespace when it changes. Kyverno's background controller needs `bind` on each role it may bind (policies/kyverno/kyverno-values.yaml).",
               "properties": {
+                "groupRoles": {
+                  "description": "Needs krateo-capability-roles 0.16.0 or later; an older chart refuses the key. Fill it only with 0.16.1 or later. The tenant role follows the user's groups. An ordered list; the first entry whose group the user has decides, and a user in none of them gets defaultRole. Put the administrators' group first and the lower roles after it, so that a further group never takes anything from an administrator. Empty (the default) leaves the choice to the roles ConfigMap; when set, that ConfigMap is not read, and entries in it are refused. Needs tenantIdentity.source person and authn 0.124.0 or later with people.includeGroups on.",
+                  "type": "array",
+                  "items": {
+                    "additionalProperties": false,
+                    "required": [
+                      "group",
+                      "role"
+                    ],
+                    "type": "object",
+                    "properties": {
+                      "group": {
+                        "maxLength": 256,
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "role": {
+                        "minLength": 1,
+                        "type": "string"
+                      }
+                    }
+                  }
+                },
                 "orphanDownstreamOnPolicyDelete": {
                   "description": "Keep the generated RoleBindings when the binding policy is deleted or replaced (a helm take-over, an uninstall). Kyverno deletes them otherwise. Set false to remove them with the policy. Chart default true. The 0.7.5 adoption depends on this key: the live 0.6.2 policies lack the flag, so deleting or replacing them without it destroys the 12 generated krateo-tenant-reader RoleBindings on the demo cluster; adopt in place is the only safe path.",
                   "type": "boolean"
@@ -45536,6 +45626,24 @@
               "additionalProperties": false,
               "description": "Composition kinds a tenant may create, update, patch and delete in its own namespace on the parent (tenant-onboarding 0.2.145). Declared so the key is not pruned by the CRD; the installer does not set it, the chart default (selfservicekrateoes) applies.",
               "properties": {
+                "writeThrough": {
+                  "type": "string",
+                  "enum": [
+                    "base",
+                    "listed"
+                  ],
+                  "description": "Needs a tenant-onboarding chart that declares this key; an older chart refuses it. base: the Role in the person's namespace gives the right to write to everybody who has one. listed: that Role only reads, and the right to write comes through the person's role there (krateo-capability-roles, tenantAdmin), whose roles must carry it first."
+                },
+                "roleOnlyResources": {
+                  "type": "array",
+                  "description": "Needs a tenant-onboarding chart that declares this key; an older chart refuses it. With writeThrough listed: resource plurals the Role in the namespace does not name at all, not even for reading.",
+                  "uniqueItems": true,
+                  "items": {
+                    "type": "string",
+                    "maxLength": 63,
+                    "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
+                  }
+                },
                 "compositionResources": {
                   "description": "Plural names of the composition.krateo.io kinds a tenant may write in its own namespace. An explicit allow-list: no wildcard, no duplicates.",
                   "items": {
