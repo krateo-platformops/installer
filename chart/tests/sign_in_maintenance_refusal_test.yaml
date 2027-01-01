@@ -1,0 +1,48 @@
+# exposure.signInMaintenance is refused while authn or Keycloak is published another way.
+suite: signInMaintenance - refused when another public way stays open
+templates:
+  - templates/feature-dependencies.yaml
+tests:
+  - it: type Gateway, nothing else public - renders
+    set: &on
+      exposure.type: Gateway
+      exposure.signInMaintenance: true
+    asserts:
+      - hasDocuments: {count: 0}
+  - it: type LoadBalancer
+    set:
+      exposure.type: LoadBalancer
+      exposure.signInMaintenance: true
+    asserts:
+      - failedTemplate: {errorPattern: "another way: exposure.type is LoadBalancer, not Gateway"}
+  - it: type LoadBalancer with the setting false - renders
+    set:
+      exposure.type: LoadBalancer
+      exposure.signInMaintenance: false
+    asserts:
+      - hasDocuments: {count: 0}
+  - it: a public Service type on authn
+    set:
+      <<: *on
+      componentValues.authn.service.type: NodePort
+    asserts:
+      - failedTemplate: {errorPattern: "another way: componentValues.authn.service.type"}
+  - it: both ingresses - both are named
+    set:
+      <<: *on
+      componentValues.authn.ingress.enabled: true
+      componentValues.keycloak.keycloak.ingress.enabled: true
+    asserts:
+      - failedTemplate: {errorPattern: "componentValues.authn.ingress.enabled is true; componentValues.keycloak.keycloak.ingress.enabled is true"}
+  - it: path mode with a hand-written route list
+    set:
+      <<: *on
+      exposure.gatewayMode: path
+      componentValues.agentgateway-policies.platformRoutes:
+        - name: authn
+          listener: {name: platform-http, port: 80}
+          pathPrefix: /authn
+          backend: {name: authn, port: 8082}
+          auth: {mode: public}
+    asserts:
+      - failedTemplate: {errorPattern: "platformRoutes'?\\]? ?.*replaces the routes"}
