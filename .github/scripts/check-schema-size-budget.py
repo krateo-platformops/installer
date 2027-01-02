@@ -399,7 +399,7 @@ ARCHIVE_BUDGET = 350_000
 RELEASE_SECRET_LIMIT = 1_048_576
 VENDORED_DEP_OFFSET = 40_279
 
-# WHAT SHIPS IS NOT WHAT IS COMMITTED. The release workflow passes `values_schema_strip: description`
+# WHAT SHIPS IS NOT WHAT IS COMMITTED. The release workflow passes `values_schema_strip: description,title`
 # to the org's release-oci.yaml, which rewrites chart/values.schema.json WITHOUT those keys between
 # the version substitutions and `helm package`. The committed file keeps its descriptions (strip at
 # BUILD time, keep the source documented), so wall 3 must measure a STRIPPED COPY or it budgets
@@ -583,7 +583,7 @@ def verdict(disk_bytes: int, minified_bytes: int, baseline: int = None,
             "WALL 1  the per-version schema ConfigMap — COMPACT, because core-provider %s >= %s"
             % (".".join(map(str, cp_version)), ".".join(map(str, COMPACT_CONFIGMAP_FLOOR))),
             "  stored quantity is the MINIFIED SHIPPED schema (core-provider reads the published, "
-            "description-stripped chart): %s bytes" % f"{minified_bytes:,}",
+            "stripped chart): %s bytes" % f"{minified_bytes:,}",
             "  hard limit %s   headroom %s"
             % (f"{CONFIGMAP_LIMIT:,}", f"{CONFIGMAP_LIMIT - minified_bytes:+,}"),
             "  (on disk %s — NOT the binding quantity while compaction is on)" % f"{disk_bytes:,}",
@@ -615,7 +615,7 @@ def verdict(disk_bytes: int, minified_bytes: int, baseline: int = None,
 
     # ---- WALL 2: the CRD object / etcd request ----
     lines += [
-        "WALL 2  the CRD object / etcd request, measured on the SHIPPED (description-stripped) schema",
+        "WALL 2  the CRD object / etcd request, measured on the schema AS SHIPPED (descriptions and titles stripped)",
         "  shipped minified %s -> compiled per served version ~%s (x%s + %s)"
         % (f"{minified_bytes:,}", f"{per:,}", COMPILE_SPEC_RATIO, f"{VERSION_FIXED_BYTES:,}"),
         "  shipped-minified budget %s (%s)   headroom %s"
@@ -1057,10 +1057,10 @@ def self_test() -> int:
             bad += 1
         print("  %s shipped_strip_keys: %s" % ("ok " if good else "FAIL", label))
     real = shipped_strip_keys()
-    good = real == {"description"}
+    good = real == {"description", "title"}
     if not good:
         bad += 1
-    print("  %s the real %s strips %s (wanted {'description'})"
+    print("  %s the real %s strips %s (wanted ['description', 'title'])"
           % ("ok " if good else "FAIL", RELEASE_WORKFLOW, sorted(real)))
 
     # the template comments: read from the workflow, and out of the archive that is measured
@@ -1194,7 +1194,7 @@ def main(argv) -> int:
               f".helmignore'd in favour of the generated data-only copy.")
         return 1
     if not (minified_bytes_ok := mini <= minified_budget(cp)):
-        print(f"::error::check-schema-size-budget: the SHIPPED (description-stripped) {SCHEMA} is {mini:,} bytes MINIFIED "
+        print(f"::error::check-schema-size-budget: the SHIPPED (stripped) {SCHEMA} is {mini:,} bytes MINIFIED "
               f"(committed file: {committed_mini:,}), over the durable budget of {minified_budget(cp):,} (600,000 only with core-provider {'.'.join(map(str, TWO_ROW_FLOOR))} or later). That budget comes from wall 2 under "
               f"core-provider #484, which caps the CRD at current + one transitional version: "
               f"(minified x {COMPILE_SPEC_RATIO} + {VERSION_FIXED_BYTES:,}) x 2 + {VACUUM_BYTES:,} must stay under {APISERVER_LIMIT:,}. "
