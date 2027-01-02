@@ -1,0 +1,97 @@
+# authn 0.126.0: the values keys that came with 0.118.0 to 0.126.0 are declared closed and without a default, reach the component, and
+# nothing is written when nothing is set, so the chart's own defaults hold.
+suite: authn 0.126.0, its new keys
+templates:
+  - templates/compositions.yaml
+kubernetesProvider:
+  scheme:
+    "apiextensions.k8s.io/v1/CustomResourceDefinition":
+      gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+    "composition.krateo.io/v0-126-0/AuthnCrds":
+      gvr: {group: composition.krateo.io, version: v0-126-0, resource: authncrdses}
+      namespaced: true
+  objects:
+    - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: authns.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: Authn}, versions: [{name: v0-126-0, served: true}]}}
+    - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: authncrdses.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: AuthnCrds}, versions: [{name: v0-126-0, served: true}]}}
+    - {apiVersion: composition.krateo.io/v0-126-0, kind: AuthnCrds, metadata: {name: authn-crd, namespace: krateo-system}, status: {conditions: [{type: Ready, status: "True"}, {type: Synced, status: "True"}]}}
+tests:
+  - it: the values reach authn
+    set:
+      features.portal: true
+      bootstrap.coreProvider.enabled: false
+      componentValues:
+        authn:
+          signIn: {returnKubeconfig: true, accountHash: true}
+          oneInstallation: {mode: report}
+          credentialReaders: [{name: example, namespace: reader-example, serviceIdentities: [example-service]}]
+          people: {namespace: people-example, createNamespace: false, keepOwner: true, includeAccount: true, blockedPolicy: {mode: report}}
+          delegation: {reuseMinRemaining: 5m}
+          usernames: {move: {enabled: true, stepUpMaxAge: 90s}}
+          groups: {writers: {mode: report, recordLastRefused: true, allowed: [{name: example, names: [example], users: [example], mappingRights: [usernameRetire], mayTakeAway: true}]}}
+    documentSelector: {path: metadata.name, value: authn}
+    asserts:
+      - equal: {path: spec.signIn, value: {returnKubeconfig: true, accountHash: true}}
+      - equal: {path: spec.oneInstallation, value: {mode: report}}
+      - equal: {path: spec.people.blockedPolicy, value: {mode: report}}
+      - equal: {path: spec.people.includeAccount, value: true}
+      - equal: {path: spec.people.keepOwner, value: true}
+      - equal: {path: spec.people.createNamespace, value: false}
+      - equal: {path: spec.credentialReaders, value: [{name: example, namespace: reader-example, serviceIdentities: [example-service]}]}
+      - equal: {path: spec.delegation.reuseMinRemaining, value: 5m}
+      - equal: {path: spec.usernames.move, value: {enabled: true, stepUpMaxAge: 90s}}
+      - equal: {path: spec.groups.writers.recordLastRefused, value: true}
+      - equal: {path: "spec.groups.writers.allowed[0].mayTakeAway", value: true}
+      - equal: {path: "spec.groups.writers.allowed[0].mappingRights", value: [usernameRetire]}
+  - it: nothing set, nothing written
+    set:
+      features.portal: true
+      bootstrap.coreProvider.enabled: false
+    documentSelector: {path: metadata.name, value: authn}
+    asserts:
+      - isKind: {of: Authn}
+      - notExists: {path: spec.signIn}
+      - notExists: {path: spec.oneInstallation}
+      - notExists: {path: spec.groups.writers}
+      - notExists: {path: spec.people}
+      - notExists: {path: spec.credentialReaders}
+      - notExists: {path: spec.usernames}
+  - it: accountHash is true or false, nothing else
+    set:
+      componentValues.authn: {signIn: {accountHash: "yes"}}
+    asserts:
+      - failedTemplate: {errorPattern: "accountHash"}
+  - it: includeAccount is true or false, nothing else
+    set:
+      componentValues.authn: {people: {includeAccount: "yes"}}
+    asserts:
+      - failedTemplate: {errorPattern: "includeAccount"}
+  - it: mappingRights takes only the words authn knows
+    set:
+      componentValues.authn: {groups: {writers: {allowed: [{name: example, mappingRights: [usernameRemove]}]}}}
+    asserts:
+      - failedTemplate: {errorPattern: "mappingRights"}
+  - it: the step-up for moving a username may be an hour old at most
+    set:
+      componentValues.authn: {usernames: {move: {enabled: true, stepUpMaxAge: 2h}}}
+    asserts:
+      - failedTemplate: {errorPattern: "stepUpMaxAge"}
+  - it: a credential reader without its namespace is refused
+    set:
+      componentValues.authn: {credentialReaders: [{name: example}]}
+    asserts:
+      - failedTemplate: {errorPattern: "namespace"}
+  - it: a service identity is a plain name, no pattern
+    set:
+      componentValues.authn: {credentialReaders: [{name: example, namespace: reader-example, serviceIdentities: ["*"]}]}
+    asserts:
+      - failedTemplate: {errorPattern: "serviceIdentities"}
+  - it: another key of a credential reader is refused
+    set:
+      componentValues.authn: {credentialReaders: [{name: example, namespace: reader-example, verbs: [list]}]}
+    asserts:
+      - failedTemplate: {errorPattern: "verbs"}
+  - it: keepOwner is true or false, nothing else
+    set:
+      componentValues.authn: {people: {keepOwner: "yes"}}
+    asserts:
+      - failedTemplate: {errorPattern: "keepOwner"}

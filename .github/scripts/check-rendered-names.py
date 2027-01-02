@@ -87,6 +87,9 @@ RENDER_VALUES = {
     # fails and this gate could never clear the chart. In the installer the URL is supplied by the
     # pin's internalPeerUrls; this is a placeholder in the same shape, not a real address.
     "cmp-usage-collector": {"showback": {"url": "http://showback.example.svc:8080"}},
+    # showback 0.18.3. Fails closed: clickhouse.address and clickhouse.database are required and the address has no default
+    # any more, so the bare render exits 1. In the installer the address comes from componentValues.showback; this is a placeholder.
+    "showback": {"clickhouse": {"address": "clickhouse.example.svc:9000"}},
     # model-configs 0.5.0. Fails closed: the chart names no model any more ("models.<slot>.model is not set"), so the bare render exits 1;
     # 0.1.6 still had its own defaults. The installer sets all three slots (chart/values.yaml, componentValues.model-configs.models), so the
     # chart is not reached without them. Three different placeholder ids: the chart also refuses slots that share one model unless told so.
