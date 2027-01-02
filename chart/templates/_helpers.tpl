@@ -3032,6 +3032,17 @@ the surgical upgrade patch — so the two paths cannot drift.
 {{- if and $ok (or (not (hasKey . "key")) (hasKey $cur .key)) -}}true{{- end -}}
 {{- end -}}
 
+{{/* inst.writesAt -- "true" when the map at SEGS of IN holds anything but nulls. Only clearing, or not there at all: "". */}}
+{{- define "inst.writesAt" -}}
+{{- if eq (include "inst.hasMapAt" (dict "in" .in "segs" .segs)) "true" -}}
+{{- $cur := .in -}}
+{{- range $seg := .segs -}}{{- $cur = index $cur $seg -}}{{- end -}}
+{{- $writes := false -}}
+{{- range $v := $cur -}}{{- if not (kindIs "invalid" $v) -}}{{- $writes = true -}}{{- end -}}{{- end -}}
+{{- if $writes -}}true{{- end -}}
+{{- end -}}
+{{- end -}}
+
 {{/* inst.dropKey -- takes the key at SEGS out of IN, if it is there. Mutates IN, prints "empty" when the map that held it is empty now. */}}
 {{- define "inst.dropKey" -}}
 {{- if eq (include "inst.hasMapAt" (dict "in" .in "segs" (initial .segs) "key" (last .segs))) "true" -}}
@@ -3055,7 +3066,7 @@ the surgical upgrade patch — so the two paths cannot drift.
 {{- if $more -}}
 {{- /* a value of ours for the same key goes too: an unset wins over a value. A map of the patch that only held this key goes with it. */ -}}
 {{- $patchEmpty := include "inst.dropKey" (dict "in" $patch "segs" $at) -}}
-{{- $patchHas := eq (include "inst.hasMapAt" (dict "in" $patch "segs" (initial $at))) "true" -}}
+{{- $patchHas := eq (include "inst.writesAt" (dict "in" $patch "segs" (initial $at))) "true" -}}
 {{- $liveEmpty := "" -}}
 {{- if $there -}}{{- $liveEmpty = include "inst.dropKey" (dict "in" $live "segs" $at) -}}{{- end -}}
 {{- $upNext := and (gt (len $at) 2) (not (hasKey $required (join "." (initial $at)))) (or (eq $patchEmpty "empty") (not $patchHas)) -}}
