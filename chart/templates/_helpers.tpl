@@ -2948,8 +2948,14 @@ the surgical upgrade patch — so the two paths cannot drift.
        unconditionally stays idempotent — re-running a values file after the unset has taken effect
        remains safe, which was the property the existence guard was protecting.
 
-       AN EMPTY PARENT STAYS: unsetting the only key of an object leaves the object as {}, which changes nothing. A null for the parent would
-       also delete keys that are in the Installer object only, and this patch is written without knowing them.
+       WITH THE LIVE INSTALLER OBJECT AT HAND (a helm upgrade that reaches the cluster) only what is there is cleared. A merge patch
+       creates every parent it names, so a null under a parent that does not exist leaves that parent behind as {}, and the component
+       whose values gained the {} gets a new Helm revision for nothing. So:
+         - the key is not in the live object: nothing is written for it;
+         - the key is there: it is cleared, and a parent that this empties goes with it, up to but never including the component itself;
+         - a parent that was empty before stays as it is.
+       A second run therefore changes nothing. Without a live object (helm template, a first installation) the null is written as before:
+       a rendered patch must still work on a platform that nobody could look at.
 
        THE FIRST SEGMENT IS TYPO-GUARDED, and it has to be. Creating intermediates means a typo
        would mint a componentValues entry for a component that does not exist — and
@@ -2963,6 +2969,7 @@ the surgical upgrade patch — so the two paths cannot drift.
 {{- range $c := (include "inst.componentsYaml" $top | fromYaml).components -}}
 {{- $_ := set $known (toString $c.name) true -}}
 {{- end -}}
+{{- $live := include "inst.liveComponentValues" $top | fromJson -}}
 {{- range $path := (default list $top.Values.componentValuesUnset) -}}
 {{- $segs := splitList "." $path -}}
 {{- if lt (len $segs) 2 -}}
@@ -2972,17 +2979,118 @@ the surgical upgrade patch — so the two paths cannot drift.
 {{- if not (hasKey $known $comp) -}}
 {{- fail (printf "componentValuesUnset[%s]: '%s' is not a known component. Creating its entry would mint a componentValues key the Installer CRD rejects (additionalProperties: false), breaking EVERY componentValues update, not just this one. Check the spelling against files/component-pins.yaml." $path $comp) -}}
 {{- end -}}
-{{- $leaf := last $segs -}}
-{{- $cur := $cv -}}
-{{- range $seg := (initial $segs) -}}
-{{- if not (and (kindIs "map" $cur) (hasKey $cur $seg) (kindIs "map" (index $cur $seg))) -}}
+{{- if $live.found -}}
+{{- include "inst.clearLive" (dict "patch" $cv "live" $live.values "required" $live.required "segs" $segs) -}}
+{{- else -}}
+{{- include "inst.setNull" (dict "patch" $cv "segs" $segs) -}}
+{{- end -}}
+{{- end -}}
+{{- $cv | toJson -}}
+{{- end -}}
+
+{{/* inst.setNull -- writes null at SEGS in PATCH and creates the maps on the way. Mutates PATCH, prints nothing. */}}
+{{- define "inst.setNull" -}}
+{{- $cur := .patch -}}
+{{- range $seg := (initial .segs) -}}
+{{- if not (and (hasKey $cur $seg) (kindIs "map" (index $cur $seg))) -}}
 {{- $_ := set $cur $seg dict -}}
 {{- end -}}
 {{- $cur = index $cur $seg -}}
 {{- end -}}
-{{- $_ := set $cur $leaf nil -}}
+{{- $_ := set $cur (last .segs) nil -}}
 {{- end -}}
-{{- $cv | toJson -}}
+
+{{/* inst.hasMapAt -- "true" when every step of SEGS in IN is a map and, if KEY is given, the last one holds KEY. */}}
+{{- define "inst.hasMapAt" -}}
+{{- $cur := .in -}}
+{{- $ok := true -}}
+{{- range $seg := .segs -}}
+{{- if and $ok (hasKey $cur $seg) (kindIs "map" (index $cur $seg)) -}}{{- $cur = index $cur $seg -}}{{- else -}}{{- $ok = false -}}{{- end -}}
+{{- end -}}
+{{- if and $ok (or (not (hasKey . "key")) (hasKey $cur .key)) -}}true{{- end -}}
+{{- end -}}
+
+{{/* inst.dropKey -- takes the key at SEGS out of IN, if it is there. Mutates IN, prints "empty" when the map that held it is empty now. */}}
+{{- define "inst.dropKey" -}}
+{{- if eq (include "inst.hasMapAt" (dict "in" .in "segs" (initial .segs) "key" (last .segs))) "true" -}}
+{{- $cur := .in -}}
+{{- range $seg := (initial .segs) -}}{{- $cur = index $cur $seg -}}{{- end -}}
+{{- $_ := unset $cur (last .segs) -}}
+{{- if not $cur -}}empty{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/* inst.clearLive -- clears SEGS in PATCH for the object LIVE, as inst.componentValuesPatch describes. Both are mutated: LIVE becomes what
+     the object holds afterwards, so the next path under the same parent sees it. Prints nothing. */}}
+{{- define "inst.clearLive" -}}
+{{- $patch := .patch -}}
+{{- $live := .live -}}
+{{- $required := .required -}}
+{{- $at := .segs -}}
+{{- $there := eq (include "inst.hasMapAt" (dict "in" $live "segs" (initial $at) "key" (last $at))) "true" -}}
+{{- $more := true -}}
+{{- range $i := until (sub (len .segs) 1 | int) -}}
+{{- if $more -}}
+{{- /* a value of ours for the same key goes too: an unset wins over a value. A map of the patch that only held this key goes with it. */ -}}
+{{- $patchEmpty := include "inst.dropKey" (dict "in" $patch "segs" $at) -}}
+{{- $patchHas := eq (include "inst.hasMapAt" (dict "in" $patch "segs" (initial $at))) "true" -}}
+{{- $liveEmpty := "" -}}
+{{- if $there -}}{{- $liveEmpty = include "inst.dropKey" (dict "in" $live "segs" $at) -}}{{- end -}}
+{{- $upNext := and (gt (len $at) 2) (not (hasKey $required (join "." (initial $at)))) (or (eq $patchEmpty "empty") (not $patchHas)) -}}
+{{- if and $there (not (and $upNext (eq $liveEmpty "empty"))) -}}
+{{- include "inst.setNull" (dict "patch" $patch "segs" $at) -}}
+{{- $more = false -}}
+{{- else if not (and $upNext (or $there (eq $patchEmpty "empty"))) -}}
+{{- $more = false -}}
+{{- end -}}
+{{- $at = initial $at -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/* inst.addMissing -- copies what TO lacks from FROM, map by map. Not sprig's merge: that skips values like false and "", and the key
+     would count as absent. Mutates TO, prints nothing. */}}
+{{- define "inst.addMissing" -}}
+{{- $to := .to -}}
+{{- range $k, $v := .from -}}
+{{- if not (hasKey $to $k) -}}
+{{- $_ := set $to $k $v -}}
+{{- else if and (kindIs "map" $v) (kindIs "map" (index $to $k)) -}}
+{{- include "inst.addMissing" (dict "to" (index $to $k) "from" $v) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/* inst.liveComponentValues -- {"found": bool, "values": componentValues of the live Installer object, "required": the steps of
+     componentValuesUnset that the Installer's schema requires; such a parent stays even when it is empty, or the patch is refused}. Every served version is read and
+     the answers are merged: a version whose schema doesn't know a key hides it, and the key would come back with the next version.
+     Only "not found" counts as absent; any other error of the lookup fails the render. */}}
+{{- define "inst.liveComponentValues" -}}
+{{- $found := false -}}
+{{- $values := dict -}}
+{{- $required := dict -}}
+{{- $crd := lookup "apiextensions.k8s.io/v1" "CustomResourceDefinition" "" "installers.composition.krateo.io" -}}
+{{- if and $crd (hasKey $crd "spec") -}}
+{{- range $v := ($crd.spec.versions | default list) -}}
+{{- if $v.served -}}
+{{- range $path := (default list $.Values.componentValuesUnset) -}}
+{{- $node := dig "schema" "openAPIV3Schema" "properties" "spec" "properties" "componentValues" (dict) $v -}}
+{{- $at := list -}}
+{{- range $seg := (splitList "." $path) -}}
+{{- $at = append $at $seg -}}
+{{- if has $seg (default list $node.required) -}}{{- $_ := set $required (join "." $at) true -}}{{- end -}}
+{{- $node = dig "properties" $seg (dict) $node -}}
+{{- end -}}
+{{- end -}}
+{{- $cr := lookup (printf "composition.krateo.io/%s" $v.name) "Installer" $.Values.namespaces.krateo "installer" -}}
+{{- if and $cr (hasKey $cr "spec") -}}
+{{- $found = true -}}
+{{- include "inst.addMissing" (dict "to" $values "from" ($cr.spec.componentValues | default dict | toJson | fromJson)) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- dict "found" $found "values" $values "required" $required | toJson -}}
 {{- end -}}
 
 {{/*

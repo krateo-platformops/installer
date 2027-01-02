@@ -1,0 +1,372 @@
+# componentValuesUnset against a LIVE Installer object: only what is there is cleared, and no empty parent is left behind.
+#
+# WHY. A merge patch creates every parent it names. On a platform that has not been updated since it was installed, the nulls for
+# agentgateway-policies.llm.retry, alert-provider.observer.apiGroups and ...extraUsersConfig.users.chops left llm: {}, observer: {} and
+# users: {} in the Installer object, and alert-provider and krateo-observability got a second Helm revision for nothing.
+# component_values_unset_test.yaml covers the render without a cluster, where the null is always written.
+suite: componentValuesUnset clears only what the live Installer object holds
+templates:
+  - templates/self-bootstrap.yaml
+tests:
+  - it: "parent missing: nothing is written for it"
+    set:
+      bootstrap.coreProvider.enabled: true
+      componentValuesUnset: [alert-provider.observer.apiGroups, agentgateway-policies.llm.retry]
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v0-3-600/Installer":
+          gvr: {group: composition.krateo.io, version: v0-3-600, resource: installers}
+          namespaced: true
+      objects:
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: installers.composition.krateo.io}
+          spec:
+            group: composition.krateo.io
+            names: {kind: Installer, plural: installers}
+            scope: Namespaced
+            versions:
+              - name: v0-3-600
+                served: true
+                storage: true
+                schema: {openAPIV3Schema: {type: object, properties: {spec: {type: object, properties: {componentValues: {type: object, properties: {blueprint-rollout: {type: object, properties: {gatedActions: {type: object, required: [levels], properties: {levels: {type: object}}}}}}}}}}}}
+        - apiVersion: composition.krateo.io/v0-3-600
+          kind: Installer
+          metadata: {name: installer, namespace: krateo-system}
+          spec: {componentValues: {alert-provider: {replicaCount: 1}}}
+    documentSelector: {path: metadata.name, value: installer-self-cr}
+    asserts:
+      - notMatchRegex: {path: 'data["components-patch.json"]', pattern: '"apiGroups"'}
+      - notMatchRegex: {path: 'data["components-patch.json"]', pattern: '"observer"'}
+      - notMatchRegex: {path: 'data["components-patch.json"]', pattern: '"retry"'}
+      - notMatchRegex: {path: 'data["components-patch.json"]', pattern: '"llm"'}
+
+  - it: "key there, others beside it: the key goes, the parent stays"
+    set:
+      bootstrap.coreProvider.enabled: true
+      componentValuesUnset: [alert-provider.observer.apiGroups]
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v0-3-600/Installer":
+          gvr: {group: composition.krateo.io, version: v0-3-600, resource: installers}
+          namespaced: true
+      objects:
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: installers.composition.krateo.io}
+          spec:
+            group: composition.krateo.io
+            names: {kind: Installer, plural: installers}
+            scope: Namespaced
+            versions:
+              - name: v0-3-600
+                served: true
+                storage: true
+                schema: {openAPIV3Schema: {type: object, properties: {spec: {type: object, properties: {componentValues: {type: object, properties: {blueprint-rollout: {type: object, properties: {gatedActions: {type: object, required: [levels], properties: {levels: {type: object}}}}}}}}}}}}
+        - apiVersion: composition.krateo.io/v0-3-600
+          kind: Installer
+          metadata: {name: installer, namespace: krateo-system}
+          spec: {componentValues: {alert-provider: {observer: {apiGroups: [a], enabled: false}}}}
+    documentSelector: {path: metadata.name, value: installer-self-cr}
+    asserts:
+      - matchRegex: {path: 'data["components-patch.json"]', pattern: '"observer":\{"apiGroups":null\}'}
+
+  - it: "key there and alone: the parent this empties goes with it"
+    set:
+      bootstrap.coreProvider.enabled: true
+      componentValuesUnset: [alert-provider.observer.apiGroups]
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v0-3-600/Installer":
+          gvr: {group: composition.krateo.io, version: v0-3-600, resource: installers}
+          namespaced: true
+      objects:
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: installers.composition.krateo.io}
+          spec:
+            group: composition.krateo.io
+            names: {kind: Installer, plural: installers}
+            scope: Namespaced
+            versions:
+              - name: v0-3-600
+                served: true
+                storage: true
+                schema: {openAPIV3Schema: {type: object, properties: {spec: {type: object, properties: {componentValues: {type: object, properties: {blueprint-rollout: {type: object, properties: {gatedActions: {type: object, required: [levels], properties: {levels: {type: object}}}}}}}}}}}}
+        - apiVersion: composition.krateo.io/v0-3-600
+          kind: Installer
+          metadata: {name: installer, namespace: krateo-system}
+          spec: {componentValues: {alert-provider: {replicaCount: 1, observer: {apiGroups: [a]}}}}
+    documentSelector: {path: metadata.name, value: installer-self-cr}
+    asserts:
+      - matchRegex: {path: 'data["components-patch.json"]', pattern: '"observer":null'}
+      - notMatchRegex: {path: 'data["components-patch.json"]', pattern: '"apiGroups"'}
+
+  - it: "the component itself is never removed"
+    set:
+      bootstrap.coreProvider.enabled: true
+      componentValuesUnset: [alert-provider.observer.apiGroups]
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v0-3-600/Installer":
+          gvr: {group: composition.krateo.io, version: v0-3-600, resource: installers}
+          namespaced: true
+      objects:
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: installers.composition.krateo.io}
+          spec:
+            group: composition.krateo.io
+            names: {kind: Installer, plural: installers}
+            scope: Namespaced
+            versions:
+              - name: v0-3-600
+                served: true
+                storage: true
+                schema: {openAPIV3Schema: {type: object, properties: {spec: {type: object, properties: {componentValues: {type: object, properties: {blueprint-rollout: {type: object, properties: {gatedActions: {type: object, required: [levels], properties: {levels: {type: object}}}}}}}}}}}}
+        - apiVersion: composition.krateo.io/v0-3-600
+          kind: Installer
+          metadata: {name: installer, namespace: krateo-system}
+          spec: {componentValues: {alert-provider: {observer: {apiGroups: [a]}}}}
+    documentSelector: {path: metadata.name, value: installer-self-cr}
+    asserts:
+      - matchRegex: {path: 'data["components-patch.json"]', pattern: '"alert-provider":\{"observer":null'}
+      - notMatchRegex: {path: 'data["components-patch.json"]', pattern: '"alert-provider":null'}
+
+  - it: "a parent that was empty before stays as it is, so a second run changes nothing"
+    set:
+      bootstrap.coreProvider.enabled: true
+      componentValuesUnset: [alert-provider.observer.apiGroups, agentgateway-policies.llm.retry]
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v0-3-600/Installer":
+          gvr: {group: composition.krateo.io, version: v0-3-600, resource: installers}
+          namespaced: true
+      objects:
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: installers.composition.krateo.io}
+          spec:
+            group: composition.krateo.io
+            names: {kind: Installer, plural: installers}
+            scope: Namespaced
+            versions:
+              - name: v0-3-600
+                served: true
+                storage: true
+                schema: {openAPIV3Schema: {type: object, properties: {spec: {type: object, properties: {componentValues: {type: object, properties: {blueprint-rollout: {type: object, properties: {gatedActions: {type: object, required: [levels], properties: {levels: {type: object}}}}}}}}}}}}
+        - apiVersion: composition.krateo.io/v0-3-600
+          kind: Installer
+          metadata: {name: installer, namespace: krateo-system}
+          spec: {componentValues: {alert-provider: {observer: {}}, agentgateway-policies: {llm: {}}}}
+    documentSelector: {path: metadata.name, value: installer-self-cr}
+    asserts:
+      - notMatchRegex: {path: 'data["components-patch.json"]', pattern: '"observer"'}
+      - notMatchRegex: {path: 'data["components-patch.json"]', pattern: '"llm"'}
+
+  - it: "a value false counts as there"
+    set:
+      bootstrap.coreProvider.enabled: true
+      componentValuesUnset: [alert-provider.observer.enabled]
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v0-3-600/Installer":
+          gvr: {group: composition.krateo.io, version: v0-3-600, resource: installers}
+          namespaced: true
+      objects:
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: installers.composition.krateo.io}
+          spec:
+            group: composition.krateo.io
+            names: {kind: Installer, plural: installers}
+            scope: Namespaced
+            versions:
+              - name: v0-3-600
+                served: true
+                storage: true
+                schema: {openAPIV3Schema: {type: object, properties: {spec: {type: object, properties: {componentValues: {type: object, properties: {blueprint-rollout: {type: object, properties: {gatedActions: {type: object, required: [levels], properties: {levels: {type: object}}}}}}}}}}}}
+        - apiVersion: composition.krateo.io/v0-3-600
+          kind: Installer
+          metadata: {name: installer, namespace: krateo-system}
+          spec: {componentValues: {alert-provider: {observer: {enabled: false, apiGroups: [a]}}}}
+    documentSelector: {path: metadata.name, value: installer-self-cr}
+    asserts:
+      - matchRegex: {path: 'data["components-patch.json"]', pattern: '"observer":\{"enabled":null\}'}
+
+  - it: "two keys of one parent: the parent goes when both are its only keys"
+    set:
+      bootstrap.coreProvider.enabled: true
+      componentValuesUnset: [krateo-observability.clickstack.a.one, krateo-observability.clickstack.a.two]
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v0-3-600/Installer":
+          gvr: {group: composition.krateo.io, version: v0-3-600, resource: installers}
+          namespaced: true
+      objects:
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: installers.composition.krateo.io}
+          spec:
+            group: composition.krateo.io
+            names: {kind: Installer, plural: installers}
+            scope: Namespaced
+            versions:
+              - name: v0-3-600
+                served: true
+                storage: true
+                schema: {openAPIV3Schema: {type: object, properties: {spec: {type: object, properties: {componentValues: {type: object, properties: {blueprint-rollout: {type: object, properties: {gatedActions: {type: object, required: [levels], properties: {levels: {type: object}}}}}}}}}}}}
+        - apiVersion: composition.krateo.io/v0-3-600
+          kind: Installer
+          metadata: {name: installer, namespace: krateo-system}
+          spec: {componentValues: {krateo-observability: {clickstack: {a: {one: 1, two: 2}, b: {c: 1}}}}}
+    documentSelector: {path: metadata.name, value: installer-self-cr}
+    asserts:
+      - matchRegex: {path: 'data["components-patch.json"]', pattern: '"a":null'}
+      - notMatchRegex: {path: 'data["components-patch.json"]', pattern: '"one"'}
+      - notMatchRegex: {path: 'data["components-patch.json"]', pattern: '"two"'}
+      - notMatchRegex: {path: 'data["components-patch.json"]', pattern: '"b"'}
+
+  - it: "an unset still wins over a value of the same key, and the live key goes"
+    set:
+      bootstrap.coreProvider.enabled: true
+      componentValuesUnset: [agentgateway-policies.llm.retry]
+      componentValues: {agentgateway-policies: {llm: {retry: {attempts: 7}}}}
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v0-3-600/Installer":
+          gvr: {group: composition.krateo.io, version: v0-3-600, resource: installers}
+          namespaced: true
+      objects:
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: installers.composition.krateo.io}
+          spec:
+            group: composition.krateo.io
+            names: {kind: Installer, plural: installers}
+            scope: Namespaced
+            versions:
+              - name: v0-3-600
+                served: true
+                storage: true
+                schema: {openAPIV3Schema: {type: object, properties: {spec: {type: object, properties: {componentValues: {type: object, properties: {blueprint-rollout: {type: object, properties: {gatedActions: {type: object, required: [levels], properties: {levels: {type: object}}}}}}}}}}}}
+        - apiVersion: composition.krateo.io/v0-3-600
+          kind: Installer
+          metadata: {name: installer, namespace: krateo-system}
+          spec: {componentValues: {agentgateway-policies: {llm: {provider: x, retry: {attempts: 3}}}}}
+    documentSelector: {path: metadata.name, value: installer-self-cr}
+    asserts:
+      - matchRegex: {path: 'data["components-patch.json"]', pattern: '"retry":null'}
+      - notMatchRegex: {path: 'data["components-patch.json"]', pattern: '"attempts":7'}
+
+  - it: "a value beside the key is still written, the parent is not removed"
+    set:
+      bootstrap.coreProvider.enabled: true
+      componentValuesUnset: [agentgateway-policies.llm.retry]
+      componentValues: {agentgateway-policies: {llm: {provider: vertexai}}}
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v0-3-600/Installer":
+          gvr: {group: composition.krateo.io, version: v0-3-600, resource: installers}
+          namespaced: true
+      objects:
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: installers.composition.krateo.io}
+          spec:
+            group: composition.krateo.io
+            names: {kind: Installer, plural: installers}
+            scope: Namespaced
+            versions:
+              - name: v0-3-600
+                served: true
+                storage: true
+                schema: {openAPIV3Schema: {type: object, properties: {spec: {type: object, properties: {componentValues: {type: object, properties: {blueprint-rollout: {type: object, properties: {gatedActions: {type: object, required: [levels], properties: {levels: {type: object}}}}}}}}}}}}
+        - apiVersion: composition.krateo.io/v0-3-600
+          kind: Installer
+          metadata: {name: installer, namespace: krateo-system}
+          spec: {componentValues: {agentgateway-policies: {llm: {retry: {attempts: 3}}}}}
+    documentSelector: {path: metadata.name, value: installer-self-cr}
+    asserts:
+      - matchRegex: {path: 'data["components-patch.json"]', pattern: '"provider":"vertexai"'}
+      - matchRegex: {path: 'data["components-patch.json"]', pattern: '"retry":null'}
+      - notMatchRegex: {path: 'data["components-patch.json"]', pattern: '"llm":null'}
+
+  - it: "a parent the schema requires stays"
+    set:
+      bootstrap.coreProvider.enabled: true
+      componentValuesUnset: [blueprint-rollout.gatedActions.levels.probe]
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v0-3-600/Installer":
+          gvr: {group: composition.krateo.io, version: v0-3-600, resource: installers}
+          namespaced: true
+      objects:
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: installers.composition.krateo.io}
+          spec:
+            group: composition.krateo.io
+            names: {kind: Installer, plural: installers}
+            scope: Namespaced
+            versions:
+              - name: v0-3-600
+                served: true
+                storage: true
+                schema: {openAPIV3Schema: {type: object, properties: {spec: {type: object, properties: {componentValues: {type: object, properties: {blueprint-rollout: {type: object, properties: {gatedActions: {type: object, required: [levels], properties: {levels: {type: object}}}}}}}}}}}}
+        - apiVersion: composition.krateo.io/v0-3-600
+          kind: Installer
+          metadata: {name: installer, namespace: krateo-system}
+          spec: {componentValues: {blueprint-rollout: {gatedActions: {levels: {probe: 1}}}}}
+    documentSelector: {path: metadata.name, value: installer-self-cr}
+    asserts:
+      - matchRegex: {path: 'data["components-patch.json"]', pattern: '"levels":\{"probe":null\}'}
+      - notMatchRegex: {path: 'data["components-patch.json"]', pattern: '"levels":null'}
+
+  - it: "no Installer object yet: the null is written as before"
+    set:
+      bootstrap.coreProvider.enabled: true
+      componentValuesUnset: [alert-provider.observer.apiGroups]
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v0-3-600/Installer":
+          gvr: {group: composition.krateo.io, version: v0-3-600, resource: installers}
+          namespaced: true
+      objects:
+        - apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata: {name: installers.composition.krateo.io}
+          spec:
+            group: composition.krateo.io
+            names: {kind: Installer, plural: installers}
+            scope: Namespaced
+            versions:
+              - name: v0-3-600
+                served: true
+                storage: true
+                schema: {openAPIV3Schema: {type: object, properties: {spec: {type: object, properties: {componentValues: {type: object, properties: {blueprint-rollout: {type: object, properties: {gatedActions: {type: object, required: [levels], properties: {levels: {type: object}}}}}}}}}}}}
+    documentSelector: {path: metadata.name, value: installer-self-cr}
+    asserts:
+      - matchRegex: {path: 'data["components-patch.json"]', pattern: '"observer":\{"apiGroups":null\}'}
