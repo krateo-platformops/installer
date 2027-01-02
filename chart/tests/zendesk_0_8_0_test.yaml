@@ -1,0 +1,125 @@
+# zendesk-kog and zendesk-organisations 0.8.0 with the new zendesk-organisations-crd 0.8.0, all behind features.serviceDesk (off by default).
+#
+# WHAT IS PINNED HERE: off renders none of the three. zendesk-organisations-crd serves kinds in the group zendesk.ogen.krateo.io too, so that group alone must
+# not start zendesk-organisations: it waits for the kind zendeskrequestconfigurations, which zendesk-kog generates. One that runs already is not dropped while
+# the new zendesk-organisations-crd isn't there yet. The new settings arrive as they are, nothing is written without them, and wrong forms are refused.
+#
+# The resource name zendeskorganisationses in the fixture is helm-unittest's own guess for a kind that ends in s; with the real plural its lookup finds nothing.
+# FIXTURE VERSIONS: the three kinds are served at their pinned tags (check-test-fixture-served-tags).
+suite: zendesk 0.8.0 waits for its own kinds and carries the new settings
+templates:
+  - templates/compositions.yaml
+set:
+  bootstrap.coreProvider.enabled: false
+tests:
+  - it: "OFF (the default), every kind served: none of the three is emitted"
+    kubernetesProvider: &all
+      scheme: &scheme
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+        "composition.krateo.io/v0-8-0/ZendeskKog":
+          gvr: {version: v0-8-0, group: composition.krateo.io, resource: zendeskkogs}
+          namespaced: true
+        "composition.krateo.io/v0-8-0/ZendeskOrganisationsCrd":
+          gvr: {version: v0-8-0, group: composition.krateo.io, resource: zendeskorganisationscrds}
+          namespaced: true
+        "composition.krateo.io/v0-8-0/ZendeskOrganisations":
+          gvr: {version: v0-8-0, group: composition.krateo.io, resource: zendeskorganisationses}
+          namespaced: true
+      objects:
+        - &kogCRD {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: zendeskkogs.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: ZendeskKog}, versions: [{name: v0-8-0, served: true}]}}
+        - &crdCRD {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: zendeskorganisationscrds.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: ZendeskOrganisationsCrd}, versions: [{name: v0-8-0, served: true}]}}
+        - &orgCRD {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: zendeskorganisations.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: ZendeskOrganisations}, versions: [{name: v0-8-0, served: true}]}}
+        - &ogen {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: restdefinitions.ogen.krateo.io}, spec: {group: ogen.krateo.io, names: {kind: RestDefinition}, versions: [{name: v1alpha1, served: true}]}}
+        - &rules {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: supportrules.zendesk.ogen.krateo.io}, spec: {group: zendesk.ogen.krateo.io, names: {kind: SupportRules}, versions: [{name: v1alpha1, served: true}]}}
+        - &conf {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: zendeskrequestconfigurations.zendesk.ogen.krateo.io}, spec: {group: zendesk.ogen.krateo.io, names: {kind: ZendeskRequestConfiguration}, versions: [{name: v1alpha1, served: true}]}}
+        - &kog {apiVersion: composition.krateo.io/v0-8-0, kind: ZendeskKog, metadata: {name: zendesk-kog, namespace: krateo-system}, status: {conditions: [{type: Ready, status: "True"}, {type: Synced, status: "True"}]}}
+        - &crd {apiVersion: composition.krateo.io/v0-8-0, kind: ZendeskOrganisationsCrd, metadata: {name: zendesk-organisations-crd, namespace: krateo-system}, status: {conditions: [{type: Ready, status: "True"}, {type: Synced, status: "True"}]}}
+    set:
+      features.serviceDesk: false
+    asserts:
+      - not: true
+        containsDocument: {kind: ZendeskOrganisations, apiVersion: composition.krateo.io/v0-8-0, any: true}
+      - not: true
+        containsDocument: {kind: ZendeskOrganisationsCrd, apiVersion: composition.krateo.io/v0-8-0, any: true}
+
+  - it: "ON, both before it Ready and the kind served: zendesk-organisations is emitted, and none of the new settings is written"
+    set: &on
+      features.serviceDesk: true
+      componentValues.zendesk-organisations.organisations: [{name: a, namespace: a}]
+    kubernetesProvider: *all
+    asserts:
+      - containsDocument: {kind: ZendeskOrganisationsCrd, apiVersion: composition.krateo.io/v0-8-0, name: zendesk-organisations-crd, namespace: krateo-system, any: true}
+      - equal: {path: spec.organisations, value: [{name: a, namespace: a}]}
+        documentSelector: &org {path: kind, value: ZendeskOrganisations}
+
+  - it: "ON, only the new chart's kinds served in the group: zendesk-organisations waits"
+    set: *on
+    kubernetesProvider:
+      scheme: *scheme
+      objects: [*kogCRD, *crdCRD, *orgCRD, *rules, *kog, *crd]
+    asserts:
+      - containsDocument: {kind: ZendeskOrganisationsCrd, apiVersion: composition.krateo.io/v0-8-0, name: zendesk-organisations-crd, namespace: krateo-system, any: true}
+      - not: true
+        containsDocument: {kind: ZendeskOrganisations, apiVersion: composition.krateo.io/v0-8-0, any: true}
+
+  - it: "ON, zendesk-organisations runs already and the new zendesk-organisations-crd isn't there yet: it stays"
+    set: *on
+    kubernetesProvider:
+      scheme: *scheme
+      objects:
+        - *kogCRD
+        - *orgCRD
+        - *conf
+        - *kog
+        - {apiVersion: composition.krateo.io/v0-8-0, kind: ZendeskOrganisations, metadata: {name: zendesk-organisations, namespace: krateo-system}}
+    asserts:
+      - containsDocument: {kind: ZendeskOrganisations, apiVersion: composition.krateo.io/v0-8-0, name: zendesk-organisations, namespace: krateo-system, any: true}
+
+  - it: "ON with the new settings: they arrive unchanged"
+    set:
+      features.serviceDesk: true
+      componentValues.zendesk-kog.restDefinitions.list: {enabled: true, maxItems: 50}
+      componentValues.zendesk-kog.restDefinitions.request.category: {fieldId: 11}
+      componentValues.zendesk-kog.restDefinitions.request.subcategory: {fieldId: 12}
+      componentValues.zendesk-organisations.organisations:
+        - name: a
+          namespace: a
+          list: true
+          organizationId: 5
+          displayName: A
+          listReaderGroups: [admins]
+          supportQueues: [{name: first, title: First}]
+          supportRules: [{blueprint: virtual-machine, ownerGroups: [owners]}]
+    kubernetesProvider: *all
+    asserts:
+      - equal: {path: spec.restDefinitions.list, value: {enabled: true, maxItems: 50}}
+        documentSelector: &k {path: kind, value: ZendeskKog}
+      - equal: {path: spec.restDefinitions.request.category.fieldId, value: 11}
+        documentSelector: *k
+      - equal: {path: spec.restDefinitions.request.subcategory.fieldId, value: 12}
+        documentSelector: *k
+      - equal: {path: spec.restDefinitions.request.referenceFieldId, value: 31750115749148}
+        documentSelector: *k
+      - equal:
+          path: spec.organisations
+          value: [{name: a, namespace: a, list: true, organizationId: 5, displayName: A, listReaderGroups: [admins], supportQueues: [{name: first, title: First}], supportRules: [{blueprint: virtual-machine, ownerGroups: [owners]}]}]
+        documentSelector: *org
+
+  - it: "a queue name with a capital letter is refused"
+    set:
+      componentValues.zendesk-organisations.organisations: [{name: a, namespace: a, supportQueues: [{name: First}]}]
+    asserts:
+      - failedTemplate: {errorPattern: "supportQueues"}
+
+  - it: "a misspelt key under the list is refused"
+    set:
+      componentValues.zendesk-kog.restDefinitions.list: {enable: true}
+    asserts:
+      - failedTemplate: {errorPattern: "enable"}
+
+  - it: "retention isn't declared, so it is refused and not silently dropped"
+    set:
+      componentValues.zendesk-organisations.retention: {afterClosed: 720h}
+    asserts:
+      - failedTemplate: {errorPattern: "retention"}

@@ -454,12 +454,15 @@ SYNTHETIC = [
      "reason": "the portal's public URL(s): declared in the installer's schema with no default and referenced nowhere in the "
                "installer's templates, so not derived. The chart demands a scheme and host, hence a .invalid URL. Feeds a Keycloak "
                "client config, never an image."},
+    {"component": "zendesk-kog", "path": "zendesk.baseUrl", "value": "https://gate-synthetic-placeholder.invalid",
+     "reason": "the address of the platform owner's own help desk: declared in the installer's schema with no default and never derived; "
+               "the chart refuses to render without it. Feeds RestDefinitions, never an image."},
     {"component": "zendesk-organisations", "path": "organisations",
      "value": [{"name": "gate-synthetic-placeholder", "namespace": "gate-synthetic-placeholder",
                 "tokenSecretRef": {"name": "gate-synthetic-placeholder"}}],
      "reason": "an organisation names a CUSTOMER's namespace and token: the installer's values.yaml DELIBERATELY ships no "
                "default (its comment says a default would wire other clusters into a test org), so it is per-install. "
-               "zendesk.baseUrl, by contrast, IS an installer default and is used as such, not placeheld. Never an image."},
+               "Never an image."},
     {"component": "git-provider-token", "path": "tokenStoreName",
      "reason": "the ClusterSecretStore tenants read the token through; environment-chosen, no default, never an image."},
 ]
