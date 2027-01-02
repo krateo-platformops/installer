@@ -1200,6 +1200,18 @@ Ten things worth knowing before turning it on:
   Path mode with HTTPS means `exposure.type: Gateway`, `exposure.gatewayMode: path`, `exposure.tls.enabled`
   and `exposure.tls.host`. The Installer then writes the gateway's address by itself. Addresses of your own
   win over it, and the host isn't added to them. It never writes an address for snowplow or authn.
+
+  A refusal in `helm upgrade` shows the whole sentence. After a change to the Installer object itself, the
+  object's condition `ChartRenderable` is `False` with the reason `TemplateRefused`, and it names only the file
+  and the line, for example `installer/templates/browser-origins-guard.yaml:31`. Events and logs don't say more.
+  This shows the whole sentence, with the version you run:
+
+  ```sh
+  kubectl -n krateo-system get installers.composition.krateo.io installer -o jsonpath='{.spec}' |
+    helm template installer oci://ghcr.io/krateo-platformops/charts/installer --version <version> -n krateo-system -f -
+  ```
+
+  Until the value is corrected, the platform goes on as it was, but the Installer applies no other change.
 - **`mcpServers` is load-bearing.** With `proxy.url` set, every agent's MCP call is rewritten
   through the gateway, so an in-cluster server missing from that list `404`s and its agents lose
   every tool. If you replace the chart's list, cross-check it against
