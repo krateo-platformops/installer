@@ -1187,6 +1187,9 @@ Nine things worth knowing before turning it on:
   `componentValues.frontend.config.AUTOPILOT_API_BASE_URL` to a reachable **origin** — the frontend
   chart adds the path — and keep `componentValues.agentgateway-policies.cors.allowOrigins` in step
   with the portal's own origin.
+  In path mode with HTTPS (`exposure.gatewayMode: path`, `exposure.tls.enabled`, `exposure.tls.host`) the
+  Installer writes `https://<host>` there by itself. A list of your own wins over it, and the host isn't
+  added to it. An empty list, or one with `*`, doesn't count as a list of your own.
 - **`mcpServers` is load-bearing.** With `proxy.url` set, every agent's MCP call is rewritten
   through the gateway, so an in-cluster server missing from that list `404`s and its agents lose
   every tool. If you replace the chart's list, cross-check it against
