@@ -151,7 +151,11 @@ RENDER_VALUES = {
     "otel-collector-export": {
         "destinations": [{"name": "probe", "endpoint": "https://otlp.example.invalid:4318"}]
     },
-    "zendesk-kog": {"zendesk": {"baseUrl": "https://krateo.zendesk.com"}},
+    # zendesk-kog 0.8.0 presets no form and field numbers any more and refuses to render without two of them; chart/values.yaml sets the real ones.
+    "zendesk-kog": {
+        "zendesk": {"baseUrl": "https://krateo.zendesk.com"},
+        "restDefinitions": {"request": {"referenceFieldId": 1, "requestKind": {"fieldId": 2}}},
+    },
     "zendesk-organisations": {
         "organisations": [
             {"name": "probe", "namespace": "probe", "tokenSecretRef": {"name": "probe"}}
