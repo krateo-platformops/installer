@@ -3,7 +3,7 @@ module github.com/krateo-platformops/installer/hack/compile-installer-crd
 go 1.26.12
 
 require (
-	github.com/krateo-platformops/plumbing v1.158.0
+	github.com/krateo-platformops/plumbing v1.158.1
 	sigs.k8s.io/yaml v1.6.0
 )
 
