@@ -1176,7 +1176,7 @@ selfservice, `child-sso-federation`; `groupsFullPathTransition` (default `false`
 coordinated, separately approved step. No Kubernetes object name is derived from a group string, so a
 leading `/` needs no name handling; a group is only ever an RBAC subject.
 
-Nine things worth knowing before turning it on:
+Ten things worth knowing before turning it on:
 
 - **The gateway's Service is not this chart's to flip.** The agentgateway controller creates the
   proxy Service from the `Gateway`, so `agentgateway-policies` is named directly in the exposure
@@ -1187,11 +1187,19 @@ Nine things worth knowing before turning it on:
   `componentValues.frontend.config.AUTOPILOT_API_BASE_URL` to a reachable **origin** — the frontend
   chart adds the path — and keep `componentValues.agentgateway-policies.cors.allowOrigins` in step
   with the portal's own origin.
-  In path mode with HTTPS (`exposure.gatewayMode: path`, `exposure.tls.enabled`, `exposure.tls.host`) the
-  Installer writes `https://<host>` there by itself. A list of your own wins over it, and the host isn't
-  added to it. In this mode the Installer replaces an empty list, or one with `*`, by its own address.
-  Outside it an empty list lets no website read the gateway's answers, while an empty
-  `cors.allowedOrigins` of snowplow or authn lets every website read theirs.
+- **Three settings say which websites may read an answer in a browser.** They only tell browsers who may
+  read and aren't access control: a request is judged by its sign-in or token, not by the website it comes
+  from.
+
+  | Setting | Without the key | Empty list | `*` |
+  |---|---|---|---|
+  | `componentValues.agentgateway-policies.cors.allowOrigins` | every website; in path mode with HTTPS only `https://<exposure.tls.host>` | no website; in path mode with HTTPS as without the key | every website; in path mode with HTTPS as without the key, and refused beside addresses |
+  | `componentValues.snowplow.cors.allowedOrigins` | every website | refused | every website |
+  | `componentValues.authn.cors.allowedOrigins` (authn 0.128.0 and later) | every website | refused | every website |
+
+  Path mode with HTTPS means `exposure.type: Gateway`, `exposure.gatewayMode: path`, `exposure.tls.enabled`
+  and `exposure.tls.host`. The Installer then writes the gateway's address by itself. Addresses of your own
+  win over it, and the host isn't added to them. It never writes an address for snowplow or authn.
 - **`mcpServers` is load-bearing.** With `proxy.url` set, every agent's MCP call is rewritten
   through the gateway, so an in-cluster server missing from that list `404`s and its agents lose
   every tool. If you replace the chart's list, cross-check it against

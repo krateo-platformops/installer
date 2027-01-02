@@ -1,0 +1,43 @@
+{{- /* The lists of addresses whose pages may read an answer in a browser: refuse what would quietly do something else than it says.
+         - componentValues.snowplow.cors.allowedOrigins and componentValues.authn.cors.allowedOrigins: an EMPTY list would let every website
+           read. Without the key it stays as the chart has it.
+         - componentValues.agentgateway-policies.cors.allowOrigins in path mode with HTTPS and a host: `*` beside addresses. compositions.yaml
+           writes the host there unless a person lists addresses, and a list with `*` is none, so the addresses would be lost.
+       In a person's helm upgrade a list that only the live Installer object still holds counts too, unless componentValuesUnset takes it
+       out: otherwise the update would go through and the Installer would stop at it afterwards. Renders nothing. */ -}}
+{{- $top := . -}}
+{{- $live := dict -}}
+{{- if .Values.bootstrap.coreProvider.enabled -}}
+{{- $live = (include "inst.liveComponentValues" $top | fromJson).values | default dict -}}
+{{- end -}}
+{{- $lists := dict -}}
+{{- range $c, $key := dict "snowplow" "allowedOrigins" "authn" "allowedOrigins" "agentgateway-policies" "allowOrigins" -}}
+{{- $unset := false -}}
+{{- range $p := (default list $top.Values.componentValuesUnset) -}}
+{{- if has $p (list $c (printf "%s.cors" $c) (printf "%s.cors.%s" $c $key)) -}}{{- $unset = true -}}{{- end -}}
+{{- end -}}
+{{- $own := dig $c "cors" dict (default dict $top.Values.componentValues) | default dict -}}
+{{- $old := dig $c "cors" dict $live | default dict -}}
+{{- if hasKey $own $key -}}
+{{- $_ := set $lists $c (dict "list" (index $own $key)) -}}
+{{- else if and (hasKey $old $key) (not $unset) -}}
+{{- $_ := set $lists $c (dict "list" (index $old $key) "live" true) -}}
+{{- end -}}
+{{- end -}}
+{{- $where := " The list is in the live Installer object, not in your values: to leave it out, name %s.cors in componentValuesUnset, beside the entries of chart/values.yaml." -}}
+{{- range $c := (list "snowplow" "authn") -}}
+{{- with (index $lists $c) -}}
+{{- if not .list -}}
+{{- fail (printf "installer: componentValues.%s.cors.allowedOrigins is an empty list, which would let every website read the answers of %s in a browser: leave the key out, or name the addresses.%s" $c $c (ternary (printf $where $c) "" (default false .live))) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- $exp := .Values.exposure -}}
+{{- if and (eq (toString $exp.type) "Gateway") (eq (toString (default "host" $exp.gatewayMode)) "path") (dig "tls" "enabled" false $exp) (dig "tls" "host" "" $exp) -}}
+{{- with (index $lists "agentgateway-policies") -}}
+{{- $l := uniq (default list .list) -}}
+{{- if and (has "*" $l) (gt (len $l) 1) -}}
+{{- fail (printf "installer: componentValues.agentgateway-policies.cors.allowOrigins names * beside %s. In path mode the Installer writes https://%s in place of a list with *, and the addresses would be lost: take * out, or leave the key out.%s" (without $l "*" | join ", ") $exp.tls.host (ternary (printf $where "agentgateway-policies") "" (default false .live))) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}

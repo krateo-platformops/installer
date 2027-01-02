@@ -1,0 +1,183 @@
+# The lists of addresses whose pages may read an answer in a browser. Refused: an empty list for snowplow and authn, which would let every website
+# read, and, in path mode with HTTPS, "*" beside addresses for the gateway, where the addresses would be lost. A list that only the live Installer
+# object holds is found in a person's helm upgrade too. Without the keys nothing is refused and nothing is rendered.
+suite: lists of addresses that would do something else than they say are refused
+templates:
+  - templates/browser-origins-guard.yaml
+set:
+  bootstrap.coreProvider.enabled: false
+tests:
+  - it: "no key at all, no path mode: nothing is refused"
+    set: {exposure.type: NodePort}
+    asserts: [{notFailedTemplate: {}}, {hasDocuments: {count: 0}}]
+
+  - it: "no key at all, path mode: nothing is refused"
+    set: {exposure.type: Gateway, exposure.gatewayMode: path, exposure.tls: {enabled: true, host: page.example.com, certificateRef: page-tls}}
+    asserts: [{notFailedTemplate: {}}, {hasDocuments: {count: 0}}]
+
+  - it: "snowplow: an empty list is refused, and the text says what to do"
+    set: {componentValues.snowplow.cors.allowedOrigins: []}
+    asserts: [{failedTemplate: {errorPattern: "componentValues.snowplow.cors.allowedOrigins is an empty list.*leave the key out, or name the addresses"}}]
+
+  - it: "snowplow: a person's own helm upgrade is refused too"
+    set: {bootstrap.coreProvider.enabled: true, componentValues.snowplow.cors.allowedOrigins: []}
+    asserts: [{failedTemplate: {errorPattern: "componentValues.snowplow.cors.allowedOrigins is an empty list"}}]
+
+  - it: "snowplow: addresses are accepted"
+    set: {componentValues.snowplow.cors.allowedOrigins: ["https://portal.example.com"]}
+    asserts: [{notFailedTemplate: {}}, {hasDocuments: {count: 0}}]
+
+  - it: "snowplow: any address is accepted"
+    set: {componentValues.snowplow.cors.allowedOrigins: ["*"]}
+    asserts: [{notFailedTemplate: {}}, {hasDocuments: {count: 0}}]
+
+  - it: "authn: an empty list is refused, and the text says what to do"
+    set: {componentValues.authn.cors.allowedOrigins: []}
+    asserts: [{failedTemplate: {errorPattern: "componentValues.authn.cors.allowedOrigins is an empty list.*leave the key out, or name the addresses"}}]
+
+  - it: "authn: a person's own helm upgrade is refused too"
+    set: {bootstrap.coreProvider.enabled: true, componentValues.authn.cors.allowedOrigins: []}
+    asserts: [{failedTemplate: {errorPattern: "componentValues.authn.cors.allowedOrigins is an empty list"}}]
+
+  - it: "authn: addresses are accepted"
+    set: {componentValues.authn.cors.allowedOrigins: ["https://portal.example.com"]}
+    asserts: [{notFailedTemplate: {}}, {hasDocuments: {count: 0}}]
+
+  - it: "authn: any address is accepted"
+    set: {componentValues.authn.cors.allowedOrigins: ["*"]}
+    asserts: [{notFailedTemplate: {}}, {hasDocuments: {count: 0}}]
+
+  - it: "gateway, path mode: any address beside an address is refused by name"
+    set: {exposure.type: Gateway, exposure.gatewayMode: path, exposure.tls: {enabled: true, host: page.example.com, certificateRef: page-tls}, componentValues.agentgateway-policies.cors.allowOrigins: ["https://portal.example.com", "*"]}
+    asserts: [{failedTemplate: {errorPattern: "allowOrigins names \\* beside https://portal.example.com. In path mode the Installer writes https://page.example.com"}}]
+
+  - it: "gateway, path mode: a person's own helm upgrade is refused too"
+    set: {bootstrap.coreProvider.enabled: true, exposure.type: Gateway, exposure.gatewayMode: path, exposure.tls: {enabled: true, host: page.example.com, certificateRef: page-tls}, componentValues.agentgateway-policies.cors.allowOrigins: ["https://portal.example.com", "*"]}
+    asserts: [{failedTemplate: {errorPattern: "allowOrigins names \\* beside"}}]
+
+  - it: "gateway, path mode: an empty list: accepted"
+    set: {exposure.type: Gateway, exposure.gatewayMode: path, exposure.tls: {enabled: true, host: page.example.com, certificateRef: page-tls}, componentValues.agentgateway-policies.cors.allowOrigins: []}
+    asserts: [{notFailedTemplate: {}}, {hasDocuments: {count: 0}}]
+
+  - it: "gateway, path mode: any address alone: accepted"
+    set: {exposure.type: Gateway, exposure.gatewayMode: path, exposure.tls: {enabled: true, host: page.example.com, certificateRef: page-tls}, componentValues.agentgateway-policies.cors.allowOrigins: ["*"]}
+    asserts: [{notFailedTemplate: {}}, {hasDocuments: {count: 0}}]
+
+  - it: "gateway, path mode: any address twice: accepted"
+    set: {exposure.type: Gateway, exposure.gatewayMode: path, exposure.tls: {enabled: true, host: page.example.com, certificateRef: page-tls}, componentValues.agentgateway-policies.cors.allowOrigins: ["*", "*"]}
+    asserts: [{notFailedTemplate: {}}, {hasDocuments: {count: 0}}]
+
+  - it: "gateway, path mode: addresses: accepted"
+    set: {exposure.type: Gateway, exposure.gatewayMode: path, exposure.tls: {enabled: true, host: page.example.com, certificateRef: page-tls}, componentValues.agentgateway-policies.cors.allowOrigins: ["https://portal.example.com", "http://localhost:3000"]}
+    asserts: [{notFailedTemplate: {}}, {hasDocuments: {count: 0}}]
+
+  - it: "gateway, no path mode: any address beside an address is accepted"
+    set: {exposure.type: NodePort, componentValues.agentgateway-policies.cors.allowOrigins: ["https://portal.example.com", "*"]}
+    asserts: [{notFailedTemplate: {}}, {hasDocuments: {count: 0}}]
+
+  - it: "gateway, path mode without HTTPS: any address beside an address is accepted"
+    set: {exposure.type: Gateway, exposure.gatewayMode: path, componentValues.agentgateway-policies.cors.allowOrigins: ["https://portal.example.com", "*"]}
+    asserts: [{notFailedTemplate: {}}, {hasDocuments: {count: 0}}]
+
+  - it: "gateway, no path mode: an empty list is accepted"
+    set: {exposure.type: NodePort, componentValues.agentgateway-policies.cors.allowOrigins: []}
+    asserts: [{notFailedTemplate: {}}, {hasDocuments: {count: 0}}]
+
+  - it: "live object with an empty list, key not in the values: the update is refused and names the way out"
+    set: {bootstrap.coreProvider.enabled: true}
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition": {gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}}
+        "composition.krateo.io/v0-3-600/Installer": {gvr: {group: composition.krateo.io, version: v0-3-600, resource: installers}, namespaced: true}
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: installers.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: Installer, plural: installers}, scope: Namespaced, versions: [{name: v0-3-600, served: true, storage: true, schema: {openAPIV3Schema: {type: object}}}]}}
+        - {apiVersion: composition.krateo.io/v0-3-600, kind: Installer, metadata: {name: installer, namespace: krateo-system}, spec: {componentValues: {snowplow: {cors: {allowedOrigins: []}}}}}
+    asserts: [{failedTemplate: {errorPattern: "not in your values: to leave it out, name snowplow.cors in componentValuesUnset"}}]
+
+  - it: "live object with an empty list, snowplow.cors taken out: accepted"
+    set: {bootstrap.coreProvider.enabled: true, componentValuesUnset: [snowplow.cors]}
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition": {gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}}
+        "composition.krateo.io/v0-3-600/Installer": {gvr: {group: composition.krateo.io, version: v0-3-600, resource: installers}, namespaced: true}
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: installers.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: Installer, plural: installers}, scope: Namespaced, versions: [{name: v0-3-600, served: true, storage: true, schema: {openAPIV3Schema: {type: object}}}]}}
+        - {apiVersion: composition.krateo.io/v0-3-600, kind: Installer, metadata: {name: installer, namespace: krateo-system}, spec: {componentValues: {snowplow: {cors: {allowedOrigins: []}}}}}
+    asserts: [{notFailedTemplate: {}}, {hasDocuments: {count: 0}}]
+
+  - it: "live object with an empty list, snowplow.cors.allowedOrigins taken out: accepted"
+    set: {bootstrap.coreProvider.enabled: true, componentValuesUnset: [snowplow.cors.allowedOrigins]}
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition": {gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}}
+        "composition.krateo.io/v0-3-600/Installer": {gvr: {group: composition.krateo.io, version: v0-3-600, resource: installers}, namespaced: true}
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: installers.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: Installer, plural: installers}, scope: Namespaced, versions: [{name: v0-3-600, served: true, storage: true, schema: {openAPIV3Schema: {type: object}}}]}}
+        - {apiVersion: composition.krateo.io/v0-3-600, kind: Installer, metadata: {name: installer, namespace: krateo-system}, spec: {componentValues: {snowplow: {cors: {allowedOrigins: []}}}}}
+    asserts: [{notFailedTemplate: {}}, {hasDocuments: {count: 0}}]
+
+  - it: "live object with an empty list, snowplow taken out: accepted"
+    set: {bootstrap.coreProvider.enabled: true, componentValuesUnset: [snowplow]}
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition": {gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}}
+        "composition.krateo.io/v0-3-600/Installer": {gvr: {group: composition.krateo.io, version: v0-3-600, resource: installers}, namespaced: true}
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: installers.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: Installer, plural: installers}, scope: Namespaced, versions: [{name: v0-3-600, served: true, storage: true, schema: {openAPIV3Schema: {type: object}}}]}}
+        - {apiVersion: composition.krateo.io/v0-3-600, kind: Installer, metadata: {name: installer, namespace: krateo-system}, spec: {componentValues: {snowplow: {cors: {allowedOrigins: []}}}}}
+    asserts: [{notFailedTemplate: {}}, {hasDocuments: {count: 0}}]
+
+  - it: "live object with an empty list, addresses in the values: accepted"
+    set: {bootstrap.coreProvider.enabled: true, componentValues.snowplow.cors.allowedOrigins: ["https://portal.example.com"]}
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition": {gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}}
+        "composition.krateo.io/v0-3-600/Installer": {gvr: {group: composition.krateo.io, version: v0-3-600, resource: installers}, namespaced: true}
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: installers.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: Installer, plural: installers}, scope: Namespaced, versions: [{name: v0-3-600, served: true, storage: true, schema: {openAPIV3Schema: {type: object}}}]}}
+        - {apiVersion: composition.krateo.io/v0-3-600, kind: Installer, metadata: {name: installer, namespace: krateo-system}, spec: {componentValues: {snowplow: {cors: {allowedOrigins: []}}}}}
+    asserts: [{notFailedTemplate: {}}, {hasDocuments: {count: 0}}]
+
+  - it: "live object with addresses, an empty list in the values: refused"
+    set: {bootstrap.coreProvider.enabled: true, componentValues.snowplow.cors.allowedOrigins: []}
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition": {gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}}
+        "composition.krateo.io/v0-3-600/Installer": {gvr: {group: composition.krateo.io, version: v0-3-600, resource: installers}, namespaced: true}
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: installers.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: Installer, plural: installers}, scope: Namespaced, versions: [{name: v0-3-600, served: true, storage: true, schema: {openAPIV3Schema: {type: object}}}]}}
+        - {apiVersion: composition.krateo.io/v0-3-600, kind: Installer, metadata: {name: installer, namespace: krateo-system}, spec: {componentValues: {snowplow: {cors: {allowedOrigins: ["https://portal.example.com"]}}}}}
+    asserts: [{failedTemplate: {errorPattern: "snowplow.cors.allowedOrigins is an empty list"}}]
+
+  - it: "live object without any of the keys: accepted"
+    set: {bootstrap.coreProvider.enabled: true}
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition": {gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}}
+        "composition.krateo.io/v0-3-600/Installer": {gvr: {group: composition.krateo.io, version: v0-3-600, resource: installers}, namespaced: true}
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: installers.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: Installer, plural: installers}, scope: Namespaced, versions: [{name: v0-3-600, served: true, storage: true, schema: {openAPIV3Schema: {type: object}}}]}}
+        - {apiVersion: composition.krateo.io/v0-3-600, kind: Installer, metadata: {name: installer, namespace: krateo-system}, spec: {componentValues: {snowplow: {replicaCount: 2}}}}
+    asserts: [{notFailedTemplate: {}}, {hasDocuments: {count: 0}}]
+
+  - it: "live object with any address beside an address, path mode: the update is refused"
+    set: {bootstrap.coreProvider.enabled: true, exposure.type: Gateway, exposure.gatewayMode: path, exposure.tls: {enabled: true, host: page.example.com, certificateRef: page-tls}}
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition": {gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}}
+        "composition.krateo.io/v0-3-600/Installer": {gvr: {group: composition.krateo.io, version: v0-3-600, resource: installers}, namespaced: true}
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: installers.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: Installer, plural: installers}, scope: Namespaced, versions: [{name: v0-3-600, served: true, storage: true, schema: {openAPIV3Schema: {type: object}}}]}}
+        - {apiVersion: composition.krateo.io/v0-3-600, kind: Installer, metadata: {name: installer, namespace: krateo-system}, spec: {componentValues: {agentgateway-policies: {cors: {allowOrigins: ["https://portal.example.com", "*"]}}}}}
+    asserts: [{failedTemplate: {errorPattern: "name agentgateway-policies.cors in componentValuesUnset"}}]
+
+  - it: "the Installer's own release reads only its values, not the live object"
+    set: {bootstrap.coreProvider.enabled: false}
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition": {gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}}
+        "composition.krateo.io/v0-3-600/Installer": {gvr: {group: composition.krateo.io, version: v0-3-600, resource: installers}, namespaced: true}
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: installers.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: Installer, plural: installers}, scope: Namespaced, versions: [{name: v0-3-600, served: true, storage: true, schema: {openAPIV3Schema: {type: object}}}]}}
+        - {apiVersion: composition.krateo.io/v0-3-600, kind: Installer, metadata: {name: installer, namespace: krateo-system}, spec: {componentValues: {snowplow: {cors: {allowedOrigins: []}}}}}
+    asserts: [{notFailedTemplate: {}}, {hasDocuments: {count: 0}}]
