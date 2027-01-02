@@ -1,0 +1,35 @@
+# componentValues.krateo-sse-proxy.affinity reaches its Composition whole. Until now every value was refused. On a bump change only the version strings below.
+suite: where krateo-sse-proxy's pods may run
+templates:
+  - templates/compositions.yaml
+set:
+  bootstrap.coreProvider.enabled: false
+  features.portal: true
+kubernetesProvider:
+  scheme:
+    "apiextensions.k8s.io/v1/CustomResourceDefinition":
+      gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+    "composition.krateo.io/v0-1-47/KrateoSseProxy":
+      gvr: {group: composition.krateo.io, version: v0-1-47, resource: krateosseproxies}
+      namespaced: true
+  objects:
+    - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: krateosseproxies.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: KrateoSseProxy}, versions: [{name: v0-1-47, served: true}]}}
+    - {apiVersion: composition.krateo.io/v0-1-47, kind: KrateoSseProxy, metadata: {name: krateo-sse-proxy, namespace: krateo-system}, status: {conditions: [{type: Ready, status: "True"}, {type: Synced, status: "True"}]}}
+tests:
+  - it: unset, nothing is written
+    asserts:
+      - notExists: {path: spec.affinity}
+        documentSelector: &sse {path: kind, value: KrateoSseProxy}
+  - it: a real rule arrives whole
+    set:
+      componentValues.krateo-sse-proxy.affinity: {podAntiAffinity: {requiredDuringSchedulingIgnoredDuringExecution: [{topologyKey: kubernetes.io/hostname, labelSelector: {matchLabels: {app.kubernetes.io/name: krateo-sse-proxy}}}]}}
+    asserts:
+      - equal:
+          path: spec.affinity
+          value: {podAntiAffinity: {requiredDuringSchedulingIgnoredDuringExecution: [{topologyKey: kubernetes.io/hostname, labelSelector: {matchLabels: {app.kubernetes.io/name: krateo-sse-proxy}}}]}}
+        documentSelector: *sse
+  - it: a misspelt rule is refused
+    set:
+      componentValues.krateo-sse-proxy.affinity: {podAntiAfinity: {}}
+    asserts:
+      - failedTemplate: {errorPattern: podAntiAfinity}
