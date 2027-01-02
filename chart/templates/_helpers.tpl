@@ -1439,6 +1439,28 @@ skew). When the CR does not set a component's version, the baked file version is
 bump still propagates its pins and the set stays immune to `--reuse-values`. Only `version` is
 overridable; all other pin fields (kind/chart/deps/tier/feature/exposure) remain chart content.
 */}}
+{{/* inst.keycloakQueriesNamespace -- componentValues.keycloak-config-kog.snowplow.restActionsNamespace when it is set and is not the
+     platform's own namespace, else "". It belongs to keycloak-config-kog alone: a namespace that another component of the Installer
+     uses, or one of Kubernetes itself, is refused. args: the top context. */}}
+{{- define "inst.keycloakQueriesNamespace" -}}
+{{- $ns := toString (dig "keycloak-config-kog" "snowplow" "restActionsNamespace" "" (default dict .Values.componentValues)) -}}
+{{- if and $ns (ne $ns .Values.namespaces.krateo) -}}
+{{- $key := "componentValues.keycloak-config-kog.snowplow.restActionsNamespace" -}}
+{{- if hasPrefix "kube-" $ns -}}
+{{- fail (printf "%s is %q: namespaces that begin with kube- belong to Kubernetes. Name a namespace that only keycloak-config-kog uses." $key $ns) -}}
+{{- end -}}
+{{- $used := dict "openstack-system" "openstack-capabilities" -}}
+{{- with include "inst.assistantsNamespace" . -}}{{- $_ := set $used . "the assistants (namespaces.assistants)" -}}{{- end -}}
+{{- range $c := (include "inst.componentsYaml" . | fromYaml).components -}}
+{{- if $c.namespace -}}{{- $_ := set $used (toString $c.namespace) (toString $c.name) -}}{{- end -}}
+{{- end -}}
+{{- if hasKey $used $ns -}}
+{{- fail (printf "%s is %q, which is the namespace of %s. Name a namespace that only keycloak-config-kog uses." $key $ns (index $used $ns)) -}}
+{{- end -}}
+{{- $ns -}}
+{{- end -}}
+{{- end -}}
+
 {{/* inst.assistantsNamespace -- namespaces.assistants when it is set AND differs from namespaces.krateo, else "". args: the top context. */}}
 {{- define "inst.assistantsNamespace" -}}
 {{- $a := .Values.namespaces.assistants | default "" -}}
