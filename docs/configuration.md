@@ -826,7 +826,7 @@ componentValues:
 
 ### gate-writer (`features.gateWriter`)
 
-gate-writer is off by default. Do not switch it on with 0.2.177; wait for the next selfservice version.
+gate-writer is off by default. gate-writer-crd comes with it.
 
 `features.gateWriter` installs it and needs `features.blueprintRollout`. Its keys are under `componentValues.gate-writer`; `levels`,
 `recordNamespace` and `recordPrefix` are copied from `componentValues.blueprint-rollout` unless set on gate-writer itself.

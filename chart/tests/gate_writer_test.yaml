@@ -1,10 +1,10 @@
-# gate-writer 0.2.177: an OPT-IN component (features.gateWriter, off by default) that needs features.blueprintRollout.
+# gate-writer and gate-writer-crd 0.2.181: OPT-IN (features.gateWriter, off by default), both need features.blueprintRollout.
 #
 # WHAT IS PINNED HERE: off renders nothing, also with blueprintRollout on; on without blueprintRollout renders nothing; on with it renders the
-# composition only once blueprint-rollout is Ready AND Synced (the chart's rule for every dependency), with enabled filled true; levels, recordNamespace and recordPrefix are copied from blueprint-rollout, and a value set
+# composition only once blueprint-rollout and gate-writer-crd are Ready AND Synced (the chart's rule for every dependency), with enabled filled true; levels, recordNamespace and recordPrefix are copied from blueprint-rollout, and a value set
 # on gate-writer itself wins; the schema node is closed.
 #
-# FIXTURE VERSIONS: both kinds are served at their pinned tags (check-test-fixture-served-tags).
+# FIXTURE VERSIONS: all three kinds are served at their pinned tags (check-test-fixture-served-tags).
 suite: gate-writer is off by default and follows blueprint-rollout
 templates:
   - templates/compositions.yaml
@@ -19,14 +19,19 @@ tests:
       scheme: &scheme
         "apiextensions.k8s.io/v1/CustomResourceDefinition":
           gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
-        "composition.krateo.io/v0-2-177/BlueprintRollout":
-          gvr: {version: v0-2-177, group: composition.krateo.io, resource: blueprintrollouts}
+        "composition.krateo.io/v0-2-181/BlueprintRollout":
+          gvr: {version: v0-2-181, group: composition.krateo.io, resource: blueprintrollouts}
+          namespaced: true
+        "composition.krateo.io/v0-2-181/GateWriterCrd":
+          gvr: {version: v0-2-181, group: composition.krateo.io, resource: gatewritercrds}
           namespaced: true
       objects:
-        - &gwCRD {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: gatewriters.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: GateWriter}, versions: [{name: v0-2-177, served: true}]}}
-        - &roCRD {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: blueprintrollouts.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: BlueprintRollout}, versions: [{name: v0-2-177, served: true}]}}
+        - &gcCRD {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: gatewritercrds.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: GateWriterCrd}, versions: [{name: v0-2-181, served: true}]}}
+        - &gwCRD {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: gatewriters.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: GateWriter}, versions: [{name: v0-2-181, served: true}]}}
+        - &roCRD {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: blueprintrollouts.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: BlueprintRollout}, versions: [{name: v0-2-181, served: true}]}}
         - &kyCRD {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: policies.policies.kyverno.io}, spec: {group: policies.kyverno.io, names: {kind: Policy}, versions: [{name: v1, served: true}]}}
-        - {apiVersion: composition.krateo.io/v0-2-177, kind: BlueprintRollout, metadata: {name: blueprint-rollout, namespace: krateo-system}, status: {conditions: [{type: Ready, status: "True"}, {type: Synced, status: "True"}]}}
+        - &ro {apiVersion: composition.krateo.io/v0-2-181, kind: BlueprintRollout, metadata: {name: blueprint-rollout, namespace: krateo-system}, status: {conditions: [{type: Ready, status: "True"}, {type: Synced, status: "True"}]}}
+        - &gc {apiVersion: composition.krateo.io/v0-2-181, kind: GateWriterCrd, metadata: {name: gate-writer-crd, namespace: krateo-system}, status: {conditions: [{type: Ready, status: "True"}, {type: Synced, status: "True"}]}}
     asserts:
       - hasDocuments: {count: 0}
 
@@ -51,18 +56,19 @@ tests:
       features.blueprintRollout: true
     kubernetesProvider: *ready
     asserts:
-      - containsDocument: {kind: GateWriter, apiVersion: composition.krateo.io/v0-2-177, name: gate-writer, namespace: krateo-system, any: true}
+      - containsDocument: {kind: GateWriter, apiVersion: composition.krateo.io/v0-2-181, name: gate-writer, namespace: krateo-system, any: true}
       - equal: {path: spec, value: {enabled: true}}
         documentSelector: &gw {path: kind, value: GateWriter}
 
-  - it: "ON, blueprint-rollout not installed yet: gate-writer waits (only blueprint-rollout is emitted)"
+  - it: "ON, blueprint-rollout not installed yet: gate-writer waits"
     set: *on
     kubernetesProvider:
       scheme: *scheme
-      objects: [*gwCRD, *roCRD, *kyCRD]
+      objects: [*gcCRD, *gwCRD, *roCRD, *kyCRD, *gc]
     asserts:
-      - hasDocuments: {count: 1}
-      - isKind: {of: BlueprintRollout}
+      - hasDocuments: {count: 2}
+      - containsDocument: {kind: BlueprintRollout, apiVersion: composition.krateo.io/v0-2-181, name: blueprint-rollout, namespace: krateo-system, any: true}
+      - containsDocument: {kind: GateWriterCrd, apiVersion: composition.krateo.io/v0-2-181, name: gate-writer-crd, namespace: krateo-system, any: true}
 
   - it: "ON, blueprint-rollout Ready but not Synced (paused): gate-writer waits"
     set: *on
@@ -72,10 +78,68 @@ tests:
         - *gwCRD
         - *roCRD
         - *kyCRD
-        - {apiVersion: composition.krateo.io/v0-2-177, kind: BlueprintRollout, metadata: {name: blueprint-rollout, namespace: krateo-system}, status: {conditions: [{type: Ready, status: "True"}, {type: Synced, status: "False"}]}}
+        - *gcCRD
+        - *gc
+        - {apiVersion: composition.krateo.io/v0-2-181, kind: BlueprintRollout, metadata: {name: blueprint-rollout, namespace: krateo-system}, status: {conditions: [{type: Ready, status: "True"}, {type: Synced, status: "False"}]}}
     asserts:
-      - hasDocuments: {count: 1}
-      - isKind: {of: BlueprintRollout}
+      - hasDocuments: {count: 2}
+      - containsDocument: {kind: BlueprintRollout, apiVersion: composition.krateo.io/v0-2-181, name: blueprint-rollout, namespace: krateo-system, any: true}
+      - containsDocument: {kind: GateWriterCrd, apiVersion: composition.krateo.io/v0-2-181, name: gate-writer-crd, namespace: krateo-system, any: true}
+
+  - it: "ON, gate-writer-crd not installed yet: gate-writer waits for its kind"
+    set: *on
+    kubernetesProvider:
+      scheme: *scheme
+      objects: [*gcCRD, *gwCRD, *roCRD, *kyCRD, *ro]
+    asserts:
+      - hasDocuments: {count: 2}
+      - containsDocument: {kind: BlueprintRollout, apiVersion: composition.krateo.io/v0-2-181, name: blueprint-rollout, namespace: krateo-system, any: true}
+      - containsDocument: {kind: GateWriterCrd, apiVersion: composition.krateo.io/v0-2-181, name: gate-writer-crd, namespace: krateo-system, any: true}
+
+  - it: "ON, nothing set: gate-writer-crd gets no value of ours"
+    set: *on
+    kubernetesProvider: *ready
+    asserts:
+      - hasDocuments: {count: 3}
+      - notExists: {path: spec.approverGroups}
+        documentSelector: &gcd {path: kind, value: GateWriterCrd}
+
+  - it: "approverGroups, report and releaseLevel arrive as written"
+    set:
+      <<: *on
+      componentValues:
+        gate-writer-crd: {approverGroups: ["example:approvers"]}
+        gate-writer: {report: {enabled: true}, releaseLevel: "urn:example:2"}
+    kubernetesProvider: *ready
+    asserts:
+      - equal: {path: spec.approverGroups, value: ["example:approvers"]}
+        documentSelector: *gcd
+      - equal: {path: spec, value: {enabled: true, report: {enabled: true}, releaseLevel: "urn:example:2"}}
+        documentSelector: *gw
+
+  - it: "an approver group named twice is refused"
+    set:
+      componentValues:
+        gate-writer-crd: {approverGroups: [one, one]}
+    kubernetesProvider: *ready
+    asserts:
+      - failedTemplate: {errorPattern: approverGroups}
+
+  - it: "an unknown key of gate-writer-crd is refused"
+    set:
+      componentValues:
+        gate-writer-crd: {bogus: true}
+    kubernetesProvider: *ready
+    asserts:
+      - failedTemplate: {errorPattern: bogus}
+
+  - it: "an unknown key under report is refused"
+    set:
+      componentValues:
+        gate-writer: {report: {bogus: true}}
+    kubernetesProvider: *ready
+    asserts:
+      - failedTemplate: {errorPattern: bogus}
 
   - it: "levels, recordNamespace and recordPrefix set on blueprint-rollout are copied"
     set:
