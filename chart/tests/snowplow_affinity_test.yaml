@@ -1,0 +1,39 @@
+# componentValues.snowplow.affinity reaches snowplow's Composition whole, so that two copies can run on different machines. Until now every value was
+# refused. On a snowplow bump change only the version strings below.
+suite: where snowplow's pods may run
+templates:
+  - templates/compositions.yaml
+set:
+  bootstrap.coreProvider.enabled: false
+  features.portal: true
+kubernetesProvider:
+  scheme:
+    "apiextensions.k8s.io/v1/CustomResourceDefinition":
+      gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+    "composition.krateo.io/v1-12-107/Snowplow":
+      gvr: {group: composition.krateo.io, version: v1-12-107, resource: snowplows}
+      namespaced: true
+  objects:
+    - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: snowplows.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: Snowplow}, versions: [{name: v1-12-107, served: true}]}}
+    - {apiVersion: composition.krateo.io/v1-12-107, kind: Snowplow, metadata: {name: snowplow, namespace: krateo-system}, status: {conditions: [{type: Ready, status: "True"}, {type: Synced, status: "True"}]}}
+tests:
+  - it: unset, nothing is written
+    asserts:
+      - notExists: {path: spec.affinity}
+        documentSelector: &sp {path: kind, value: Snowplow}
+  - it: two copies on different machines
+    set:
+      componentValues.snowplow.replicaCount: 2
+      componentValues.snowplow.affinity: {podAntiAffinity: {requiredDuringSchedulingIgnoredDuringExecution: [{topologyKey: kubernetes.io/hostname, labelSelector: {matchLabels: {app.kubernetes.io/name: snowplow}}}]}}
+    asserts:
+      - equal: {path: spec.replicaCount, value: 2}
+        documentSelector: *sp
+      - equal:
+          path: spec.affinity
+          value: {podAntiAffinity: {requiredDuringSchedulingIgnoredDuringExecution: [{topologyKey: kubernetes.io/hostname, labelSelector: {matchLabels: {app.kubernetes.io/name: snowplow}}}]}}
+        documentSelector: *sp
+  - it: a misspelt rule is refused
+    set:
+      componentValues.snowplow.affinity: {podAntiAfinity: {}}
+    asserts:
+      - failedTemplate: {errorPattern: podAntiAfinity}
