@@ -16542,6 +16542,39 @@
                       "type": "object",
                       "additionalProperties": false,
                       "properties": {
+                        "organizations": {
+                          "type": "array",
+                          "description": "Needs child-platform-profile 0.2.179 or later; an older chart does not use it. The organization at the service desk of each platform that has childKrateo.serviceDesk.list on. An entry is for the platform of that namespace and cluster name. Absent or empty: no platform can turn the list on.",
+                          "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": [
+                              "namespace",
+                              "name",
+                              "organizationId"
+                            ],
+                            "properties": {
+                              "namespace": {
+                                "type": "string",
+                                "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+                                "maxLength": 63,
+                                "description": "The platform's namespace."
+                              },
+                              "name": {
+                                "type": "string",
+                                "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+                                "maxLength": 40,
+                                "description": "The platform's cluster name (instanceName, else the release name; lower case, 40 characters)."
+                              },
+                              "organizationId": {
+                                "type": "integer",
+                                "minimum": 1,
+                                "maximum": 9007199254740991,
+                                "description": "The organization's number at the service desk."
+                              }
+                            }
+                          }
+                        },
                         "baseUrl": {
                           "type": "string",
                           "pattern": "^https://[^/?#]+$",
@@ -18068,6 +18101,17 @@
               "additionalProperties": false,
               "description": "Declared by cmp-usage-collector 0.8.0: The child reader (docs/child-reader.md): reads each tenant child through the read-only credential the tenant's composition publishes in status.childAccess. Off by default. Declare-only: no default is mirrored, the chart stays the single source of them.",
               "properties": {
+                "orderTags": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "description": "Needs cmp-usage-collector 0.16.0 or later; an older chart does not use it. Puts the labels of a customer's orders on their compute records as tags, for the keys of the list collection.resourceRecords.publishedTagKeys names. Off in the chart: no label is read and no right is added.",
+                  "properties": {
+                    "enabled": {
+                      "type": "boolean",
+                      "description": "Put the labels of a customer's orders on what they cost, for the keys of the list collection.resourceRecords.publishedTagKeys names (required then). Off: no label is read and no right is added."
+                    }
+                  }
+                },
                 "alert": {
                   "type": "object",
                   "additionalProperties": false,
@@ -19705,8 +19749,18 @@
         "external-secrets": {
           "type": "object",
           "additionalProperties": false,
-          "description": "external-secrets (ESO) controller values. Only serviceAccount is declared: the chart also offers certController.serviceAccount and webhook.serviceAccount, deliberately left undeclared so that needing one fails loudly here rather than being pruned silently.",
+          "description": "external-secrets (ESO) controller values. Only serviceAccount and rbac.serviceAccountTokenCreate are declared: the chart also offers certController.serviceAccount and webhook.serviceAccount, deliberately left undeclared so that needing one fails loudly here rather than being pruned silently.",
           "properties": {
+            "rbac": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "serviceAccountTokenCreate": {
+                  "type": "boolean",
+                  "description": "Whether the right to create service account tokens is part of the controller's role (the chart's own default is true). With false, each ServiceAccount that a store refers to needs a Role and RoleBinding of its own."
+                }
+              }
+            },
             "serviceAccount": {
               "type": "object",
               "additionalProperties": false,
@@ -28739,10 +28793,100 @@
                 }
               }
             },
+            "tenantAccessCleanup": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "Needs krateo-capability-roles 0.15.0 or later; an older chart refuses the key. A scheduled second check of the access label. The binding policies remove the generated role bindings of a tenant namespace as soon as its access has ended; this CronJob looks again on a schedule and deletes what is still there. Its own ServiceAccount may delete RoleBindings of exactly the names this chart generates, and a ValidatingAdmissionPolicy narrows it to the generated ones in tenant namespaces.",
+              "properties": {
+                "enabled": {
+                  "type": "boolean",
+                  "description": "Render the CronJob, its ServiceAccount and rights, the admission policy that narrows it, and the policy that has the namespace evaluated again after a deletion"
+                },
+                "everyMinutes": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 30,
+                  "description": "A run every this many minutes"
+                },
+                "activeDeadlineSeconds": {
+                  "type": "integer",
+                  "minimum": 30,
+                  "maximum": 1800,
+                  "description": "The longest a run may take; Kubernetes ends it then, and the next one starts fresh"
+                },
+                "memoryLimit": {
+                  "type": "string",
+                  "pattern": "^[1-9][0-9]*(Mi|Gi)$",
+                  "description": "Memory limit of a run. It holds the lists of tenant namespaces, generated RoleBindings and Person objects at once (README)."
+                },
+                "image": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "Image of the check: a shell, kubectl, jq, timeout and sha256sum, running as a user that is not root. Pinned by digest."
+                },
+                "alerts": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "description": "A run with an error, and no successful run in three periods; from krateo-capability-roles 0.16.1 also a changed role that has not arrived in three periods. They need the kind Alert (alerts.observability.krateo.io) and the collection of pod logs.",
+                  "properties": {
+                    "enabled": {
+                      "type": "boolean",
+                      "description": "Render the Alerts"
+                    },
+                    "namespace": {
+                      "type": "string",
+                      "description": "The namespace the alert provider reads"
+                    }
+                  }
+                }
+              }
+            },
+            "tenantIdentity": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "Needs krateo-capability-roles 0.15.0 or later; an older chart refuses the key. How the chart tells whether a tenant user is a person. It decides who gets the tenant role binding (tenantAdmin).",
+              "properties": {
+                "source": {
+                  "type": "string",
+                  "enum": [
+                    "secret",
+                    "person"
+                  ],
+                  "description": "secret reads the sign-in method from the annotation on <user>-clientconfig (tenantAdmin.machineIdentities). person reads authn's Person object and no Secret; it needs authn 0.122.0 or later with people.namespace set, and peopleNamespace below."
+                },
+                "peopleNamespace": {
+                  "type": "string",
+                  "description": "The namespace of authn's Person objects (authn's people.namespace). Set it while source is still secret to get the report of tenant namespaces without an active Person first. The namespace must exist. Setting it also lets Kyverno read (get) the Person objects in it and list RoleBindings. Empty renders none of this."
+                }
+              }
+            },
             "tenantAdmin": {
               "additionalProperties": false,
               "description": "The tenant's role in their own namespace. Renders three Kyverno policies (policies.kyverno.io/v1). A GeneratingPolicy binds each tenant user, in their own namespace, to <aggregationRoles.namePrefix><defaultRole>, or to the role an admin lists for them in the ConfigMap <rolesConfigMap.namespace>/<rolesConfigMap.name> (data `<user>: <role>`). A ValidatingPolicy keeps that ConfigMap's entries to the catalog's roles, and a MutatingPolicy re-evaluates every tenant namespace when it changes. Kyverno's background controller needs `bind` on each role it may bind (policies/kyverno/kyverno-values.yaml).",
               "properties": {
+                "groupRoles": {
+                  "description": "Needs krateo-capability-roles 0.16.0 or later; an older chart refuses the key. Fill it only with 0.16.1 or later. The tenant role follows the user's groups. An ordered list; the first entry whose group the user has decides, and a user in none of them gets defaultRole. Put the administrators' group first and the lower roles after it, so that a further group never takes anything from an administrator. Empty (the default) leaves the choice to the roles ConfigMap; when set, that ConfigMap is not read, and entries in it are refused. Needs tenantIdentity.source person and authn 0.124.0 or later with people.includeGroups on.",
+                  "type": "array",
+                  "items": {
+                    "additionalProperties": false,
+                    "required": [
+                      "group",
+                      "role"
+                    ],
+                    "type": "object",
+                    "properties": {
+                      "group": {
+                        "maxLength": 256,
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "role": {
+                        "minLength": 1,
+                        "type": "string"
+                      }
+                    }
+                  }
+                },
                 "orphanDownstreamOnPolicyDelete": {
                   "description": "Keep the generated RoleBindings when the binding policy is deleted or replaced (a helm take-over, an uninstall). Kyverno deletes them otherwise. Set false to remove them with the policy. Chart default true. The 0.7.5 adoption depends on this key: the live 0.6.2 policies lack the flag, so deleting or replacing them without it destroys the 12 generated krateo-tenant-reader RoleBindings on the demo cluster; adopt in place is the only safe path.",
                   "type": "boolean"
@@ -43560,6 +43704,15 @@
           "additionalProperties": false,
           "description": "selfservice-status: the RESTAction giving a SelfserviceKrateo composition its portal URL, plan and trial deadline. Its chart's own values.schema.json (0.2.112) declares two properties: `global` (the engine block) and `vclusterCompositionVersion`. The latter is settable here but inert until the selfservice-status pin reaches 0.2.112; deliberately no default is declared, so an unset key lets the chart's own default apply.",
           "properties": {
+            "platformNamespaces": {
+              "type": "array",
+              "maxItems": 64,
+              "items": {
+                "type": "string",
+                "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
+              },
+              "description": "Needs selfservice-status 0.2.180 or later; an older chart does not use it. The customer platform's own namespaces. While a platform has no rules between tenants, status.tenantSeparation.wouldBeTenants names the others."
+            },
             "childAccess": {
               "additionalProperties": false,
               "description": "Child access switch (chart 0.2.142 and later).",
@@ -46445,6 +46598,24 @@
               "additionalProperties": false,
               "description": "Composition kinds a tenant may create, update, patch and delete in its own namespace on the parent (tenant-onboarding 0.2.145). Declared so the key is not pruned by the CRD; the installer does not set it, the chart default (selfservicekrateoes) applies.",
               "properties": {
+                "writeThrough": {
+                  "type": "string",
+                  "enum": [
+                    "base",
+                    "listed"
+                  ],
+                  "description": "Needs a tenant-onboarding chart that declares this key; an older chart refuses it. base: the Role in the person's namespace gives the right to write to everybody who has one. listed: that Role only reads, and the right to write comes through the person's role there (krateo-capability-roles, tenantAdmin), whose roles must carry it first."
+                },
+                "roleOnlyResources": {
+                  "type": "array",
+                  "description": "Needs a tenant-onboarding chart that declares this key; an older chart refuses it. With writeThrough listed: resource plurals the Role in the namespace does not name at all, not even for reading.",
+                  "uniqueItems": true,
+                  "items": {
+                    "type": "string",
+                    "maxLength": 63,
+                    "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
+                  }
+                },
                 "compositionResources": {
                   "description": "Plural names of the composition.krateo.io kinds a tenant may write in its own namespace. An explicit allow-list: no wildcard, no duplicates.",
                   "items": {
@@ -51557,6 +51728,37 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "openstack-console-requires-acr": {
+          "type": "string",
+          "title": "Sign-in level of the OpenStack console",
+          "maxLength": 64,
+          "pattern": "^[A-Za-z0-9._-]*$",
+          "description": "The level of the step-up ladder (for example gold) the OpenStack console asks for at every sign-in, for each tenant that signs in to OpenStack through the platform's Keycloak. Empty switches off a level set by this key; a level that came from an approved blueprint version stays. Keep the key, empty, until the switch-off has finished. Absent is not the same as empty: while a console still asks for a level, an absent key stops that tenant's next update. Needs parent-sso-step-up not \"false\" and the realm's sign-in flow with levels. No default, deliberately."
+        },
+        "child-tenancy-ended": {
+          "type": "string",
+          "pattern": "^ *([a-z0-9]([-a-z0-9]{0,54}[a-z0-9])?\\.[a-z0-9]([-a-z0-9]{0,38}[a-z0-9])?/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12} *(, *[a-z0-9]([-a-z0-9]{0,54}[a-z0-9])?\\.[a-z0-9]([-a-z0-9]{0,38}[a-z0-9])?/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12} *)*)?$",
+          "title": "Customer platforms whose separation between tenants is ended: a comma-separated list of <owner>.<instance>/<uid>",
+          "description": "Read by selfservice-krateo 0.2.180 and later. Ends the network rules between the tenants of a platform that child-tenancy-tenants no longer names. Copy the entry from the platform's status.tenantSeparation.endEntry. It ends one separation only; an entry that doesn't fit ends nothing, and status.tenantSeparation.message names it. Absent or empty: nothing is ended. No default, deliberately."
+        },
+        "child-tenancy-own-namespaces": {
+          "type": "string",
+          "pattern": "^ *([a-z0-9]([-a-z0-9]{0,54}[a-z0-9])?\\.[a-z0-9]([-a-z0-9]{0,38}[a-z0-9])?/[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])? *(, *[a-z0-9]([-a-z0-9]{0,54}[a-z0-9])?\\.[a-z0-9]([-a-z0-9]{0,38}[a-z0-9])?/[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])? *)*)?$",
+          "title": "Namespaces of a customer's own that belong to no tenant: a comma-separated list of <owner>.<instance>/<namespace>",
+          "description": "Read by selfservice-krateo 0.2.180 and later, only for platforms with tenants. Every namespace that isn't the platform's own counts as a tenant; the ones named here keep the traffic of a platform without tenants, and nothing opens between them and a tenant. Exact names; a name that starts with tenant- or team- is not used, and status.tenantSeparation.message says so. Absent or empty: none. No default, deliberately."
+        },
+        "child-tenancy-compositions": {
+          "type": "string",
+          "pattern": "^ *([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])? *(, *[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])? *)*)?$",
+          "title": "Kinds a tenant of a listed platform may order in a namespace of their own: a comma-separated list of plurals",
+          "description": "Read by selfservice-krateo 0.2.175 and later, only for platforms in child-tenancy-tenants. Plurals of the group composition.krateo.io, spaces around a comma allowed; a wildcard and the kinds only the platform's administrators order are refused by the chart. Absent or empty: none. Not needed for teams made with the tenant blueprint. No default, deliberately."
+        },
+        "child-tenancy-tenants": {
+          "type": "string",
+          "pattern": "^ *([a-z0-9]([-a-z0-9]{0,54}[a-z0-9])?\\.[a-z0-9]([-a-z0-9]{0,38}[a-z0-9])? *(, *[a-z0-9]([-a-z0-9]{0,54}[a-z0-9])?\\.[a-z0-9]([-a-z0-9]{0,38}[a-z0-9])? *)*)?$",
+          "title": "Customer platforms with several tenants inside: a comma-separated list of <owner>.<instance>",
+          "description": "Read by selfservice-krateo 0.2.175 and later. Comma-separated <owner>.<instance> entries, spaces around a comma allowed. Absent or empty: no platform has tenants, and one that never had them renders as before. Taking one out ends its tenants' group and onboarding; from 0.2.180 on, the network rules between its tenants stay until child-tenancy-ended names them. Taking the last one away: write an empty string. A listed platform needs tenant-isolation with podCIDRs and an inner installer of 0.3.800 or newer; otherwise its render stops. No default, deliberately."
+        },
         "edge-hsts-max-age": {
           "type": "string",
           "pattern": "^(0|[1-9][0-9]{0,6}|[12][0-9]{7}|30[0-9]{6}|31[0-4][0-9]{5}|315[0-2][0-9]{4}|3153[0-5][0-9]{3}|31536000)$",
