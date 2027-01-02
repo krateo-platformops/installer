@@ -1176,7 +1176,7 @@ selfservice, `child-sso-federation`; `groupsFullPathTransition` (default `false`
 coordinated, separately approved step. No Kubernetes object name is derived from a group string, so a
 leading `/` needs no name handling; a group is only ever an RBAC subject.
 
-Nine things worth knowing before turning it on:
+Ten things worth knowing before turning it on:
 
 - **The gateway's Service is not this chart's to flip.** The agentgateway controller creates the
   proxy Service from the `Gateway`, so `agentgateway-policies` is named directly in the exposure
@@ -1187,6 +1187,33 @@ Nine things worth knowing before turning it on:
   `componentValues.frontend.config.AUTOPILOT_API_BASE_URL` to a reachable **origin** — the frontend
   chart adds the path — and keep `componentValues.agentgateway-policies.cors.allowOrigins` in step
   with the portal's own origin.
+- **Three settings say which websites may read an answer in a browser.** They only tell browsers who may
+  read and aren't access control: a request is judged by its sign-in or token, not by the website it comes
+  from.
+
+  | Setting | Without the key | Empty list | `*` |
+  |---|---|---|---|
+  | `componentValues.agentgateway-policies.cors.allowOrigins` | every website; in path mode with HTTPS only `https://<exposure.tls.host>` | no website; in path mode with HTTPS as without the key | every website; in path mode with HTTPS as without the key, and refused beside addresses |
+  | `componentValues.snowplow.cors.allowedOrigins` | every website | refused | every website |
+  | `componentValues.authn.cors.allowedOrigins` (authn 0.128.0 and later) | every website | refused | every website |
+
+  Path mode with HTTPS means `exposure.type: Gateway`, `exposure.gatewayMode: path`, `exposure.tls.enabled`
+  and `exposure.tls.host`. The Installer then writes the gateway's address by itself. Addresses of your own
+  win over it, and the host isn't added to them. It never writes an address for snowplow or authn.
+
+  A refusal in `helm upgrade` shows the whole sentence. After a change to the Installer object itself, the
+  object's condition `ChartRenderable` is `False` with the reason `TemplateRefused`, and it names only the file
+  and the line, for example `installer/templates/browser-origins-guard.yaml:31`. Events and logs don't say more.
+  This shows the whole sentence. Put in the Installer's version and your cluster's Kubernetes version, for
+  example `1.36.0`:
+
+  ```sh
+  kubectl -n krateo-system get installers.composition.krateo.io installer -o jsonpath='{.spec}' |
+    helm template installer oci://ghcr.io/krateo-platformops/charts/installer --version <version> \
+      --kube-version <kubernetes version> -n krateo-system -f -
+  ```
+
+  Until the value is corrected, the platform goes on as it was, but the Installer applies no other change.
 - **`mcpServers` is load-bearing.** With `proxy.url` set, every agent's MCP call is rewritten
   through the gateway, so an in-cluster server missing from that list `404`s and its agents lose
   every tool. If you replace the chart's list, cross-check it against

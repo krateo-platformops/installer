@@ -1,0 +1,121 @@
+# Who may call the agent gateway from a browser (agentgateway-policies cors.allowOrigins), and who decides it.
+# In path mode with HTTPS and a host the Installer knows the page's address and writes it. A person's own list wins over it; an empty list and
+# "*" alone are no own list, so that neither widens what the Installer writes ("*" beside addresses: browser_origins_guard_test.yaml). Everywhere else the setting is passed as it is.
+suite: the gateway's addresses - a person's own list wins, without one the Installer's address as before
+templates:
+  - templates/compositions.yaml
+set:
+  bootstrap.coreProvider.enabled: false
+  features.agentGateway: true
+  componentValues.agentgateway-policies.llm.provider: gemini
+kubernetesProvider:
+  scheme:
+    "apiextensions.k8s.io/v1/CustomResourceDefinition":
+      gvr: {version: v1, group: apiextensions.k8s.io, resource: customresourcedefinitions}
+    "composition.krateo.io/v0-8-46/AgentgatewayPolicies":
+      gvr: {group: composition.krateo.io, version: v0-8-46, resource: agentgatewaypolicieses}
+      namespaced: true
+    "composition.krateo.io/v0-8-46/AgentgatewayController":
+      gvr: {group: composition.krateo.io, version: v0-8-46, resource: agentgatewaycontrollers}
+      namespaced: true
+    "v1/Service":
+      gvr: {version: v1, resource: services}
+      namespaced: true
+  objects:
+    - {apiVersion: v1, kind: Service, metadata: {name: example-unrelated, namespace: krateo-system}, spec: {clusterIP: 192.0.2.1}}
+    - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: agentgatewaypolicieses.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: AgentgatewayPolicies}, versions: [{name: v0-8-46, served: true}]}}
+    - {apiVersion: composition.krateo.io/v0-8-46, kind: AgentgatewayPolicies, metadata: {name: agentgateway-policies, namespace: krateo-system}, status: {conditions: [{type: Ready, status: "True"}]}}
+    - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: agentgatewaycontrollers.composition.krateo.io}, spec: {group: composition.krateo.io, names: {kind: AgentgatewayController}, versions: [{name: v0-8-46, served: true}]}}
+    - {apiVersion: composition.krateo.io/v0-8-46, kind: AgentgatewayController, metadata: {name: agentgateway-controller, namespace: krateo-system}, status: {conditions: [{type: Ready, status: "True"}, {type: Synced, status: "True"}]}}
+    - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: agentgatewaybackends.agentgateway.dev}, spec: {group: agentgateway.dev, names: {kind: AgentgatewayBackend}, versions: [{name: v1alpha1, served: true}]}}
+    - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: serviceaccounts.serviceaccount.authn.krateo.io}, spec: {group: serviceaccount.authn.krateo.io, names: {kind: ServiceAccount}, versions: [{name: v1alpha1, served: true}]}}
+    - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: alerts.observability.krateo.io}, spec: {group: observability.krateo.io, names: {kind: Alert}, versions: [{name: v1alpha1, served: true}]}}
+tests:
+  - it: "path mode, no list: the Installer's address"
+    set:
+      exposure.type: Gateway
+      exposure.gatewayMode: path
+      exposure.tls: {enabled: true, host: page.example.com, certificateRef: page-tls}
+    asserts:
+      - equal: {path: spec.cors.allowOrigins, value: ["https://page.example.com"]}
+        documentSelector: &agp {path: metadata.name, value: agentgateway-policies}
+      - equal: {path: spec.cors.enabled, value: true}
+        documentSelector: *agp
+
+  - it: "path mode, an own list: it wins, and the host isn't added"
+    set:
+      exposure.type: Gateway
+      exposure.gatewayMode: path
+      exposure.tls: {enabled: true, host: page.example.com, certificateRef: page-tls}
+      componentValues.agentgateway-policies.cors.allowOrigins: ["https://portal.example.com", "http://localhost:3000"]
+    asserts:
+      - equal: {path: spec.cors.allowOrigins, value: ["https://portal.example.com", "http://localhost:3000"]}
+        documentSelector: *agp
+      - equal: {path: spec.cors.enabled, value: true}
+        documentSelector: *agp
+
+  - it: "path mode, an empty list: the Installer's address"
+    set:
+      exposure.type: Gateway
+      exposure.gatewayMode: path
+      exposure.tls: {enabled: true, host: page.example.com, certificateRef: page-tls}
+      componentValues.agentgateway-policies.cors.allowOrigins: []
+    asserts:
+      - equal: {path: spec.cors.allowOrigins, value: ["https://page.example.com"]}
+        documentSelector: *agp
+      - equal: {path: spec.cors.enabled, value: true}
+        documentSelector: *agp
+
+  - it: "path mode, any address: the Installer's address"
+    set:
+      exposure.type: Gateway
+      exposure.gatewayMode: path
+      exposure.tls: {enabled: true, host: page.example.com, certificateRef: page-tls}
+      componentValues.agentgateway-policies.cors.allowOrigins: ["*"]
+    asserts:
+      - equal: {path: spec.cors.allowOrigins, value: ["https://page.example.com"]}
+        documentSelector: *agp
+      - equal: {path: spec.cors.enabled, value: true}
+        documentSelector: *agp
+
+  - it: "path mode, only another cors key is set: the Installer's address"
+    set:
+      exposure.type: Gateway
+      exposure.gatewayMode: path
+      exposure.tls: {enabled: true, host: page.example.com, certificateRef: page-tls}
+      componentValues.agentgateway-policies.cors.maxAge: 60
+    asserts:
+      - equal: {path: spec.cors.allowOrigins, value: ["https://page.example.com"]}
+        documentSelector: *agp
+      - equal: {path: spec.cors.enabled, value: true}
+        documentSelector: *agp
+
+  - it: "no path mode, no list: nothing is written, the chart's default holds"
+    set:
+      exposure.type: NodePort
+    asserts:
+      - notExists: {path: spec.cors.allowOrigins}
+        documentSelector: *agp
+      - equal: {path: spec.cors.enabled, value: true}
+        documentSelector: *agp
+
+  - it: "no path mode, an own list: passed as it is"
+    set:
+      exposure.type: NodePort
+      componentValues.agentgateway-policies.cors.allowOrigins: ["https://portal.example.com", "http://localhost:3000"]
+    asserts:
+      - equal: {path: spec.cors.allowOrigins, value: ["https://portal.example.com", "http://localhost:3000"]}
+        documentSelector: *agp
+      - equal: {path: spec.cors.enabled, value: true}
+        documentSelector: *agp
+
+  - it: "path mode without HTTPS, an own list: passed as it is"
+    set:
+      exposure.type: Gateway
+      exposure.gatewayMode: path
+      componentValues.agentgateway-policies.cors.allowOrigins: ["https://portal.example.com", "http://localhost:3000"]
+    asserts:
+      - equal: {path: spec.cors.allowOrigins, value: ["https://portal.example.com", "http://localhost:3000"]}
+        documentSelector: *agp
+      - equal: {path: spec.cors.enabled, value: true}
+        documentSelector: *agp
