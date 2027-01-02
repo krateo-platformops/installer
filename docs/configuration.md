@@ -1189,7 +1189,9 @@ Nine things worth knowing before turning it on:
   with the portal's own origin.
   In path mode with HTTPS (`exposure.gatewayMode: path`, `exposure.tls.enabled`, `exposure.tls.host`) the
   Installer writes `https://<host>` there by itself. A list of your own wins over it, and the host isn't
-  added to it. An empty list, or one with `*`, doesn't count as a list of your own.
+  added to it. In this mode the Installer replaces an empty list, or one with `*`, by its own address.
+  Outside it an empty list lets no website read the gateway's answers, while an empty
+  `cors.allowedOrigins` of snowplow or authn lets every website read theirs.
 - **`mcpServers` is load-bearing.** With `proxy.url` set, every agent's MCP call is rewritten
   through the gateway, so an in-cluster server missing from that list `404`s and its agents lose
   every tool. If you replace the chart's list, cross-check it against
